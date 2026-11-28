@@ -20,6 +20,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import nav_outdoor_full as nav
 import nav_global
 import nav_land
+import drone_navigation.ros_common as ros_common
+from nav_indoor_takeoff_land import VerticalFlight
 import test_nav_square as base
 
 
@@ -92,7 +94,9 @@ class Harness(base.Harness):
             v.twist.linear.z = self.fcu_velocity
             self.fc.on_vel(v)
         if 'ext' not in self.stale:
-            self.fc.on_ext(ExtendedState(landed_state=self.landed))
+            ext = ExtendedState(landed_state=self.landed)
+            ext.header.stamp = rospy.Time.now()
+            self.fc.on_ext(ext)
         if 'input_status' not in self.stale:
             self.status('input_status', state=self.input_state, reason='')
         if 'reloc' not in self.stale:
@@ -104,6 +108,7 @@ class Harness(base.Harness):
         s.on_result(String(json.dumps(dict(confirmed=True, map='synthetic'))))
         if 'est' not in self.stale:
             e = EstimatorStatus()
+            e.header.stamp = rospy.Time.now()
             for k in ('attitude_status_flag', 'velocity_horiz_status_flag', 'velocity_vert_status_flag',
                       'pos_horiz_rel_status_flag', 'pos_vert_abs_status_flag'):
                 setattr(e, k, True)
@@ -184,6 +189,51 @@ class FullTests(unittest.TestCase):
         h = Harness()
         self.addCleanup(h.close)
         return h
+
+    def test_vertical_takeoff_transition_during_service_delivery(self):
+        for scenario in ('clears', 'expires', 'reasserts', 'invalid', 'stale', 'before_request'):
+            with self.subTest(scenario=scenario):
+                h = self.harness()
+                s = h.state
+                s.phase = 'TAKEOFF'
+                h.mode, h.armed = 'OFFBOARD', True
+                h.publish()
+                s.begin(True, 'synthetic')
+                with patch.object(ros_common, 'time', h.clock):
+                    if scenario == 'before_request':
+                        h.fc.before_takeoff_airborne = lambda: VerticalFlight.on_early_liftoff(h.runner)
+                        h.const_pos = False
+                        h.landed = 2
+                        h.publish()
+                        h.landed = 1
+                        h.publish()
+                        self.assertIn('发出起飞请求前已离地', s.issue)
+                        continue
+                    def service():
+                        h.landed = 2
+                        h.publish()
+                        self.assertFalse(s.ekf_problem())
+                        h.clock.t += .6
+                        h.landed = 1
+                        h.publish()
+                        h.landed = 2
+                        h.clock.t += 1.41 if scenario == 'expires' else .4
+                        h.publish()
+                        if scenario in ('clears', 'reasserts'):
+                            h.const_pos = False
+                            h.publish()
+                            self.assertFalse(s.ekf_problem())
+                            if scenario == 'reasserts':
+                                h.const_pos = True
+                                h.publish()
+                        elif scenario == 'invalid':
+                            s.est.pos_vert_abs_status_flag = False
+                            s.on_est(s.est)
+                        elif scenario == 'stale':
+                            s.est.header.stamp = rospy.Time.from_sec(rospy.Time.now().to_sec() - 2.1)
+                        return True
+                    self.assertTrue(VerticalFlight.dispatch_takeoff(h.runner, service))
+                    self.assertEqual(bool(s.ekf_problem()), scenario != 'clears')
 
     def test_route_and_profile(self):
         h = self.harness()

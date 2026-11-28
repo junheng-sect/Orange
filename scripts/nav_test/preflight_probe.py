@@ -91,6 +91,7 @@ def write_config(document, folder, preview, destination, task, height):
         cfg['takeoff_height'] = .50
     elif task == 'test_indoor_takeoff_land':
         cfg.update(takeoff_height=float(height), vertical_test_guard=True)
+        cfg['bounds_min'] = [*cfg['bounds_min'][:2], -.20]
     with open(destination, 'w') as stream:
         yaml.safe_dump(document, stream, allow_unicode=True)
     vertical = ('%.2f m/s、%.2f m/s²' % (cfg['max_vel_z'], cfg.get('max_acc_z', -1))

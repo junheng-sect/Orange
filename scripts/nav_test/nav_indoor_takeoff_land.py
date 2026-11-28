@@ -12,6 +12,7 @@ from mavros_msgs.srv import ParamGet
 from std_msgs.msg import Bool
 
 from drone_navigation.core import check_goal_bounds, wrap
+from drone_navigation.ros_common import TakeoffTransition, fresh
 from nav_outdoor_full import FullRunner, Stopped, run_full, say
 from vertical_profile import MAP, MAX_MAP_Z, PARAMETERS, TASK, arguments, validate
 
@@ -26,7 +27,7 @@ class VerticalFlight(FullRunner):
         super().__init__(*args)
         self.home = None
         self.home_yaw = None
-        self.takeoff_min_odom_z = self.lo[2] + self.cfg['goal_boundary_margin']
+        self.fc.before_takeoff_airborne = self.on_early_liftoff
         self.permit = rospy.Publisher('/drone_nav/vertical_test_permit', Bool, queue_size=1)
 
     def create_records(self):
@@ -66,6 +67,30 @@ class VerticalFlight(FullRunner):
                            home_map=(self.reference[0] @ position + self.reference[1]).tolist(),
                            home_yaw_rad=yaw)
 
+    def check_takeoff_endpoint(self, phase):
+        target = self.home.copy()
+        target[2] += self.a.height
+        rise = float(target[2] - self.home[2])
+        self.flight[phase + '_takeoff_endpoint'] = dict(home_odom_z=float(self.home[2]),
+                                                        target_odom_z=float(target[2]), relative_height_m=rise)
+        if rise < PARAMETERS['height']['min'] - 1e-9:
+            raise Stopped('预计起飞终点相对平台高度不足')
+        return target
+
+    def on_early_liftoff(self):
+        if self.s.phase in ('COUNTDOWN', 'OFFBOARD_ENTRY', 'TAKEOFF'):
+            self.s.stop('发出起飞请求前已离地')
+
+    def dispatch_takeoff(self, service):
+        with self.s.lock:
+            if self.s.issue:
+                raise Stopped(self.s.issue)
+            if not (self.fc.on_ground() and fresh(self.fc.ext, self.fc.landed_at, 1.)
+                    and fresh(self.s.est, self.s.est_at, 2.) and not self.s.ekf_problem()):
+                raise Stopped('发起飞请求时着地或 EKF 状态无效')
+            self.fc.takeoff_transition = TakeoffTransition(self.s.est)
+        return service()
+
     def ground_geometry(self):
         p, yaw, speed = self.s.pose()
         if speed > .1:
@@ -81,7 +106,8 @@ class VerticalFlight(FullRunner):
         # Preflight allows up to 5 cm of ground motion. Measure drift from the armed start.
         p, yaw, _ = self.s.pose()
         self.remember_home(p, yaw)
-        check_goal_bounds([p + [0., 0., self.a.height]], self.cfg, ['解锁时预计起飞终点'])
+        self.takeoff_min_odom_z = float(p[2]) + PARAMETERS['height']['min']
+        check_goal_bounds([self.check_takeoff_endpoint('armed')], self.cfg, ['解锁时预计起飞终点'])
         self.check_map_ceiling()
         self.save()
 
@@ -93,6 +119,7 @@ class VerticalFlight(FullRunner):
             raise Stopped('预计起飞终点超过室内地图限高 1.70 m')
 
     def preflight_targets(self):
+        self.check_takeoff_endpoint('preflight')
         self.check_map_ceiling()
         return super().preflight_targets()  # FullRunner adds the takeoff endpoint to the empty route.
 
@@ -117,6 +144,10 @@ class VerticalFlight(FullRunner):
         if (abs(p[2] - self.home[2] - self.a.height) > .10 or speed > .1
                 or abs(wrap(yaw - self.home_yaw)) > math.radians(5)):
             raise Stopped('原地悬停高度、速度或航向未稳定，取消慢降')
+
+    def record_takeoff_stable(self, position):
+        super().record_takeoff_stable(position)
+        self.flight['takeoff_stable_relative_height_m'] = float(position[2] - self.home[2])
 
     def fly_route(self):
         self.phase('HOVER')

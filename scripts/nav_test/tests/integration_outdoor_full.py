@@ -230,6 +230,9 @@ class Fixture:
                 self.publish()
             time.sleep(.02)
 
+    def estimator_at_rest(self):
+        return self.landed == 1 and (self.climb_timer is None or self.land_timer is not None)
+
     def publish(self):
         stamp = rospy.Time.now()
         o = Odometry()
@@ -257,7 +260,7 @@ class Fixture:
             setattr(e, k, True)
         # Clear the resting flag before the mock announces liftoff on the independent
         # extended-state topic. ROS does not order callbacks across those topics.
-        e.const_pos_mode_status_flag = self.landed == 1 and (self.climb_timer is None or self.land_timer is not None)
+        e.const_pos_mode_status_flag = self.estimator_at_rest()
         self.publishers['/mavros/estimator_status'].publish(e)
         for topic, d in (
             ('/drone_nav/input_status', dict(state=self.input_state, reason='mock fault')),

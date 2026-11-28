@@ -156,11 +156,19 @@ class FullState(SquareState):
                 self.stop('解锁后又上锁，本轮终止')
 
     def ekf_problem(self):
+        with self.lock:
+            return self._ekf_problem()
+
+    def _ekf_problem(self):
         why = State.ekf_problem(self)
         ground = self.fc is not None and self.fc.on_ground()
         ground_phase = self.phase in ('STARTUP', 'PREFLIGHT', 'WAIT_ARM', 'COUNTDOWN',
                                       'OFFBOARD_ENTRY', 'TAKEOFF', 'LAND_REQUEST', 'LANDING')
         const_only = why == '飞控 EKF 处于 const_pos（飞机静止在地面时 PX4 就报这个，起飞后消失）'
+        if self.phase == 'TAKEOFF' and self.fc is not None and self.fc.takeoff_transition is not None:
+            if why and not const_only:
+                return why
+            return self.fc.takeoff_transition.problem(self.est, self.est_at, self.fc.ext, self.fc.landed_at)
         if ground and ground_phase and const_only:
             return ''
         # PX4 raises const_pos a moment before its landed state flips at touchdown: within 5 cm of the
@@ -173,6 +181,8 @@ class FullState(SquareState):
     def on_est(self, m):
         with self.lock:
             State.on_est(self, m)
+            if self.phase == 'TAKEOFF' and self.fc is not None and self.fc.takeoff_transition is not None:
+                self.fc.takeoff_transition.on_estimator(m)
             if self.monitor and self.real:
                 why = self.ekf_problem()
                 if why:
@@ -246,9 +256,12 @@ class FullRunner(GlobalRunner):
         self.prepare = lambda: self.service_call('prepare', prepare, stopped=True, preparing=True)
         self.check = lambda path: self.service_call('check_trajectory', check, path)
         self.prepare_takeoff = lambda: self.service_call('prepare_takeoff', prepare_takeoff)
-        self.takeoff = lambda: self.service_call('takeoff', takeoff)
+        self.takeoff = lambda: self.service_call('takeoff', self.dispatch_takeoff, takeoff)
         self.land_start = lambda: self.service_call('land', land)
         self.set_mode = lambda **kw: self.service_call('set_mode', set_mode, **kw)
+
+    def dispatch_takeoff(self, service):
+        return service()
 
     def service_call(self, name, service, *args, stopped=False, preparing=False, **kwargs):
         """Bound a stalled RPC without retrying an ambiguously delivered request.
@@ -359,8 +372,9 @@ class FullRunner(GlobalRunner):
                 raise Stopped('飞控着地/位置/速度状态断流')
             if not np.isfinite(self.fc.pos()).all() or not math.isfinite(self.fc.descent()):
                 raise Stopped('飞控位置/速度数值无效')
-            if self.s.ekf_problem():
-                raise Stopped(self.s.ekf_problem())
+            ekf_issue = self.s.ekf_problem()
+            if ekf_issue:
+                raise Stopped(ekf_issue)
             phase = self.s.phase
             allowed = {'PREFLIGHT': ('POSCTL',), 'WAIT_ARM': ('POSCTL',),
                        'COUNTDOWN': ('POSCTL',), 'OFFBOARD_ENTRY': ('POSCTL', 'OFFBOARD'),
@@ -668,11 +682,14 @@ class FullRunner(GlobalRunner):
             stable_at = (now if stable_at is None else stable_at) if ok else None
             if stable_at is not None and now - stable_at >= STABLE_SECONDS:
                 check_goal_bounds([p[0]], self.cfg, ['实测起飞终点'])
-                self.flight['takeoff_stable'] = self.snapshot()
+                self.record_takeoff_stable(p[0])
                 self.save()
                 self.stage_deadline = None
                 return
             time.sleep(.05)
+
+    def record_takeoff_stable(self, position):
+        self.flight['takeoff_stable'] = self.snapshot()
 
     def fly_route(self):
         self.phase('ROUTE')
