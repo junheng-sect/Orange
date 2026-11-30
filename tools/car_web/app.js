@@ -391,6 +391,8 @@ function onScore(m) {
 function onOdom(m) {
   const t = m.twist.twist;
   st.vel = { v: t.linear.x, w: t.angular.z, time: performance.now() };
+  $('m-vel').textContent = t.linear.x.toFixed(2);
+  $('turn-rate').textContent = '角速度 ' + deg(t.angular.z) + '°/s';
   setChip('c-vel', `${t.linear.x.toFixed(2)} m/s ${(t.angular.z * 180 / Math.PI).toFixed(0)}°/s`);
 }
 
@@ -462,13 +464,8 @@ function anchor(wx, wy, px, py) {
   view.oy += py - sy;
 }
 
-function areaTop() {
-  return $('bar').offsetHeight;
-}
-
 function centerOn(x, y) {
-  const top = areaTop();
-  anchor(x, y, W / 2, top + (H - top) / 2);
+  anchor(x, y, W / 2, H / 2);
 }
 
 function fitView() {
@@ -479,8 +476,7 @@ function fitView() {
   const i = st.map.info, o = i.origin.position;
   const w = i.width * i.resolution, h = i.height * i.resolution;
   const c = Math.abs(Math.cos(view.rot)), s = Math.abs(Math.sin(view.rot));
-  const top = areaTop();
-  view.scale = Math.min((W - 40) / (w * c + h * s), (H - top - 40) / (w * s + h * c));
+  view.scale = Math.min(Math.max(W - 40, 1) / (w * c + h * s), Math.max(H - 40, 1) / (w * s + h * c));
   centerOn(o.x + w / 2, o.y + h / 2);
   view.fitted = true;
   redraw();
@@ -497,13 +493,15 @@ let dpr = 1, W = 0, H = 0, dirty = false;
 
 function resize() {
   dpr = window.devicePixelRatio || 1;
-  W = innerWidth;
-  H = innerHeight;
+  const previousCenter = s2w(W / 2, H / 2);
+  W = $('viewport').clientWidth;
+  H = $('viewport').clientHeight;
+  if (!W || !H) return;
   cv.width = W * dpr;
   cv.height = H * dpr;
-  cv.style.width = W + 'px';
-  cv.style.height = H + 'px';
-  if (!view.fitted) fitView();
+  if (view.follow && st.pose) centerOn(st.pose.x, st.pose.y);
+  else if (view.fitted) centerOn(...previousCenter);
+  else fitView();
   redraw();
 }
 
@@ -516,7 +514,7 @@ function redraw() {
 function draw() {
   dirty = false;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = '#1e2227';
+  ctx.fillStyle = '#111b25';
   ctx.fillRect(0, 0, W, H);
   if (st.map) drawGrid(st.map);
   if (st.gcost && (layers.gcost || pickMode === 'goal' || pending)) drawGrid(st.gcost);
@@ -759,7 +757,7 @@ function drawRobot() {
 
 function drawScaleBar() {
   const len = [0.1, 0.2, 0.5, 1, 2, 5, 10].find((l) => l * view.scale >= 60) || 10;
-  const px = len * view.scale, x = 12, y = H - $('ctl').offsetHeight - 16;
+  const px = len * view.scale, x = 12, y = H - 44;
   ctx.strokeStyle = '#e6e6e6';
   ctx.lineWidth = 2;
   ctx.beginPath();
@@ -775,34 +773,41 @@ function drawScaleBar() {
 const ptrs = new Map();
 let pinch = null;
 
+function canvasPoint(e) {
+  const rect = cv.getBoundingClientRect();
+  return [e.clientX - rect.left, e.clientY - rect.top];
+}
+
 cv.addEventListener('pointerdown', (e) => {
+  const [px, py] = canvasPoint(e);
   cv.setPointerCapture(e.pointerId);
-  ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+  ptrs.set(e.pointerId, [px, py]);
   if (ptrs.size === 2) {
     picking = null;
     startPinch();
   } else if (ptrs.size === 1 && pickMode) {
-    const [x, y] = s2w(e.clientX, e.clientY);
-    picking = { x, y, yaw: null, sx: e.clientX, sy: e.clientY };
+    const [x, y] = s2w(px, py);
+    picking = { x, y, yaw: null, sx: px, sy: py };
     redraw();
   }
 });
 
 cv.addEventListener('pointermove', (e) => {
-  showCursor(e.clientX, e.clientY);
+  const [px, py] = canvasPoint(e);
+  showCursor(px, py);
   const prev = ptrs.get(e.pointerId);
   if (!prev) return;
-  ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+  ptrs.set(e.pointerId, [px, py]);
   if (picking && ptrs.size === 1) {
-    if (Math.hypot(e.clientX - picking.sx, e.clientY - picking.sy) > 12) {
-      const [x, y] = s2w(e.clientX, e.clientY);
+    if (Math.hypot(px - picking.sx, py - picking.sy) > 12) {
+      const [x, y] = s2w(px, py);
       picking.yaw = Math.atan2(y - picking.y, x - picking.x);
     }
     return redraw();
   }
   if (ptrs.size === 1) {
-    view.ox += e.clientX - prev[0];
-    view.oy += e.clientY - prev[1];
+    view.ox += px - prev[0];
+    view.oy += py - prev[1];
     setFollow(false);
     redraw();
   } else if (ptrs.size === 2 && pinch) {
@@ -835,9 +840,10 @@ function startPinch() {
 
 cv.addEventListener('wheel', (e) => {
   e.preventDefault();
-  const [wx, wy] = s2w(e.clientX, e.clientY);
+  const [px, py] = canvasPoint(e);
+  const [wx, wy] = s2w(px, py);
   view.scale = clampScale(view.scale * Math.exp(-e.deltaY * 0.0015));
-  anchor(wx, wy, e.clientX, e.clientY);
+  anchor(wx, wy, px, py);
   if (view.follow && st.pose) centerOn(st.pose.x, st.pose.y);
   redraw();
 }, { passive: false });
@@ -847,9 +853,18 @@ function showCursor(px, py) {
   setChip('c-cur', `${x.toFixed(2)}, ${y.toFixed(2)}`);
 }
 
+function setPressed(id, active) {
+  $(id).classList.toggle('on', active);
+  $(id).setAttribute('aria-pressed', String(active));
+}
+
+function showViewport() {
+  if (matchMedia('(max-width: 959px)').matches) $('viewport').scrollIntoView({ block: 'center' });
+}
+
 function setFollow(on) {
   view.follow = on;
-  $('b-follow').classList.toggle('on', on);
+  setPressed('b-follow', on);
   if (on && st.pose) {
     centerOn(st.pose.x, st.pose.y);
     redraw();
@@ -862,14 +877,13 @@ $('b-fit').onclick = () => {
   fitView();
 };
 $('b-rot').onclick = () => {
-  const top = areaTop();
-  const [cx, cy] = s2w(W / 2, top + (H - top) / 2);
+  const [cx, cy] = s2w(W / 2, H / 2);
   view.rot = (view.rot + Math.PI / 2) % (2 * Math.PI);
   savePrefs('car_web.rot', view.rot);
   centerOn(cx, cy);
   redraw();
 };
-$('b-layers').onclick = () => $('layers').classList.toggle('open');
+$('b-layers').onclick = () => setPressed('b-layers', $('layers').classList.toggle('open'));
 $('b-trail').onclick = () => {
   st.trail = [];
   redraw();
@@ -961,9 +975,10 @@ function twist(v, w) {
 // ----- 设目标 -----
 function setPickMode(mode) {
   pickMode = mode;
+  if (mode) showViewport();
   picking = null;
-  $('b-goal').classList.toggle('on', mode === 'goal');
-  $('b-reloc').classList.toggle('on', mode === 'reloc');
+  setPressed('b-goal', mode === 'goal');
+  setPressed('b-reloc', mode === 'reloc');
   cv.style.cursor = mode ? 'crosshair' : '';
   if (mode === 'goal') toast('在地图上按下选位置，拖动定朝向', true);
   if (mode === 'reloc') toast('在地图上按下车的实际位置，往车头方向拖', true);
@@ -1451,6 +1466,7 @@ $('joy-speed').onclick = () => {
 // ----- 按钮 -----
 // 停止用 pointerdown，比 click 早一个松手的时间。
 $('b-stop').addEventListener('pointerdown', stopAll);
+$('b-stop').addEventListener('click', e => { if (e.detail === 0) stopAll(); });
 $('b-pause').onclick = () => {
   if (sendOrWarn('/task_op', { data: 1 })) toast('已发暂停', true);
 };
@@ -1514,7 +1530,8 @@ $('b-joy').onclick = () => {
   const open = !$('joy').classList.contains('open');
   if (!open) joyRelease();
   $('joy').classList.toggle('open', open);
-  $('b-joy').classList.toggle('on', open);
+  setPressed('b-joy', open);
+  if (open) showViewport();
 };
 addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
@@ -1533,13 +1550,19 @@ function $(id) {
 function setChip(id, text, level = '') {
   const el = $(id);
   el.lastChild.textContent = text;
-  el.className = 'chip' + (level ? ' ' + level : '');
+  el.dataset.level = level || 'muted';
+  if (id === 'c-nav') $('phase').textContent = text === '—' ? '' : '导航 · ' + text;
 }
 
 function updatePoseChip() {
   const p = st.pose;
-  if (!p) return;
-  if (performance.now() - p.t > POSE_STALE_MS) return setChip('c-pose', '位姿超时', 'bad');
+  if (!p || performance.now() - p.t > POSE_STALE_MS) {
+    for (const id of ['m-x', 'm-y', 'm-yaw']) $(id).textContent = '—';
+    return setChip('c-pose', p ? '位姿超时' : '—', p ? 'bad' : '');
+  }
+  $('m-x').textContent = p.x.toFixed(2);
+  $('m-y').textContent = p.y.toFixed(2);
+  $('m-yaw').textContent = deg(p.yaw);
   setChip('c-pose', `${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${(p.yaw * 180 / Math.PI).toFixed(0)}°`, 'ok');
 }
 
@@ -1561,6 +1584,7 @@ setInterval(() => {
 // 放到最后：applyLayerSubs 要读上面才声明的拖动和重定位状态。
 applyLayerSubs();
 initMapControls();
+new ResizeObserver(resize).observe($('viewport'));
 addEventListener('resize', resize);
 resize();
 ros.connect();

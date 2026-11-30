@@ -68,13 +68,15 @@ function mockCar() {
   };
 }
 
-async function consolePage(t, viewport = { width: 1280, height: 800 }) {
+async function consolePage(t, viewport = { width: 1280, height: 800 }, configureHttp) {
   const page = await browser.newPage({ viewport });
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   t.after(async () => { await page.close(); assert.deepEqual(errors, []); });
   await page.addInitScript(mockCar);
-  await page.goto(pathToFileURL(join(__dirname, 'index.html')).href + '?ws=ws://mock.invalid');
+  if (configureHttp) await configureHttp(page);
+  const url = configureHttp ? 'http://console.test/' : pathToFileURL(join(__dirname, 'index.html')).href;
+  await page.goto(url + '?ws=ws://mock.invalid');
   await page.waitForFunction(() => st.points.length && st.vel);
   return page;
 }
@@ -201,4 +203,127 @@ test('超时后只读重新核对，显示车端实际保留的地图', async t 
   assert.match(await page.textContent('#map-info'), /车端当前使用「一层/);
   assert.equal(await page.isEnabled('#b-nav'), true);
   assert.equal(await switchCount(page), 1);
+});
+
+test('桌面工作区与视区坐标：图层、滚轮锚点、拖拽目标、遥测', async t => {
+  const page = await consolePage(t);
+  for (const [width, height] of [[1440, 900], [1280, 800]]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForFunction(() => W === $('viewport').clientWidth && H === $('viewport').clientHeight);
+    const bounds = await page.evaluate(() => {
+      const rect = id => $(id).getBoundingClientRect().toJSON();
+      return { map: rect('viewport'), pose: rect('pose-panel'), ctl: rect('ctl'), winch: rect('winch-panel') };
+    });
+    assert.ok(bounds.map.right < bounds.ctl.left && bounds.pose.top > bounds.map.bottom);
+    assert.ok(bounds.winch.top > bounds.ctl.bottom && bounds.winch.bottom <= height);
+    assert.ok(bounds.winch.right < width && bounds.pose.bottom <= height);
+  }
+  assert.match(await page.textContent('#winch-msg'), /serve.sh/);
+  assert.equal(await page.isDisabled('#winch-send'), true);
+  const oldHeight = await page.evaluate(() => H);
+  await page.click('#b-layers');
+  await page.waitForFunction(previous => H < previous && H === $('viewport').clientHeight, oldHeight);
+  assert.equal(await page.getAttribute('#b-layers', 'aria-pressed'), 'true');
+  await page.evaluate(() => {
+    view.scale = 80;
+    centerOn(0, 0);
+    car.emit('/tracked_pose', { pose: { position: { x: 0.25, y: -0.5 }, orientation: { x: 0, y: 0, z: 0, w: 1 } } });
+  });
+  assert.equal(await page.textContent('#m-y'), '-0.50');
+  const box = await page.locator('#map').boundingBox();
+  // Chrome 的滚轮事件使用整像素 clientX/clientY，面板边界可以是小数。
+  const px = Math.round(box.x + 140) - box.x, py = Math.round(box.y + 120) - box.y;
+  const world = await page.evaluate(([x, y]) => s2w(x, y), [px, py]);
+  const scale = await page.evaluate(() => view.scale);
+  await page.mouse.move(box.x + px, box.y + py);
+  await page.mouse.wheel(0, -80);
+  await page.waitForFunction(old => view.scale !== old, scale);
+  const anchored = await page.evaluate(([x, y]) => w2s(x, y), world);
+  assert.ok(Math.hypot(anchored[0] - px, anchored[1] - py) < 0.01, JSON.stringify({ anchored, px, py }));
+  await page.click('#b-goal');
+  await page.mouse.move(box.x + px, box.y + py);
+  await page.mouse.down();
+  await page.mouse.move(box.x + px + 30, box.y + py);
+  await page.mouse.up();
+  const goal = await page.evaluate(() => ({ x: pending.x, y: pending.y, yaw: pending.yaw }));
+  assert.ok(Math.hypot(goal.x - world[0], goal.y - world[1]) < 0.01 && Math.abs(goal.yaw) < 0.01);
+});
+
+test('绕线器徽章、档位、输入、发送锁、强制探测和切图互不影响', async t => {
+  const posts = [], gets = [];
+  let holdNext = false, release;
+  const state = { available: true, configured: true, online: true, host: 'winch.test', port: 8080,
+    rtt_ms: 8.4, last_sent_duty: null, last_send_time: null, error: '' };
+  const page = await consolePage(t, { width: 1440, height: 900 }, async page => {
+    await page.route('http://console.test/**', async route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/api/winch/status') {
+        gets.push(url.search);
+        return route.fulfill({ json: state });
+      }
+      if (url.pathname === '/api/winch/duty') {
+        const { duty } = route.request().postDataJSON();
+        posts.push(duty);
+        if (holdNext) await new Promise(resolve => { release = resolve; });
+        if (state.online) state.last_sent_duty = duty;
+        return route.fulfill({ status: state.online ? 200 : 502, json: state });
+      }
+      const asset = url.pathname.slice(1) || 'index.html';
+      if (asset === 'config.local.js') return route.fulfill({ body: '', contentType: 'text/javascript' });
+      if (!['index.html', 'style.css', 'app.js', 'maps.js', 'winch.js'].includes(asset)) return route.fulfill({ status: 404 });
+      return route.fulfill({ path: join(__dirname, asset) });
+    });
+  });
+  await page.waitForFunction(() => $('winch-badge').textContent === '在线');
+  assert.match(await page.textContent('#c-winch'), /在线 · 8.4 ms/);
+  await selectMap(page);
+  await page.click('#map-switch');
+  assert.equal(await page.isDisabled('#b-nav'), true);
+  await page.click('#winch-presets button[data-duty="220"]');
+  await page.waitForFunction(() => $('winch-last-duty').textContent === '220');
+  assert.equal(await page.getAttribute('[data-duty="220"]', 'aria-pressed'), 'true');
+  await page.locator('#winch-slider').fill('156');
+  assert.equal(await page.inputValue('#winch-input'), '156');
+  for (const invalid of ['501', '-1', '12.5', '']) {
+    await page.fill('#winch-input', invalid);
+    assert.equal(await page.isDisabled('#winch-send'), true);
+  }
+  await page.fill('#winch-input', '321');
+  assert.equal(await page.inputValue('#winch-slider'), '321');
+  holdNext = true;
+  await page.locator('#winch-input').press('Enter');
+  await page.waitForFunction(() => $('winch-send').disabled);
+  await page.evaluate(() => document.querySelector('[data-duty="300"]').click());
+  assert.deepEqual(posts, [220, 321]);
+  release();
+  holdNext = false;
+  await page.waitForFunction(() => $('winch-last-duty').textContent === '321');
+  state.online = false; state.rtt_ms = null; state.error = '绕线器 TCP 通信失败';
+  await page.click('#winch-probe');
+  await page.waitForFunction(() => $('winch-badge').textContent === '离线');
+  assert.equal(gets.at(-1), '?probe=1');
+  assert.equal(await page.getAttribute('#c-winch', 'data-level'), 'bad');
+  await page.click('[data-duty="10"]');
+  await page.waitForFunction(() => !$('winch-send').disabled);
+  assert.match(await page.textContent('#winch-msg'), /通信失败/);
+  assert.equal(await page.textContent('#winch-last-duty'), '321');
+  assert.deepEqual(posts, [220, 321, 10]);
+  await page.clock.install();
+  const before = gets.length;
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.fastForward(6000);
+  assert.equal(gets.length, before);
+  const visiblePoll = page.waitForResponse(r => r.url().endsWith('/api/winch/status'));
+  await page.evaluate(() => {
+    delete document.hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await visiblePoll;
+  await page.waitForFunction(() => !$('winch-probe').disabled);
+  const nextPoll = page.waitForResponse(r => r.url().endsWith('/api/winch/status'));
+  await page.clock.fastForward(3100);
+  await nextPoll;
 });

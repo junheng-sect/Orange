@@ -152,12 +152,12 @@ function clearMapContext() {
   $('points').classList.remove('open');
   joyRelease();
   $('joy').classList.remove('open');
-  $('b-joy').classList.remove('on');
+  setPressed('b-joy', false);
   closeConfirm();
   closeReloc();
   setPickMode(null);
   setFollow(false);
-  setChip('c-pose', '—');
+  updatePoseChip();
   setChip('c-loc', '—');
   setChip('c-score', '—');
   setChip('c-cur', '—');
@@ -256,6 +256,9 @@ function onMapDisconnect() {
   mapFeedback = '';
   st.floor = st.mapMode = st.vel = st.task = null;
   lastMapLoad = null;
+  $('m-vel').textContent = '—';
+  $('turn-rate').textContent = '';
+  setChip('c-vel', '—');
   clearMapContext();
   setChip('c-map', '—');
   if (mapChange) {

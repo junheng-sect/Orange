@@ -38,3 +38,4 @@ tools/ego_rviz/maps/
 
 # Browser-visible car rosbridge endpoints for this installation
 /tools/car_web/config.local.js
+/tools/car_web/winch.local.json
