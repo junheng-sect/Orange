@@ -36,6 +36,7 @@ class Gateway:
         self.last_path_cancel = rospy.Time(0)
         # Ground takeoff: prepare_takeoff while armed on the ground, select OFFBOARD, then takeoff climbs takeoff_height
         # above the landed hold point at max_vel_z / max_acc_z and holds there.
+        self.takeoff_transition = None
         self.ext=None;self.ext_at=0.;self.takeoff_mode=False;self.climb=None;self.climb_end=None;self.takeoff_state='';self.ready=False
         self.takeoff_h=float(self.c.get('takeoff_height',1.));self.takeoff_v=float(self.c.get('max_vel_z',.3));self.takeoff_a=float(self.c.get('max_acc_z',.3))
         if not .3<=self.takeoff_h<=2.5 or not 0.<self.takeoff_v<=1. or not 0.<self.takeoff_a<=1.:raise ValueError('takeoff_height must be in [0.3, 2.5] m, max_vel_z/max_acc_z in (0, 1]')
@@ -65,8 +66,8 @@ class Gateway:
         rospy.Subscriber('/drone_nav/executor_status',String,self.on_executor,queue_size=1)
         rospy.Subscriber('/drone_nav/cancel',Empty,self.on_cancel,queue_size=1)
         rospy.Subscriber('/drone_nav/arrived',Empty,self.on_arrived,queue_size=1)
-        rospy.Subscriber('/mavros/extended_state',ExtendedState,self.on_ext,queue_size=1)
         self.vertical_test = self.c.get('vertical_test_guard') is True
+        rospy.Subscriber('/mavros/extended_state',ExtendedState,self.on_ext,queue_size=1)
         self.vertical_status = (dict(vertical_test_height=self.takeoff_h, vertical_test_land_vel=self.land_v)
                                 if self.vertical_test else {})
         self.vertical_guard_at = -math.inf
@@ -97,9 +98,22 @@ class Gateway:
             if off and not self.was_offboard and self.prepared:self.capture_hold()
             self.was_offboard=off;self.state=m;self.state_at=time.monotonic()
     def on_est(self,m):
-        with self.lock:self.est=m;self.est_at=time.monotonic()
+        with self.lock:
+            self.est=m;self.est_at=time.monotonic()
+            if self.takeoff_transition is not None and self.climb is not None:
+                self.takeoff_transition.on_estimator(m)
+                if not self.estimator_ok():
+                    self.fail('PX4 local estimate unavailable')
     def on_ext(self,m):
-        with self.lock:self.ext=m;self.ext_at=time.monotonic()
+        with self.lock:
+            self.ext=m;self.ext_at=time.monotonic()
+            if (self.vertical_test and self.prepared and self.takeoff_state == 'GROUND'
+                    and m.landed_state == m.LANDED_STATE_IN_AIR):
+                self.fail('airborne before takeoff request')
+            if self.takeoff_transition is not None and self.climb is not None:
+                self.takeoff_transition.on_extended(m, self.ext_at)
+                if not self.estimator_ok():
+                    self.fail('PX4 local estimate unavailable')
     def on_ground(self):
         return self.ext is not None and time.monotonic()-self.ext_at<1. and self.ext.landed_state==ExtendedState.LANDED_STATE_ON_GROUND
     def on_input(self,m):
@@ -189,6 +203,7 @@ class Gateway:
             if self.alignment.r is None or not fresh(self.px,self.px_at,self.odom_age) or not self.input_ok or not self.owners_ok or time.monotonic()-self.owners_at>1.5:
                 return TriggerResponse(False,'alignment, inputs or exclusive ownership not ready')
             self.fault='';self.prepared=True;self.ready=False;self.running=False;self.cmd=None;self.goal_stamp=None;self.expected_gen=None;self.prepared_at=time.monotonic();self.terminal=None;self.capture_hold()
+            self.takeoff_transition = None
             self.takeoff_mode=False;self.climb=None;self.climb_end=None;self.takeoff_state='';self.land=None;self.land_state=''
             self.land_target_z=None;self.land_limit_z=None;self.land_limit_at=None;self.land_limit_reached=False
             self.land_candidate_at=None;self.land_press_at=None;self.land_touch_at=None;self.land_velocity_only=False
@@ -211,6 +226,10 @@ class Gateway:
             if not self.takeoff_mode or not self.ready or self.climb is not None or self.climb_end is not None:
                 return TriggerResponse(False,'not prepared for takeoff, not READY in OFFBOARD, or already climbed')
             if not self.on_ground():return TriggerResponse(False,'PX4 does not report landed')
+            if self.vertical_test:
+                if not fresh(self.ext, self.ext_at, 1.) or not self.estimator_ok():
+                    return TriggerResponse(False, 'fresh landed and estimator status required for takeoff')
+                self.takeoff_transition = TakeoffTransition(self.est)
             self.climb=(time.monotonic(),self.hold_p.copy());self.takeoff_state='CLIMBING'
             return TriggerResponse(True,'climbing %.2f m at %.2f m/s'%(self.takeoff_h,self.takeoff_v))
     def land_start(self,_):
@@ -296,8 +315,14 @@ class Gateway:
         return p,v,self.hold_yaw
     def estimator_ok(self):
         e=self.est
-        # const_pos also means "vehicle at rest" (EV still fused): accepted only while landed and preparing a takeoff.
-        return fresh(e,self.est_at,2.) and e.attitude_status_flag and e.velocity_horiz_status_flag and e.velocity_vert_status_flag and (e.pos_horiz_rel_status_flag or e.pos_horiz_abs_status_flag) and (e.pos_vert_abs_status_flag or e.pos_vert_agl_status_flag) and (not e.const_pos_mode_status_flag or (self.takeoff_mode and self.on_ground()) or (self.land_state in LAND_ACTIVE and self.near_ground()))
+        if not (fresh(e,self.est_at,2.) and e.attitude_status_flag and e.velocity_horiz_status_flag
+                and e.velocity_vert_status_flag and (e.pos_horiz_rel_status_flag or e.pos_horiz_abs_status_flag)
+                and (e.pos_vert_abs_status_flag or e.pos_vert_agl_status_flag)):
+            return False
+        if self.takeoff_transition is not None and self.climb is not None:
+            return not self.takeoff_transition.problem(e, self.est_at, self.ext, self.ext_at)
+        return (not e.const_pos_mode_status_flag or (self.takeoff_mode and self.on_ground())
+                or (self.land_state in LAND_ACTIVE and self.near_ground()))
     def near_ground(self):
         # const_pos arrives a moment before PX4's landed state at touchdown; inside the last 10 cm of a
         # descent it is expected, not an estimator fault.

@@ -11,7 +11,7 @@ Ctrl+C：只停本脚本，不动飞控模式；已经在降落的话 PX4 继续
 
 用法: nav_land.py [--hover 3] [--out DIR]
 """
-import argparse, json, math, os, sys, time
+import argparse, json, math, os, sys, threading, time
 import numpy as np
 import rospy
 from geometry_msgs.msg import TwistStamped
@@ -33,6 +33,9 @@ class Fc:
         self.s = s
         self.p, self.p_at = None, 0.0
         self.vz, self.v_at = 0.0, 0.0
+        self.ext = self.takeoff_transition = None
+        self.before_takeoff_airborne = None
+        self.ext_lock = getattr(s, 'lock', threading.RLock())
         self.landed, self.landed_at = None, 0.0
         self.ground_z = None
         rospy.Subscriber('/mavros/local_position/odom', Odometry, self.on_odom, queue_size=5)
@@ -52,7 +55,13 @@ class Fc:
         self.vz, self.v_at = m.twist.linear.z, time.monotonic()
 
     def on_ext(self, m):
-        self.landed, self.landed_at = m.landed_state, time.monotonic()
+        with self.ext_lock:
+            self.ext = m
+            self.landed, self.landed_at = m.landed_state, time.monotonic()
+            if self.takeoff_transition is not None:
+                self.takeoff_transition.on_extended(m, self.landed_at)
+            elif m.landed_state == m.LANDED_STATE_IN_AIR and self.before_takeoff_airborne is not None:
+                self.before_takeoff_airborne()
 
     def ext_fresh(self):
         return time.monotonic() - self.landed_at < 1.0

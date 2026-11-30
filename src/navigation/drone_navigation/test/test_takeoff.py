@@ -48,7 +48,9 @@ class GatewayTakeoffTests(unittest.TestCase):
         return o
 
     def landed(self, g, state=ExtendedState.LANDED_STATE_ON_GROUND):
-        g.on_ext(ExtendedState(landed_state=state))
+        message = ExtendedState(landed_state=state)
+        message.header.stamp = rospy.Time.now()
+        g.on_ext(message)
 
     def gateway(self, config=CONFIG):
         with ExitStack() as stack:
@@ -99,6 +101,75 @@ class GatewayTakeoffTests(unittest.TestCase):
         # The same flag in the air (not landed) is not excused.
         self.landed(g, ExtendedState.LANDED_STATE_IN_AIR); g.tick()
         self.assertEqual(g.fault, 'PX4 local estimate unavailable')
+
+    def start_vertical(self, launch=True):
+        g = self.gateway(dict(CONFIG, vertical_test_guard=True))
+        g.vertical_permit(Bool(True))
+        self.assertTrue(g.prepare_takeoff(None).success)
+        g.tick()
+        self.now += 1.
+        self.refresh(g, at_rest=True)
+        self.landed(g)
+        g.vertical_permit(Bool(True))
+        g.on_state(State(connected=True, armed=True, mode='OFFBOARD'))
+        g.tick()
+        if launch:
+            self.assertTrue(g.takeoff(None).success)
+        return g
+
+    def test_vertical_air_before_estimator_clear_keeps_streaming(self):
+        g = self.start_vertical()
+        self.landed(g, ExtendedState.LANDED_STATE_IN_AIR)
+        heights = []
+        for step in range(61):
+            self.now += .02
+            self.landed(g, ExtendedState.LANDED_STATE_IN_AIR)
+            # Hold the actual ground EKF sample in the cache for one second.
+            if step == 50:
+                self.refresh(g, at_rest=False)
+            g.px = self.odom()
+            g.px_at = g.input_at = g.owners_at = self.now
+            g.vertical_permit(Bool(True))
+            g.on_state(State(connected=True, armed=True, mode='OFFBOARD'))
+            before = g.output.publish.call_count
+            g.tick()
+            self.assertEqual(g.output.publish.call_count, before + 1)
+            self.assertEqual(g.takeoff_state, 'CLIMBING')
+            heights.append(self.sent(g).position.z)
+        self.assertTrue(np.all(np.diff(heights) > 0))
+        self.refresh(g, at_rest=True)
+        self.assertEqual(g.takeoff_state, 'STOPPED')
+
+    def test_vertical_rest_guard_rejects_invalid_or_unbounded_transition(self):
+        for reason in ('before_request', 'timeout', 'invalid_velocity', 'stale_ext', 'stale_est'):
+            with self.subTest(reason=reason):
+                g = self.start_vertical(launch=reason != 'before_request')
+                if reason == 'before_request':
+                    self.refresh(g, at_rest=False)
+                self.landed(g, ExtendedState.LANDED_STATE_IN_AIR)
+                if reason == 'timeout':
+                    for step in range(4):
+                        self.now += .5
+                        self.landed(g, ExtendedState.LANDED_STATE_ON_GROUND if step == 1
+                                    else ExtendedState.LANDED_STATE_IN_AIR)
+                        self.refresh(g, at_rest=True)
+                        g.vertical_permit(Bool(True))
+                        g.tick()
+                        self.assertEqual(g.fault, '')
+                    self.now += .01
+                elif reason == 'invalid_velocity':
+                    g.est.velocity_vert_status_flag = False
+                    g.on_est(g.est)
+                elif reason == 'stale_ext':
+                    g.ext.header.stamp = rospy.Time.from_sec(self.now - 1.1)
+                elif reason == 'stale_est':
+                    g.est.header.stamp = rospy.Time.from_sec(self.now - 2.1)
+                g.vertical_permit(Bool(True))
+                g.tick()
+                expected = ('airborne before takeoff request' if reason == 'before_request'
+                            else 'PX4 local estimate unavailable')
+                self.assertEqual(g.fault, expected)
+                self.assertIsNone(g.climb)
 
     def test_prepare_takeoff_requires_landed_armed_outside_offboard(self):
         g = self.gateway(); self.landed(g, ExtendedState.LANDED_STATE_IN_AIR)

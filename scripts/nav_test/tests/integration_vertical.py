@@ -16,11 +16,21 @@ from std_msgs.msg import Bool
 from traj_utils.srv import CheckTrajectoryResponse
 from integration_outdoor_full import Fixture, nav
 from nav_indoor_takeoff_land import VerticalFlight
+from preflight_probe import write_config
 from vertical_profile import MAP, TASK
 
 
 class VerticalFixture(Fixture):
     climb_height = .65
+
+    @property
+    def ground_level(self):
+        return -.101126 if self.scenario in ('platform_030', 'platform_050') else 0.
+
+    def estimator_at_rest(self):
+        if self.ground_level < 0 and self.climb_timer is not None and self.land_timer is None:
+            return time.monotonic() - self.climb_timer < 1.1
+        return super().estimator_at_rest()
 
     def publish(self):
         phase = self.runner.s.phase if self.runner else None
@@ -43,21 +53,22 @@ class VerticalFixture(Fixture):
 
 def verify_launch_reload(directory):
     # Apply the parameters roslaunch will upload, with both launches sharing one master.
-    profile = yaml.safe_load((Path(__file__).resolve().parents[1] / 'indoor_fly_nav.yaml').read_text())
-    for name, values, expected in (
-            ('vertical', {'takeoff_height': .73, 'vertical_test_guard': True}, (.73, True)),
-            ('indoor6', {'takeoff_height': .50}, (.50, False)),
-            ('legacy', {}, (1., False))):
+    profile = Path(__file__).resolve().parents[1] / 'indoor_fly_nav.yaml'
+    for name, height, expected in (
+            (TASK, .73, (.73, True, -.20)),
+            ('test_indoor6', .5, (.50, False, .1)),
+            ('legacy', 1., (1., False, .1))):
         path = directory / (name + '.yaml')
-        path.write_text(yaml.safe_dump({'config': dict(profile['config'], **values)}))
+        doc = yaml.safe_load(profile.read_text())
+        write_config(doc, Path(doc['config']['map_id']).expanduser(), False, path, name, height)
         params = yaml.safe_load(subprocess.check_output([
             'roslaunch', '--dump-params', 'drone_navigation', 'navigation.launch', 'config:=' + str(path)], text=True))
-        for key in ('takeoff_height', 'vertical_test_guard'):
+        for key in ('takeoff_height', 'vertical_test_guard', 'bounds_min'):
             full = '/drone_nav/config/' + key
-            if full in params:
-                rospy.set_param(full, params[full])
-        assert tuple(rospy.get_param('/drone_nav/config/' + key) for key in
-                     ('takeoff_height', 'vertical_test_guard')) == expected, name
+            rospy.set_param(full, params[full])
+        assert (rospy.get_param('/drone_nav/config/takeoff_height'),
+                rospy.get_param('/drone_nav/config/vertical_test_guard'),
+                rospy.get_param('/drone_nav/config/bounds_min')[2]) == expected, name
 
 
 def main(out, scenario):
@@ -73,8 +84,17 @@ def main(out, scenario):
     fixture.yaw = .35
     height = 1.8 if scenario == 'height_limit' else fixture.climb_height
     fixture.vertical_status = dict(vertical_test_height=height, vertical_test_land_vel=.1)
+    if fixture.ground_level < 0:
+        height = .30 if scenario == 'platform_030' else .50
+        with fixture.lock:
+            fixture.position[2] = fixture.ground_level
+            # The base fixture's climb_height is the endpoint in local coordinates.
+            fixture.climb_height = fixture.ground_level + height
+        fixture.vertical_status['vertical_test_height'] = height
+    out.mkdir(parents=True, exist_ok=True)
     cfg = rospy.get_param('/drone_nav/config')
-    cfg.update(map_id=MAP, takeoff_height=height, vertical_test_guard=True)
+    cfg['map_id'] = MAP
+    write_config({'config': cfg}, Path(MAP), False, out/'navigation.resolved.yaml', TASK, height)
     rospy.set_param('/drone_nav/config', cfg)
     if scenario == 'normal':
         rospy.Service('/mavros/param/get', ParamGet,
@@ -93,7 +113,7 @@ def main(out, scenario):
             code = nav.run_full(args, Runner, TASK)
         flight = json.loads(next(out.glob('flight_*.json')).read_text())
         goal = json.loads(next(out.glob('goal_*.json')).read_text())
-        success = scenario in ('normal','zero')
+        success = scenario in ('normal','zero','platform_030','platform_050')
         assert (code == 0) == success, (scenario, flight.get('reason'))
         assert flight['end'] == goal['end'] == ('SUCCEEDED' if success else 'ABORTED')
         assert not goal['legs'] and not fixture.goals
@@ -105,6 +125,12 @@ def main(out, scenario):
             assert flight['hover_end_wall'] - flight['hover_start_wall'] >= args.hover
             assert len(flight['preflight_checks']) == 1 and flight['landing_states']
             assert flight['home_odom'][:2] == [.38,-.12]
+            for phase in ('preflight', 'armed'):
+                endpoint = flight[phase + '_takeoff_endpoint']
+                assert abs(endpoint['home_odom_z'] - fixture.ground_level) < 1e-6
+                assert abs(endpoint['relative_height_m'] - height) < 1e-6
+            assert abs(flight['takeoff_stable_relative_height_m'] - height) < 1e-6
+            assert flight['touchdown_disarmed']['landed'] == 1 and not flight['touchdown_disarmed']['armed']
             assert flight['takeoff_request_wall'] < flight['hover_start_wall'] < flight['land_request_wall']
         else:
             deadline = time.monotonic()+1.

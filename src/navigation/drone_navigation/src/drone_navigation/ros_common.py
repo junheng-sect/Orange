@@ -15,6 +15,46 @@ def fresh(m,receipt,age=.3):
     if m is None or time.monotonic()-receipt>age:return False
     stamp=m.header.stamp.to_sec();delta=rospy.Time.now().to_sec()-stamp
     return stamp>0 and -.05<=delta<=age
+
+class TakeoffTransition:
+    """One vertical climb request. All updates run under the consumer's state lock."""
+    MAX_AIR_REST_S = 2.0
+
+    def __init__(self, estimator):
+        self.first_air_at = None
+        self.expired = False
+        self.cleared = not estimator.const_pos_mode_status_flag
+
+    def on_extended(self, msg, receipt):
+        if (self.first_air_at is None and msg.landed_state == msg.LANDED_STATE_IN_AIR
+                and fresh(msg, receipt, 1.0)):
+            self.first_air_at = receipt
+
+    def on_estimator(self, msg):
+        if (not self.cleared and self.first_air_at is not None
+                and time.monotonic() - self.first_air_at > self.MAX_AIR_REST_S):
+            self.expired = True
+        if not msg.const_pos_mode_status_flag:
+            self.cleared = True
+
+    def problem(self, est, est_at, ext, ext_at):
+        if not fresh(est, est_at, 2.0):
+            return '起飞时 EKF 状态过期'
+        if not fresh(ext, ext_at, 1.0):
+            return '起飞时着地状态过期'
+        if self.expired:
+            return '离地超过 2 s，const_pos 未及时清除'
+        if not est.const_pos_mode_status_flag:
+            return ''
+        if self.first_air_at is None and ext.landed_state == ext.LANDED_STATE_ON_GROUND:
+            return ''
+        if (self.first_air_at is not None and not self.cleared
+                and ext.landed_state in (ext.LANDED_STATE_IN_AIR, ext.LANDED_STATE_ON_GROUND)
+                and time.monotonic() - self.first_air_at <= self.MAX_AIR_REST_S):
+            return ''
+        return '起飞时 const_pos 超出离地过渡条件'
+
+
 def odom_timeout(c):
     # Age limit for everything paced by the 10 Hz LIO odometry/cloud, including PX4 samples paired with them.
     # 0.3 s left ~0.15 s for a board-wide stall; a 0.2 s one (11-07) aborted a flight. navigation.launch sets it.
