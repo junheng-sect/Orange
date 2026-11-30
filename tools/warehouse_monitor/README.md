@@ -127,3 +127,16 @@ python3 "$ORANGE_ROOT"/tools/warehouse_monitor/export_dll_drift.py "$bag" "${bag
 在「室内图」选择「室内原地起降测试」。起飞高度相对本趟起飞位置，默认 0.50 m。连续停稳 2 s 后额外悬停，默认 3 s，再原地慢降。确认框显示本趟三个参数。预检通过后拨通道 6 录包，在 POSCTL 地面人工解锁。确认着地上锁后，切回定点、关通道 6 并在网页收尾。
 
 板端也可运行 `scripts/nav_test_indoor_takeoff_land.sh --height 0.50 --hover 3 --delay 3`。加 `--dry-run` 可离线查看参数。本趟配置、bag、`flight_*.json` 和 `goal_*.json` 位于相同的任务目录。记录中的 `MPC_TKO_RAMP_T` 来自地面只读采样，`null` 表示未读到。
+
+## 空地系留联合视图
+
+启动原来的 `warehouse-monitor`，打开 [系留联合](http://127.0.0.1:8765/tether)，或从巡检页顶栏切换。`--offline` 关闭板端遥测、飞控桥接（板端模式）及相机连接，小车和绕线器仍使用各自独立的连接。独立小车控制台继续使用原 8080 端口。
+
+- **同图显示**。从显示地图中选择新室内、旧室内、室外或联合图。网页从本机缓存加载点云，只叠加匹配所选地图版本且定位有效的无人机位姿、飞迹、实时点云与 EGO 路径。双焦视角框选两台设备，室内外/结构图层和车点位可独立开关。
+- **地图对齐**。按具体的无人机地图 ID 和小车地图 ID 匹配，依次采用同一车桥发布者的静态 TF 与新鲜地图身份状态、仓库 `map_frame*.yaml` 标定、本机校准。车图或无人机图缺少匹配标定时，面板仍显示车图原生坐标，小车操作继续可用。带地图 ID 的车桥状态需要新版车桥进程。
+- **同位校准**。在现场将飞机放到车上已测量的位置，确认两路定位有效。在 **坐标对齐设置** 填写飞机相对车体基准的前、左、上距离及相对航向，点 **机车同位校准并保存** 即完成反解和写入。手填外参时点 **保存本地校准**。XY 为米，Z 向上，航向为度。默认车体基准高 0.20 m，飞机同位参考偏移为前 0、左 0、上 0.35 m。出线点和挂线点采用各自机体系偏移，界面初值需按安装位置实测。**恢复默认** 仅删除当前地图对的本地记录。校准保存于缓存目录的 `tether_alignment.json`，只影响显示。
+- **收放与 DUTY**。几何卡片显示两端直线距离、高度差、相对航向和距离变化率。连线的弯曲仅用于示意。板端消息新鲜时显示自动节点模式、目标 DUTY 和节点径向速度；缺少自动遥测时，从两端距离最近 0.5 s 的拟合斜率显示几何趋势。板端节点自身的锚点由其配置决定。TCP 徽章反映桌面到设备的握手结果，最近下发值记录该桌面服务的写入。实际放出线长和电机力矩均无硬件回传。
+- **行车操作**。选点位先读取用户点、预览车端规划并显示路径长度，再确认出发。摇杆按住才发速度，松手、页面隐藏或窗口失焦会发零。紧急停止只控制小车。
+- **配置**。小车地址优先级为 `--car-ws`（可重复、可逗号分隔）、`CAR_ROSBRIDGE_URLS`、独立小车页的 `config.local.js`、`CAR_HOST`、默认 mDNS 主机。绕线器支持 `--winch-host`、`--winch-port`、`--winch-timeout`，复用 [小车控制台的配置和协议](../car_web/README.md)。仅联合页面的 CSP 放行配置中的小车 WebSocket 来源。
+- **构建**。在本目录运行 `./node_modules/.bin/esbuild tether.js --bundle --format=iife --minify --target=es2020 --supported:template-literal=false --outfile=web/tether.js`。若修改共用的地图渲染源码，还需按上面的命令重新打包 `monitor.js`。
+- **验证**。运行 `node --test test_tether_math.mjs`、`python3 -m unittest test_tether_console` 和 `node --test test_tether_ui.cjs`（Chrome、Playwright）。设置 `TETHER_SCREENSHOT` 可保存浏览器测试截图。板端 `test_tether_telemetry.py` 需在已加载工作空间的 ROS Noetic 环境运行。

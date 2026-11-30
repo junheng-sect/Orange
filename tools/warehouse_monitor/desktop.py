@@ -24,6 +24,7 @@ from camera_view import Camera, MODES
 from map_cloud import display_map
 from scan_connection import ScanConnection
 from inspection import Conflict, Inspection
+from tether_config import TetherConfig, csp_connect_sources
 from task_dispatch import Dispatch, TaskConflict, catalog
 
 
@@ -38,6 +39,9 @@ SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
 HTTP = build_opener(ProxyHandler({}))
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/tether": ("tether.html", "text/html; charset=utf-8"),
+    "/tether.js": ("tether.js", "text/javascript; charset=utf-8"),
+    "/tether.css": ("tether.css", "text/css; charset=utf-8"),
     "/scans.js": ("scans.js", "text/javascript; charset=utf-8"),
     "/camera.js": ("camera.js", "text/javascript; charset=utf-8"),
     "/monitor.js": ("monitor.js", "text/javascript; charset=utf-8"),
@@ -151,7 +155,8 @@ class Telemetry:
             self.worker.join()
 
 
-def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=None, camera=None, scans=None):
+def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=None, camera=None, scans=None, tether=None):
+    tether = tether or TetherConfig(cache, temporary_path)
     inspection = Inspection(cache, RVIZ_MAPS, MAP_KEY, fingerprint, temporary_path)
     tasks = dispatch.data if dispatch else catalog(ROOT, cache)
 
@@ -162,7 +167,10 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
+            origins = ""
+            if urlsplit(self.path).path == "/tether":
+                origins = " " + " ".join(csp_connect_sources(tether.urls))
+            self.send_header("Content-Security-Policy", f"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'{origins}; img-src 'self' data:; frame-ancestors 'none'")
             self.end_headers()
             self.wfile.write(payload)
 
@@ -182,6 +190,15 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
                 if request.path in STATIC:
                     name, kind = STATIC[request.path]
                     self.reply((ROOT / "web" / name).read_bytes(), kind)
+                elif request.path in ("/winch.js", "/rosbridge.js"):
+                    self.reply((ROOT.parent / "car_web" / request.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
+                elif request.path in ("/api/tether/config", "/api/winch/status"):
+                    if not self.tether_origin():
+                        return
+                    if request.path == "/api/tether/config":
+                        self.json_reply(tether.snapshot())
+                    else:
+                        self.json_reply(tether.winch.probe(force=parse_qs(request.query).get("probe") == ["1"]))
                 elif request.path == "/camera/stream":
                     client = parse_qs(request.query).get("client", [""])[0]
                     if not camera or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin") or not re.fullmatch(r"[a-f0-9-]{36}", client):
@@ -272,11 +289,52 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
             except OSError:
                 self.send_error(500)
 
+        def tether_origin(self, require=False):
+            origin = self.headers.get("Origin")
+            if (not self.allowed_host() or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")
+                    or ((require or origin) and origin != "http://" + self.headers.get("Host", ""))):
+                self.send_error(403)
+                return False
+            return True
+
+        def do_DELETE(self):
+            url = urlsplit(self.path)
+            if url.path != "/api/tether/alignment":
+                self.send_error(404)
+                return
+            if not self.tether_origin(require=True):
+                return
+            try:
+                query = parse_qs(url.query)
+                self.json_reply(tether.store.write(query["droneMap"][0], query["carMap"][0]))
+            except (TypeError, KeyError, ValueError) as error:
+                self.json_reply({"error": str(error)}, 400)
+            except OSError as error:
+                self.json_reply({"error": str(error)}, 500)
+
         def do_POST(self):
             host = self.headers.get("Host", "")
             origin = self.headers.get("Origin")
             if not self.allowed_host() or (origin and origin != "http://" + host):
                 self.send_error(403)
+                return
+            if self.path in ("/api/tether/alignment", "/api/winch/duty"):
+                if not self.tether_origin(require=True):
+                    return
+                try:
+                    size = int(self.headers.get("Content-Length", 0))
+                    if self.headers.get_content_type() != "application/json" or not 0 < size <= 8192:
+                        raise ValueError("需要 JSON 请求体")
+                    body = json.loads(self.rfile.read(size))
+                    if self.path.endswith("/alignment"):
+                        self.json_reply(tether.store.write(body["droneMapId"], body["carMapId"], body))
+                    else:
+                        state = tether.winch.send_duty(body["duty"])
+                        self.json_reply(state, 200 if state["online"] else (502 if state["configured"] else 503))
+                except (KeyError, TypeError, ValueError, RecursionError) as error:
+                    self.json_reply({"error": str(error)}, 400)
+                except OSError as error:
+                    self.json_reply({"error": str(error)}, 500)
                 return
             if self.path == "/camera/watch":
                 if not camera:
@@ -386,6 +444,10 @@ def main():
     parser.add_argument("--offline", action="store_true", help="只打开电脑本地地图和路线预览")
     parser.add_argument("--board-status", action="store_true", default=sys.platform == "darwin",
                         help="从板端遥测隧道读取飞控状态（macOS 默认）")
+    parser.add_argument("--car-ws", action="append", help="小车 WebSocket 地址，可重复或以逗号分隔")
+    parser.add_argument("--winch-host")
+    parser.add_argument("--winch-port", type=int)
+    parser.add_argument("--winch-timeout", type=float, default=.5)
     args = parser.parse_args()
     if args.host.startswith("-"):
         parser.error("无效 SSH 主机")
@@ -412,8 +474,12 @@ def main():
     dispatch = None if args.offline else Dispatch(catalog(ROOT, args.cache), args.cache, args.host, SSH, stopped, remote_root)
     camera = None if args.offline else Camera(SSH, args.host, stopped, remote_root)
     scans = None if args.offline else ScanConnection(SSH, args.host)
+    try:
+        tether = TetherConfig(args.cache, temporary_path, args.car_ws, args.winch_host, args.winch_port, args.winch_timeout)
+    except (ValueError, OSError, SyntaxError) as exc:
+        parser.error(str(exc))
     with (closing(scans) if scans else nullcontext()), serve(
-        args.port, args.cache, upstream, telemetry, args.board_status, dispatch, camera, scans
+        args.port, args.cache, upstream, telemetry, args.board_status, dispatch, camera, scans, tether
     ) as http:
         with (telemetry.running() if telemetry else nullcontext()), (dispatch.running() if dispatch else nullcontext()):
             http.timeout = .35

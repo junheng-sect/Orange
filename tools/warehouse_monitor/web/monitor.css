@@ -237,3 +237,8 @@ button[aria-pressed=true] { color: #bdedf2; border-color: #438490; background: #
   #task-panel { max-height: 75dvh; }
   #pose-panel, #camera-panel, #scan-panel, #task-panel { padding: 10px 12px; }
 }
+
+.view-heading,.view-tabs { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.view-tabs { gap:2px; border:1px solid var(--border); border-radius:8px; padding:2px; background:var(--inset); }
+.view-tabs a { padding:4px 10px; color:var(--muted); text-decoration:none; border-radius:5px; font-size:13px; }
+.view-tabs a[aria-current=page] { color:var(--cyan); background:#1a3943; }

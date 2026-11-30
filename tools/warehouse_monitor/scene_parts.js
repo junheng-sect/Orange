@@ -1,5 +1,5 @@
 import {
-  ArrowHelper, BufferGeometry, Color, CylinderGeometry, DoubleSide, Float32BufferAttribute,
+  ArrowHelper, BoxGeometry, EdgesGeometry, LineSegments, LineBasicMaterial, BufferGeometry, Color, CylinderGeometry, DoubleSide, Float32BufferAttribute,
   Group, Mesh, MeshBasicMaterial, Points, ShaderMaterial, SphereGeometry, TorusGeometry, Vector3,
 } from "three";
 import { Line2 } from "three/addons/lines/Line2.js";
@@ -69,4 +69,26 @@ export function droneModel() {
   const nose = new ArrowHelper(bodyForward, new Vector3(.035, 0, .025), .24, 0xf3f7fb, .072, .061);
   model.add(nose);
   return model;
+}
+
+export function carModel() {
+  const car = new Group();
+  const box = new BoxGeometry(.65, .55, .28);
+  const body = new Mesh(box, new MeshBasicMaterial({color:0xaf642c,transparent:true,opacity:.78}));
+  body.position.z = -.06;
+  body.add(new LineSegments(new EdgesGeometry(box),new LineBasicMaterial({color:0xffb76c})));
+  const ring = new Mesh(new TorusGeometry(.045,.008,8,28),new MeshBasicMaterial({color:0x75dce7}));
+  ring.name = 'cable-exit';
+  ring.position.z = .085;
+  car.add(body, ring, new ArrowHelper(new Vector3(1,0,0),new Vector3(.04,0,.09),.27,0xffffff,.08,.07));
+  return car;
+}
+
+export function tetherCurvePoints(anchor, attach, segments=16) {
+  const length=Math.hypot(...attach.map((v,i)=>v-anchor[i]));
+  const sag=length>.2 ? Math.min(.18,length*.035) : 0;
+  return Array.from({length:segments+1},(_,i)=>{
+    const t=i/segments;
+    return anchor.map((v,k)=>v+(attach[k]-v)*t-(k===2 ? 4*t*(1-t)*sag : 0));
+  });
 }

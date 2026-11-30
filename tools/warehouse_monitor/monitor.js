@@ -1,11 +1,10 @@
 import {
-  BufferGeometry, Float32BufferAttribute, Group, PerspectiveCamera, Quaternion,
-  Scene, Vector3, WebGLRenderer,
+  BufferGeometry, Float32BufferAttribute, Quaternion, Vector3,
 } from "three";
 import { LineGeometry } from "three/addons/lines/LineGeometry.js";
-import { CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer.js";
-import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { droneModel, makeCloud, wideLine } from "./scene_parts.js";
+import { createMapScene } from "./map_scene.js";
+import { decodeMap, asFloats, styles } from "./map_layers.js";
+import { makeCloud } from "./scene_parts.js";
 import { createTasks } from "./tasks.js";
 import { startDroneStatus } from "./drone-status.js";
 import mixedMapRooms from "./mixed_map_rooms.json";
@@ -23,14 +22,6 @@ const views = [...document.querySelectorAll("[data-view]")];
 const pos = new Vector3();
 const orient = new Quaternion();
 const forward = new Vector3();
-const styles = {
-  floor: [0x648796, 2.5, .62],
-  structure: [0x9baeba, 2.1, .66],
-  walls: [0x708b9e, 2.2, .67],
-  near: [0x9babb6, 2.1, .65],
-  roof: [0x8c9fae, 2.4, .59],
-  rear: [0x9baeba, 2.1, .66],
-};
 const colors = { trail: "#4fdfec", plan: "#ffd182" };
 
 let rig;
@@ -146,46 +137,6 @@ function clearMotion() {
   applyVisibility();
 }
 
-function scene() {
-  const renderer = new WebGLRenderer({ antialias: true });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-  renderer.setClearColor(0x111b25);
-  viewport.prepend(renderer.domElement);
-  const labels = new CSS2DRenderer();
-  labels.domElement.className = "waypoint-overlay";
-  viewport.append(labels.domElement);
-  const world = new Scene();
-  const camera = new PerspectiveCamera(40, viewport.clientWidth / Math.max(1, viewport.clientHeight), .025, 800);
-  camera.up.set(0, 0, 1);
-  camera.position.set(4, 6, 5);
-  const controls = new OrbitControls(camera, renderer.domElement);
-  // OrbitControls already pans on Shift + left drag. Avoid browser right-button gestures.
-  controls.mouseButtons.RIGHT = null;
-  controls.minDistance = .20;
-  controls.maxDistance = 360;
-  controls.addEventListener("change", () => { dirty = true; });
-
-  const layers = new Group();
-  const drone = droneModel();
-  const trail = wideLine([0, 0, 0, .01, 0, 0], { color: colors.trail, linewidth: 3.2 });
-  trail.geometry.setPositions(new Float32Array(4800 * 3));
-  trail.frustumCulled = false;
-  const plan = wideLine([0, 0, 0, .01, 0, 0], { color: colors.plan, linewidth: 2.7 });
-  const cloud = makeCloud([], 0xb297ff, 2.6, .88);
-  cloud.frustumCulled = false;
-  cloud.renderOrder = 1;
-  world.add(layers, drone, trail, plan, cloud);
-  const observer = new ResizeObserver(() => {
-    camera.aspect = viewport.clientWidth / Math.max(1, viewport.clientHeight);
-    camera.updateProjectionMatrix();
-    renderer.setSize(viewport.clientWidth, viewport.clientHeight, false);
-    labels.setSize(viewport.clientWidth, viewport.clientHeight);
-    dirty = true;
-  });
-  observer.observe(viewport);
-  return { renderer, labels, world, camera, controls, layers, drone, trail, plan, cloud };
-}
-
 function setView(mode, fitMap = false) {
   view = mode;
   views.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.view === mode)));
@@ -268,60 +219,6 @@ function updateGeometry(trailChanged, planChanged, cloudChanged) {
     rig.drone.position.copy(pos);
     rig.drone.quaternion.copy(orient);
   }
-}
-
-function asFloats(encoded) {
-  const raw = atob(encoded);
-  const buffer = Uint8Array.from(raw, ch => ch.charCodeAt(0));
-  return new Float32Array(buffer.buffer);
-}
-
-function partitionPoints(points, matches) {
-  const mask = new Uint8Array(points.length / 3);
-  let split = 0;
-  for (let i = 0; i < points.length; i += 3) {
-    if (matches(points[i], points[i + 1], points[i + 2])) {
-      mask[i / 3] = 1;
-      split += 3;
-    }
-  }
-  const packed = new Float32Array(points.length);
-  let yes = 0, no = split;
-  for (let i = 0; i < points.length; i += 3) {
-    const offset = mask[i / 3] ? yes : no;
-    packed[offset] = points[i];
-    packed[offset + 1] = points[i + 1];
-    packed[offset + 2] = points[i + 2];
-    if (mask[i / 3]) yes += 3;
-    else no += 3;
-  }
-  return [packed.subarray(0, split), packed.subarray(split)];
-}
-
-function decodeMap(buffer, id) {
-  const len = new DataView(buffer).getUint32(0, true);
-  const metadata = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, len)));
-  const coordinates = new Float32Array(buffer.slice(4 + len));
-  let offset = 0;
-  const layers = {};
-  for (const [key, count] of Object.entries(metadata.counts)) {
-    layers[key] = coordinates.subarray(offset, offset + count * 3);
-    offset += count * 3;
-  }
-  if (offset !== coordinates.length) throw new Error("地图点数不符");
-  const room = mixedMapRooms[id];
-  if (room) {
-    const [lo, hi] = room.bounds;
-    const inside = (x, y, z) => x >= lo[0] && x <= hi[0] && y >= lo[1] && y <= hi[1] && z >= lo[2] && z <= hi[2];
-    for (const [kind, points] of Object.entries(layers)) {
-      [layers[kind + ".indoor"], layers[kind + ".outdoor"]] = partitionPoints(points, inside);
-      delete layers[kind];
-    }
-  }
-  if (id === outdoorMap && layers.structure) {
-    [layers.rear, layers.structure] = partitionPoints(layers.structure, (x, y, z) => x < 0 && z > .30);
-  }
-  return { ...metadata, layers };
 }
 
 async function loadMap(key, id) {
@@ -525,7 +422,7 @@ function draw() {
 }
 
 try {
-  rig = scene();
+  rig = createMapScene(viewport, colors, () => { dirty = true; });
 } catch {
   const error = byId("render-error");
   error.hidden = false;

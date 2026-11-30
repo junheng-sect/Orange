@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 from winch import WinchClient, resolve_winch_config
 
 DIRECTORY = Path(__file__).resolve().parent
-ASSETS = {"index.html", "app.js", "config.local.js", "maps.js", "winch.js", "style.css"}
+ASSETS = {"index.html", "app.js", "config.local.js", "maps.js", "rosbridge.js", "winch.js", "style.css"}
 
 
 class Handler(SimpleHTTPRequestHandler):

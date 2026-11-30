@@ -89,7 +89,8 @@ class CarBridgeNode:
         static=[] if F['map_car'] is None else [self.tf('map','car_map',F['map_car'],rospy.Time.now())]
         if F['map_car'] is None:rospy.logwarn('car_bridge: 本场地还没有配准车图，不发 map->car_map 和车位姿')
         name=os.path.basename(os.path.normpath(os.path.expanduser(drone_map)))
-        if name==F['drone_map']:static.append(self.tf('map','drone_map',F['map_drone'],rospy.Time.now()))
+        self.drone_map_ok = name == F['drone_map']
+        if self.drone_map_ok:static.append(self.tf('map','drone_map',F['map_drone'],rospy.Time.now()))
         else:rospy.logerr('car_bridge: 无人机图 %s 不是标定用的 %s，不发 map->drone_map'%(name,F['drone_map']))
         self.static.sendTransform(static)
         self.bridge=Bridge(url,self.on_message)
@@ -119,6 +120,7 @@ class CarBridgeNode:
 
     def publish_status(self,_event=None):
         s=status(self.bridge,self.F,time.monotonic());s['stamp']=self.rospy.Time.now().to_sec()
+        s.update(drone_map=self.F['drone_map'], drone_map_ok=self.drone_map_ok, car_base_height=self.F['height'])
         self.pub_status.publish(self.String(data=json.dumps(s,ensure_ascii=False)))
 
 

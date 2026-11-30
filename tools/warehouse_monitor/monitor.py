@@ -28,6 +28,11 @@ try:
     from traj_utils.msg import PathTrajectory
 except ImportError:
     PathTrajectory = None
+try:
+    from tether_winch_control.msg import WinchStatus
+except ImportError:
+    WinchStatus = None
+
 from drone_navigation.core import Spline, rotation
 
 from map_cloud import display_map, sample
@@ -118,6 +123,10 @@ class Monitor:
         self.plans = OrderedDict()
         self.aligned = False
         self.subs = []
+        self.winch = self.car_status = None
+        self.winch_at = self.car_status_at = 0
+        self.car_source = None
+        self.bridge_tf = {}
 
     def subscribe(self):
         topics = [
@@ -140,6 +149,9 @@ class Monitor:
             ("/drone_nav/bspline", Bspline, self.on_legacy_plan, {}),
             ("/drone_nav/executor_status", String, self.on_executor, {}),
         ]
+        topics.append(("/car/status", String, self.on_car_status, {}))
+        if WinchStatus is not None:
+            topics.append(("/tether_winch_control/status", WinchStatus, self.on_winch, {}))
         if PathTrajectory is not None:
             topics.append(("/drone_nav/path_trajectory", PathTrajectory, self.on_path_plan, {}))
         for topic, kind, callback, options in topics:
@@ -268,16 +280,59 @@ class Monitor:
         except (KeyError, ValueError, TypeError, OSError):
             return None
 
+    def on_winch(self, msg):
+        def number(value):
+            return value if math.isfinite(value) else None
+
+        value = dict(mode=msg.mode, enabled=msg.enabled, inputValid=msg.input_valid, reason=msg.reason,
+                     distanceM=number(msg.distance_m), radialVelocityMps=number(msg.radial_velocity_mps),
+                     commandValid=msg.command_valid, targetDuty=number(msg.target_duty),
+                     lastSentDuty=number(msg.last_sent_duty), lastSendTime=number(msg.last_send_time.to_sec()),
+                     communicationError=msg.communication_error)
+        with self.lock:
+            self.winch_at, self.winch = time.monotonic(), value
+
+    def on_car_status(self, msg):
+        try:
+            data = json.loads(msg.data)
+            if not isinstance(data, dict):
+                return
+            # The bridge can include NaN in an optional score. Only forward fields used here.
+            status = {k: data[k] for k in ("online", "map_id", "map_name", "map_ok", "valid", "why",
+                      "drone_map", "drone_map_ok", "car_base_height") if k in data}
+            json.dumps(status, allow_nan=False)
+        except (ValueError, TypeError):
+            return
+        with self.lock:
+            self.car_status, self.car_status_at = status, time.monotonic()
+            self.car_source = (getattr(msg, "_connection_header", None) or {}).get("callerid")
+
     def on_mount(self, msg):
+        edges = {}
         for tf in msg.transforms:
-            if (tf.header.frame_id, tf.child_frame_id) == ("body", "drone_base"):
+            parent, child = tf.header.frame_id.lstrip("/"), tf.child_frame_id.lstrip("/")
+            if (parent, child) == ("body", "drone_base"):
                 try:
                     mount = quaternion(xyzw(tf.transform.rotation))
                 except ValueError:
-                    return
+                    continue
                 with self.lock:
                     self.imu_to_body = (tf.header.stamp.to_nsec(), mount)
-                return
+            if parent == "map" and child in ("drone_map", "car_map"):
+                try:
+                    q = quaternion(xyzw(tf.transform.rotation))
+                    x, y, z = xyz(tf.transform.translation)
+                    if not all(map(math.isfinite, (x, y, z))):
+                        continue
+                    yaw = math.atan2(rotation(q)[1, 0], rotation(q)[0, 0])
+                    edges[child] = dict(x=x, y=y, z=z, yawDeg=math.degrees(yaw))
+                except ValueError:
+                    continue
+        # The bridge publishes both static edges together. Never combine two publishers/generations.
+        if edges:
+            source = (getattr(msg, "_connection_header", None) or {}).get("callerid")
+            with self.lock:
+                self.bridge_tf[source] = edges
 
     def on_ywl_init(self, msg):
         if (msg.header.frame_id, msg.child_frame_id) == ("drone_map", "ywl_odom"):
@@ -482,7 +537,13 @@ class Monitor:
                     seq = generation - PATH_GENERATION if path else 0
                     plan = self.plans.get((path, seq, trajectory, state == "ALIGNING_HEADING"))
             trail_reset = bool(trail_id and self.trail and trail_id < self.trail[0][0])
+            status = self.car_status if now - self.car_status_at <= 3 else None
+            edges = self.bridge_tf.get(self.car_source, {})
+            if not self.car_status and len(self.bridge_tf) == 1:
+                edges = next(iter(self.bridge_tf.values()))
+            bridge = dict(status=status, mapFromDroneMap=edges.get("drone_map"), mapFromCarMap=edges.get("car_map")) if self.car_status or self.bridge_tf else None
             result = dict(
+                winch=self.winch if now - self.winch_at <= 1.5 else None, carBridge=bridge,
                 epoch=self.epoch, localMap=local_map, mapKey=self.map_key, mapId=self.map_path.parent.name if self.map_path else None,
                 mapError=self.map_error, relocation=self.relocation[2] if now - self.relocation[0] <= 2.5 else "WAITING",
                 aligned=aligned, pose=observed or (self.pose if aligned and fresh_pose else None),

@@ -270,7 +270,7 @@ test('绕线器徽章、档位、输入、发送锁、强制探测和切图互�
       }
       const asset = url.pathname.slice(1) || 'index.html';
       if (asset === 'config.local.js') return route.fulfill({ body: '', contentType: 'text/javascript' });
-      if (!['index.html', 'style.css', 'app.js', 'maps.js', 'winch.js'].includes(asset)) return route.fulfill({ status: 404 });
+      if (!['index.html', 'style.css', 'app.js', 'maps.js', 'rosbridge.js', 'winch.js'].includes(asset)) return route.fulfill({ status: 404 });
       return route.fulfill({ path: join(__dirname, asset) });
     });
   });
