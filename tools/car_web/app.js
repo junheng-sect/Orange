@@ -29,7 +29,6 @@ class Rosbridge {
     this.pending = new Map();  // id → {resolve, reject, timer}
     this.advs = new Map();     // topic → type
     this.seq = 0;
-    this.connect();
   }
 
   // 所有候选地址同时连，第一个打开的留下，其余关掉。
@@ -159,7 +158,8 @@ const st = {
   points: [],       // [{name, x, y, sys}]
   trail: [],        // [[x, y]]
   nav: null,        // {x, y, status, t}
-  floor: null,      // {floorId, mapId}，按点位导航要用
+  floor: null,      // /current_floormap，含楼层、地图的 ID 与名称
+  mapMode: null,    // /map_status：0 导航，1 建图，2 扩图
   stopped: false,   // 本页叫停过：强停后 /navigation_status 会一直停在 1，没有「取消」状态
   active: null,     // 本页发出、还在执行的目标（带规划路径）
   vel: null,        // {v, w}，/raw_odom
@@ -206,12 +206,13 @@ ros.subscribe('/power_report', 'std_msgs/Int16', onPower);
 ros.subscribe('/location_status', 'std_msgs/Int16', onLoc);
 ros.subscribe('/raw_odom', 'nav_msgs/Odometry', onOdom, 200);
 ros.subscribe('/clean_pnc/cost_map/global_costmap', 'nav_msgs/OccupancyGrid', (m) => {
+  if (mapChange) return;
   st.gcost = { ...gridToImage(m, costColor), data: m.data };
   redraw();
 }, 2000);
-ros.subscribe('/current_floormap', 'map_msgs/RobotFloorMap', (m) => {
-  st.floor = { floorId: m.floorId, mapId: m.mapId };
-});
+ros.subscribe('/current_floormap', 'map_msgs/RobotFloorMap', onFloor);
+ros.subscribe('/androidmsg_mapstatus', 'std_msgs/Int16', onMapLoad);
+ros.subscribe('/map_status', 'std_msgs/Int16', (m) => { st.mapMode = m.data; });
 ros.subscribe('/androidmsg_chargestatus', 'std_msgs/Int16', onCharge);
 ros.subscribe('/androidmsg_navigationstatus', 'std_msgs/Int16', onTaskStatus);
 ros.advertise('/navi_stop', 'std_msgs/Int16');
@@ -245,10 +246,21 @@ function onConnState(s, host) {
   if (s === 'open') setChip('c-conn', '已连接 ' + host, 'ok');
   else if (s === 'connecting') setChip('c-conn', '连接中', 'warn');
   else setChip('c-conn', '断开，重连中', 'bad');
-  if (s === 'open') loadPoints();
+  if (s === 'closed') onMapDisconnect();
+  if (s === 'open' && $('maps').classList.contains('open')) loadMapCatalog();
 }
 
 function onMap(m) {
+  if (mapChange) {
+    mapChange.grid = m;
+    finishMapChange();
+    return;
+  }
+  if (st.map) recentGrid = { msg: m, time: performance.now() };
+  displayMap(m);
+}
+
+function displayMap(m) {
   const i = m.info;
   const key = [i.width, i.height, i.resolution, i.origin.position.x, i.origin.position.y].join(',');
   const changed = !st.map || st.map.key !== key;
@@ -261,11 +273,13 @@ function onMap(m) {
 }
 
 function onCostmap(m) {
+  if (mapChange) return;
   st.costmap = gridToImage(m, costColor);
   redraw();
 }
 
 function onPose(m) {
+  if (mapChange) return;
   const p = m.pose;
   const pose = { x: p.position.x, y: p.position.y, yaw: yawOf(p.orientation), t: performance.now() };
   const last = st.trail[st.trail.length - 1];
@@ -280,17 +294,20 @@ function onPose(m) {
 }
 
 function onScan(m) {
+  if (mapChange) return;
   st.scan = m;
   redraw();
 }
 
 function onPath(m) {
+  if (mapChange) return;
   st.path = m.poses.map((p) => [p.pose.position.x, p.pose.position.y]);
   redraw();
 }
 
 // status：1 进行中，2 到达。强停后会一直停在 1，没有「取消」状态。
 function onNav(m) {
+  if (mapChange) return;
   st.nav = { ...m, t: performance.now() };
   if (m.status === 2) {
     st.stopped = false;
@@ -373,14 +390,18 @@ function onScore(m) {
 
 function onOdom(m) {
   const t = m.twist.twist;
-  st.vel = { v: t.linear.x, w: t.angular.z };
+  st.vel = { v: t.linear.x, w: t.angular.z, time: performance.now() };
   setChip('c-vel', `${t.linear.x.toFixed(2)} m/s ${(t.angular.z * 180 / Math.PI).toFixed(0)}°/s`);
 }
 
 // 车端每次调用都会 check_map 重读地图 json，所以只在连上和地图变化时调用。
+let pointsRequest = 0;
 async function loadPoints() {
+  if (mapChange || !st.floor || !st.map) return;
+  const request = ++pointsRequest;
   try {
     const r = await ros.call('/list_navi_points');
+    if (request !== pointsRequest) return;
     // z 是朝向，单位是度。
     const conv = (sys) => (p) => ({ name: p.point_name, id: p.point_id, x: p.x, y: p.y,
                                      yaw: p.z * Math.PI / 180, sys });
@@ -388,7 +409,7 @@ async function loadPoints() {
                  ...(r.list_system_points || []).map(conv(true))];
     redraw();
   } catch (e) {
-    toast('导航点读取失败：' + e.message);
+    if (request === pointsRequest) toast('导航点读取失败：' + e.message);
   }
 }
 
@@ -1407,7 +1428,7 @@ function joyRelease() {
 }
 
 $('joy').addEventListener('pointerdown', (e) => {
-  if (e.target.id === 'joy-speed' || joyTimer) return;
+  if (e.target.id === 'joy-speed' || joyTimer || mapChange) return;
   if (navBusy()) return toast('导航进行中，先按停止再用摇杆');
   $('joy').setPointerCapture(e.pointerId);
   joyMove(e);
@@ -1497,6 +1518,7 @@ $('b-joy').onclick = () => {
 };
 addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
+  if ($('maps').classList.contains('open')) return closeMapPanel();
   setPickMode(null);
   closeConfirm();
   closeReloc();
@@ -1532,10 +1554,13 @@ function toast(text, info = false) {
 // 位姿超时要靠定时检查：车端重定位后约 2.3 s 不发 /tracked_pose。
 setInterval(() => {
   updatePoseChip();
+  if ($('maps').classList.contains('open')) updateMapPanel();
   if (st.pose && performance.now() - st.pose.t > POSE_STALE_MS) redraw();
 }, 500);
 
 // 放到最后：applyLayerSubs 要读上面才声明的拖动和重定位状态。
 applyLayerSubs();
+initMapControls();
 addEventListener('resize', resize);
 resize();
+ros.connect();

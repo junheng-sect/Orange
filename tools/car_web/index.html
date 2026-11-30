@@ -32,6 +32,8 @@
   .chip.ok { box-shadow: inset 3px 0 var(--ok); }
   .chip.warn { box-shadow: inset 3px 0 var(--warn); }
   .chip.bad { box-shadow: inset 3px 0 var(--bad); }
+  #c-map { max-width: 100%; overflow: hidden; text-overflow: ellipsis; border: 1px solid var(--line); color: var(--fg); font: inherit; cursor: pointer; }
+  #c-map::after { content: ' ▾'; color: var(--muted); }
   #tools { position: fixed; right: 12px; bottom: calc(var(--ctl-h) + 11px); z-index: 2; display: flex; flex-direction: column; gap: 8px; }
   #tools button, #layers button {
     border: 1px solid var(--line); background: var(--panel); color: var(--fg); font: inherit; cursor: pointer;
@@ -73,6 +75,10 @@
     padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
   }
   .sheet.open { display: block; }
+  #maps { z-index: 4; max-height: calc(100% - var(--ctl-h) - 22px); overflow: auto; background: var(--bg); }
+  #map-choice { width: 100%; margin: 6px 0; padding: 8px; font: inherit; color: var(--fg); background: var(--chip); border: 1px solid var(--line); border-radius: 6px; }
+  #map-info { white-space: pre-line; overflow-wrap: anywhere; }
+  #ctl button:disabled { opacity: 0.45; }
   .sheet h3 { margin: 0 0 6px; font-size: 15px; }
   .sheet .row { display: flex; gap: 8px; margin-top: 8px; }
   .sheet button { flex: 1; height: 42px; border-radius: 8px; }
@@ -104,6 +110,7 @@
 <canvas id="map"></canvas>
 <div id="bar">
   <span class="chip" id="c-conn"><b>连接</b>—</span>
+  <button class="chip" id="c-map" aria-controls="maps" aria-expanded="false" title="切换地图"><b>当前地图</b>—</button>
   <span class="chip" id="c-batt"><b>电量</b>—</span>
   <span class="chip" id="c-chg"><b>充电</b>—</span>
   <span class="chip" id="c-loc"><b>定位</b>—</span>
@@ -144,6 +151,15 @@
   <div id="point-list"></div>
   <div class="row"><button id="pt-close">关闭</button></div>
 </div>
+<section class="sheet" id="maps" aria-labelledby="maps-title">
+  <h3 id="maps-title">切换地图</h3>
+  <label for="map-choice">车上保存的地图</label>
+  <select id="map-choice" disabled></select>
+  <div id="map-info" role="status"></div>
+  <div class="row">
+    <button id="map-close">关闭</button><button id="map-recheck" hidden>重新核对</button><button class="go" id="map-switch" disabled>切换</button>
+  </div>
+</section>
 <div class="sheet" id="reloc">
   <h3>重定位</h3>
   <div id="rl-info">—</div>
@@ -153,6 +169,7 @@
 </div>
 <div id="joy"><div id="knob"></div><button id="joy-speed">慢速</button></div>
 <script src="config.local.js"></script>
+<script src="maps.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
