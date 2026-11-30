@@ -269,11 +269,29 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   if (process.env.TETHER_SCREENSHOT) await page.screenshot({
     path: process.env.TETHER_SCREENSHOT
   });
-  const layout = await page.evaluate(() => ['viewport', 'pose-panel', 'camera-panel', 'winch-panel'].map(id => {
-    const r = document.getElementById(id).getBoundingClientRect();
-    return [r.left, r.top, r.right, r.bottom];
-  }));
-  assert.ok(layout.every(r => r[0] >= 0 && r[1] >= 0 && r[2] <= 1440 && r[3] <= 900), JSON.stringify(layout));
+  for (const [width, height] of [[1440, 900], [1366, 768], [1280, 720], [1280, 640], [1024, 680]]) {
+    await page.setViewportSize({width, height});
+    const bounds = await page.evaluate(() => {
+      const rect = id => document.getElementById(id).getBoundingClientRect().toJSON();
+      const columns = [...document.querySelectorAll('.col-tether, .col-side')];
+      return {
+        pageWidth: document.documentElement.scrollWidth, pageHeight: document.documentElement.scrollHeight,
+        columnOverflow: columns.some(el => el.scrollHeight > el.clientHeight + 1),
+        map: rect('viewport'), pose: rect('pose-panel'), winch: rect('winch-panel'),
+        camera: rect('camera-panel'), probe: rect('winch-probe')
+      };
+    });
+    const message = JSON.stringify({width, height, bounds});
+    assert.ok(bounds.pageWidth <= width && bounds.pageHeight <= height + 1 && !bounds.columnOverflow, message);
+    assert.ok(bounds.map.height >= 200 && bounds.map.right < bounds.winch.left && bounds.winch.right < bounds.camera.left, message);
+    assert.ok([bounds.pose, bounds.winch, bounds.camera, bounds.probe].every(r => r.bottom <= height), message);
+  }
+  // In a short window every control must remain reachable with ordinary page scrolling.
+  await page.setViewportSize({width: 1024, height: 460});
+  await page.locator('#winch-probe').scrollIntoViewIfNeeded();
+  const probe = await page.locator('#winch-probe').boundingBox();
+  assert.ok(probe.y >= 0 && probe.y + probe.height <= 460);
+  await page.setViewportSize({width: 1440, height: 900});
   automatic = false;
   bridge = {
     status: {
@@ -325,5 +343,6 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   await page.click('#restore');
   await page.waitForFunction(() => document.querySelector('#notice').textContent.includes('未标定'));
   assert.equal(await page.textContent('#dist'), '—');
+  for (const id of ['auto-state', 'auto-detail', 'deltas', 'car-frame']) assert.ok(await page.isHidden('#' + id));
   assert.deepEqual(errors, []);
 });

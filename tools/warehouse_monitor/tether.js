@@ -121,7 +121,7 @@ function render() {
     HIGH: '收线 · HIGH',
     FAULT: '故障',
     DISABLED: '已停用'
-  }[auto.mode] || auto.mode : geometry && estimator.vr !== null ? trendLabel[estimator.trend] : '等待数据';
+  }[auto.mode] || auto.mode : geometry && estimator.vr !== null ? '几何估计 · ' + trendLabel[estimator.trend] : '等待数据';
   put('trend', state);
   put('tether-state', '系留 · ' + state + (auto?.commandValid ? ' · DUTY ' + num(auto.targetDuty, 0) : ''));
   put('connection', offline ? '无人机 · 离线预览' : recent() ? '无人机遥测 · 已连接' : '无人机 · 等待连接');
@@ -132,8 +132,12 @@ function render() {
   put('align-open', '坐标对齐 · ' + (calibration?.source || '未标定') + ' ▾');
   put('notice', mapError || (!loaded ? '等待本机地图' : !calibration ? '当前地图未标定车图外参' : !drone ? '等待所选地图的无人机位姿' : !vehicle ? '等待小车定位' : ''));
   $('notice').hidden = !$('notice').textContent;
-  put('auto-state', auto ? '自动节点 · ' + auto.mode + '　目标 DUTY ' + (auto.commandValid ? num(auto.targetDuty, 0) : '—') : '自动节点未上报 · 显示几何趋势');
-  put('auto-detail', auto ? ['节点径向速度 ' + num(auto.radialVelocityMps) + ' m/s', auto.communicationError || auto.reason].filter(Boolean).join(' · ') : '根据两端距离变化估计收放趋势');
+  const autoValues = [];
+  if (auto?.commandValid) autoValues.push('目标 DUTY ' + num(auto.targetDuty, 0));
+  if (Number.isFinite(auto?.radialVelocityMps)) autoValues.push('节点径向速度 ' + num(auto.radialVelocityMps) + ' m/s');
+  put('auto-state', autoValues.join(' · '));
+  const autoProblem = auto?.mode === 'FAULT' || auto?.inputValid === false;
+  put('auto-detail', auto?.communicationError || (autoProblem && auto.reason) || '');
   $('auto-warning').hidden = !auto?.enabled;
   for (const [id, value] of Object.entries({
     dx: drone?.x,
@@ -149,8 +153,8 @@ function render() {
     height: geometry?.dz,
     vr: geometry ? estimator.vr : null
   })) put(id, num(value, id.endsWith('yaw') ? 1 : 2));
-  put('deltas', 'ΔX ' + num(geometry?.dx) + ' m　ΔY ' + num(geometry?.dy) + ' m　ΔYaw ' + num(geometry?.relYawDeg, 1) + '°');
-  put('car-frame', '车体前向 ' + num(geometry?.carForward) + ' m　左向 ' + num(geometry?.carLeft) + ' m');
+  put('deltas', geometry ? 'ΔX ' + num(geometry.dx) + ' m　ΔY ' + num(geometry.dy) + ' m　ΔYaw ' + num(geometry.relYawDeg, 1) + '°' : '');
+  put('car-frame', geometry ? '车体前向 ' + num(geometry.carForward) + ' m　左向 ' + num(geometry.carLeft) + ' m' : '');
   put('car-native', '车图 ' + (car?.floor?.mapName || '—') + ' · 原生 X ' + num(native?.x) + ' / Y ' + num(native?.y) + ' m · ' + num(native?.yawDeg, 1) + '°');
   if ($('align').open) {
     $('solve').disabled = !drone || !car?.localized() || pair() !== formPair;
@@ -270,7 +274,7 @@ $('align-open').onclick = () => {
   const a = alignment(),
     v = config.localAlignments[formPair] || a || config.defaults;
   put('align-pair', (selected?.id || '未选择无人机地图') + ' / ' + (car?.floor?.mapName || '车图未知'));
-  put('align-source', '当前来源 · ' + (a?.source || '未标定') + '。外参优先使用板端 TF，其次离线标定，再使用本地校准。');
+  put('align-source', '当前来源 · ' + (a?.source || '未标定'));
   fields.forEach(k => transfer('a-' + k, v.droneFromCar?.[k] || 0));
   transfer('a-height', v.carBaseHeight);
   for (const [prefix, values] of [['anchor', v.carAnchorOffset || config.defaults.carAnchorOffset], ['attach', v.droneAttachOffset || config.defaults.droneAttachOffset], ['co', config.defaults.droneInCarOffset]]) axes.forEach((k, i) => transfer(prefix + '-' + k, values[i]));

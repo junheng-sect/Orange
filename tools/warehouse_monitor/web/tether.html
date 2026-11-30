@@ -35,18 +35,34 @@
 
 <div id="viewport"><div id="notice" role="status"></div><div class="legend"><span class="track"><i></i>飞迹</span><span class="plan"><i></i>EGO 规划</span><span class="car-key"><i></i>车迹</span><span class="line-key"><i></i>系留连线</span><span class="live"><i></i>实时点云</span></div><div id="render-error" hidden></div></div></section>
 <section id="pose-panel"><div class="pose-title"><h2>实时位姿对照</h2><span class="dim">drone_map</span></div><div class="pose-row"><b>无人机</b><dl class="metrics"><div><dt>X / m</dt><dd id="dx">—</dd></div><div><dt>Y / m</dt><dd id="dy">—</dd></div><div><dt>Z / m</dt><dd id="dz">—</dd></div><div><dt>航向 / °</dt><dd id="dyaw">—</dd></div></dl></div><div class="pose-row"><b>小车</b><dl class="metrics"><div><dt>X / m</dt><dd id="cx">—</dd></div><div><dt>Y / m</dt><dd id="cy">—</dd></div><div><dt>航向 / °</dt><dd id="cyaw">—</dd></div><div><dt>速度 / m/s</dt><dd id="cspeed">—</dd></div></dl></div><p class="dim" id="car-native"></p></section></div>
-<div class="col-tether"><section class="card"><div class="card-head"><h2>相对位姿</h2><span class="dim">挂线点 − 出线点</span></div><dl class="metrics"><div><dt>三维距离 / m</dt><dd id="dist">—</dd></div><div><dt>水平距离 / m</dt><dd id="horiz">—</dd></div><div><dt>高度差 / m</dt><dd id="height">—</dd></div><div><dt>径向速度 / m/s</dt><dd id="vr">—</dd></div></dl>
-<p class="dim" id="deltas">ΔX —　ΔY —　ΔYaw —</p><p class="dim" id="car-frame">车体前向 —　左向 —</p></section>
-<section class="card"><div class="card-head"><h2>系留收放</h2><span class="badge" id="trend">等待数据</span></div><p id="auto-state"></p><p class="dim" id="auto-detail"></p></section>    <section class="card control" id="winch-panel"><div class="card-head"><h2>绕线器手动控制</h2><span id="winch-badge" class="badge lamp" data-level="muted">待探测</span></div>
-      <dl class="metrics"><div><dt>最近下发 DUTY</dt><dd id="winch-last-duty">—</dd></div><div><dt>连接延迟 / ms</dt><dd id="winch-rtt">—</dd></div></dl>
-      <h3>快捷下发</h3><div id="winch-presets"></div>
-      <div class="duty-range"><label for="winch-slider">自定 DUTY</label><span>0 – 500</span></div>
-      <input id="winch-slider" type="range" min="0" max="500" step="1" value="100" disabled>
-      <form class="row" id="winch-form"><input id="winch-input" type="number" min="0" max="500" step="1" value="100" required aria-label="精确 DUTY" disabled><button id="winch-send" class="primary" disabled>下发 DUTY</button></form>
-      <div class="endpoint"><span id="winch-endpoint">—</span><button id="winch-probe" disabled>探测</button></div>
-      <p id="winch-msg" role="status"></p>
-      <p id="auto-warning" hidden>板端自动控制已启用，手动 DUTY 会被下一次自动下发覆盖。</p>
-    </section>
+<div class="col-tether">
+  <section class="card">
+    <h2 title="无人机挂线点相对小车出线点">相对位姿</h2>
+    <dl class="metrics">
+      <div><dt>三维距离 / m</dt><dd id="dist">—</dd></div>
+      <div><dt>水平距离 / m</dt><dd id="horiz">—</dd></div>
+      <div><dt>高度差 / m</dt><dd id="height">—</dd></div>
+      <div><dt>径向速度 / m/s</dt><dd id="vr">—</dd></div>
+    </dl>
+    <p class="dim" id="deltas"></p>
+    <p class="dim" id="car-frame"></p>
+    <div class="card-head tether-trend"><h3>系留收放</h3><span class="badge" id="trend">等待数据</span></div>
+    <p class="dim" id="auto-state"></p>
+    <p class="dim" id="auto-detail"></p>
+  </section>
+  <section class="card control" id="winch-panel">
+    <div class="card-head"><h2>绕线器手动控制</h2><span id="winch-badge" class="badge lamp" data-level="muted">待探测</span></div>
+    <dl class="metrics"><div><dt>最近下发 DUTY</dt><dd id="winch-last-duty">—</dd></div><div><dt>延迟 / ms</dt><dd id="winch-rtt">—</dd></div></dl>
+    <div id="winch-presets" role="group" aria-label="快捷下发 DUTY"></div>
+    <form id="winch-form">
+      <input id="winch-slider" aria-label="调节 DUTY，0 到 500" type="range" min="0" max="500" step="1" value="100" disabled>
+      <input id="winch-input" type="number" min="0" max="500" step="1" value="100" required aria-label="精确 DUTY，0 到 500" disabled>
+      <button id="winch-send" class="primary" disabled>下发 DUTY</button>
+    </form>
+    <div class="endpoint"><span id="winch-endpoint">—</span><button id="winch-probe" disabled>探测</button></div>
+    <p id="winch-msg" role="status"></p>
+    <p id="auto-warning" hidden>自动控制会覆盖手动 DUTY</p>
+  </section>
 </div>
 <div class="col-side"><section class="card"><h2>M65 小车控制</h2><button id="car-stop" disabled>■　紧急停止</button><div class="row"><button id="car-pause" disabled>暂停</button><button id="car-resume" disabled>继续</button></div><div class="row"><button id="car-points" disabled>选点位</button><button id="car-joy" disabled>手动摇杆</button></div>
 <div id="point-form" hidden><label>导航点位 <select id="point"></select></label><div class="row"><button id="car-preview">预览路径</button><button class="primary" id="car-confirm" disabled>确认出发</button></div></div>
