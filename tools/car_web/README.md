@@ -27,6 +27,14 @@ tools/car_web/serve.sh [端口] [--host 监听地址] [--winch-host 主机] [--w
 - 服务端按字段依次读取命令行、环境变量 `WINCH_HOST` / `WINCH_PORT`、同目录私有文件 `winch.local.json`（如 `{"host":"winch.local","port":8080}`）、仓库根目录 `.env`、驱动配置 `src/drivers/tether_winch_control/config/winch.yaml` 的 `tcp.host` 和 `tcp.port`。修改配置后重启服务。
 - `GET /api/winch/status` 查询状态，`?probe=1` 强制探测。`POST /api/winch/duty` 接受 JSON 对象（如 `{"duty":100}`），每次只发送一帧。输入错误返回 400，设备未配置返回 503，TCP 失败返回 502。
 
+### 固定绕线器地址
+
+1. 在路由器的在线设备列表中核对绕线器控制板的 MAC 和当前 IPv4 地址。在 DHCP 静态分配中为这块控制板保留该地址。
+2. 在运行控制台的电脑上创建 `tools/car_web/winch.local.json`，将 `host` 填为保留的地址，`port` 填为控制板的 TCP 端口。这个文件已由 Git 忽略。如果启动服务时指定了 `--winch-host` 或 `WINCH_HOST`，需要同步更新该设置。
+3. 重启网页服务，点击绕线器面板的「探测」。也可以请求 `/api/winch/status?probe=1`，核对返回的 `host`、`port` 和 `online`。探测只做 TCP 握手。
+
+香橙派的 `tether_winch_control` 自动节点从自己的 ROS 配置读取 `tcp.host` 和 `tcp.port`。启用自动绕线前，在板端核对这两个字段与保留地址一致。
+
 ## rosbridge 端点配置
 
 连接地址按以下优先级决定（支持直接打开 HTML）：
