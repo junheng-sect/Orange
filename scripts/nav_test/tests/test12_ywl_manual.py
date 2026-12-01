@@ -27,7 +27,7 @@ def fixture(args):
     scripts = workspace / "scripts"
     scripts.mkdir()
     repo = args.source.resolve()
-    for relative in ("nav_test12.sh", "nav_test/common.sh", "nav_test/test12_state.py",
+    for relative in ("nav_test12.sh", "nav_test/common.sh", "nav_test/test12_state.py", "archive_runtime_logs.py",
                      "rc_record/record_outdoor_dll_ywl", "rc_record/record_outdoor_rc.py",
                      "rc_record/rc_record_policy.py"):
         destination = scripts / relative
@@ -83,6 +83,7 @@ class Telemetry:
     def __init__(self, fixtures, source_map, mode):
         self.fixtures, self.source_map = fixtures, source_map
         self.mode = mode
+        self.fcu_mode = "POSCTL"
         self.armed = False
         self.rc_high = False
         self.ywl_failed = False
@@ -99,7 +100,7 @@ class Telemetry:
         stamp = rospy.Time.now()
         header = Header(stamp=stamp)
         send = lambda topic, msg: self.pubs[topic].publish(msg)
-        send("/mavros/state", State(header=header, connected=True, armed=self.armed, mode="POSCTL"))
+        send("/mavros/state", State(header=header, connected=True, armed=self.armed, mode=self.fcu_mode))
         send("/mavros/extended_state", ExtendedState(header=header, landed_state=2 if self.armed else 1))
         send("/mavros/rc/in", RCIn(header=header, channels=[1500] * 5 + [1800 if self.rc_high else 1300]))
         if (self.fixtures / "fusion.sh.ready").exists():
@@ -191,6 +192,7 @@ def main():
             wait(lambda: contains("DLL 进程已退出"), "missing observer did not report its failure")
             assert runner.poll() is None and list(home.rglob("*.bag.active"))
         telemetry.armed = True
+        telemetry.fcu_mode = "OFFBOARD"
         time.sleep(.35)
         runner.send_signal(signal.SIGTERM)
         wait(lambda: contains("收尾被拒"), "airborne stop did not refuse")
@@ -209,7 +211,7 @@ def main():
             if args.mode == "dll":
                 expected.update(("/dll_localization/pose", "/dll_localization/correction", "/dll_localization/status"))
             assert expected <= topics, f"missing recorded topics: {sorted(expected - topics)}"
-        print(f"PASS: {args.mode} readiness, Channel 6, airborne refusal, grounded shutdown. {bag_path}")
+        print(f"PASS: {args.mode} readiness, Channel 6, airborne refusal, disarmed OFFBOARD shutdown. {bag_path}")
     finally:
         if runner is not None and runner.poll() is None:
             telemetry.armed = telemetry.rc_high = False

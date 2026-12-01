@@ -24,7 +24,7 @@ rosrun drone_inspection run_mission --mission missions/indoor_shelf.yaml
 
 ## 记录与收尾
 
-任务与旧导航共用互斥锁和定位链路。飞行结束后关通道 6、着地上锁并切回 POSCTL，再从网页收尾或在 CLI 按 Ctrl+C。任务保存在 `~/test_data/nav_test/`，目录名含开始时间、任务名与运行后缀。bag 和已解析配置直接保存在任务目录，子进程日志、任务快照和事件先写入 tmpfs，正常收尾时归档到同一目录。
+任务与旧导航共用互斥锁和定位链路。飞控确认着地上锁后关通道 6 并等待封包，即可从网页收尾或在 CLI 按 Ctrl+C。OFFBOARD 模式同样支持收尾。任务保存在 `~/test_data/nav_test/`，目录名含开始时间、任务名与运行后缀。bag 和已解析配置直接保存在任务目录，子进程日志、任务快照和事件先写入 tmpfs，正常收尾时归档到同一目录。
 
 - `mission.resolved.yaml`、`navigation.resolved.yaml` 保存本次实际生效的配置。
 - `mission_state.json` 记录阶段、点位、动作、终态与原因。`mission_events.jsonl` 追加阶段事件。`scan_results.json` 记录观察批次、候选点与每次扫码结果。三种记录均带格式版本、运行 ID 和任务 YAML 摘要。

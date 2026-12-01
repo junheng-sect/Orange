@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only ROS readiness probes for test12."""
+"""Read-only ROS probes for test12 readiness and navigation task cleanup."""
 import argparse
 import json
 import math
@@ -87,8 +87,8 @@ def check(stage, map_dir):
     def receive(message, topic):
         samples[topic] = message
 
-    topics = {
-        "ground": [("/mavros/state", State), ("/mavros/extended_state", ExtendedState)],
+    ground_probe = stage in ("ground", "ground-stop")
+    topics = [("/mavros/state", State), ("/mavros/extended_state", ExtendedState)] if ground_probe else {
         "fastlio": [("/fastlio/odom_world", Odometry)],
         "dll": [("/dll_localization/pose", PoseStamped), ("/dll_localization/correction", TransformStamped),
                 ("/dll_localization/status", DiagnosticArray)],
@@ -101,9 +101,12 @@ def check(stage, map_dir):
                    for name, kind in topics]
 
     def ready():
-        if stage == "ground":
+        if ground_probe:
             state = samples.get("/mavros/state")
             ext = samples.get("/mavros/extended_state")
+            if stage == "ground-stop":
+                return (fresh(state, 2) and state.connected and not state.armed and fresh(ext, 1.5)
+                        and ext.landed_state == ExtendedState.LANDED_STATE_ON_GROUND)
             return (fresh(state) and state.connected and not state.armed and state.mode != "OFFBOARD"
                     and fresh(ext) and ext.landed_state == ExtendedState.LANDED_STATE_ON_GROUND)
         if stage == "fastlio":
@@ -125,7 +128,7 @@ def check(stage, map_dir):
                 and fresh(pose, 0.5) and pose.header.frame_id == "drone_map" and valid_pose(pose.pose))
 
     try:
-        deadline = time.monotonic() + (4 if stage == "ground" else 2)
+        deadline = time.monotonic() + (4 if ground_probe else 2)
         while time.monotonic() < deadline:
             if ready():
                 return True
@@ -138,10 +141,10 @@ def check(stage, map_dir):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("ground", "fastlio", "reloc", "recorder", "dll", "ywl", "ywl-bootstrap"))
+    parser.add_argument("stage", choices=("ground", "ground-stop", "fastlio", "reloc", "recorder", "dll", "ywl", "ywl-bootstrap"))
     parser.add_argument("map_dir", nargs="?")
     args = parser.parse_args()
     if not check(args.stage, args.map_dir):
-        if args.stage == "ground":
+        if args.stage in ("ground", "ground-stop"):
             print("飞控尚未确认已连接、已着地且已上锁", file=sys.stderr)
         raise SystemExit(1)

@@ -40,6 +40,9 @@ class VerticalFixture(Fixture):
             self.position[1] += .20
         if self.scenario == 'takeover' and phase == 'HOVER':
             self.mode = 'POSCTL'
+        if self.scenario == 'normal' and self.land_timer is not None and self.land_state == 'TOUCHED':
+            # Exercise the runner when it samples a latched trigger after touchdown.
+            self.vertical_status['land_press_source'] = 'near_ground_slowdown'
         super().publish()
 
     def check(self, req):
@@ -55,20 +58,21 @@ def verify_launch_reload(directory):
     # Apply the parameters roslaunch will upload, with both launches sharing one master.
     profile = Path(__file__).resolve().parents[1] / 'indoor_fly_nav.yaml'
     for name, height, expected in (
-            (TASK, .73, (.73, True, -.20)),
-            ('test_indoor6', .5, (.50, False, .1)),
-            ('legacy', 1., (1., False, .1))):
+            (TASK, .73, (.73, True, -.20, .20)),
+            ('test_indoor6', .5, (.50, False, .1, .10)),
+            ('legacy', 1., (1., False, .1, .10))):
         path = directory / (name + '.yaml')
         doc = yaml.safe_load(profile.read_text())
-        write_config(doc, Path(doc['config']['map_id']).expanduser(), False, path, name, height)
+        write_config(doc, Path(doc['config']['map_id']).expanduser(), False, path, name, height, .20)
         params = yaml.safe_load(subprocess.check_output([
             'roslaunch', '--dump-params', 'drone_navigation', 'navigation.launch', 'config:=' + str(path)], text=True))
-        for key in ('takeoff_height', 'vertical_test_guard', 'bounds_min'):
+        for key in ('takeoff_height', 'vertical_test_guard', 'bounds_min', 'vertical_test_land_vel'):
             full = '/drone_nav/config/' + key
             rospy.set_param(full, params[full])
         assert (rospy.get_param('/drone_nav/config/takeoff_height'),
                 rospy.get_param('/drone_nav/config/vertical_test_guard'),
-                rospy.get_param('/drone_nav/config/bounds_min')[2]) == expected, name
+                rospy.get_param('/drone_nav/config/bounds_min')[2],
+                rospy.get_param('/drone_nav/config/vertical_test_land_vel')) == expected, name
 
 
 def main(out, scenario):
@@ -83,7 +87,10 @@ def main(out, scenario):
     fixture.position[:2] = [.38, -.12]
     fixture.yaw = .35
     height = 1.8 if scenario == 'height_limit' else fixture.climb_height
-    fixture.vertical_status = dict(vertical_test_height=height, vertical_test_land_vel=.1)
+    land_vel = .15 if scenario in ('normal', 'speed_mismatch') else .10
+    fixture.vertical_status = dict(vertical_test_height=height,
+                                   land_press_source=None,
+                                   vertical_test_land_vel=.10 if scenario == 'speed_mismatch' else land_vel)
     if fixture.ground_level < 0:
         height = .30 if scenario == 'platform_030' else .50
         with fixture.lock:
@@ -94,14 +101,15 @@ def main(out, scenario):
     out.mkdir(parents=True, exist_ok=True)
     cfg = rospy.get_param('/drone_nav/config')
     cfg['map_id'] = MAP
-    write_config({'config': cfg}, Path(MAP), False, out/'navigation.resolved.yaml', TASK, height)
+    write_config({'config': cfg}, Path(MAP), False, out/'navigation.resolved.yaml', TASK, height, land_vel)
     rospy.set_param('/drone_nav/config', cfg)
     if scenario == 'normal':
         rospy.Service('/mavros/param/get', ParamGet,
                       lambda req: ParamGetResponse(req.param_id == 'MPC_TKO_RAMP_T', ParamValue(real=1.2)))
     permits = []
     subscription = rospy.Subscriber('/drone_nav/vertical_test_permit', Bool, lambda m: permits.append(m.data))
-    args = SimpleNamespace(preview=False, out=str(out), height=height, delay=1., hover=0. if scenario=='zero' else .3)
+    args = SimpleNamespace(preview=False, out=str(out), height=height, delay=1., land_vel=land_vel,
+                           hover=0. if scenario=='zero' else .3)
 
     class Runner(VerticalFlight):
         def __init__(self, *services):
@@ -117,7 +125,7 @@ def main(out, scenario):
         assert (code == 0) == success, (scenario, flight.get('reason'))
         assert flight['end'] == goal['end'] == ('SUCCEEDED' if success else 'ABORTED')
         assert not goal['legs'] and not fixture.goals
-        assert flight['parameters'] == dict(height=height, hover=args.hover, delay=1.)
+        assert flight['parameters'] == dict(height=height, hover=args.hover, delay=1., land_vel=land_vel)
         assert flight['MPC_TKO_RAMP_T'] == (1.2 if scenario == 'normal' else None)
         if success:
             assert [p['phase'] for p in flight['phases']] == [
@@ -131,6 +139,9 @@ def main(out, scenario):
                 assert abs(endpoint['relative_height_m'] - height) < 1e-6
             assert abs(flight['takeoff_stable_relative_height_m'] - height) < 1e-6
             assert flight['touchdown_disarmed']['landed'] == 1 and not flight['touchdown_disarmed']['armed']
+            expected_source = 'near_ground_slowdown' if scenario == 'normal' else None
+            assert flight['touchdown_disarmed']['land_press_source'] == expected_source
+            assert any(s['state']['land_press_source'] == expected_source for s in flight['landing_states'])
             assert flight['takeoff_request_wall'] < flight['hover_start_wall'] < flight['land_request_wall']
         else:
             deadline = time.monotonic()+1.
@@ -138,7 +149,8 @@ def main(out, scenario):
                 time.sleep(.02)
             assert False in permits
             why = dict(early_arm='解锁', map_unknown='预检等待', map_occupied='occupied', height_limit='限高',
-                       drift='水平偏移', takeover='模式', stale_landing='断流', landing_drift='水平偏移')[scenario]
+                       drift='水平偏移', takeover='模式', stale_landing='断流', landing_drift='水平偏移',
+                       speed_mismatch='任务 0.15，配置 0.15，网关 0.1')[scenario]
             assert why in flight['reason'], flight['reason']
         airborne = success or scenario in ('drift','takeover','stale_landing','landing_drift')
         assert fixture.takeoff_count == int(airborne)

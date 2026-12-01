@@ -139,7 +139,7 @@ finish12() {
   local code=$1
   (( shutting_down == 0 )) || return 1
   shutting_down=1
-  if owns_localization && ! check_ground; then
+  if owns_localization && ! nt_ground_stop; then
     warn '收尾被拒：需要飞控已连接、已着地且已上锁。定位和录包继续运行'
     shutting_down=0
     return 1
@@ -149,7 +149,7 @@ finish12() {
     return 1
   fi
   # Flushing a raw bag can take seconds. Check the aircraft again before stopping localization.
-  if owns_localization && ! check_ground; then
+  if owns_localization && ! nt_ground_stop; then
     warn '收尾被拒：等待飞控再次确认着地并上锁，定位继续运行'
     shutting_down=0
     return 1

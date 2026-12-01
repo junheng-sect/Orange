@@ -23,6 +23,46 @@ LAND_PRESS_TIMEOUT=5.
 LAND_DISARM_INTERVAL=1.
 LAND_DISARM_TIMEOUT=5.
 
+
+def landing_motion(odom, ground_z):
+    # MAVROS odometry twist is in drone_base. Use the local vertical for both press paths.
+    velocity = rotation(quat(odom.pose.pose.orientation)) @ xyz(odom.twist.twist.linear)
+    return odom.pose.pose.position.z - ground_z, velocity[2], math.hypot(*velocity[:2])
+
+
+class FastPressCandidate:
+    """Evidence from distinct, synchronized odometry samples during one indoor descent."""
+    MAX_GAP_NS = 200_000_000
+    HOLD_NS = 500_000_000
+
+    def __init__(self):
+        self.saw_descent = False
+        self.last_stamp = self.last_receipt = self.since = self.qualified_at = None
+
+    def observe(self, stamp, receipt, height, vz, vxy, target_at_ground):
+        if self.last_stamp is not None:
+            if stamp <= self.last_stamp:
+                return
+            if stamp - self.last_stamp > self.MAX_GAP_NS or round((receipt - self.last_receipt)*1e9) > self.MAX_GAP_NS:
+                self.since = self.qualified_at = None
+        self.last_stamp, self.last_receipt = stamp, receipt
+        if all(map(math.isfinite, (height, vz, vxy))) and height > .05 and vz < -.04:
+            self.saw_descent = True
+        if not (self.saw_descent and target_at_ground and -LAND_PRESS < height <= .05
+                and abs(vz) <= .04 and vxy <= .25):
+            self.since = self.qualified_at = None
+            return
+        if self.since is None:
+            self.since = stamp
+        if self.qualified_at is None and stamp - self.since >= self.HOLD_NS:
+            self.qualified_at = receipt
+
+    def ready_at(self, wall):
+        if self.last_receipt is not None and round((wall - self.last_receipt)*1e9) <= self.MAX_GAP_NS:
+            return self.qualified_at
+        return None
+
+
 class Gateway:
     def __init__(self):
         self.c=config();self.real=bool(rospy.get_param('~enable_output',False))
@@ -47,9 +87,17 @@ class Gateway:
         self.ground_z=None;self.land=None;self.land_state=''
         self.land_target_z=None;self.land_limit_z=None;self.land_limit_at=None;self.land_limit_reached=False
         self.land_candidate_at=None;self.land_press_at=None;self.land_touch_at=None;self.land_velocity_only=False
+        self.fast_press = None
+        self.land_press_source = None
         self.land_disarm_at=None;self.land_disarm_pending=False;self.land_disarm_count=0;self.land_disarm_result='';self.land_session=0
-        self.land_v=float(rospy.get_param('~land_vel',.1))
-        if not 0.<self.land_v<=.5:raise ValueError('land_vel must be in (0, 0.5] m/s')
+        self.vertical_test = self.c.get('vertical_test_guard') is True
+        if self.vertical_test:
+            self.land_v = self.c.get('vertical_test_land_vel', .10)
+            if type(self.land_v) not in (float, int) or not .10 <= self.land_v <= .20:
+                raise ValueError('vertical_test_land_vel must be in [0.10, 0.20] m/s')
+        else:
+            self.land_v=float(rospy.get_param('~land_vel',.1))
+            if not 0.<self.land_v<=.5:raise ValueError('land_vel must be in (0, 0.5] m/s')
         # No arming request is ever sent. Only ordinary value=False requests after fresh PX4 touchdown.
         self.disarm_service=rospy.ServiceProxy('/mavros/cmd/arming',CommandBool) if self.real else None
         self.preview=rospy.Publisher('/drone_nav/setpoint_preview',PositionTarget,queue_size=1)
@@ -68,7 +116,7 @@ class Gateway:
         rospy.Subscriber('/drone_nav/executor_status',String,self.on_executor,queue_size=1)
         rospy.Subscriber('/drone_nav/cancel',Empty,self.on_cancel,queue_size=1)
         rospy.Subscriber('/drone_nav/arrived',Empty,self.on_arrived,queue_size=1)
-        self.vertical_test = self.c.get('vertical_test_guard') is True
+        self.land_candidate_max_vz = .25 if self.vertical_test else .20
         self.land_press_v = VERTICAL_TEST_LAND_PRESS_V if self.vertical_test else LAND_PRESS_V
         rospy.Subscriber('/mavros/extended_state',ExtendedState,self.on_ext,queue_size=1)
         self.vertical_status = (dict(vertical_test_height=self.takeoff_h, vertical_test_land_vel=self.land_v)
@@ -171,6 +219,10 @@ class Gateway:
                 self.odom=o;self.px=p;self.px_at=time.monotonic()
                 if self.alignment.r is None:self.alignment.add(o.header.stamp.to_sec(),po,ao,pp,ap)
                 elif not self.alignment.check(po,ao,pp,ap):self.fail('LIO/PX4 frame residual');self.alignment=Alignment();self.prepared=False
+                if self.land_state == 'DESCENDING' and self.fast_press is not None:
+                    self.fast_press.observe(p.header.stamp.to_nsec(), self.px_at,
+                                            *landing_motion(p, self.ground_z),
+                                            self.land_target_z <= self.ground_z)
             except Exception as e:
                 if self.prepared:self.fail(str(e));self.prepared=False
                 self.alignment=Alignment()
@@ -210,6 +262,7 @@ class Gateway:
             self.takeoff_mode=False;self.climb=None;self.climb_end=None;self.takeoff_state='';self.land=None;self.land_state=''
             self.land_target_z=None;self.land_limit_z=None;self.land_limit_at=None;self.land_limit_reached=False
             self.land_candidate_at=None;self.land_press_at=None;self.land_touch_at=None;self.land_velocity_only=False
+            self.fast_press = self.land_press_source = None
             self.land_disarm_at=None;self.land_disarm_pending=False;self.land_disarm_count=0;self.land_disarm_result='';self.land_session+=1
             return TriggerResponse(True,'prepared: hold stream; manually select OFFBOARD, then start route')
     def prepare_takeoff(self,_):
@@ -245,14 +298,28 @@ class Gateway:
             z1=float(self.ground_z)-LAND_PRESS
             if self.hold_p[2]-z1<.05:return TriggerResponse(False,'already at the ground reference')
             self.land=(time.monotonic(),self.hold_p.copy(),z1);self.land_state='DESCENDING'
+            self.fast_press = FastPressCandidate() if self.vertical_test else None
+            self.land_candidate_at = self.land_press_source = None
             self.land_target_z=float(self.hold_p[2]);self.land_limit_z=z1;self.land_limit_at=None;self.land_limit_reached=False
             return TriggerResponse(True,'descending at %.2f m/s until PX4 landed; target limited to %.2f m below ground'%(self.land_v,LAND_PRESS))
-    def land_candidate(self,max_vz=.20):
-        # PX4 odometry twist is in drone_base; rotate to the local frame before testing speed.
+    def land_candidate(self,max_vz):
         if self.px is None or self.ground_z is None:return False
-        v=rotation(quat(self.px.pose.pose.orientation))@xyz(self.px.twist.twist.linear)
-        h=float(self.px.pose.pose.position.z)-self.ground_z
-        return np.isfinite(v).all() and -.10<h<=.15 and abs(v[2])<=max_vz and np.linalg.norm(v[:2])<=.25
+        h, vz, vxy = landing_motion(self.px, self.ground_z)
+        return -LAND_PRESS < h <= .15 and abs(vz) <= max_vz and vxy <= .25
+
+    def press_source(self, wall):
+        if self.land_candidate(self.land_candidate_max_vz):
+            if self.land_candidate_at is None:
+                self.land_candidate_at = wall
+        else:
+            self.land_candidate_at = None
+        slow_at = None if self.land_candidate_at is None else self.land_candidate_at + LAND_CANDIDATE_HOLD
+        fast_at = self.fast_press.ready_at(wall) if self.fast_press is not None else None
+        if fast_at is not None and (slow_at is None or fast_at < slow_at):
+            return 'near_ground_slowdown'
+        if slow_at is not None and wall >= slow_at:
+            return 'low_slow_hold'
+        return None
     def request_land_disarm(self,wall):
         if not self.real or self.disarm_service is None or self.land_disarm_pending:return
         if self.land_disarm_at is not None and wall-self.land_disarm_at<LAND_DISARM_INTERVAL:return
@@ -295,11 +362,15 @@ class Gateway:
         # diagnostic and enforce a measured-position floor while the Z position loop is bypassed.
         if float(self.px.pose.pose.position.z)<=self.land_limit_z:
             return self.stop_landing('landing not detected at measured 0.10 m below ground; pilot takeover required')
-        if self.land_candidate():
-            if self.land_candidate_at is None:self.land_candidate_at=wall
-        else:self.land_candidate_at=None
-        if self.land_state=='DESCENDING' and self.land_candidate_at is not None and wall-self.land_candidate_at>=LAND_CANDIDATE_HOLD:
-            self.land_state='PRESSING';self.land_press_at=wall
+        if self.land_state == 'DESCENDING':
+            source = self.press_source(wall)
+            if (self.land_limit_at is not None and wall-self.land_limit_at >= LAND_CONFIRM_GRACE
+                    and (self.vertical_test or source is None)):
+                return self.stop_landing('landing not detected at target limit before near-ground confirmation; pilot takeover required')
+            if source is not None:
+                self.land_press_source = source
+                self.land_state = 'PRESSING'
+                self.land_press_at = wall
         if self.land_state=='PRESSING':
             if not self.land_candidate(LAND_PRESS_MAX_MEASURED_VZ):return self.stop_landing('near-ground velocity press lost low/slow condition; pilot takeover required')
             if wall-self.land_press_at>=LAND_PRESS_TIMEOUT:
@@ -309,8 +380,6 @@ class Gateway:
         if p[2]<=z1+1e-9:
             self.land_limit_reached=True
             if self.land_limit_at is None:self.land_limit_at=wall
-            if self.land_state=='DESCENDING' and wall-self.land_limit_at>=LAND_CONFIRM_GRACE:
-                return self.stop_landing('landing not detected at target limit before near-ground confirmation; pilot takeover required')
             # Do not zero descent or let Z position error cancel it at the artificial endpoint.
             self.land_velocity_only=True
         if self.land_state=='PRESSING':self.land_velocity_only=True;v[2]=-self.land_press_v
@@ -357,7 +426,7 @@ class Gateway:
             if self.climb is not None and not ready:self.climb=None;self.takeoff_state='STOPPED' # never resume a climb clock that kept running
             if self.land is not None and not ready:self.land=None;self.land_state='STOPPED' # never resume a descent clock that kept running
             status(self.stat,'READY' if ready else ('FAULT' if self.fault else 'PREPARED' if self.prepared else 'ALIGNING'),reason=self.fault,real_output=self.real,takeoff=self.takeoff_state,land=self.land_state,
-                   land_target_z=self.land_target_z,land_ground_z=self.ground_z,land_limit_z=self.land_limit_z,land_limit_reached=self.land_limit_reached,
+                   land_target_z=self.land_target_z,land_ground_z=self.ground_z,land_limit_z=self.land_limit_z,land_limit_reached=self.land_limit_reached,land_press_source=self.land_press_source,
                    land_z_velocity_only=self.land_velocity_only,land_command_vz=float(self.hold_v[2]),land_disarm_requests=self.land_disarm_count,land_disarm_result=self.land_disarm_result, **self.vertical_status)
             if not self.prepared or not pxok or self.hold_p is None:return
             if self.real and (self.state is None or wall-self.state_at>2. or not self.state.connected):return

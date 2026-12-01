@@ -13,6 +13,7 @@ import threading
 import time
 
 import yaml
+from vertical_profile import PARAMETERS, validate_value
 
 
 class Deadline(BaseException):
@@ -80,7 +81,7 @@ def ego_limits(cfg, task):
     return (*limits, cfg.get('max_vel_z', -1), cfg.get('max_acc_z', -1))
 
 
-def write_config(document, folder, preview, destination, task, height):
+def write_config(document, folder, preview, destination, task, height, land_vel=None):
     cfg = document['config']
     if os.path.expanduser(cfg.get('map_id', '')) != str(folder):
         raise ValueError('导航配置 map_id %s 和地图 %s 不一致' % (cfg.get('map_id'), folder))
@@ -90,7 +91,10 @@ def write_config(document, folder, preview, destination, task, height):
     if task == 'test_indoor6':
         cfg['takeoff_height'] = .50
     elif task == 'test_indoor_takeoff_land':
-        cfg.update(takeoff_height=float(height), vertical_test_guard=True)
+        if land_vel is None:
+            land_vel = PARAMETERS['land_vel']['default']
+        cfg.update(takeoff_height=float(height), vertical_test_guard=True,
+                   vertical_test_land_vel=validate_value('land_vel', land_vel))
         cfg['bounds_min'] = [*cfg['bounds_min'][:2], -.20]
     with open(destination, 'w') as stream:
         yaml.safe_dump(document, stream, allow_unicode=True)
@@ -140,7 +144,7 @@ def preflight(a):
     if identity and identity == fcu_identity(master):
         receipt = dict(identity, seen=time.monotonic(), mode=a.ev_mode)
     document = yaml.safe_load(a.config.read_text())
-    report(write_config(document, a.map, a.preview, a.output, a.task, a.height))
+    report(write_config(document, a.map, a.preview, a.output, a.task, a.height, a.land_vel))
     limits = ego_limits(document['config'], a.task)
     report('EGO 三维规划上限：速度 %s m/s，加速度 %s m/s²' % limits[:2])
     report('步骤 1/4：载入地图（缓存不对就重建，室外图约 70 s，只第一次）')
@@ -283,6 +287,7 @@ def main():
     pf.add_argument('--error-file', type=Path)
     pf.add_argument('--task', required=True)
     pf.add_argument('--height', default='')
+    pf.add_argument('--land-vel', type=float)
     pf.add_argument('--ev-mode', choices=('pose','odom'), required=True)
     pf.add_argument('--managed-fusion', action='store_true')
     pf.add_argument('--expected-sha')
@@ -314,8 +319,9 @@ def main():
     cfg = sub.add_parser('write-config')
     for arg in ('config','map','preview','output','task','height'):
         cfg.add_argument(arg, nargs='?' if arg == 'height' else None)
+    cfg.add_argument('--land-vel', type=float)
     cfg.set_defaults(run=lambda a: print(write_config(yaml.safe_load(Path(a.config).read_text()), a.map,
-                                                      a.preview == '1', a.output, a.task, a.height)))
+                                                      a.preview == '1', a.output, a.task, a.height, a.land_vel)))
     a = parser.parse_args()
     try:
         return a.run(a)

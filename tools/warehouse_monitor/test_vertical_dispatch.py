@@ -1,11 +1,13 @@
 """Contract between the indoor preset, desktop queue, board receipt and CLI."""
 import json
+from contextlib import ExitStack
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from threading import Event
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import yaml
 import board_tasks
@@ -27,7 +29,42 @@ class VerticalDispatchTest(unittest.TestCase):
         (display / (self.key + '.bin')).touch()
         self.queue = Dispatch(self.data, self.cache, 'mock', [], Event())
         self.body = dict(id='a'*32, taskId=vertical_profile.TASK, mapKey=self.key, confirmAuto=True,
-                         vertical=dict(height=.73, hover=4.5, delay=2.25))
+                         vertical=dict(height=.73, hover=4.5, delay=2.25, land_vel=.15))
+
+    def test_repeat_flight_offboard_wait_is_visible_and_cancellable(self):
+        health = dict(connected=True, ground=True, armed=False, mode='OFFBOARD', landed=1)
+        rid = self.body['id']
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(sys.modules, rospy=Mock()))
+            stack.enter_context(patch.object(board_tasks, 'STATE', self.cache / 'board'))
+            stack.enter_context(patch.object(board_tasks, 'catalog', return_value=self.data))
+            tmux = stack.enter_context(patch.object(board_tasks, 'tmux'))
+            tmux.return_value.returncode = 0
+            stack.enter_context(patch.object(board_tasks, 'session_exists', side_effect=lambda: tmux.called))
+            stack.enter_context(patch.object(self.queue, 'remote', board_tasks.rpc))
+            flight = stack.enter_context(patch.object(board_tasks, 'FlightStatus')).return_value
+            flight.snapshot.return_value = health
+            spawn = stack.enter_context(patch.object(board_tasks.subprocess, 'Popen'))
+            self.queue.submit(self.body)
+            self.queue.tick()
+
+            def cancel_while_waiting(_):
+                self.queue.tick()
+                active = self.queue.snapshot()['board']['active']
+                self.assertEqual(active['mode'], 'OFFBOARD')
+                self.assertIn('POSCTL', active['message'])
+                self.assertTrue(active['canCancel'])
+                self.queue.control(dict(id=rid), 'cancel')
+                self.queue.tick()
+
+            stack.enter_context(patch.object(board_tasks.time, 'sleep', side_effect=cancel_while_waiting))
+            board_tasks.supervise(rid)
+            snap = self.queue.snapshot()
+            self.assertIsNone(snap['board']['active'])
+            self.assertEqual(snap['request']['state'], 'cancelled')
+            self.assertEqual(snap['logs'][-1]['text'], '已取消待启动任务')
+            spawn.assert_not_called()
+            self.queue.submit(dict(self.body, id='b'*32))
 
     def test_round_trip_and_replay(self):
         with patch.object(board_tasks, 'STATE', self.cache / 'board'), \
@@ -41,29 +78,47 @@ class VerticalDispatchTest(unittest.TestCase):
             payload = dict(self.body, remaining=60, boot=board_tasks.BOOT)
             self.assertNotIn('error', board_tasks.rpc('submit', payload))
             tmux.assert_called_once()
-            changed = dict(self.body, vertical=dict(height=.51, hover=4.5, delay=2.25))
+            changed = dict(self.body, vertical=dict(self.body['vertical'], land_vel=.20))
             with self.assertRaises(TaskConflict):
                 self.queue.submit(changed)
             self.assertIn('error', board_tasks.rpc('submit', dict(payload, vertical=changed['vertical'])))
             record = board_tasks.get_record(self.body['id'])
         command = board_tasks.script_command(self.task, vertical=record['vertical'])
-        self.assertEqual(command[1:], ['--height', '0.73', '--hover', '4.5', '--delay', '2.25'])
+        self.assertEqual(command[1:], ['--height', '0.73', '--hover', '4.5', '--delay', '2.25', '--land-vel', '0.15'])
         dry = subprocess.check_output(command + ['--dry-run'], text=True)
-        for value in ('0.73 m', '4.5 s', '2.25 s'):
+        for value in ('0.73 m', '4.5 s', '2.25 s', '0.15 m/s'):
             self.assertIn(value, dry)
         resolved = self.cache / 'navigation.resolved.yaml'
         cfg = board_tasks.SCRIPTS / 'nav_test/indoor_fly_nav.yaml'
         subprocess.run(['bash', '-c', 'source "$1"; shift; nt_write_nav_config "$@"', 'test',
                         str(cfg.with_name('common.sh')), str(cfg), str(Path.home()/'test_data/mapping'/vertical_profile.MAP),
-                        '0', str(resolved), self.task['id'], command[2]], check=True, capture_output=True)
+                        '0', str(resolved), self.task['id'], command[2], *command[-2:]], check=True, capture_output=True)
         settings = yaml.safe_load(resolved.read_text())['config']
         self.assertEqual(settings['takeoff_height'], record['vertical']['height'])
         self.assertIs(settings['vertical_test_guard'], True)
+        self.assertEqual(settings['vertical_test_land_vel'], record['vertical']['land_vel'])
+
+    def test_legacy_request_and_persisted_board_receipt(self):
+        legacy = dict(height=.5, hover=3., delay=3.)
+        self.queue.submit(dict(self.body, vertical=legacy))
+        current = dict(legacy, land_vel=.10)
+        self.queue.submit(dict(self.body, vertical=current))
+        self.assertEqual(self.queue.request['vertical'], current)
+        self.assertEqual(board_tasks.script_command(self.task, vertical=legacy)[-2:], ['--land-vel', '0.1'])
+        with patch.object(board_tasks, 'STATE', self.cache / 'board'), \
+                patch.object(board_tasks, 'catalog', return_value=self.data), patch.object(board_tasks, 'tmux') as tmux:
+            with board_tasks.locked():
+                board_tasks.save(dict(self.body, vertical=legacy, state='done', boot=board_tasks.BOOT))
+            payload = dict(self.body, vertical=current, remaining=60, boot=board_tasks.BOOT)
+            self.assertNotIn('error', board_tasks.rpc('submit', payload))
+            self.assertIn('error', board_tasks.rpc('submit', dict(payload, vertical=dict(legacy, land_vel=.2))))
+            tmux.assert_not_called()
 
     def test_invalid_options_never_queue(self):
         values = self.body['vertical']
         for bad in ({}, None, dict(values, height=.29), dict(values, hover=31), dict(values, delay=.5),
-                    dict(values, height=True), dict(values, height=float('nan')), dict(values, other=1)):
+                    dict(values, height=True), dict(values, height=float('nan')), dict(values, other=1),
+                    *(dict(values, land_vel=v) for v in (.09, .21, None, True, '0.15', float('nan')))):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.queue.submit(dict(self.body, vertical=bad))
         for change in (dict(taskId='test_indoor6'), dict(mapKey='outdoor'), dict(confirmAuto=False)):

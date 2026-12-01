@@ -14,6 +14,7 @@ from threading import Lock, Thread
 import time
 
 from board_connection import fingerprint
+from manual_flight_log import ManualFlightLog
 from task_dispatch import MANUAL_FASTLIO, REQUEST_ID, TERMINAL, TTL, catalog, check_damper, check_vertical, task_for, vertical_profile
 
 ROOT = Path(__file__).resolve().parent
@@ -33,6 +34,7 @@ CONFLICT_NODES = {"/drone_reloc", "/car_bridge", "/waypoint_manager", "/offboard
 
 
 MAX_LOGS = 200
+WAIT_FCU = "板端已收到任务，等待飞控连接"
 
 
 def log_time():
@@ -49,12 +51,12 @@ def infer_level(text):
     return "info"
 
 
-def append_log(entries, text, level=None):
+def append_log(entries, text, level=None, allow_repeat=False):
     clean = str(text or "").strip()
     if not clean:
         return
     clean = clean[:430]
-    if entries and entries[-1].get("text") == clean:
+    if not allow_repeat and entries and entries[-1].get("text") == clean:
         return
     entries.append(dict(time=log_time(), text=clean, level=level or infer_level(clean)))
     if len(entries) > MAX_LOGS:
@@ -143,6 +145,8 @@ def submit(body):
         raise ValueError("请确认自动起飞任务")
     previous = get_record(request_id)
     if previous:
+        if previous.get('taskId') == vertical_profile.TASK:
+            check_vertical(previous)
         if "taskId" in previous and any(previous.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "damperDeg", "vertical")):
             raise ValueError("请求 ID 已用于另一任务")
         return
@@ -152,7 +156,7 @@ def submit(body):
         raise ValueError("板端上一任务会话正在退出，稍后重新下发")
     value = dict(id=request_id, taskId=body["taskId"], mapKey=body["mapKey"],
                  confirmAuto=body["confirmAuto"], boot=BOOT, state="waiting_fcu",
-                 message="板端已收到任务，等待飞控连接", deadline=time.monotonic() + body["remaining"],
+                 message=WAIT_FCU, deadline=time.monotonic() + body["remaining"],
                  safeGround=False, logs=[])
     append_log(value["logs"], value["message"], "info")
     for field in ("damperDeg", "vertical"):
@@ -227,9 +231,9 @@ def script_command(task, damper_deg=None, vertical=None):
         return [str(SCRIPTS / "nav_test12.sh"), "--ywl"]
     command = [str(SCRIPTS / ("nav_" + task["id"] + ".sh"))]
     if task["id"] == vertical_profile.TASK:
-        vertical_profile.validate(vertical)
+        vertical = vertical_profile.validate(vertical)
         for key in vertical_profile.PARAMETERS:
-            command += ["--" + key, str(vertical[key])]
+            command += ["--" + key.replace('_', '-'), str(vertical[key])]
         return command
     if task["id"].startswith("test_indoor"):
         command += ["--map", str(MAPS / task["mapId"]),
@@ -328,12 +332,12 @@ class FlightStatus:
                 return value
 
             manual = task.get("manual", False)
-            fcu, ext = fresh("fcu", 2, manual), fresh("ext", 1.5, manual)
+            fcu, ext = fresh("fcu", 2, stamped=True), fresh("ext", 1.5, stamped=True)
             connected = bool(fcu and fcu.connected)
             mode = fcu.mode if connected else ""
             armed = fcu.armed if connected else None
             landed = ext.landed_state if ext else None
-            ground = connected and not armed and landed == 1 and mode != "OFFBOARD"
+            ground = connected and not armed and landed == 1
             if task["id"] == MANUAL_FASTLIO:
                 odom = fresh("vision_odom", .6, stamped=True)
                 ready = (connected and odom is not None and odom.header.frame_id == "px4_odom"
@@ -376,9 +380,28 @@ class FlightStatus:
                         ready=ready, stream=stream, estimate=estimate, observer_tracking=observer_tracking, observer_note=observer_note)
 
 
+def can_start_on_ground(health):
+    return health["ground"] and health["mode"] != "OFFBOARD"
+
+
+def start_wait_reason(health):
+    if not health["connected"]:
+        return WAIT_FCU
+    if health["armed"]:
+        raise ValueError("飞控已解锁，请着地上锁后重新下发")
+    if health["landed"] in {2, 3, 4}:
+        raise ValueError("飞控未着地，请着地上锁后重新下发")
+    if not health["ground"]:
+        return "飞控已连接，等待 PX4 确认着地"
+    if not can_start_on_ground(health):
+        return "飞控已连接、已着地上锁，仍在 OFFBOARD。保持上锁，用遥控器切回定点模式（POSCTL），本次请求会继续"
+    return None
+
+
 class Progress:
-    def __init__(self):
+    def __init__(self, manual_flight=False):
         self.lock = Lock()
+        self.manual_log = ManualFlightLog() if manual_flight else None
         self.note = ""
         self.scan = None
         self.tag_coverage = ""
@@ -398,6 +421,15 @@ class Progress:
 
     def collect(self, stream):
         for line in stream:
+            if self.manual_log is not None:
+                with self.lock:
+                    if "[ OK ] 链路节点已全部退出" in line:
+                        self.fusion_stopped = True
+                    event = self.manual_log.event(line)
+                    if event:
+                        level, self.note = event
+                        self.log_message(self.note, level, allow_repeat=True)
+                continue
             print(line.rstrip(), flush=True)
             line = line.strip()
             if not line or line.startswith("----"):
@@ -465,8 +497,6 @@ class Progress:
                     self.stop_refused = True
                 if "[ OK ] 网页任务已收尾" in line:
                     self.clean_exit = True
-                if "[ OK ] 链路节点已全部退出" in line:
-                    self.fusion_stopped = True
                 if any(mark in line for mark in ("测试动作结束。", "本圈终止：", "到点，原地保持。",
                                                   "完成，终点已保持", "切出了 OFFBOARD，没有",
                                                   "已落地上锁。通道 6", "飞手接管。再测：",
@@ -475,6 +505,12 @@ class Progress:
                     self.finished = None if "进入 OFFBOARD：" in line else line[:430]
                 if "已解锁、网关在地面预发送" in line or line.endswith("阶段：COUNTDOWN"):
                     self.finished = None
+
+    def log_message(self, message, level=None, allow_repeat=False):
+        append_log(self.logs, message, level, allow_repeat)
+        if self.manual_log is not None:
+            tag = {"warn": "[WARN] ", "error": "[ERROR] "}.get(level, "")
+            print(f"[{log_time()}] {tag}{message}", flush=True)
 
     def stage(self, task, health, has_flown, vertical=None):
         with self.lock:
@@ -486,13 +522,15 @@ class Progress:
                         return "action_done", "已着地上锁，定位仍在发送，可结束任务"
                     return "running", "正在向飞控发送位姿和速度"
                 if self.manual_ready:
+                    if has_flown and health["ground"]:
+                        return "action_done", "已着地上锁，外部里程计输出中断，可结束任务"
                     return "ev_interrupted", "外部里程计输出中断，等待新数据"
                 return "preparing", "保持机体静止，等待 FAST-LIO 初始化"
             if task.get("mission") and self.mission_state:
                 event = self.mission_state
                 if event["end"] != "RUNNING":
                     return "action_done", event.get("reason") or "巡检动作已结束，等待地面收尾"
-                if event["phase"] == "WAIT_ARM" and health["ready"] and health["ground"]:
+                if event["phase"] == "WAIT_ARM" and health["ready"] and can_start_on_ground(health):
                     return "wait_arm", f"地面预检通过，遥控解锁后 {task['delay']:g} s 自动起飞"
                 if event["phase"] not in ("BRINGUP", "PREFLIGHT", "WAIT_ARM"):
                     return "running", event.get("action") or event["phase"]
@@ -576,7 +614,7 @@ class Progress:
                     return "wait_offboard", "设定值已预发送，切 OFFBOARD 后从当前位置规划到 1 号点"
                 return "wait_offboard", "设定值已预发送，可用遥控器切 OFFBOARD"
             elif (health["ready"] and health["estimate"] and self.runner_started
-                  and (health["ground"] or health["armed"])):
+                  and (can_start_on_ground(health) or health["armed"])):
                 return "wait_pilot", "定位就绪，可手飞起飞。悬停后等设定值预发送"
             return "preparing", note or "等待定位与导航预检"
 
@@ -610,24 +648,25 @@ def supervise(request_id):
     rospy.init_node("warehouse_task", anonymous=True, disable_signals=True)
     flight = FlightStatus(rospy, task)
     while True:
+        health = flight.snapshot(task)
         with locked():
             value = get_record(request_id)
             if value["state"] in TERMINAL:
                 return
             if time.monotonic() >= value["deadline"]:
-                value.update(state="expired", message="等待板端飞控连接超时，请重新确认")
+                value.update(state="expired", message="等待启动超时，请重新确认")
                 append_log(value.setdefault("logs", []), value["message"], "error")
                 save(value)
                 return
-        health = flight.snapshot(task)
-        if health["connected"] and health["armed"]:
-            raise ValueError("飞控已解锁，请着地上锁后重新下发")
-        if health["connected"] and health["landed"] in {2, 3, 4}:
-            raise ValueError("飞控未着地，请着地上锁后重新下发")
-        if health["ground"]:
+            reason = start_wait_reason(health)
+            if reason and (reason, health["mode"]) != (value["message"], value.get("mode", "")):
+                value.update(message=reason, mode=health["mode"], armed=health["armed"], landed=health["landed"])
+                append_log(value.setdefault("logs", []), reason, "warn")
+                save(value)
+        if reason is None:
             check_map(data, task)
             verify_idle()
-            if flight.snapshot(task)["ground"]:
+            if can_start_on_ground(flight.snapshot(task)):
                 break
         time.sleep(.25)
     with locked():
@@ -639,7 +678,7 @@ def supervise(request_id):
             append_log(value.setdefault("logs", []), value["message"], "error")
             save(value)
             return
-        if not flight.snapshot(task)["ground"]:
+        if not can_start_on_ground(flight.snapshot(task)):
             raise ValueError("启动时飞控地面上锁状态已变化")
         message = "开始定位与录包预检" if task.get("manual") else "开始定位与导航预检"
         if task["id"] == MANUAL_FASTLIO:
@@ -655,12 +694,14 @@ def supervise(request_id):
         child = subprocess.Popen(script_command(task, value.get("damperDeg"), value.get("vertical")), cwd=SCRIPTS, env=env, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  text=True, errors="replace", start_new_session=True)
-    progress = Progress()
+    progress = Progress(manual_flight=task["id"] == MANUAL_FASTLIO)
+    last_state_note = ("preparing", message)
+    if progress.manual_log is not None:
+        print(f"[{log_time()}] {message}", flush=True)
     reader = Thread(target=progress.collect, args=(child.stdout,), daemon=True)
     reader.start()
     has_flown = False
     stopping = False
-    last_state_note = None
     while child.poll() is None:
         health = flight.snapshot(task)
         has_flown = has_flown or bool(health["armed"] and health["landed"] == 2)
@@ -679,7 +720,8 @@ def supervise(request_id):
         with locked():
             value = get_record(request_id)
             if value.pop("stopRequested", False):
-                if flight.snapshot(task)["ground"]:
+                health = flight.snapshot(task)
+                if health["ground"]:
                     stopping = True
                     if child.poll() is None:
                         try:
@@ -693,8 +735,7 @@ def supervise(request_id):
             if (next_state, next_message) != last_state_note:
                 last_state_note = (next_state, next_message)
                 with progress.lock:
-                    if not progress.logs or progress.logs[-1]["text"] != next_message:
-                        append_log(progress.logs, next_message)
+                    progress.log_message(next_message)
                     script_logs = list(progress.logs)
             value.update(state=next_state,
                          message=next_message,
@@ -715,8 +756,6 @@ def supervise(request_id):
         cleaned = progress.stopped_cleanly(task, stopping, child.returncode)
         final_message = "已收尾，记录已写盘" if cleaned else (
             f"任务脚本退出（{child.returncode}）：" + (progress.note or value["message"]))
-        with progress.lock:
-            combined = (pre_logs + list(progress.logs))[-MAX_LOGS:]
         result = progress.mission_state if task.get("mission") else None
         if result and result["end"] in {"ABORTED", "INTERRUPTED"}:
             final_message = (result.get("reason") or result["end"]) + (" · 已收尾" if cleaned else " · 收尾异常")
@@ -724,7 +763,9 @@ def supervise(request_id):
         if task["id"] == vertical_profile.TASK and (progress.vertical_error or progress.phase != "DONE"):
             final_message = progress.vertical_error or "原地起降未完成"
             cleaned = False
-        append_log(combined, final_message, "ok" if cleaned else "error")
+        with progress.lock:
+            progress.log_message(final_message, "ok" if cleaned else "error")
+            combined = (pre_logs + progress.logs)[-MAX_LOGS:]
         value.update(state="done" if cleaned else "failed", safeGround=False,
                      message=final_message, logs=combined)
         save(value)

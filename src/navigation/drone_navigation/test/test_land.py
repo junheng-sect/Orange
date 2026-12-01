@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Gateway slow landing: descent profile, land_start()/tick() with ROS transports mocked; no FCU I/O."""
+import json
 import math
 import unittest
 from contextlib import ExitStack
@@ -10,7 +11,7 @@ from mavros_msgs.msg import EstimatorStatus, ExtendedState, PositionTarget, Stat
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Bool
 from drone_navigation.core import descend_profile
-from drone_navigation.gateway import (Gateway, LAND_PRESS, LAND_CONFIRM_GRACE,
+from drone_navigation.gateway import (FastPressCandidate, Gateway, LAND_PRESS, LAND_CONFIRM_GRACE,
                                       LAND_PRESS_TIMEOUT, LAND_CANDIDATE_HOLD, LAND_DISARM_TIMEOUT)
 from drone_navigation.msg import NavigationCommand
 from drone_navigation.ros_common import put, xyz
@@ -38,6 +39,47 @@ class DescendProfileTests(unittest.TestCase):
         for args in ((0., .3), (.1, 0.), (.1, -1.)):
             with self.assertRaises(ValueError):
                 descend_profile(0., *args)
+
+
+class FastPressSampleTests(unittest.TestCase):
+    def test_requires_prior_descent_target_crossing_and_unbroken_slow_samples(self):
+        for interruption in (dict(height=.051), dict(height=-.10), dict(vz=-.041),
+                             dict(vz=.041), dict(vxy=.251), dict(vz=float('nan'))):
+            with self.subTest(interruption=interruption):
+                candidate = FastPressCandidate()
+
+                def sample(ms, **changes):
+                    values = dict(height=.05, vz=-.04, vxy=.25, target_at_ground=True)
+                    values.update(changes)
+                    candidate.observe(ms*1_000_000, ms/1000., **values)
+                    return candidate.ready_at(ms/1000.)
+
+                for ms in range(0, 701, 100):
+                    self.assertIsNone(sample(ms))
+                self.assertIsNone(sample(800, height=.08, vz=-.15, target_at_ground=False))
+                for ms in range(900, 1501, 100):
+                    self.assertIsNone(sample(ms, target_at_ground=False))
+                for ms in range(1600, 2001, 100):
+                    self.assertIsNone(sample(ms))
+                self.assertIsNone(sample(2100, **interruption))
+                for ms in range(2200, 2610, 100):
+                    self.assertIsNone(sample(ms))
+                self.assertEqual(sample(2700), 2.7)
+
+    def test_duplicate_and_gaps_do_not_complete_hold(self):
+        for header_gap, arrival_gap in ((201, 100), (100, 201)):
+            with self.subTest(header_gap=header_gap, arrival_gap=arrival_gap):
+                c = FastPressCandidate()
+                c.observe(0, 0., .1, -.1, 0., False)
+                for ms in (100, 300, 500):
+                    c.observe(ms*1_000_000, ms/1000., .02, 0., 0., True)
+                c.observe(500_000_000, .6, .02, 0., 0., True)
+                self.assertIsNone(c.ready_at(.6))
+                for delta in (0, 100, 300, 500):
+                    receipt = (500+arrival_gap+delta)/1000.
+                    c.observe((500+header_gap+delta)*1_000_000, receipt, .02, 0., 0., True)
+                    self.assertEqual(c.ready_at(receipt), receipt if delta == 500 else None)
+                self.assertIsNone(c.ready_at(receipt + .201))
 
 
 class GatewayLandTests(unittest.TestCase):
@@ -76,9 +118,19 @@ class GatewayLandTests(unittest.TestCase):
         self.refresh(g, p=(1., 2., .05), airborne=False)
         return g
 
-    def refresh(self, g, p=(1., 2., 1.05), airborne=True, state=True, at_rest=False):
+    def refresh(self, g, p=(1., 2., 1.05), airborne=True, state=True, at_rest=False, velocity=None):
         """New paired PX4 sample, input heartbeat, estimator status and landed state."""
-        g.px = self.odom(p); g.px_at = g.input_at = g.owners_at = self.now
+        px = self.odom(p)
+        if velocity is None:
+            g.px = px
+            g.px_at = self.now
+        else:
+            nav = self.odom(p)
+            nav.header.frame_id = 'drone_odom'
+            px.header.frame_id, px.child_frame_id = 'px4_map', 'drone_base'
+            put(px.twist.twist.linear, velocity)
+            g.on_pair(nav, px)
+        g.input_at = g.owners_at = self.now
         g.input_ok = g.owners_ok = True
         if state and g.state is not None and self.now - g.state_at >= 1.:
             g.on_state(State(connected=True, armed=g.state.armed, mode=g.state.mode))
@@ -184,8 +236,8 @@ class GatewayLandTests(unittest.TestCase):
     def advance(self,g,seconds,p=(1.,2.,.07),airborne=True,velocity=(0.,0.,0.)):
         until=self.now+seconds
         while self.now<until-1e-8:
-            self.now=min(until,self.now+.02);self.refresh(g,p=p,airborne=airborne)
-            put(g.px.twist.twist.linear,velocity);g.tick()
+            self.now=min(until,self.now+.02);self.refresh(g,p=p,airborne=airborne,velocity=velocity)
+            g.tick()
 
     def run_workers(self):
         while self.workers:
@@ -239,6 +291,97 @@ class GatewayLandTests(unittest.TestCase):
         self.assertEqual(g.land_state,'STOPPED')
         self.assertIn('before near-ground',g.fault)
         self.assertEqual(g.land_disarm_count,0)
+
+    def test_selected_descent_speed_continues_through_final_15cm_until_press(self):
+        for speed in (.15, .20):
+            with self.subTest(speed=speed):
+                g = self.airborne(z=.55, config=dict(CONFIG, vertical_test_guard=True, vertical_test_land_vel=speed))
+                self.assertTrue(g.land_start(None).success)
+                near_ground = False
+                for _ in range(400):
+                    # Follow the preceding target until the feet reach the original surface.
+                    z = max(g.ground_z, g.hold_p[2])
+                    vz = g.hold_v[2] if z > g.ground_z else 0.
+                    self.advance(g, .02, p=(1., 2., z), velocity=(0., 0., vz))
+                    if g.land_state != 'DESCENDING':
+                        break
+                    if g.ground_z < z <= g.ground_z + .15:
+                        near_ground = True
+                        self.assertAlmostEqual(self.sent(g).velocity.z, -speed)
+                self.assertTrue(near_ground)
+                self.assertEqual(g.land_state, 'PRESSING')
+                self.assertEqual(g.land_press_source, 'near_ground_slowdown')
+                self.assertAlmostEqual(self.sent(g).velocity.z, -.65)
+                self.assertEqual(g.land_disarm_count, 0)
+                self.advance(g, .02)
+                self.assertEqual(json.loads(g.stat.publish.call_args[0][0].data)['land_press_source'],
+                                 'near_ground_slowdown')
+
+    def test_fast_path_yields_to_ground_or_takeover_and_resets_on_next_descent(self):
+        for interrupt in ('ground', 'takeover'):
+            with self.subTest(interrupt=interrupt):
+                g = self.airborne(z=.55, config=dict(CONFIG, vertical_test_guard=True, vertical_test_land_vel=.20))
+                self.assertTrue(g.land_start(None).success)
+                self.advance(g, 3., p=(1., 2., .23), velocity=(0., 0., -.20))
+                self.advance(g, .50)
+                self.assertEqual(g.land_state, 'DESCENDING')
+                if interrupt == 'ground':
+                    self.advance(g, .02, airborne=False)
+                    self.assertEqual(g.land_state, 'TOUCHED')
+                else:
+                    g.on_state(State(connected=True, armed=True, mode='POSCTL'))
+                    self.assertEqual(g.land_state, 'STOPPED')
+                    self.assertEqual(g.land_disarm_count, 0)
+                    g.on_state(State(connected=True, armed=True, mode='OFFBOARD'))
+                self.assertIsNone(g.land_press_source)
+                self.refresh(g, p=(1., 2., .55))
+                self.assertTrue(g.prepare(None).success)
+                self.advance(g, 1.1, p=(1., 2., .55))
+                self.assertTrue(g.land_start(None).success)
+                self.assertFalse(g.fast_press.saw_descent)
+                self.advance(g, 3., p=(1., 2., .23))
+                self.advance(g, .7)
+                self.assertEqual(g.land_state, 'DESCENDING')
+                self.assertIsNone(g.land_press_source)
+
+    def test_vertical_candidate_allows_margin_at_max_descent_setpoint(self):
+        g = self.airborne(z=.55, config=dict(CONFIG, vertical_test_guard=True, vertical_test_land_vel=.20))
+        self.assertTrue(g.land_start(None).success)
+        self.advance(g, 1.5, velocity=(0., 0., -.21))
+        started = g.land_candidate_at
+        self.assertIsNotNone(started)
+        self.advance(g, 1.4, velocity=(0., 0., -.25))
+        self.assertEqual(g.land_candidate_at, started)
+        self.assertEqual(g.land_state, 'DESCENDING')
+        self.assertAlmostEqual(self.sent(g).velocity.z, -.20)
+        self.advance(g, .2, velocity=(0., 0., -.25))
+        self.assertEqual(g.land_state, 'PRESSING')
+        self.assertEqual(g.land_press_source, 'low_slow_hold')
+        self.assertAlmostEqual(self.sent(g).velocity.z, -.65)
+
+    def test_other_presets_keep_candidate_speed_limit(self):
+        g = self.airborne()
+        self.assertTrue(g.land_start(None).success)
+        self.assertIsNone(g.fast_press)
+        self.advance(g, .5, velocity=(0., 0., -.20))
+        self.assertIsNotNone(g.land_candidate_at)
+        self.advance(g, .02, velocity=(0., 0., -.201))
+        self.assertIsNone(g.land_candidate_at)
+
+    def test_vertical_over_candidate_speed_resets_timer_and_times_out_at_target_limit(self):
+        g = self.airborne(z=.55, config=dict(CONFIG, vertical_test_guard=True, vertical_test_land_vel=.20))
+        self.assertTrue(g.land_start(None).success)
+        self.advance(g, 1.)
+        self.assertIsNotNone(g.land_candidate_at)
+        self.advance(g, .02, velocity=(0., 0., -.251))
+        self.assertIsNone(g.land_candidate_at)
+        self.advance(g, 2.1)
+        self.assertEqual(g.land_state, 'DESCENDING')
+        self.advance(g, 2.4, velocity=(0., 0., -.251))
+        self.assertTrue(g.land_limit_reached)
+        self.assertEqual(g.land_state, 'STOPPED')
+        self.assertIn('before near-ground confirmation', g.fault)
+        self.assertEqual(g.land_disarm_count, 0)
 
     def test_candidate_timer_resets_and_never_requests_disarm_in_air(self):
         g=self.airborne();self.assertTrue(g.land_start(None).success)
@@ -380,6 +523,11 @@ class GatewayLandTests(unittest.TestCase):
                 self.gateway(params={'~land_vel': bad})
         g = self.gateway(params={'~land_vel': .2})
         self.assertAlmostEqual(g.land_v, .2)
+        for bad in (.09, .21, float('nan'), True):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.gateway(config=dict(CONFIG, vertical_test_guard=True, vertical_test_land_vel=bad))
+        g = self.gateway(config=dict(CONFIG, vertical_test_land_vel=.2), params={'~land_vel': .12})
+        self.assertEqual(g.land_v, .12)
 
 
 if __name__ == '__main__':

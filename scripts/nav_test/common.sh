@@ -108,17 +108,16 @@ stop_child() { # stop_child <pidfile> <名字> <INT|TERM> <最多等几秒>：�
 
 fc_armed() { timeout 3 rostopic echo -n1 /mavros/state 2>/dev/null | grep -q '^armed: True'; }
 
+nt_ground_stop() { timeout 8 python3 -B "$NT_DIR/test12_state.py" ground-stop; }
+
 # ---------------------------------------------------------------- 收尾 ------
 SHUTTING_DOWN=0
 finish() { # finish <退出码> [force]：信号触发时飞机还解锁着就不收尾；启动失败、链路掉了用 force
-  local _code="$1"
+  local _code="$1" _ground_guard=0
   [ "$SHUTTING_DOWN" -eq 1 ] && return
   if [ "${2:-}" != force ] && { [ -n "${WAREHOUSE_TASK_ID:-}" ] || [ "${NT_GROUND_CLEANUP:-0}" = 1 ]; }; then
-    local _fcu _ext
-    _fcu="$(timeout 3 rostopic echo -n1 /mavros/state 2>/dev/null)"
-    _ext="$(timeout 3 rostopic echo -n1 /mavros/extended_state 2>/dev/null)"
-    if ! grep -qx 'connected: True' <<<"$_fcu" || ! grep -qx 'armed: False' <<<"$_fcu" \
-        || grep -qE '^mode: .*OFFBOARD' <<<"$_fcu" || ! grep -qx 'landed_state: 1' <<<"$_ext"; then
+    _ground_guard=1
+    if ! nt_ground_stop; then
       warn "收尾被拒：等待飞控确认已着地并上锁"
       return
     fi
@@ -146,6 +145,12 @@ finish() { # finish <退出码> [force]：信号触发时飞机还解锁着就�
   if [[ -n ${ODOM_JOB:-} ]] && ! child_pid "$PF_WAIT_ODOM" >/dev/null; then wait "$ODOM_JOB" 2>/dev/null || true; fi
   if declare -F test_cleanup >/dev/null; then
     test_cleanup || _cleanup_ok=0
+  fi
+  # Camera/runner cleanup can take seconds. Recheck before releasing the flight chain.
+  if (( _ground_guard )) && ! nt_ground_stop; then
+    SHUTTING_DOWN=0
+    warn "收尾被拒：飞控未确认着地上锁，导航和定位继续运行"
+    return
   fi
   if [[ -n ${PF_GATEWAY:-} ]]; then stop_child "$PF_GATEWAY" "网关" INT 10 || _cleanup_ok=0; fi
   if [[ -n ${PF_STAGE:-} ]]; then stop_child "$PF_STAGE" "启动探针" TERM 5 || _cleanup_ok=0; fi
@@ -343,7 +348,7 @@ nav_test_main() {
   else
     run_test
   fi
-  hr; log "测试动作结束。链路继续运行（飞控仍在收外部定位）：切回定点、降落、上锁后 Ctrl+C 收尾"
+  hr; log "测试动作结束。链路继续运行（飞控仍在收外部定位）。着地上锁后可收尾"
   local _nav_gone=0
   while :; do
     sleep 2

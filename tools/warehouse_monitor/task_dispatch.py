@@ -76,7 +76,7 @@ def check_damper(body):
 
 def check_vertical(body):
     if body.get('taskId') == vertical_profile.TASK:
-        vertical_profile.validate(body.get('vertical'))
+        body['vertical'] = vertical_profile.validate(body.get('vertical'))
     elif 'vertical' in body:
         raise ValueError('当前任务不接受原地起降参数')
 

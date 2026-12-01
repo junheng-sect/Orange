@@ -5,7 +5,7 @@ import { wideLine } from "./scene_parts.js";
 const byId = id => document.getElementById(id);
 const terminal = new Set(["done", "failed", "cancelled", "expired"]);
 const labels = {
-  queued: "等待上电", waiting_fcu: "等待飞控连接", preparing: "定位与预检",
+  queued: "等待上电", waiting_fcu: "等待启动", preparing: "定位与预检",
   wait_pilot: "等待遥控起飞", wait_offboard: "等待遥控切 OFFBOARD",
   wait_arm: "等待遥控解锁", running: "执行中", action_done: "动作结束，等待收尾",
   ev_interrupted: "外部里程计中断",
@@ -115,7 +115,7 @@ export function createTasks({ rig, focusRoute, redraw }) {
   let autoFollow = true;
   let lastOnline = null;
   let currentLogTaskId = "";
-  let lastBackendTail = new Map();
+  const lastBackendLogs = new Map();
   let lastFallbackByTask = new Map();
 
   const selected = () => data.tasks.find(task => task.id === selector.value);
@@ -179,20 +179,15 @@ export function createTasks({ rig, focusRoute, redraw }) {
     const backendLogs = Array.isArray(status?.logs) ? status.logs : [];
     if (backendLogs.length) {
       const sigs = backendLogs.map(item => `${item.time}|${item.text}`);
-      const prev = lastBackendTail.get(id);
-      let start = 0;
-      if (prev) {
-        const lastIndex = sigs.lastIndexOf(prev.lastSig);
-        if (lastIndex >= 0) {
-          start = lastIndex + 1;
-        } else if (sigs.length >= prev.count) {
-          start = prev.count;
-        }
-      }
+      // A board acknowledgement can replace the desktop's pending line at the same index.
+      const previous = lastBackendLogs.get(id);
+      let start = sigs.length;
+      while (start > 0 && !previous?.has(sigs[start - 1])) start--;
       for (let i = start; i < backendLogs.length; i++) {
         toAppend.push(backendLogs[i]);
       }
-      lastBackendTail.set(id, { count: backendLogs.length, lastSig: sigs[sigs.length - 1] });
+      lastBackendLogs.set(id, new Set(sigs));
+      if (lastBackendLogs.size > 4) lastBackendLogs.delete(lastBackendLogs.keys().next().value);
     } else if (fallbackText) {
       const key = `${current.state}|${fallbackText}`;
       if (lastFallbackByTask.get(id) !== key) {
@@ -421,11 +416,9 @@ export function createTasks({ rig, focusRoute, redraw }) {
         ? "等待 Orange Pi 重连后再收尾。"
         : task?.mapId === null
           ? "着地上锁后点「结束任务并收尾」。"
-        : !active.canStop && active.mode === "OFFBOARD"
-          ? "着地上锁后，用遥控器切回定点模式（POSCTL），关通道 6，再点「结束任务并收尾」。"
-          : !active.canStop
-            ? "等待飞控确认着地上锁；关通道 6 后点「结束任务并收尾」。"
-            : "关通道 6 后点「结束任务并收尾」。显示「已收尾」后再断电。";
+        : !active.canStop
+          ? "等待飞控确认着地并上锁。"
+          : "关通道 6，确认封包后点「结束任务并收尾」。显示「已收尾」后再断电。";
     }
   }
 
@@ -536,7 +529,7 @@ export function createTasks({ rig, focusRoute, redraw }) {
       const summary = byId("task-vertical-confirm");
       summary.hidden = !body.vertical;
       if (body.vertical) {
-        summary.textContent = `起飞高度 ${body.vertical.height} m，停稳后悬停 ${body.vertical.hover} s，随后原地慢降。`;
+        summary.textContent = `起飞高度 ${body.vertical.height} m，停稳后悬停 ${body.vertical.hover} s，以 ${body.vertical.land_vel} m/s 降至近地下压阶段。`;
       }
       dialog.returnValue = "cancel";
       dialog.showModal();

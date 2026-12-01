@@ -91,14 +91,14 @@ npm install --no-save --no-package-lock three@0.180.0 esbuild@0.25.12
 
 打开本机巡检页，在「预设任务」选择任务。带航线的任务需要先加载对应地图。
 
-- **手飞 · FAST-LIO 融合**可直接选择，无需地图。确认后保持机体静止，等待 MID-360S、FAST-LIO2 和重力对齐桥初始化。网页根据 `/fastlio/vision_odom` 的新鲜回显显示位姿和速度的发送状态。飞控侧是否采纳外部定位需查看 PX4 估计器。飞手用遥控器完成起降，着地上锁后点「结束任务并收尾」。此预设使用常驻 MAVROS，不启动重定位、导航或通道 6 录包。
+- **手飞 · FAST-LIO 融合**可直接选择，无需地图。确认后保持机体静止，等待 MID-360S、FAST-LIO2 和重力对齐桥初始化。网页根据 `/fastlio/vision_odom` 的新鲜回显显示位姿和速度的发送状态。飞控侧是否采纳外部定位需查看 PX4 估计器。飞手用遥控器完成起降，着地上锁后点「结束任务并收尾」。此预设使用常驻 MAVROS，不启动重定位、导航或通道 6 录包。网页和 `warehouse-nav` 终端显示状态变化、告警和收尾结果。完整融合日志在任务收尾后归档到板端工作空间的 `logs/fusion/`。
 
 - 室外图 `20261105_114605_outdoor` 提供 test1–12。室内飞扫图 `20261114_101654_indoor_fly_raw_000001` 提供室内 test1–4，采用 `--ev-mode odom`。旧室内图可在折叠的「手工预览」中加载原有点位。
 - 「确认任务，等待上电」将请求保存在电脑服务内，最多等待 15 分钟。板端连接后由 `warehouse-nav` tmux 会话等待飞控，确认地面上锁后启动测试。刷新页面或断开 Wi-Fi 不会结束已启动的任务。电脑服务重启会清除未送达请求，板端重启需要重新下发。
 - 室外 test6、test10、test11 选中后有独立确认。等「等待遥控解锁」再地面解锁，脚本会切 OFFBOARD 并起飞。带导航的手飞起飞任务按网页提示悬停，等设定值预发送后切 OFFBOARD。
 - 室外 test12 全程遥控手飞。原室外重定位确认、FAST-LIO2 与通道 6 录包器就绪后，可拨通道 6，确认录包后静置 20 秒。网页主位姿与已飞轨迹使用 FAST-LIO2 经原重定位对齐到地图的结果。DLL 在旁路匹配先验图，加载、失配和退出只改变对照简表的可用性。落地上锁后关通道 6，确认已封包再点击「结束任务并收尾」。板端可直接执行 `"$ORANGE_ROOT"/scripts/nav_test12.sh`，或加 `--no-dll` 使用原手飞录包入口。
 - 室外 **test12 · YWL** 使用同一套手飞和录包流程，地图位姿来自 YWL。板端入口为 `"$ORANGE_ROOT"/scripts/nav_test12.sh --ywl`。YWL 失效时网页回到仍有效的 FAST-LIO2 地图位姿并显示原因。
-- 飞行中以遥控器接管。着地上锁后，结束通道 6 录包，再从网页收尾。板端可用 `tmux attach -t warehouse-nav` 查看运行输出，`Ctrl+B D` 分离。日志在板端 `~/test_data/nav_test`，网页启动的目录名称带有请求 ID 前八位。
+- 飞行中以遥控器接管。飞控确认着地上锁后，即使模式仍为 OFFBOARD，也可点击「结束任务并收尾」。有录包的任务先关闭通道 6 并等待封包。板端可用 `tmux attach -t warehouse-nav` 查看运行输出，`Ctrl+B D` 分离。导航任务日志在板端 `~/test_data/nav_test`，网页启动的目录名称带有请求 ID 前八位。
 - 室内 test3 由飞手起飞悬停，设定值预发送后切 OFFBOARD，从当前位置规划到货架左下拍照点。到点后对准货架，按左下、左上、右上、右下拍摄，每点保存一张全分辨率 PNG 和时间戳、位姿。任务只跑一圈，照片和目标记录在同一板端日志目录。现场确认机体及顶部结构后方可实飞。
 - 室内 **test3_1 · 四点 AprilTag 识别** 沿用 test3 航线，每点稳住 1 s 后拍一张全图，并在 2 s 窗口统计 tag36h11。每点每个 ID 在 `apriltag_observations.csv` 占一行，保留图像时间戳、命中帧数及代表帧的机体位姿。终点显示 0–5 的覆盖数、缺失和额外 ID。板端入口 `"$ORANGE_ROOT"/scripts/nav_test_indoor3_1.sh`，支持 `--preview`。
 - 室内 test4 沿用四个拍照点。每个观察点识别标签后，按本批最短访问顺序到各标签前方 0.8 m（相机光心）读取 QR，最后返回右下悬停。任务栏显示当前标签和读取结果，图上青绿色编号为本批扫码顺序。板端也可运行 `"$ORANGE_ROOT"/scripts/nav_test_indoor4.sh`。
@@ -126,11 +126,11 @@ python3 "$ORANGE_ROOT"/tools/warehouse_monitor/export_dll_drift.py "$bag" "${bag
 
 ### 室内原地起降测试
 
-在「室内图」选择「室内原地起降测试」。起飞高度相对本趟起飞位置，默认 0.50 m。连续停稳 2 s 后额外悬停，默认 3 s，再原地慢降。确认框显示本趟三个参数。预检通过后拨通道 6 录包，在 POSCTL 地面人工解锁。确认着地上锁后，切回定点、关通道 6 并在网页收尾。
+在「室内图」选择「室内原地起降测试」。起飞高度相对本趟起飞位置，默认 0.50 m。连续停稳 2 s 后额外悬停，默认 3 s，再原地慢降。确认框显示本趟起飞高度、悬停时间、解锁倒计时和降落速度。预检通过后拨通道 6 录包，在 POSCTL 地面人工解锁。确认着地上锁后关通道 6，等待封包并在网页收尾。
 
-本预设以 0.10 m/s 慢降，近地低速连续 3 s 后进入 `PRESSING`，改发 0.65 m/s 向下速度。0.50 m 无有效 HTE 的复测目标是从首次下压到飞控实际上锁约 3 s 内，现场观察触地有无弹跳。用配对 bag 和 ULog 核对 `hover_thrust_estimate.valid`、`has_low_throttle`，分别量取首次下压至 PX4 `landed`、`landed` 至实际上锁的时间。
+网页「降落速度」默认为 0.10 m/s，可填 0.10–0.20 m/s。最后 15 cm 继续使用所填速度。进入 `PRESSING` 有两种方式。本趟已从 5 cm 以上向下运动超过 4 cm/s，下降目标到起飞面后，若在参考面上方 5 cm 以内、实测垂速绝对值 ≤4 cm/s 且水平速度 ≤25 cm/s 持续 0.5 s，走快速路径。后备路径在参考面上方 15 cm 以内、垂速绝对值和水平速度均 ≤25 cm/s 持续 3 s 时触发。两条路径均受实测高度下限约束，触发后改发 0.65 m/s 向下速度。可在飞行记录的 `landing_states[].state.land_press_source` 查到 `near_ground_slowdown` 或 `low_slow_hold`。0.50 m 无有效 HTE 的复测目标是从首次下压到飞控实际上锁约 3 s 内，现场观察触地有无弹跳。用配对 bag 和 ULog 核对 `hover_thrust_estimate.valid`、`has_low_throttle`，分别量取首次下压至 PX4 `landed`、`landed` 至实际上锁的时间。
 
-板端也可运行 `scripts/nav_test_indoor_takeoff_land.sh --height 0.50 --hover 3 --delay 3`。加 `--dry-run` 可离线查看参数。本趟配置、bag、`flight_*.json` 和 `goal_*.json` 位于相同的任务目录。记录中的 `MPC_TKO_RAMP_T` 来自地面只读采样，`null` 表示未读到。
+板端也可运行 `scripts/nav_test_indoor_takeoff_land.sh --height 0.50 --hover 3 --delay 3 --land-vel 0.15`。加 `--dry-run` 可离线查看参数。本趟 `navigation.resolved.yaml` 的 `config.vertical_test_land_vel` 和 `flight_*.json` 的 `parameters.land_vel` 记录所选速度，与 bag 同目录。记录中的 `MPC_TKO_RAMP_T` 来自地面只读采样，`null` 表示未读到。
 
 ## 空地系留联合视图
 

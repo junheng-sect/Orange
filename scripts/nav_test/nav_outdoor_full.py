@@ -327,6 +327,7 @@ class FullRunner(GlobalRunner):
                     speed=p[2] if valid_pose else None,
                     gateway=self.s.get('gateway_status'), takeoff=self.s.get('gateway_status', 'takeoff'),
                     land=self.s.get('gateway_status', 'land'),
+                    land_press_source=self.s.get('gateway_status', 'land_press_source'),
                     land_target_z=self.s.get('gateway_status', 'land_target_z'),
                     land_ground_z=self.s.get('gateway_status', 'land_ground_z'),
                     land_limit_z=self.s.get('gateway_status', 'land_limit_z'),

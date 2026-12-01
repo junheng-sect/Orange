@@ -11,6 +11,7 @@
   <arg name="odom_timeout" default="0.5"/>
   <!-- Reset run-specific keys on the resident master before applying this launch's YAML. -->
   <param name="drone_nav/config/vertical_test_guard" value="false" type="bool"/>
+  <param name="drone_nav/config/vertical_test_land_vel" value="0.10" type="double"/>
   <param name="drone_nav/config/takeoff_height" value="1.0" type="double"/>
   <rosparam ns="drone_nav" command="load" file="$(arg config)"/>
   <param name="drone_nav/config/allow_short_goals" value="$(arg allow_short_goals)" type="bool"/>

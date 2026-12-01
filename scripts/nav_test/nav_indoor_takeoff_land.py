@@ -37,10 +37,13 @@ class VerticalFlight(FullRunner):
         self.save()
 
     def verify_profile(self):
+        configured = self.cfg.get('vertical_test_land_vel')
+        reported = self.s.get('gateway_status', 'vertical_test_land_vel')
+        if configured != self.a.land_vel or reported != self.a.land_vel:
+            raise Stopped(f'降落速度不一致（m/s）：任务 {self.a.land_vel}，配置 {configured}，网关 {reported}')
         if (Path(self.cfg['map_id']).name != MAP or self.cfg.get('vertical_test_guard') is not True
                 or self.cfg.get('takeoff_height') != self.a.height
                 or self.s.get('gateway_status', 'vertical_test_height') != self.a.height
-                or self.s.get('gateway_status', 'vertical_test_land_vel') != .1
                 or self.cfg.get('max_vel_z') != .3 or self.cfg.get('max_acc_z') != .3
                 or self.cfg.get('allow_unknown_above') is not False):
             raise Stopped('室内地图、网关起飞高度或竖直限制与本趟配置不一致')
