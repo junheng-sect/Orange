@@ -8,7 +8,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 import yaml
 import rospy
-from geometry_msgs.msg import Vector3Stamped
+from geometry_msgs.msg import PoseArray, TransformStamped, Vector3Stamped
+from tf2_msgs.msg import TFMessage
 from sensor_msgs.msg import PointCloud2
 from mavros_msgs.msg import ExtendedState, EstimatorStatus
 from bag_recorder_node import RcBagRecorder, topic_type_registry
@@ -35,6 +36,20 @@ class TopicTests(unittest.TestCase):
                 stack.enter_context(patch.object(rospy, name))
             node = RcBagRecorder()
         return node, [c.args[0] for c in subscriber.call_args_list]
+
+    def test_tether_topics_and_static_edges_at_bag_open(self):
+        cfg = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']
+        required = {'/car/pose', '/car/status', '/drone_reloc/pose', '/drone_reloc/status',
+                    '/tf', '/tf_static', '/tether_winch_control/endpoints', '/tether_winch_control/status'}
+        self.assertTrue(required.issubset(cfg['topics']))
+        self.assertIs(topic_type_registry()['/tether_winch_control/endpoints'], PoseArray)
+        self.assertIn('/car/status', cfg['latched_topics'])
+        node, _ = self.recorder(topics=cfg['topics'])
+        for child in ('drone_base','drone_map','car_map'):
+            edge = TransformStamped(child_frame_id=child)
+            node._data_callback(TFMessage(transforms=[edge]), '/tf_static')
+        self.assertEqual([t.child_frame_id for t in node._latched['/tf_static'].transforms],
+                         ['drone_base','drone_map','car_map'])
 
     def test_cloud_default_off_does_not_subscribe(self):
         _, subscribed = self.recorder()

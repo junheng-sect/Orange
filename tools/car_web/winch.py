@@ -21,7 +21,7 @@ def validate_duty(value):
     return value
 
 
-def resolve_winch_config(cli_host, cli_port, car_web_dir):
+def resolve_winch_config(cli_host, cli_port, car_web_dir, *, legacy_defaults=True):
     directory = Path(car_web_dir)
     root = directory.parent.parent
     host = cli_host if cli_host is not None else os.environ.get("WINCH_HOST")
@@ -44,7 +44,7 @@ def resolve_winch_config(cli_host, cli_port, car_web_dir):
                 if key == "WINCH_PORT" and port is None:
                     port = value.strip("'\"")
     yaml = root / "src/drivers/tether_winch_control/config/winch.yaml"
-    if (host is None or port is None) and yaml.is_file():
+    if legacy_defaults and (host is None or port is None) and yaml.is_file():
         in_tcp = False
         for line in yaml.read_text().splitlines():
             line = line.split("#", 1)[0].rstrip()

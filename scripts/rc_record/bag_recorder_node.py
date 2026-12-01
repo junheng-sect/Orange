@@ -39,7 +39,7 @@ import rospy
 from std_msgs.msg import String
 from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import TransformStamped
-from geometry_msgs.msg import (PoseStamped, PoseWithCovarianceStamped, TwistStamped,
+from geometry_msgs.msg import (PoseArray, PoseStamped, PoseWithCovarianceStamped, TwistStamped,
                                Vector3Stamped)
 from nav_msgs.msg import Odometry, Path
 from sensor_msgs.msg import Imu, PointCloud2
@@ -63,7 +63,8 @@ DEFAULT_TOPICS = [
     '/mavros/odometry/out',
     '/fastlio/vision_odom',
     '/fastlio/odom_world',
-    '/tether_winch_control/status',
+    '/tether_winch_control/status', '/tether_winch_control/endpoints',
+    '/car/pose', '/car/status', '/drone_reloc/pose', '/drone_reloc/status', '/drone_reloc/result', '/tf', '/tf_static',
     '/Odometry',
     '/livox/imu',
     '/front_marker_control/control_mode',
@@ -75,7 +76,7 @@ DEFAULT_TOPICS = [
 DLL_MODE = '/nav_test/observer'
 DLL_TOPICS = ('/drone_reloc/pose', '/dll_localization/pose', '/dll_localization/correction',
               '/dll_localization/status', DLL_MODE)
-DEFAULT_LATCHED_TOPICS = ['/front_marker_control/control_mode']
+DEFAULT_LATCHED_TOPICS = ['/front_marker_control/control_mode', '/car/status', '/drone_reloc/result', '/tf_static']
 
 
 def topic_type_registry():
@@ -99,6 +100,9 @@ def topic_type_registry():
         '/Odometry': Odometry,
         '/livox/imu': Imu,
         '/tf': TFMessage,
+        '/car/pose': PoseStamped, '/car/status': String,
+        '/tether_winch_control/endpoints': PoseArray,
+        '/drone_reloc/status': String, '/drone_reloc/result': String,
         '/tf_static': TFMessage,
         '/drone_reloc/pose': PoseStamped,
         '/dll_localization/pose': PoseStamped,
@@ -137,8 +141,6 @@ def topic_type_registry():
             '/drone_nav/planner_status': String,
             '/drone_nav/executor_status': String,
             '/drone_nav/gateway_status': String,
-            '/drone_reloc/status': String,
-            '/drone_reloc/result': String,
         })
     except ImportError:
         rospy.logwarn('navigation recording types not built; existing recorder topics remain available')
@@ -374,7 +376,12 @@ class RcBagRecorder(object):
 
     def _data_callback(self, message, topic):
         with self._lock:
-            if topic in self._latched:
+            if topic == '/tf_static' and topic in self._latched:
+                previous = self._latched[topic]
+                edges = {t.child_frame_id:t for t in previous.transforms} if previous else {}
+                edges.update((t.child_frame_id,t) for t in message.transforms)
+                self._latched[topic] = TFMessage(transforms=list(edges.values()))
+            elif topic in self._latched:
                 self._latched[topic] = message
             if self._bag is None or not self._session.recording():
                 return

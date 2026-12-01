@@ -200,20 +200,23 @@ class Controller:
                 if displacement > limit:
                     raise ValueError('localization position jump')
             self._last_stamp, self._last_receive, self._last_position = stamp, now, p
-            self._distance = distance
-            self._samples.append((stamp, distance))
-            while self._samples and stamp - self._samples[0][0] > self.config.window_sec + 1e-9:
-                self._samples.popleft()
-            self._velocity = self._slope()
-            if self.mode in ('LOW', 'HIGH'):
-                if self._velocity is None:
-                    # A rate drop must not keep a previous HIGH command alive.
-                    self._trip('insufficient localization samples while enabled')
-                else:
-                    self._select_level(stamp)
+            self._record_distance(stamp, distance)
         except (ValueError, TypeError, OverflowError) as error:
             self._trip(str(error))
         return self.status()
+
+    def _record_distance(self, stamp, distance):
+        self._distance = distance
+        self._samples.append((stamp, distance))
+        while self._samples and stamp - self._samples[0][0] > self.config.window_sec + 1e-9:
+            self._samples.popleft()
+        self._velocity = self._slope()
+        if self.mode in ('LOW', 'HIGH'):
+            if self._velocity is None:
+                # A rate drop must not keep a previous HIGH command alive.
+                self._trip('insufficient localization samples while enabled')
+            else:
+                self._select_level(stamp)
 
     def _slope(self):
         if len(self._samples) < self.config.min_samples:

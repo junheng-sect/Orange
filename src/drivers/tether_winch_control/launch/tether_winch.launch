@@ -1,8 +1,15 @@
 <launch>
+  <arg name="anchor_mode" default="fixed" />
   <arg name="simulation_values" default="false" />
-  <arg name="config" default="$(find tether_winch_control)/config/winch.yaml" />
-  <node pkg="tether_winch_control" type="tether_winch_node" name="tether_winch_control" output="screen">
+  <arg name="config" default="$(eval find('tether_winch_control') + '/config/' + ('winch_car.yaml' if arg('anchor_mode') == 'car' else 'winch.yaml'))" />
+  <arg name="winch_host" default="$(optenv WINCH_HOST)" />
+  <arg name="winch_port" default="$(optenv WINCH_PORT 8080)" />
+  <node pkg="tether_winch_control" type="tether_winch_node" name="tether_winch_control" output="screen" clear_params="true">
     <rosparam command="load" file="$(arg config)" />
-    <rosparam if="$(arg simulation_values)" command="load" file="$(find tether_winch_control)/config/simulation.yaml" />
+    <param name="anchor_mode" value="$(arg anchor_mode)" />
+    <param if="$(eval arg('anchor_mode') == 'car')" name="tcp/host" type="str" value="$(arg winch_host)" />
+    <param if="$(eval arg('anchor_mode') == 'car')" name="tcp/port" type="int" value="$(arg winch_port)" />
+    <rosparam if="$(eval arg('simulation_values') and arg('anchor_mode') == 'fixed')" command="load" file="$(find tether_winch_control)/config/simulation.yaml" />
+    <param if="$(eval arg('simulation_values') and arg('anchor_mode') == 'car')" name="transport" value="mock" />
   </node>
 </launch>

@@ -1,4 +1,6 @@
 """Unified map calibration (config/map_frame.yaml) and planar SE(3) helpers; column vectors, left multiplication."""
+import hashlib
+import json
 import math
 import os
 import numpy as np
@@ -37,9 +39,21 @@ def load(path):
 def pose_xyyaw(msg):
     """x, y, yaw of a rosbridge geometry_msgs/PoseStamped dict."""
     p,q=msg['pose']['position'],msg['pose']['orientation']
-    return p['x'],p['y'],math.atan2(2*(q['w']*q['z']+q['x']*q['y']),1-2*(q['y']**2+q['z']**2))
+    xyz = [float(p[k]) for k in ('x','y','z')]
+    values = [float(q[k]) for k in ('x','y','z','w')]
+    norm = math.hypot(*values)
+    if not all(map(math.isfinite,xyz)) or not math.isfinite(norm) or norm < 1e-9:
+        raise ValueError('invalid raw car pose')
+    x,y,z,w = (v/norm for v in values)
+    return xyz[0],xyz[1],math.atan2(2*(w*z+x*y),1-2*(y*y+z*z))
 
 
 def car_base(F,pose):
     """car_map<-car_base: the car's tracked pose raised to car_base_height (car lidar height)."""
     x,y,th=pose_xyyaw(pose);return se2(x,y,F['height'],math.degrees(th))
+
+def signature(site):
+    """Identity of the actual maps and transforms loaded by a running bridge."""
+    values = [site['drone_map'], site['car_map_id'], site['height'],
+              site['map_drone'].tolist(), None if site['map_car'] is None else site['map_car'].tolist()]
+    return hashlib.sha256(json.dumps(values, allow_nan=False).encode()).hexdigest()

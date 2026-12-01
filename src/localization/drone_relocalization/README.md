@@ -168,7 +168,7 @@ roslaunch drone_relocalization relocalize.launch map_dir:=$HOME/test_data/mappin
 | `/drone_reloc/map` | latched `PointCloud2`，先验点云，`drone_map` 系 |
 | `/drone_reloc/pose` | `PoseStamped`，`drone_map` 中的 `drone_base` 姿态，沿用记录的安装 TF |
 | `/drone_reloc/result` | latched `String` JSON v2；只有双确认后 `ok=true, confirmed=true`；首轮可有 `candidate_ok=true` 但 `ok=false` |
-| `/drone_reloc/status` | latched + 1Hz `String` JSON：时间戳、state、valid、why、次数、确认数、`tracking=false` |
+| `/drone_reloc/status` | latched + 1Hz `String` JSON：时间戳、当前地图名 `map`、state、valid、why、次数、确认数、`tracking=false` |
 | `/tf` | 动态 `drone_map→drone_odom`，变换值固定，只随新鲜里程计推进时间戳 |
 
 本套安装 TF 的平移为0，因此 drone_base 原点仍是雷达 IMU，不代表已补偿到机体重心。

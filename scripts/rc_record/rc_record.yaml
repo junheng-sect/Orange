@@ -32,6 +32,10 @@ rc_bag_recorder:
     - /mavros/odometry/out                    # ev_mode=odom 时实际送飞控的位姿 + 速度
     - /fastlio/vision_odom                    # 同上的本地回显（不送飞控时只有它）
     - /fastlio/odom_world
+    - /car/pose
+    - /car/status
+    - /drone_reloc/pose
+    - /tether_winch_control/endpoints
     - /tether_winch_control/status
     - /Odometry
     - /livox/imu
@@ -59,6 +63,7 @@ rc_bag_recorder:
     - /tf_static
   # 只在变化时发布的 latch 话题：平时缓存最新一条，开包时先补写当前值（须同时在 topics 里）
   latched_topics:
+    - /car/status
     - /tf_static
     - /drone_reloc/result
     - /front_marker_control/control_mode

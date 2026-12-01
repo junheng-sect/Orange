@@ -120,6 +120,7 @@ class RosNode:
 
     def publish_status(self,force=False):
         now=time.monotonic();s=self.ctl.status(self.rospy.Time.now().to_sec());key=(s['state'],s['why'],s['valid'],s['confirmations'])
+        s['map'] = os.path.basename(os.path.normpath(self.args.map))
         if force or key!=self.last_status or now-self.status_time>=1.:
             if self.last_status is not None and self.last_status[2] and not s['valid']:
                 self.pub_result.publish(self.String(json.dumps(dict(schema_version=2,ok=False,confirmed=False,

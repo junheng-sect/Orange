@@ -1,0 +1,3 @@
+<launch>
+  <test test-name="attach_session" pkg="tether_winch_control" type="integration_attach.py" time-limit="50"/>
+</launch>

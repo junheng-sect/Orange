@@ -18,7 +18,7 @@ import uuid
 import numpy as np
 import rospy
 from diagnostic_msgs.msg import DiagnosticArray
-from geometry_msgs.msg import PoseStamped, TransformStamped
+from geometry_msgs.msg import PoseArray, PoseStamped, TransformStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import String
@@ -125,6 +125,8 @@ class Monitor:
         self.subs = []
         self.winch = self.car_status = None
         self.winch_at = self.car_status_at = 0
+        self.tether_points = None
+        self.tether_points_at = 0.
         self.car_source = None
         self.bridge_tf = {}
 
@@ -149,6 +151,7 @@ class Monitor:
             ("/drone_nav/bspline", Bspline, self.on_legacy_plan, {}),
             ("/drone_nav/executor_status", String, self.on_executor, {}),
         ]
+        topics.append(("/tether_winch_control/endpoints", PoseArray, self.on_endpoints, {}))
         topics.append(("/car/status", String, self.on_car_status, {}))
         if WinchStatus is not None:
             topics.append(("/tether_winch_control/status", WinchStatus, self.on_winch, {}))
@@ -284,13 +287,21 @@ class Monitor:
         def number(value):
             return value if math.isfinite(value) else None
 
-        value = dict(mode=msg.mode, enabled=msg.enabled, inputValid=msg.input_valid, reason=msg.reason,
+        header = getattr(msg, "_connection_header", None) or {}
+        value = dict(anchorMode=header.get("anchor_mode", "fixed"), frame=msg.header.frame_id, mode=msg.mode, enabled=msg.enabled, inputValid=msg.input_valid, reason=msg.reason,
                      distanceM=number(msg.distance_m), radialVelocityMps=number(msg.radial_velocity_mps),
                      commandValid=msg.command_valid, targetDuty=number(msg.target_duty),
                      lastSentDuty=number(msg.last_sent_duty), lastSendTime=number(msg.last_send_time.to_sec()),
                      communicationError=msg.communication_error)
         with self.lock:
             self.winch_at, self.winch = time.monotonic(), value
+
+    def on_endpoints(self, msg):
+        points = [list(xyz(p.position)) for p in msg.poses]
+        with self.lock:
+            self.tether_points = (points if msg.header.frame_id == "map" and len(points) == 2
+                                  and np.isfinite(points).all() else None)
+            self.tether_points_at = time.monotonic()
 
     def on_car_status(self, msg):
         try:
@@ -543,6 +554,7 @@ class Monitor:
                 edges = next(iter(self.bridge_tf.values()))
             bridge = dict(status=status, mapFromDroneMap=edges.get("drone_map"), mapFromCarMap=edges.get("car_map")) if self.car_status or self.bridge_tf else None
             result = dict(
+                tetherEndpoints=self.tether_points if now-self.tether_points_at <= .5 else None,
                 winch=self.winch if now - self.winch_at <= 1.5 else None, carBridge=bridge,
                 epoch=self.epoch, localMap=local_map, mapKey=self.map_key, mapId=self.map_path.parent.name if self.map_path else None,
                 mapError=self.map_error, relocation=self.relocation[2] if now - self.relocation[0] <= 2.5 else "WAITING",

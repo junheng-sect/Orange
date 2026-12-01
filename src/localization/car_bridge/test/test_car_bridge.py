@@ -59,7 +59,7 @@ class CarStateTests(unittest.TestCase):
     def setUp(self):self.F=calib.load(CFG)
 
     def test_calibrated_map(self):
-        b=FakeBridge(**{'/tracked_pose':pose(),'/current_floormap':{'mapId':self.F['car_map_id'],'mapName':'10.21'},'/local_global_score':{'data':[.5,.9]}})
+        b=FakeBridge(**{'/tracked_pose':pose(),'/current_floormap':{'mapId':self.F['car_map_id'],'mapName':'10.21'},'/local_global_score':{'data':[.5,.9]},'/location_status':{'data':3}})
         p,why=car_state(b,self.F);self.assertIsNotNone(p);self.assertEqual(why,'')
         s=status(b,self.F,100.5);self.assertTrue(s['valid'] and s['online'] and s['map_ok']);self.assertEqual(s['score'],.9);self.assertEqual(s['age_s'],.5)
 

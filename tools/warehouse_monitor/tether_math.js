@@ -64,8 +64,12 @@ function attachment(p, offset) {
 export function computeRelativeTether(drone, car, droneOffset, carOffset) {
   const attachPos = attachment(drone, droneOffset),
     anchorPos = attachment(car, carOffset);
+  return relativeEndpoints(anchorPos, attachPos, car.yawDeg, drone.yawDeg);
+}
+
+export function relativeEndpoints(anchorPos, attachPos, carYaw, droneYaw) {
   const [dx, dy, dz] = attachPos.map((v, i) => v - anchorPos[i]),
-    a = rad(car.yawDeg);
+    a = rad(carYaw);
   return {
     attachPos,
     anchorPos,
@@ -76,7 +80,7 @@ export function computeRelativeTether(drone, car, droneOffset, carOffset) {
     dist3dM: Math.hypot(dx, dy, dz),
     carForward: dx * Math.cos(a) + dy * Math.sin(a),
     carLeft: -dx * Math.sin(a) + dy * Math.cos(a),
-    relYawDeg: wrap(drone.yawDeg - car.yawDeg)
+    relYawDeg: wrap(droneYaw - carYaw)
   };
 }
 export class RadialVelocityEstimator {
@@ -107,4 +111,13 @@ export class RadialVelocityEstimator {
     if (this.vr > .03) this.trend = 'paying_out';else if (this.vr < -.03) this.trend = 'reeling_in';else if (this.trend === 'paying_out' && this.vr < .015 || this.trend === 'reeling_in' && this.vr > -.015) this.trend = 'steady';
     return this.vr;
   }
+}
+
+export function boardTetherGeometry(points, transform, carYaw, droneYaw) {
+  if (!transform || !Array.isArray(points) || points.length !== 2 ||
+      !points.every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite))) return null;
+  const inv = invertRigid(poseMatrix(transform));
+  const [anchor, attach] = points.map(([x,y,z]) =>
+    [0,4,8].map(i => inv[i]*x + inv[i+1]*y + inv[i+2]*z + inv[i+3]));
+  return relativeEndpoints(anchor, attach, carYaw, droneYaw);
 }

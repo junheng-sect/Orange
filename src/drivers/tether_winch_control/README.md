@@ -6,6 +6,27 @@
 `DUTY=<整数>#`。电机始终向收线方向施力，DUTY 越大力矩越大；放线由无人机拉动。
 本包不控制飞机，不发送飞行设定值。
 
+## 移动小车锚点
+
+在板端仓库根目录运行。首先参考 [car_bridge 标定说明](../../localization/car_bridge/README.md) 选定地图对。真实模式读取 `WINCH_HOST`、`WINCH_PORT` 或板端私有 `tools/car_web/winch.local.json`，也可在仓库私有 `.env` 中设置这两个变量。地址为设备的数字 IPv4，端口默认 8080。缺少地址时，脚本在启动定位或发送命令前报错。
+
+| 入口 | 用途 |
+|---|---|
+| `./scripts/tether_car_test.sh --handheld --mock` | 手持联调，保留实机阈值与档位，绞盘传输使用 mock |
+| `./scripts/tether_car_test.sh --handheld` | 手持联调并连接真实绞盘，收到第一帧定位前也会尝试发送回落值 100 |
+| `./scripts/tether_car_test.sh --flight` | 独立手飞，复用 fusion 和通道 6 录包，着地上锁后 Ctrl+C |
+| `./scripts/tether_car_test.sh --attach --mock` | 接入另一个任务的定位核心，核对地图和车桥实际加载的外参，按需补启重定位或车桥；去掉 `--mock` 使用真实绞盘 |
+
+可覆盖 `--map`、`--map-frame`、`--reloc-config`、`--winch-config` 和 `--car <主机>:9090`。交互终端使用 tmux 会话 `tether_car`，每次日志和连续 bag 位于 `~/test_data/tether_car_test/<启动时间>/`。`--no-record` 关闭连续 bag，flight 的 RC 录包仍由通道 6 控制。接入模式退出只收尾本次创建的进程。
+
+`anchor_mode:=car` 对应 `config/winch_car.yaml`。地图地面为零，车定位原点高 0.20 m，车体出线偏移为 [0, 0, 0.03] m，机端挂点默认取重定位的雷达 IMU 原点。控制器按无人机时间在相邻车位姿间插值，最大间隔 0.20 s；平移线性插值，车体航向沿最短弧插值。车数据使用板端接收时间，网络延迟仍会影响同步精度。
+
+对 0.4 s 内至少 4 个距离样本拟合斜率。持续靠近用 HIGH=220，静止或远离用 LOW=10，距锚点 0.10 m 内抑制 HIGH。时间配对中断、机车定位失效、静态外参变化或 TCP 出错都会触发回落 100。处理原因后运行 `rosservice call /tether_winch_control/set_enabled true` 显式恢复。启动等待、故障原因以及最后一次 TCP 写入均可在 `/tether_winch_control/status` 查看。
+
+`/tether_winch_control/endpoints` 为 `geometry_msgs/PoseArray`，帧名 `map`，时间取本次计算的无人机帧；前两个位置依次是车端出线口、机端挂点，姿态字段为单位四元数。联合页在板端联动期间从这两个位置画线。终端、连续录包和通道 6 bag 使用同一组话题。
+
+现场依次验证两位置静态误差、mock 双动、真实绞盘手推和低空双动。单独移动车、单独移动飞机、双方相向和同向同速都要观察；在 mock 阶段断开车数据，检查 1.5 s 内进入 FAULT 并保持锁存。几何距离衡量端点直线间距，实际放线长度与张力需现场观察。
+
 ## 参数
 
 日常修改 `config/winch.yaml`，保存后重启绕线器节点生效；没有运行时热更新。

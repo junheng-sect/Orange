@@ -1,6 +1,7 @@
 # 新飞扫图以起飞方向为 +X，地面由 meta.json 的可信地面拟合确定。
 drone_map: 20261114_101654_indoor_fly_raw_000001
-car_map_id: null
+car_map_id: 1792549441088
 map_from_drone_map: {x: 0.0, y: 0.0, z: 0.156832916873914, yaw_deg: 0.0}
-map_from_car_map: null
+# 2026-11-30 两张地图离线配准，车图地面在统一 map 下为零。
+map_from_car_map: {x: -0.646115, y: -0.917458, z: 0.0, yaw_deg: 1.78648}
 car_base_height: 0.20

@@ -91,6 +91,7 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   page.setDefaultTimeout(7000);
+  let boardPoints = null;
   let bridge = null,
     automatic = true,
     carMap = 88,
@@ -199,7 +200,12 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
       cloudId: 1,
       cloud: plan,
       carBridge: bridge,
+      tetherEndpoints: boardPoints,
       winch: automatic ? {
+        anchorMode: boardPoints ? 'car' : 'fixed',
+        frame: boardPoints ? 'map' : 'drone_odom',
+        distanceM: boardPoints ? .27 : null,
+        inputValid: true,
         mode: 'LOW',
         enabled: true,
         commandValid: true,
@@ -316,6 +322,11 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   };
   await page.waitForFunction(() => document.querySelector('#align-open').textContent.includes('板端 TF'));
   assert.equal(await page.textContent('#cx'), '5.00');
+  automatic = true;
+  boardPoints = [[1,2,.23],[1,2,.50]];
+  await page.waitForFunction(() => document.querySelector('#dist').textContent === '0.27' && document.querySelector('#height').textContent === '0.27' && document.querySelector('#vr').textContent === '0.20');
+  automatic = false;
+  boardPoints = null;
   bridge.status.drone_map = old;
   await page.waitForFunction(() => document.querySelector('#align-open').textContent.includes('本地校准'));
   await page.selectOption('#display-map', old);

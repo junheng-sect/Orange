@@ -1,0 +1,8 @@
+<launch>
+  <include file="$(find tether_winch_control)/launch/tether_winch.launch">
+    <arg name="anchor_mode" value="car"/>
+    <arg name="winch_host" value="127.0.0.1"/>
+    <arg name="winch_port" value="18081"/>
+  </include>
+  <test test-name="tcp_car_node" pkg="tether_winch_control" type="integration_car_tcp.py" time-limit="55"/>
+</launch>

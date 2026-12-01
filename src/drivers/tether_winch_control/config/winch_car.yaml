@@ -1,0 +1,22 @@
+transport: tcp
+auto_enable: true
+status_rate_hz: 20.0
+tcp:
+  port: 8080
+  timeout_sec: 0.5
+  resend_sec: 1.0
+controller:
+  frame_id: map
+  attachment_offset: [0.0, 0.0, 0.0]
+  car_anchor_offset: [0.0, 0.0, 0.03]
+  low_duty: 10
+  high_duty: 220
+  fallback_duty: 100
+  window_sec: 0.4
+  min_samples: 4
+  pair_gap_sec: 0.20
+  timeout_sec: 0.5
+  car_timeout_sec: 1.0
+  status_timeout_sec: 2.5
+  car_max_position_speed_mps: 2.5
+  car_position_jump_slack_m: 0.15

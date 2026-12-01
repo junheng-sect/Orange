@@ -1,13 +1,18 @@
 """ROS adapter. Wall-clock watchdog keeps running when /clock stops."""
+import json
 import math
 import threading
 import time
 
 import rospy
+from geometry_msgs.msg import Pose, PoseArray, PoseStamped
+from std_msgs.msg import String
+from tf2_msgs.msg import TFMessage
 from nav_msgs.msg import Odometry
 from std_srvs.srv import SetBool, SetBoolResponse
 from tether_winch_control.msg import WinchStatus
 
+from .car_controller import CarConfig, CarController
 from .controller import Config, Controller, finite_number
 from .transport import make_transport
 
@@ -15,7 +20,11 @@ from .transport import make_transport
 class WinchNode:
     def __init__(self):
         params = dict(rospy.get_param('~controller', {}))
-        self.controller = Controller(Config(**params))
+        mode = rospy.get_param('~anchor_mode', 'fixed')
+        if mode not in ('fixed', 'car'):
+            raise ValueError('anchor_mode must be fixed or car')
+        self.moving = mode == 'car'
+        self.controller = CarController(CarConfig(**params)) if self.moving else Controller(Config(**params))
         auto_enable = rospy.get_param('~auto_enable', True)
         if not isinstance(auto_enable, bool):
             raise ValueError('auto_enable must be a boolean')
@@ -33,10 +42,21 @@ class WinchNode:
             raise ValueError('status_rate_hz must be between 1 and 100')
         self.period = 1.0 / rate
         self.last_mode = None
-        self.publisher = rospy.Publisher('~status', WinchStatus, queue_size=1)
-        self.subscriber = rospy.Subscriber(
-            rospy.get_param('~odom_topic', '/fastlio/odom_world'),
-            Odometry, self.on_odometry, queue_size=1, tcp_nodelay=True)
+        self.publisher = rospy.Publisher('~status', WinchStatus, queue_size=1, headers={'anchor_mode': mode})
+        if self.moving:
+            self.endpoint_pub = rospy.Publisher('~endpoints', PoseArray, queue_size=4)
+            self.subscribers = []
+            for side, prefix in (('car', '/car'), ('drone', '/drone_reloc')):
+                for kind, message, callback in (('pose', PoseStamped, self.on_pose),
+                                                ('status', String, self.on_status)):
+                    topic = rospy.get_param('~%s_%s_topic' % (side, kind), prefix+'/'+kind)
+                    self.subscribers.append(rospy.Subscriber(
+                        topic, message, callback, callback_args=side, queue_size=8, tcp_nodelay=True))
+            self.subscribers.append(rospy.Subscriber('/tf_static', TFMessage, self.on_static, queue_size=20))
+        else:
+            self.subscriber = rospy.Subscriber(
+                rospy.get_param('~odom_topic', '/fastlio/odom_world'),
+                Odometry, self.on_odometry, queue_size=1, tcp_nodelay=True)
         self.service = rospy.Service('~set_enabled', SetBool, self.on_enabled)
         self.thread = threading.Thread(target=self.watchdog, name='winch-watchdog', daemon=True)
         rospy.on_shutdown(self.shutdown)
@@ -50,6 +70,8 @@ class WinchNode:
         if not self.auto_enable_pending or not self.controller.status().input_valid:
             return
         if not self.transport.prepare_enable():
+            if self.moving and self.controller.mode == 'DISABLED':
+                self.controller.reason = 'waiting for successful TCP fallback send'
             return
         success, reason = self.controller.enable(now, source_now)
         if success:
@@ -59,9 +81,56 @@ class WinchNode:
     def on_transport_error(self, reason):
         with self.lock:
             if not self.stop_event.is_set():
-                self.controller.trip(reason)
+                if self.moving and self.auto_enable_pending and self.controller.mode == 'DISABLED':
+                    self.controller.reason = 'waiting for TCP fallback send: ' + reason
+                    rospy.logwarn('%s', self.controller.reason)
+                else:
+                    self.controller.trip(reason)
+                    rospy.logerr('%s; automatic control latched FAULT', reason)
                 self.transport.update(self.controller.status(), time.monotonic())
-                rospy.logerr('%s; automatic control latched FAULT', reason)
+
+    def on_pose(self, msg, side):
+        with self.lock:
+            if self.stop_event.is_set():
+                return
+            p, q = msg.pose.position, msg.pose.orientation
+            now = time.monotonic()
+            pairs = self.controller.observe_pose(
+                side, msg.header.stamp.to_sec(), (p.x, p.y, p.z), (q.x, q.y, q.z, q.w),
+                msg.header.frame_id, now, rospy.get_time())
+            self.transport.update(self.controller.status(), now)
+            for stamp, anchor, attach in pairs or ():
+                endpoints = PoseArray()
+                endpoints.header.stamp = rospy.Time.from_sec(stamp)
+                endpoints.header.frame_id = 'map'
+                for point in (anchor, attach):
+                    pose = Pose()
+                    pose.position.x, pose.position.y, pose.position.z = point
+                    pose.orientation.w = 1.
+                    endpoints.poses.append(pose)
+                self.endpoint_pub.publish(endpoints)
+
+    def on_status(self, msg, side):
+        with self.lock:
+            if self.stop_event.is_set():
+                return
+            try:
+                data = json.loads(msg.data)
+            except ValueError:
+                data = {}
+            now = time.monotonic()
+            self.controller.observe_status(side, data, now, rospy.get_time())
+            self.transport.update(self.controller.status(), now)
+
+    def on_static(self, msg):
+        with self.lock:
+            if self.stop_event.is_set():
+                return
+            for edge in msg.transforms:
+                if edge.header.frame_id == 'map':
+                    t,q = edge.transform.translation,edge.transform.rotation
+                    self.controller.transform(edge.child_frame_id,(t.x,t.y,t.z),(q.x,q.y,q.z,q.w))
+            self.transport.update(self.controller.status(), time.monotonic())
 
     def on_odometry(self, message):
         with self.lock:
@@ -140,6 +209,12 @@ class WinchNode:
             self.controller.disable()
             self.transport.update(self.controller.status(), time.monotonic())
         self.transport.close()
+        if self.moving and self.transport.name == 'tcp':
+            result = self.transport.snapshot()
+            if result['communication_error']:
+                rospy.logerr('Final fallback TCP write unconfirmed: %s', result['communication_error'])
+            else:
+                rospy.loginfo('Final TCP write DUTY=%s (no hardware feedback)', result['last_sent_duty'])
         if threading.current_thread() is not self.thread:
             self.thread.join(timeout=1.0)
 

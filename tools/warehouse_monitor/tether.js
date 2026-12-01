@@ -2,7 +2,7 @@ import { startDroneStatus } from './drone-status.js';
 import { decodeMap, asFloats } from './map_layers.js';
 import { connectCar } from './tether_car.js';
 import { tetherScene } from './tether_scene.js';
-import { poseMatrix, mulMat4, invertRigid, matrixToSe2, carPoseToDroneMap, solveCoLocatedAlignment, computeRelativeTether, RadialVelocityEstimator } from './tether_math.js';
+import { poseMatrix, mulMat4, invertRigid, matrixToSe2, carPoseToDroneMap, solveCoLocatedAlignment, computeRelativeTether, boardTetherGeometry, RadialVelocityEstimator } from './tether_math.js';
 const $ = id => document.getElementById(id);
 const scene = tetherScene(),
   estimator = new RadialVelocityEstimator();
@@ -91,14 +91,23 @@ function render() {
     calibration = alignment(),
     native = car?.fresh() ? car.pose : null;
   const vehicle = loaded && calibration && native && car.loc !== 1 ? carPoseToDroneMap(calibration.droneFromCar, native, calibration.carBaseHeight) : null;
-  const geometry = vehicle && drone ? computeRelativeTether(drone, vehicle, calibration.droneAttachOffset, calibration.carAnchorOffset) : null;
+  const auto = recent() ? result.winch : null;
+  const moving = auto?.anchorMode === 'car' && auto.frame === 'map';
+  const bridge = result?.carBridge;
+  const boardReady = current() && bridge?.status?.valid && bridge.status.drone_map_ok &&
+    bridge.status.map_ok && bridge.status.drone_map === selected?.id && auto?.inputValid &&
+    (!car?.floor || String(bridge.status.map_id) === String(car.floor.mapId));
+  const geometry = moving
+    ? (boardReady ? boardTetherGeometry(result.tetherEndpoints, bridge.mapFromDroneMap,
+        vehicle?.yawDeg, drone?.yawDeg) : null)
+    : vehicle && drone ? computeRelativeTether(drone, vehicle, calibration.droneAttachOffset, calibration.carAnchorOffset) : null;
   const key = JSON.stringify([selected?.key, epoch, car?.session, calibration]);
   if (key !== geometryKey || !geometry) {
     estimator.reset();
     sample = '';
     geometryKey = key;
   }
-  if (geometry && sample !== drone.stamp + '/' + native.at) {
+  if (!moving && geometry && sample !== drone.stamp + '/' + native.at) {
     sample = drone.stamp + '/' + native.at;
     estimator.update(performance.now() / 1000, geometry.dist3dM);
   }
@@ -115,7 +124,6 @@ function render() {
     };
   }
   scene?.update(drone, vehicle, geometry, calibration, car?.points || [], key);
-  const auto = recent() ? result.winch : null;
   const state = auto ? {
     LOW: '放线 · LOW',
     HIGH: '收线 · HIGH',
@@ -133,6 +141,7 @@ function render() {
   put('notice', mapError || (!loaded ? '等待本机地图' : !calibration ? '当前地图未标定车图外参' : !drone ? '等待所选地图的无人机位姿' : !vehicle ? '等待小车定位' : ''));
   $('notice').hidden = !$('notice').textContent;
   const autoValues = [];
+  if (Number.isFinite(auto?.lastSentDuty)) autoValues.push('最近 TCP 写出 ' + num(auto.lastSentDuty, 0));
   if (auto?.commandValid) autoValues.push('目标 DUTY ' + num(auto.targetDuty, 0));
   if (Number.isFinite(auto?.radialVelocityMps)) autoValues.push('节点径向速度 ' + num(auto.radialVelocityMps) + ' m/s');
   put('auto-state', autoValues.join(' · '));
@@ -148,10 +157,10 @@ function render() {
     cy: vehicle?.y,
     cyaw: vehicle?.yawDeg,
     cspeed: car?.speed,
-    dist: geometry?.dist3dM,
+    dist: moving ? (boardReady ? auto.distanceM : null) : geometry?.dist3dM,
     horiz: geometry?.horizM,
     height: geometry?.dz,
-    vr: geometry ? estimator.vr : null
+    vr: moving ? (boardReady ? auto.radialVelocityMps : null) : geometry ? estimator.vr : null
   })) put(id, num(value, id.endsWith('yaw') ? 1 : 2));
   put('deltas', geometry ? 'ΔX ' + num(geometry.dx) + ' m　ΔY ' + num(geometry.dy) + ' m　ΔYaw ' + num(geometry.relYawDeg, 1) + '°' : '');
   put('car-frame', geometry ? '车体前向 ' + num(geometry.carForward) + ' m　左向 ' + num(geometry.carLeft) + ' m' : '');

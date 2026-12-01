@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { se2Matrix, mulMat4, invertRigid, matrixToSe2, poseMatrix, carPoseToDroneMap, solveCoLocatedAlignment, computeRelativeTether, RadialVelocityEstimator } from './tether_math.js';
+import { se2Matrix, mulMat4, invertRigid, matrixToSe2, poseMatrix, carPoseToDroneMap, solveCoLocatedAlignment, computeRelativeTether, boardTetherGeometry, RadialVelocityEstimator } from './tether_math.js';
 const near = (a, b, t = 1e-7) => assert.ok(Math.abs(a - b) < t, `${a} != ${b}`);
 test('旧室内图离线配准方向和地面高度', () => {
   const drone = se2Matrix(1.06774, -1.25381, .1589, -90.53119),
@@ -75,4 +75,13 @@ test('半秒拟合、进出阈值、断流清空', () => {
   }
   assert.equal(e.update(20, 2), null);
   assert.equal(e.vr, null);
+});
+
+test('板端 map 端点按飞扫图地面修正显示', () => {
+  const geo = boardTetherGeometry([[1,2,.23], [1,2,.50]],
+    {x:1,y:2,z:.156833,yawDeg:90}, 0, 90);
+  near(geo.anchorPos[0], 0);
+  near(geo.anchorPos[2], .23-.156833);
+  near(geo.dist3dM, .27);
+  near(geo.dz, .27);
 });
