@@ -128,6 +128,8 @@ python3 "$ORANGE_ROOT"/tools/warehouse_monitor/export_dll_drift.py "$bag" "${bag
 
 在「室内图」选择「室内原地起降测试」。起飞高度相对本趟起飞位置，默认 0.50 m。连续停稳 2 s 后额外悬停，默认 3 s，再原地慢降。确认框显示本趟三个参数。预检通过后拨通道 6 录包，在 POSCTL 地面人工解锁。确认着地上锁后，切回定点、关通道 6 并在网页收尾。
 
+本预设以 0.10 m/s 慢降，近地低速连续 3 s 后进入 `PRESSING`，改发 0.65 m/s 向下速度。0.50 m 无有效 HTE 的复测目标是从首次下压到飞控实际上锁约 3 s 内，现场观察触地有无弹跳。用配对 bag 和 ULog 核对 `hover_thrust_estimate.valid`、`has_low_throttle`，分别量取首次下压至 PX4 `landed`、`landed` 至实际上锁的时间。
+
 板端也可运行 `scripts/nav_test_indoor_takeoff_land.sh --height 0.50 --hover 3 --delay 3`。加 `--dry-run` 可离线查看参数。本趟配置、bag、`flight_*.json` 和 `goal_*.json` 位于相同的任务目录。记录中的 `MPC_TKO_RAMP_T` 来自地面只读采样，`null` 表示未读到。
 
 ## 空地系留联合视图

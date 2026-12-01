@@ -8,8 +8,9 @@ import numpy as np
 import rospy
 from mavros_msgs.msg import EstimatorStatus, ExtendedState, PositionTarget, State
 from nav_msgs.msg import Odometry
+from std_msgs.msg import Bool
 from drone_navigation.core import descend_profile
-from drone_navigation.gateway import (Gateway, LAND_PRESS, LAND_CONFIRM_GRACE, LAND_PRESS_V,
+from drone_navigation.gateway import (Gateway, LAND_PRESS, LAND_CONFIRM_GRACE,
                                       LAND_PRESS_TIMEOUT, LAND_CANDIDATE_HOLD, LAND_DISARM_TIMEOUT)
 from drone_navigation.msg import NavigationCommand
 from drone_navigation.ros_common import put, xyz
@@ -87,17 +88,25 @@ class GatewayLandTests(unittest.TestCase):
             setattr(est, name, True)
         est.const_pos_mode_status_flag = at_rest or not airborne
         g.on_est(est)
-        g.on_ext(ExtendedState(landed_state=AIR if airborne else GROUND))
+        ext = ExtendedState(landed_state=AIR if airborne else GROUND)
+        ext.header.stamp = rospy.Time.now()
+        g.on_ext(ext)
+        if g.vertical_test:
+            g.vertical_permit(Bool(True))
 
     def sent(self, g):
         return g.output.publish.call_args[0][0]
 
-    def airborne(self, z=1.05):
+    def airborne(self, z=1.05, config=CONFIG):
         """On the ground: record the ground reference with prepare_takeoff, then fly to z and re-prepare."""
-        g = self.gateway()
+        g = self.gateway(config)
         self.assertTrue(g.prepare_takeoff(None).success)
         self.assertAlmostEqual(g.ground_z, .05)
         g.on_state(State(connected=True, armed=True, mode='OFFBOARD'))
+        self.now += 1.
+        self.refresh(g, p=(1., 2., g.ground_z), airborne=False)
+        g.tick()
+        self.assertTrue(g.takeoff(None).success)
         self.now += 1.
         self.refresh(g, p=(1., 2., z), airborne=True)
         self.assertTrue(g.prepare(None).success)
@@ -189,7 +198,7 @@ class GatewayLandTests(unittest.TestCase):
         m=self.sent(g)
         self.assertTrue(m.type_mask & PositionTarget.IGNORE_PZ)
         self.assertFalse(m.type_mask & (PositionTarget.IGNORE_PX|PositionTarget.IGNORE_PY|PositionTarget.IGNORE_VZ))
-        self.assertAlmostEqual(m.velocity.z,-LAND_PRESS_V)
+        self.assertAlmostEqual(m.velocity.z,-.35)
         self.assertEqual((m.position.x,m.position.y,m.yaw),(1.,2.,.3))
         self.assertEqual(g.land_disarm_count,0)
         self.advance(g,LAND_PRESS_TIMEOUT+.1)
@@ -199,6 +208,24 @@ class GatewayLandTests(unittest.TestCase):
         np.testing.assert_allclose(xyz(self.sent(g).velocity),0.)
         self.assertFalse(self.sent(g).type_mask & PositionTarget.IGNORE_PZ)
         self.assertFalse(g.land_start(None).success)
+
+    def test_vertical_preset_fast_press_stops_on_measured_descent(self):
+        g = self.airborne(z=.55, config=dict(CONFIG, vertical_test_guard=True, takeoff_height=.50))
+        self.assertTrue(g.land_start(None).success)
+        self.advance(g, 2.9)
+        self.assertEqual(g.land_state, 'DESCENDING')
+        self.assertAlmostEqual(self.sent(g).velocity.z, -.10)
+        self.advance(g, .2)
+        self.assertEqual(g.land_state, 'PRESSING')
+        self.assertTrue(self.sent(g).type_mask & PositionTarget.IGNORE_PZ)
+        self.assertAlmostEqual(self.sent(g).velocity.z, -.65)
+        self.advance(g, .02, velocity=(0., 0., -.40))
+        self.assertEqual(g.land_state, 'PRESSING')
+        self.advance(g, .02, velocity=(0., 0., -.50))
+        self.assertEqual(g.land_state, 'STOPPED')
+        self.assertIn('lost low/slow condition', g.fault)
+        self.assertAlmostEqual(self.sent(g).velocity.z, 0.)
+        self.assertEqual(g.land_disarm_count, 0)
 
     def test_position_endpoint_keeps_velocity_and_cannot_claim_contact_high_up(self):
         g=self.airborne();self.assertTrue(g.land_start(None).success)

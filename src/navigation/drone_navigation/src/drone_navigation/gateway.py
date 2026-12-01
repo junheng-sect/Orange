@@ -17,6 +17,8 @@ LAND_CONFIRM_GRACE=2. # bounded contact acquisition at the position target limit
 LAND_ACTIVE=('DESCENDING','PRESSING','TOUCHED')
 LAND_CANDIDATE_HOLD=3. # low and slow is permission to press, never proof of touchdown
 LAND_PRESS_V=.35 # reference land_with_tracking_v2: sustained Z velocity, not a throttle command
+VERTICAL_TEST_LAND_PRESS_V=.65
+LAND_PRESS_MAX_MEASURED_VZ=.40 # local-frame speed limit for every press, independent of the setpoint
 LAND_PRESS_TIMEOUT=5.
 LAND_DISARM_INTERVAL=1.
 LAND_DISARM_TIMEOUT=5.
@@ -67,6 +69,7 @@ class Gateway:
         rospy.Subscriber('/drone_nav/cancel',Empty,self.on_cancel,queue_size=1)
         rospy.Subscriber('/drone_nav/arrived',Empty,self.on_arrived,queue_size=1)
         self.vertical_test = self.c.get('vertical_test_guard') is True
+        self.land_press_v = VERTICAL_TEST_LAND_PRESS_V if self.vertical_test else LAND_PRESS_V
         rospy.Subscriber('/mavros/extended_state',ExtendedState,self.on_ext,queue_size=1)
         self.vertical_status = (dict(vertical_test_height=self.takeoff_h, vertical_test_land_vel=self.land_v)
                                 if self.vertical_test else {})
@@ -298,7 +301,7 @@ class Gateway:
         if self.land_state=='DESCENDING' and self.land_candidate_at is not None and wall-self.land_candidate_at>=LAND_CANDIDATE_HOLD:
             self.land_state='PRESSING';self.land_press_at=wall
         if self.land_state=='PRESSING':
-            if not self.land_candidate(LAND_PRESS_V+.05):return self.stop_landing('near-ground velocity press lost low/slow condition; pilot takeover required')
+            if not self.land_candidate(LAND_PRESS_MAX_MEASURED_VZ):return self.stop_landing('near-ground velocity press lost low/slow condition; pilot takeover required')
             if wall-self.land_press_at>=LAND_PRESS_TIMEOUT:
                 return self.stop_landing('landing not detected after %.1f s velocity press; pilot takeover required'%LAND_PRESS_TIMEOUT)
         t0,p0,z1=self.land;s,ds=descend_profile(wall-t0,self.land_v,self.takeoff_a)
@@ -310,7 +313,7 @@ class Gateway:
                 return self.stop_landing('landing not detected at target limit before near-ground confirmation; pilot takeover required')
             # Do not zero descent or let Z position error cancel it at the artificial endpoint.
             self.land_velocity_only=True
-        if self.land_state=='PRESSING':self.land_velocity_only=True;v[2]=-LAND_PRESS_V
+        if self.land_state=='PRESSING':self.land_velocity_only=True;v[2]=-self.land_press_v
         self.hold_p,self.hold_v=p.copy(),v.copy();self.land_target_z=float(p[2])
         return p,v,self.hold_yaw
     def estimator_ok(self):
