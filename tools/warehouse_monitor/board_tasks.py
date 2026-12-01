@@ -14,7 +14,7 @@ from threading import Lock, Thread
 import time
 
 from board_connection import fingerprint
-from task_dispatch import REQUEST_ID, TERMINAL, TTL, catalog, check_damper, check_vertical, task_for, vertical_profile
+from task_dispatch import MANUAL_FASTLIO, REQUEST_ID, TERMINAL, TTL, catalog, check_damper, check_vertical, task_for, vertical_profile
 
 ROOT = Path(__file__).resolve().parent
 HOME = Path.home()
@@ -221,6 +221,8 @@ def rpc(verb, body):
 def script_command(task, damper_deg=None, vertical=None):
     if task.get("mission"):
         return ["rosrun", "drone_inspection", "run_mission", "--mission", "missions/" + task["mission"]]
+    if task["id"] == MANUAL_FASTLIO:
+        return [str(SCRIPTS / "fusion.sh"), "--ev-mode", "odom", "--no-record", "--no-camera", "--no-winch"]
     if task["id"] == "test12_ywl":
         return [str(SCRIPTS / "nav_test12.sh"), "--ywl"]
     command = [str(SCRIPTS / ("nav_" + task["id"] + ".sh"))]
@@ -241,6 +243,8 @@ def script_command(task, damper_deg=None, vertical=None):
 
 
 def check_map(data, task):
+    if task["mapId"] is None:
+        return
     if task.get("mission"):
         import yaml
         preset = WORKSPACE / "src/navigation/drone_inspection/missions" / task["mission"]
@@ -261,7 +265,7 @@ def check_map(data, task):
 
 
 class FlightStatus:
-    def __init__(self, rospy):
+    def __init__(self, rospy, task):
         from diagnostic_msgs.msg import DiagnosticArray
         from mavros_msgs.msg import EstimatorStatus, ExtendedState, State
         from nav_msgs.msg import Odometry
@@ -274,13 +278,19 @@ class FlightStatus:
         self.subscribers = [
             rospy.Subscriber("/mavros/state", State, self.set, callback_args="fcu", queue_size=3),
             rospy.Subscriber("/mavros/extended_state", ExtendedState, self.set, callback_args="ext", queue_size=3),
+        ]
+        if task["id"] == MANUAL_FASTLIO:
+            self.subscribers.append(rospy.Subscriber("/fastlio/vision_odom", Odometry, self.set,
+                                                     callback_args="vision_odom", queue_size=1))
+            return
+        self.subscribers.extend([
             rospy.Subscriber("/mavros/estimator_status", EstimatorStatus, self.set,
                              callback_args="estimator", queue_size=3),
             rospy.Subscriber("/fastlio/odom_world", Odometry, self.set, callback_args="fastlio", queue_size=1),
             rospy.Subscriber("/dll_localization/status", DiagnosticArray, self.set, callback_args="dll", queue_size=1),
             rospy.Subscriber("/ywl/status", DiagnosticArray, self.set, callback_args="ywl", queue_size=1),
             rospy.Subscriber("/ywl/odom", Odometry, self.set, callback_args="ywl_pose", queue_size=1),
-        ]
+        ])
         for topic, name in (("/drone_nav/gateway_status", "gateway"), ("/drone_nav/input_status", "input"),
                             ("/drone_reloc/status", "reloc"), ("/drone_reloc/result", "result")):
             self.subscribers.append(rospy.Subscriber(topic, String, self.status, callback_args=name, queue_size=3))
@@ -319,6 +329,16 @@ class FlightStatus:
 
             manual = task.get("manual", False)
             fcu, ext = fresh("fcu", 2, manual), fresh("ext", 1.5, manual)
+            connected = bool(fcu and fcu.connected)
+            mode = fcu.mode if connected else ""
+            armed = fcu.armed if connected else None
+            landed = ext.landed_state if ext else None
+            ground = connected and not armed and landed == 1 and mode != "OFFBOARD"
+            if task["id"] == MANUAL_FASTLIO:
+                odom = fresh("vision_odom", .6, stamped=True)
+                ready = (connected and odom is not None and odom.header.frame_id == "px4_odom"
+                         and odom.child_frame_id == "drone_base")
+                return dict(connected=connected, mode=mode, armed=armed, landed=landed, ground=ground, ready=ready)
             est = fresh("estimator", 2)
             estimate = bool(est and est.attitude_status_flag and est.velocity_horiz_status_flag
                             and est.velocity_vert_status_flag
@@ -327,11 +347,6 @@ class FlightStatus:
             nav, gateway = fresh("input", .6) or {}, fresh("gateway", .6) or {}
             loc = fresh("reloc", 2.5) or {}
             result = self.latest.get("result", (0, {}))[1]
-            connected = bool(fcu and fcu.connected)
-            mode = fcu.mode if connected else ""
-            armed = fcu.armed if connected else None
-            landed = ext.landed_state if ext else None
-            ground = connected and not armed and landed == 1 and mode != "OFFBOARD"
             localized = (connected and loc.get("state") == "LOCALIZED" and loc.get("valid") is True
                          and result.get("confirmed") is True and result.get("map") == str(MAPS / task["mapId"]))
             if manual:
@@ -376,6 +391,7 @@ class Progress:
         self.clean_exit = False
         self.vertical_error = None
         self.manual_ready = False
+        self.fusion_stopped = False
         self.video_state = ""
         self.recording = ""
         self.logs = []
@@ -449,6 +465,8 @@ class Progress:
                     self.stop_refused = True
                 if "[ OK ] 网页任务已收尾" in line:
                     self.clean_exit = True
+                if "[ OK ] 链路节点已全部退出" in line:
+                    self.fusion_stopped = True
                 if any(mark in line for mark in ("测试动作结束。", "本圈终止：", "到点，原地保持。",
                                                   "完成，终点已保持", "切出了 OFFBOARD，没有",
                                                   "已落地上锁。通道 6", "飞手接管。再测：",
@@ -461,6 +479,15 @@ class Progress:
     def stage(self, task, health, has_flown, vertical=None):
         with self.lock:
             phase, note, finished = self.phase, self.note, self.finished
+            if task.get("id") == MANUAL_FASTLIO:
+                if health["ready"]:
+                    self.manual_ready = True
+                    if has_flown and health["ground"]:
+                        return "action_done", "已着地上锁，定位仍在发送，可结束任务"
+                    return "running", "正在向飞控发送位姿和速度"
+                if self.manual_ready:
+                    return "ev_interrupted", "外部里程计输出中断，等待新数据"
+                return "preparing", "保持机体静止，等待 FAST-LIO 初始化"
             if task.get("mission") and self.mission_state:
                 event = self.mission_state
                 if event["end"] != "RUNNING":
@@ -553,6 +580,12 @@ class Progress:
                 return "wait_pilot", "定位就绪，可手飞起飞。悬停后等设定值预发送"
             return "preparing", note or "等待定位与导航预检"
 
+    def stopped_cleanly(self, task, stopping, returncode):
+        if task["id"] == MANUAL_FASTLIO:
+            # fusion.sh handles TERM, checks its child processes and exits with 128 + SIGTERM.
+            return stopping and self.fusion_stopped and returncode == 128 + signal.SIGTERM
+        return self.clean_exit and returncode in (0, 130)
+
 
 def verify_idle():
     listing = subprocess.check_output(["rosnode", "list"], timeout=4, text=True)
@@ -575,7 +608,7 @@ def supervise(request_id):
     data = catalog(ROOT, board=True)
     task = task_for(data, value["taskId"], value["mapKey"])
     rospy.init_node("warehouse_task", anonymous=True, disable_signals=True)
-    flight = FlightStatus(rospy)
+    flight = FlightStatus(rospy, task)
     while True:
         with locked():
             value = get_record(request_id)
@@ -608,7 +641,10 @@ def supervise(request_id):
             return
         if not flight.snapshot(task)["ground"]:
             raise ValueError("启动时飞控地面上锁状态已变化")
-        value.update(state="preparing", message="开始定位与录包预检" if task.get("manual") else "开始定位与导航预检")
+        message = "开始定位与录包预检" if task.get("manual") else "开始定位与导航预检"
+        if task["id"] == MANUAL_FASTLIO:
+            message = "保持机体静止，等待 FAST-LIO 初始化"
+        value.update(state="preparing", message=message)
         append_log(value.setdefault("logs", []), value["message"], "info")
         pre_logs = list(value["logs"])
         save(value)
@@ -676,7 +712,7 @@ def supervise(request_id):
     reader.join(timeout=1)
     with locked():
         value = get_record(request_id)
-        cleaned = progress.clean_exit and child.returncode in (0, 130)
+        cleaned = progress.stopped_cleanly(task, stopping, child.returncode)
         final_message = "已收尾，记录已写盘" if cleaned else (
             f"任务脚本退出（{child.returncode}）：" + (progress.note or value["message"]))
         with progress.lock:

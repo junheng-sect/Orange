@@ -8,12 +8,13 @@ const labels = {
   queued: "等待上电", waiting_fcu: "等待飞控连接", preparing: "定位与预检",
   wait_pilot: "等待遥控起飞", wait_offboard: "等待遥控切 OFFBOARD",
   wait_arm: "等待遥控解锁", running: "执行中", action_done: "动作结束，等待收尾",
+  ev_interrupted: "外部里程计中断",
   stopping: "正在收尾", done: "已收尾", failed: "任务失败", cancelled: "已取消",
   expired: "任务已过期", delivered: "已送达板端",
 };
 const stateLevel = {
   done: "ok", action_done: "ok",
-  failed: "bad", expired: "bad",
+  failed: "bad", expired: "bad", ev_interrupted: "warn",
   cancelled: "warn", queued: "warn", waiting_fcu: "warn", stopping: "warn",
   running: "live", preparing: "live", wait_pilot: "live", wait_offboard: "live", wait_arm: "live", delivered: "live",
 };
@@ -305,21 +306,23 @@ export function createTasks({ rig, focusRoute, redraw }) {
   }
 
   function matchesMap(task) {
+    if (task?.mapId === null) return true;
     return Boolean(map && task && task.mapId === map.id && (task.mapKey ?? data.maps[task.mapId]?.key) === map.key);
   }
 
   function populate() {
     const previous = selector.value;
     selector.length = 1;
-    for (const task of data.tasks.filter(matchesMap).reverse()) {
+    const available = data.tasks.filter(matchesMap);
+    for (const task of available.reverse()) {
       selector.add(new Option(`${task.label} · ${task.title}`, task.id));
     }
     selector.value = previous;
     if (selector.selectedIndex < 0) selector.selectedIndex = 0;
     const empty = byId("task-empty");
-    const stale = selector.length === 1 && data.maps[map?.id] && data.maps[map.id].key !== map.key;
+    const stale = !available.some(task => task.mapId !== null) && data.maps[map?.id] && data.maps[map.id].key !== map.key;
     empty.hidden = selector.length > 1 && !stale;
-    empty.textContent = stale ? "任务绑定了这张地图的另一版本，请同步对应地图。"
+    empty.textContent = stale ? "地图任务需要同步对应版本，手飞融合可直接使用。"
       : map ? "这张地图没有预设任务。" : "先选择并加载地图。";
     selector.disabled = selector.length < 2;
     paintDetails();
@@ -383,9 +386,8 @@ export function createTasks({ rig, focusRoute, redraw }) {
     }
 
     const task = data.tasks.find(item => item.id === current.taskId);
-    const taskLabel = task
-      ? (task.mission ? task.title : `${task.id.startsWith("test_indoor") ? "室内" : "室外"} ${task.label} · ${task.title}`)
-      : "当前任务";
+    const region = !task?.mapId ? "" : task.id.startsWith("test_indoor") ? "室内 " : "室外 ";
+    const taskLabel = task ? (task.mission ? task.title : `${region}${task.label} · ${task.title}`) : "当前任务";
     labelEl.textContent = taskLabel;
     const phaseText = (labels[current.state] ?? current.state)
       + (active && !status.online ? " · 连接中断" : "");
@@ -417,6 +419,8 @@ export function createTasks({ rig, focusRoute, redraw }) {
     if (actionDone) {
       finishHint.textContent = !status.online
         ? "等待 Orange Pi 重连后再收尾。"
+        : task?.mapId === null
+          ? "着地上锁后点「结束任务并收尾」。"
         : !active.canStop && active.mode === "OFFBOARD"
           ? "着地上锁后，用遥控器切回定点模式（POSCTL），关通道 6，再点「结束任务并收尾」。"
           : !active.canStop
@@ -482,7 +486,7 @@ export function createTasks({ rig, focusRoute, redraw }) {
 
   function payload(task, confirmAuto) {
     nextId ??= randomId();
-    const body = { id: nextId, taskId: task.id, mapKey: map.key, confirmAuto };
+    const body = { id: nextId, taskId: task.id, mapKey: task.mapId === null ? "" : map.key, confirmAuto };
     const input = byId("task-damper");
     if (task.id === "test_indoor3_5" && input.value !== "") body.damperDeg = input.valueAsNumber;
     if (task.verticalParameters) {
@@ -574,7 +578,7 @@ export function createTasks({ rig, focusRoute, redraw }) {
     setMap(value) {
       if (map?.key === value?.key) return;
       map = value;
-      selector.value = "";
+      if (selected()?.mapId !== null) selector.value = "";
       nextId = null;
       report();
       populate();

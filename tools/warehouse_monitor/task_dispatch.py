@@ -20,6 +20,7 @@ TTL = 15 * 60
 TERMINAL = {"done", "failed", "cancelled", "expired"}
 REMOTE = "tools/warehouse_monitor/board_tasks.py"
 MAX_LOGS = 250
+MANUAL_FASTLIO = "manual_fastlio"
 
 
 def _log_time():
@@ -47,6 +48,10 @@ def catalog(root, cache=None, board=False):
                               mapId=vertical_profile.MAP, automatic=True, fixed=False, points=[], stops=[],
                               verticalParameters=vertical_profile.PARAMETERS, route='从本次起飞点垂直爬升，停稳后悬停',
                               finish='原地慢降至着地上锁'))
+    data['tasks'].append(dict(id=MANUAL_FASTLIO, label='手飞', title='FAST-LIO 融合',
+                              mapId=None, automatic=False, manual=True, fixed=False, points=[], stops=[],
+                              route='自由手飞，FAST-LIO2 通过 MAVROS 发送位姿和速度',
+                              finish='遥控降落，着地上锁后结束任务'))
     return data
 
 
@@ -54,7 +59,10 @@ def task_for(data, task_id, map_key):
     if not isinstance(task_id, str) or not isinstance(map_key, str):
         raise ValueError("任务或地图版本无效")
     for task in data["tasks"]:
-        if task["id"] == task_id and task.get("mapKey", data["maps"][task["mapId"]]["key"]) == map_key:
+        if task["id"] != task_id:
+            continue
+        expected = "" if task["mapId"] is None else task.get("mapKey") or data["maps"][task["mapId"]]["key"]
+        if map_key == expected:
             return task
     raise ValueError("任务与地图版本不匹配")
 
@@ -180,11 +188,12 @@ class Dispatch:
         task = task_for(self.data, body["taskId"], body["mapKey"])
         if type(body["confirmAuto"]) is not bool or (task["automatic"] and not body["confirmAuto"]):
             raise ValueError("请确认地面解锁后自动起飞")
-        key = body["mapKey"]
-        map_file = self.cache / "display" / f"{key}.bin"
-        manifest = json.loads(map_file.with_suffix(".json").read_text())
-        if not map_file.is_file() or manifest.get("sha256") != task.get("mapSha256", self.data["maps"][task["mapId"]]["sha256"]):
-            raise ValueError("电脑缓存与任务绑定的 PCD 不匹配，请同步该地图")
+        if task["mapId"] is not None:
+            key = body["mapKey"]
+            map_file = self.cache / "display" / f"{key}.bin"
+            manifest = json.loads(map_file.with_suffix(".json").read_text())
+            if not map_file.is_file() or manifest.get("sha256") != task.get("mapSha256", self.data["maps"][task["mapId"]]["sha256"]):
+                raise ValueError("电脑缓存与任务绑定的 PCD 不匹配，请同步该地图")
         with self.lock:
             if self.request and self.request["id"] == body["id"]:
                 if self.request.get("damperDeg") != body.get("damperDeg") or any(self.request.get(key) != val for key, val in body.items()):

@@ -384,7 +384,9 @@ verify_clean() {
   # 路径可能含空格，所以走 find -print0 + read -d ''，不靠词拆分；失败项存数组再遍历。
   local -a _bags=() _bad=()
   local _b
-  if ! find "$BAG_DIR" -maxdepth 1 -name "${BAG_PREFIX}_*.bag" -newermt "@$RUN_START_TS" \
+  if [ "$DO_RECORD" -eq 0 ]; then
+    log "本次未启用录包"
+  elif ! find "$BAG_DIR" -maxdepth 1 -name "${BAG_PREFIX}_*.bag" -newermt "@$RUN_START_TS" \
          -print0 >"$RUN_DIR/bags.list" 2>/dev/null; then
     warn "扫描 $BAG_DIR 失败，本次 bag 无法校验，请手动检查"
   else
@@ -751,7 +753,9 @@ if core_alive; then
   echo "=================================================================="
   echo "  链路运行中 —— 停止：Ctrl+C"
   echo "=================================================================="
-  echo "  包：$BAG_DIR/${BAG_PREFIX}_000001.bag（每拨一次新增一个序号）"
+  if [ "$DO_RECORD" -eq 1 ]; then
+    echo "  包：$BAG_DIR/${BAG_PREFIX}_000001.bag（每拨一次新增一个序号）"
+  fi
   echo "  日志：$LOGFILE"
   echo "  核心 / 附属都在独立会话里，收尾只能靠本脚本；roscore / MAVROS 常驻，收尾不停"
   echo "  本机 RViz：板内地址 $ROS_IP，经板端 Wi-Fi ${ROS_NET_WIFI_IP:-（未连接）} 转发"
@@ -783,7 +787,10 @@ TIP
     if [ "$HB" -ge 30 ]; then
       HB=0
       _armed="$(timeout 5 rostopic echo -n1 /mavros/state 2>/dev/null | sed -n 's/^armed: //p' | head -1)"
-      _rec="$(timeout 5 rostopic echo -n1 /rc_record/status 2>/dev/null | sed -n 's/^data: "\(state=[^ ]*\).*/\1/p')"
+      _rec="录包关闭"
+      if [ "$DO_RECORD" -eq 1 ]; then
+        _rec="$(timeout 5 rostopic echo -n1 /rc_record/status 2>/dev/null | sed -n 's/^data: "\(state=[^ ]*\).*/\1/p')"
+      fi
       if [ -z "$MAVROS_SEEN" ]; then _mav="mavros=down"
       elif [ "$MAVROS_SEEN" != "$MAVROS_PID0" ]; then _mav="mavros=重启过"
       else _mav="mavros=up"; fi
