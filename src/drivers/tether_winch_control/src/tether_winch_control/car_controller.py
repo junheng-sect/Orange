@@ -13,7 +13,7 @@ class CarConfig(Config):
     car_anchor_offset: tuple = (0.0, 0.0, 0.03)
     car_timeout_sec: float = 1.0
     status_timeout_sec: float = 2.5
-    pair_gap_sec: float = 0.2
+    pair_gap_sec: float = 0.30
     car_max_position_speed_mps: float = 2.5
     car_position_jump_slack_m: float = 0.15
 
@@ -168,7 +168,7 @@ class CarController(Controller):
                 not reason
                 and self._last_stamp is not None
                 and max(now - self._last_receive, source_now - self._last_stamp)
-                > self.config.pair_gap_sec + 1e-6
+                > self.config.timeout_sec + 1e-6
             ):
                 reason = 'time-aligned pose pair timeout'
             if reason:
@@ -235,7 +235,7 @@ class CarController(Controller):
             self.drones.popleft()
             if (
                 right[0] - left[0] > self.config.pair_gap_sec + 1e-6
-                or source_now - stamp > self.config.pair_gap_sec + 1e-6
+                or source_now - stamp > self.config.timeout_sec + 1e-6
             ):
                 self._unavailable('car interpolation interval too long')
                 return pairs

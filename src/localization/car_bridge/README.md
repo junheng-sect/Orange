@@ -54,7 +54,7 @@ rosrun car_bridge calibrate_car_map --frames "$frames"
 rosrun car_bridge calibrate_car_map --frames "$frames" --write
 ```
 
-两条命令各自采集新的静止窗口，每侧至少 5 帧，默认持续 1 s，三维位置峰峰跨度小于 3 cm、航向峰峰值小于 2°。高度差由地图地面和安装参数给定。标定器和车桥使用同一套 M65 定位状态码（3、13 表示正常），断开 rosbridge 后清除旧地图身份。如需指定连接，标定命令可加入 `--car <主机>:9090`。
+两条命令各自采集新的静止窗口，每侧至少 5 帧，默认持续 1 s，三维位置峰峰跨度小于 3 cm、航向峰峰值小于 2°。高度差由地图地面和安装参数给定。标定器和车桥使用同一套 M65 定位状态判据（兼容 `/androidmsg_locationstatus` 10 正常/9 丢失与 `/location_status` 3、13 正常，任一侧异常即拒绝），断开 rosbridge 后清除旧地图身份。如需指定连接，标定命令可加入 `--car <主机>:9090`。
 
 ### 室外（`config/map_frame_outdoor.yaml`，无人机图 `20261105_114605_outdoor`）
 

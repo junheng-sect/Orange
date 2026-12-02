@@ -29,6 +29,7 @@ export function connectCar(urls) {
     floor: null,
     battery: null,
     loc: null,
+    androidLoc: null,
     speed: null,
     charge: null,
     points: [],
@@ -60,6 +61,7 @@ export function connectCar(urls) {
         pose: null,
         battery: null,
         loc: null,
+        androidLoc: null,
         speed: null,
         points: [],
         charge: null
@@ -69,7 +71,8 @@ export function connectCar(urls) {
     for (const id of ['car-stop', 'car-pause', 'car-resume', 'car-points', 'car-joy']) $(id).disabled = !car.online;
   });
   car.fresh = () => car.online && !!car.pose && now() - car.pose.at < 1500;
-  car.localized = () => car.fresh() && [3, 13].includes(car.loc);
+  car.locLost = () => car.loc === 1 || car.androidLoc === 9;
+  car.localized = () => car.fresh() && (car.loc !== null || car.androidLoc !== null) && (car.loc === null || [3, 13].includes(car.loc)) && (car.androidLoc === null || car.androidLoc === 10);
   const busy = () => moving || !stopped && now() - navAt < 3000;
   function updateChoices() {
     $('point').replaceChildren(...car.points.map(p => new Option(p.name, String(p.id))));
@@ -108,7 +111,7 @@ export function connectCar(urls) {
       at: now()
     };
   }, 100);
-  for (const [topic, key] of [['/power_report', 'battery'], ['/location_status', 'loc'], ['/androidmsg_chargestatus', 'charge']]) ros.subscribe(topic, 'std_msgs/Int16', m => {
+  for (const [topic, key] of [['/power_report', 'battery'], ['/location_status', 'loc'], ['/androidmsg_locationstatus', 'androidLoc'], ['/androidmsg_chargestatus', 'charge']]) ros.subscribe(topic, 'std_msgs/Int16', m => {
     car[key] = m.data;
   });
   ros.subscribe('/raw_odom', 'nav_msgs/Odometry', m => {
@@ -127,6 +130,7 @@ export function connectCar(urls) {
       if (car.floor) {
         car.pose = null;
         car.loc = null;
+        car.androidLoc = null;
         release();
         msg('车图已切换，请重新选择点位');
       }
@@ -212,7 +216,7 @@ export function connectCar(urls) {
       seq = ++version;
     preview = null;
     $('car-confirm').disabled = true;
-    if (!p || !car.fresh() || car.loc === 1 || busy() || joyTimer !== null) return msg('请确认小车定位有效且空闲');
+    if (!p || !car.fresh() || car.locLost() || busy() || joyTimer !== null) return msg('请确认小车定位有效且空闲');
     try {
       const r = await ros.call('/get_plan_movebase', {
         start: poseMsg(start),
@@ -238,7 +242,7 @@ export function connectCar(urls) {
     const plan = preview;
     preview = null;
     $('car-confirm').disabled = true;
-    if (!plan || !sameFloor(car.floor, plan.floor) || !car.fresh() || car.loc === 1 || busy() || joyTimer !== null || Math.hypot(car.pose.x - plan.start.x, car.pose.y - plan.start.y) > .1 || Math.abs((car.pose.yawDeg - plan.start.yawDeg + 540) % 360 - 180) > 12) return msg('车端状态已变化，请重新预览');
+    if (!plan || !sameFloor(car.floor, plan.floor) || !car.fresh() || car.locLost() || busy() || joyTimer !== null || Math.hypot(car.pose.x - plan.start.x, car.pose.y - plan.start.y) > .1 || Math.abs((car.pose.yawDeg - plan.start.yawDeg + 540) % 360 - 180) > 12) return msg('车端状态已变化，请重新预览');
     moving = true;
     stopped = false;
     try {

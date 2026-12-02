@@ -90,7 +90,7 @@ function render() {
   const drone = dronePose(),
     calibration = alignment(),
     native = car?.fresh() ? car.pose : null;
-  const vehicle = loaded && calibration && native && car.loc !== 1 ? carPoseToDroneMap(calibration.droneFromCar, native, calibration.carBaseHeight) : null;
+  const vehicle = loaded && calibration && native && !car.locLost() ? carPoseToDroneMap(calibration.droneFromCar, native, calibration.carBaseHeight) : null;
   const auto = recent() ? result.winch : null;
   const moving = auto?.anchorMode === 'car' && auto.frame === 'map';
   const bridge = result?.carBridge;

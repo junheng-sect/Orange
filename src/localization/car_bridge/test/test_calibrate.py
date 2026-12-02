@@ -54,12 +54,41 @@ class CalibrationTests(unittest.TestCase):
 
     def test_bridge_location_gating(self):
         F = calib.load(PKG / 'config/map_frame_indoor_fly.yaml')
+        base = {
+            '/tracked_pose': pose(),
+            '/current_floormap': {'mapId': F['car_map_id']},
+        }
+        self.assertIsNone(car_state(FakeBridge(**base), F)[0])
         for code in (None, 1, 2, 3, 13):
-            b = FakeBridge(
-                **{
-                    '/tracked_pose': pose(),
-                    '/current_floormap': {'mapId': F['car_map_id']},
-                    '/location_status': {'data': code},
-                }
-            )
+            b = FakeBridge(**base, **{'/location_status': {'data': code}})
             self.assertEqual(car_state(b, F)[0] is not None, code in (3, 13))
+        for code in (None, 9, 10, 11):
+            b = FakeBridge(**base, **{'/androidmsg_locationstatus': {'data': code}})
+            self.assertEqual(car_state(b, F)[0] is not None, code == 10)
+        self.assertIsNone(
+            car_state(
+                FakeBridge(
+                    **base,
+                    **{'/location_status': {'data': 3}, '/androidmsg_locationstatus': {'data': 9}},
+                ),
+                F,
+            )[0]
+        )
+        self.assertIsNone(
+            car_state(
+                FakeBridge(
+                    **base,
+                    **{'/location_status': {'data': 1}, '/androidmsg_locationstatus': {'data': 10}},
+                ),
+                F,
+            )[0]
+        )
+        self.assertIsNotNone(
+            car_state(
+                FakeBridge(
+                    **base,
+                    **{'/location_status': {'data': 3}, '/androidmsg_locationstatus': {'data': 10}},
+                ),
+                F,
+            )[0]
+        )

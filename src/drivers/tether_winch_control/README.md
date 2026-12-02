@@ -19,7 +19,7 @@
 
 可覆盖 `--map`、`--map-frame`、`--reloc-config`、`--winch-config` 和 `--car <主机>:9090`。交互终端使用 tmux 会话 `tether_car`，每次日志和连续 bag 位于 `~/test_data/tether_car_test/<启动时间>/`。`--no-record` 关闭连续 bag，flight 的 RC 录包仍由通道 6 控制。接入模式退出只收尾本次创建的进程。
 
-`anchor_mode:=car` 对应 `config/winch_car.yaml`。地图地面为零，车定位原点高 0.20 m，车体出线偏移为 [0, 0, 0.03] m，机端挂点默认取重定位的雷达 IMU 原点。控制器按无人机时间在相邻车位姿间插值，最大间隔 0.20 s；平移线性插值，车体航向沿最短弧插值。车数据使用板端接收时间，网络延迟仍会影响同步精度。
+`anchor_mode:=car` 对应 `config/winch_car.yaml`。地图地面为零，车定位原点高 0.20 m，车体出线偏移为 [0, 0, 0.03] m，机端挂点默认取重定位的雷达 IMU 原点。控制器按无人机时间在相邻车位姿间插值，最大间隔 0.30 s；平移线性插值，车体航向沿最短弧插值。车数据使用板端接收时间，网络延迟仍会影响同步精度。
 
 对 0.4 s 内至少 4 个距离样本拟合斜率。持续靠近用 HIGH=220，静止或远离用 LOW=10，距锚点 0.10 m 内抑制 HIGH。时间配对中断、机车定位失效、静态外参变化或 TCP 出错都会触发回落 100。处理原因后运行 `rosservice call /tether_winch_control/set_enabled true` 显式恢复。启动等待、故障原因以及最后一次 TCP 写入均可在 `/tether_winch_control/status` 查看。
 

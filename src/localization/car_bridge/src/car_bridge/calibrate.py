@@ -14,7 +14,7 @@ import numpy as np
 import yaml
 
 from . import calib
-from .node import Bridge
+from .node import Bridge, location_ok
 
 
 def stationary_mean(rows):
@@ -114,7 +114,7 @@ def collect(expected, url, duration, timeout):
             return '等待当前无人机地图的有效重定位'
         if health.get('floor') is None or (car_id is not None and health['floor'] != car_id):
             return '车图未知或已切换'
-        if health.get('loc') not in (3, 13):
+        if not location_ok(health.get('loc'), health.get('android_loc')):
             return '等待小车定位正常'
         return ''
 
@@ -173,9 +173,12 @@ def collect(expected, url, duration, timeout):
                         raise ValueError('车图 ID 无效')
                 elif topic == '/location_status':
                     health['loc'] = msg['data']
+                elif topic == '/androidmsg_locationstatus':
+                    health['android_loc'] = msg['data']
                 elif topic == 'disconnect':
                     health.pop('floor', None)
                     health.pop('loc', None)
+                    health.pop('android_loc', None)
                 why = check()
                 if why:
                     invalidate(why)

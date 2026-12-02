@@ -160,3 +160,29 @@ class MovingAnchorTests(unittest.TestCase):
         )
         for value, expected in zip(anchor, (-0.1, 0, 0.23)):
             self.assertAlmostEqual(value, expected)
+
+    def test_worst_case_10hz_phase_slip_with_drone_lag_stays_healthy(self):
+        # Reproduce 10 Hz streams where drone header trails car header by 1 ms with 40 ms processing lag.
+        for i in range(40):
+            car_t = 100.0 + i * 0.102
+            drone_hdr = car_t + 0.001
+            drone_rx = drone_hdr + 0.040
+            self.t = car_t
+            self.health()
+            self.c.observe_pose('car', car_t, (0.0, 0.0, 0.2), Q, 'map', car_t, car_t)
+            self.t = drone_rx
+            self.health()
+            self.c.observe_pose(
+                'drone', drone_hdr, (0.0, 0.0, 0.5), Q, 'drone_map', drone_rx, drone_rx
+            )
+            self.c.tick(car_t + 0.095, car_t + 0.095)
+            if i == 7:
+                self.assertTrue(self.c.enable(car_t + 0.095, car_t + 0.095)[0])
+            if i > 7:
+                self.assertEqual(self.c.mode, 'LOW')
+        # Stopping car poses still trips FAULT promptly within timeout_sec (0.5 s).
+        for step in range(1, 7):
+            now = self.t + 0.095 + step * 0.1
+            self.c.tick(now, now)
+        self.assertEqual(self.c.mode, 'FAULT')
+        self.assertEqual(self.c.reason, 'time-aligned pose pair timeout')

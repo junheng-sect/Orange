@@ -17,7 +17,17 @@ import time
 from . import calib
 
 CAR_STALE_S=1.  # /tracked_pose is throttled to 10 Hz
-TOPICS=(('/tracked_pose',100),('/current_floormap',0),('/location_status',0),('/local_global_score',1000))
+TOPICS=(('/tracked_pose',100),('/current_floormap',0),('/location_status',0),('/androidmsg_locationstatus',0),('/local_global_score',1000))
+
+
+def location_ok(loc,android_loc=None):
+    """M65 reports /location_status (3/13 ok) on changes and latched /androidmsg_locationstatus (10 ok, 9 lost)."""
+    loc_v=loc.get('data') if isinstance(loc,dict) else loc
+    android_v=android_loc.get('data') if isinstance(android_loc,dict) else android_loc
+    if loc_v is None and android_v is None:return False
+    if loc_v is not None and loc_v not in (3,13):return False
+    if android_v is not None and android_v!=10:return False
+    return True
 
 
 class Bridge(threading.Thread):
@@ -69,8 +79,7 @@ def car_state(bridge,F):
     if floor is None:return None,'car map id unknown'
     if str(floor.get('mapId'))!=str(F['car_map_id']):
         return None,'car map %s (id %s) is not the calibrated %d'%(floor.get('mapName'),floor.get('mapId'),F['car_map_id'])
-    loc=bridge.get('/location_status')
-    if not loc or loc.get('data') not in (3,13):return None,'car localization unavailable'
+    if not location_ok(bridge.get('/location_status'),bridge.get('/androidmsg_locationstatus')):return None,'car localization unavailable'
     try:calib.pose_xyyaw(pose)
     except (TypeError, ValueError, KeyError):return None,'invalid raw car pose'
     return pose,''

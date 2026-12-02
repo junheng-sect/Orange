@@ -14,7 +14,7 @@ controller:
   fallback_duty: 100
   window_sec: 0.4
   min_samples: 4
-  pair_gap_sec: 0.20
+  pair_gap_sec: 0.30
   timeout_sec: 0.5
   car_timeout_sec: 1.0
   status_timeout_sec: 2.5
