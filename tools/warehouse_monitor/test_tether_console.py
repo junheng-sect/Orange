@@ -1,4 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from functools import partial
+from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -13,6 +16,8 @@ from urllib.request import Request, build_opener, ProxyHandler
 
 from desktop import ROOT, serve, temporary_path
 from tether_config import AlignmentStore, DEFAULTS, TetherConfig, csp_connect_sources, load_site_calibrations, resolve_car_ws_urls
+from server import Handler as CarWebHandler
+from winch import WinchClient
 
 
 def sample():
@@ -21,6 +26,41 @@ def sample():
 
 
 class TetherConfigTests(unittest.TestCase):
+    def test_shared_car_web_winch(self):
+        frames = Queue()
+
+        class Receiver(socketserver.StreamRequestHandler):
+            def handle(self):
+                frames.put(self.rfile.read())
+
+        with TemporaryDirectory() as tmp, ExitStack() as stack:
+            device = stack.enter_context(socketserver.TCPServer(("127.0.0.1", 0), Receiver))
+            winch = WinchClient(*device.server_address, timeout_sec=.5)
+            backend = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), partial(CarWebHandler, winch=winch)))
+            config = TetherConfig(Path(tmp), temporary_path, car_web_port=backend.server_port)
+            monitor = stack.enter_context(serve(0, Path(tmp), None, tether=config))
+            for server in (device, backend, monitor):
+                Thread(target=server.serve_forever, daemon=True).start()
+                stack.callback(server.shutdown)
+
+            base = f"http://127.0.0.1:{monitor.server_port}"
+            opener = build_opener(ProxyHandler({}))
+            with opener.open(base + "/api/winch/status?probe=1", timeout=3) as response:
+                self.assertTrue(json.load(response)["online"])
+            self.assertEqual(frames.get(timeout=1), b"")
+            request = Request(base + "/api/winch/duty", data=b'{"duty":10}',
+                              headers={"Origin": base, "Content-Type": "application/json"})
+            with opener.open(request, timeout=3) as response:
+                self.assertEqual(json.load(response)["last_sent_duty"], 10)
+            self.assertEqual(frames.get(timeout=1), b"DUTY=10#")
+            self.assertEqual(winch.status()["last_sent_duty"], 10)
+            backend.shutdown()
+            backend.server_close()
+            with opener.open(base + "/api/winch/status?probe=1", timeout=3) as response:
+                self.assertFalse(json.load(response)["configured"])
+            with self.assertRaises(Empty):
+                frames.get(timeout=.03)
+
     def test_calibration_and_ws_sources(self):
         sites = load_site_calibrations(ROOT.parents[1])
         tf = sites["20261021_110311_indoor::1792549441088"]["droneFromCar"]

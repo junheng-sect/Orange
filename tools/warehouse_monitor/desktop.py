@@ -448,7 +448,13 @@ def main():
     parser.add_argument("--winch-host")
     parser.add_argument("--winch-port", type=int)
     parser.add_argument("--winch-timeout", type=float, default=.5)
+    parser.add_argument("--car-web-port", type=int, help="通过本机小车控制台的 HTTP 端口访问绕线器")
     args = parser.parse_args()
+    if args.car_web_port is not None:
+        if not 1 <= args.car_web_port <= 65535 or args.car_web_port == args.port:
+            parser.error("小车控制台端口须为 1–65535，且须与监控页面端口不同")
+        if args.winch_host is not None or args.winch_port is not None:
+            parser.error("使用本机小车控制台时，请在小车控制台设置绕线器地址")
     if args.host.startswith("-"):
         parser.error("无效 SSH 主机")
     if any(not 1 <= p <= 65535 for p in (args.port, args.tunnel_port, args.board_port)):
@@ -475,7 +481,8 @@ def main():
     camera = None if args.offline else Camera(SSH, args.host, stopped, remote_root)
     scans = None if args.offline else ScanConnection(SSH, args.host)
     try:
-        tether = TetherConfig(args.cache, temporary_path, args.car_ws, args.winch_host, args.winch_port, args.winch_timeout)
+        tether = TetherConfig(args.cache, temporary_path, args.car_ws, args.winch_host, args.winch_port,
+                              args.winch_timeout, car_web_port=args.car_web_port)
     except (ValueError, OSError, SyntaxError) as exc:
         parser.error(str(exc))
     with (closing(scans) if scans else nullcontext()), serve(
