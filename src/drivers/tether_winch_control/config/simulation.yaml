@@ -1,6 +1,13 @@
 # Explicitly disable hardware traffic when using simulation values.
 transport: mock
 controller:
-  low_duty: 100
-  high_duty: 300
-  fallback_duty: 100
+  low_duty: 0
+  mid_duty: 130
+  high_duty: 140
+  fallback_duty: 0
+  enter_speed_mps: -0.05
+  exit_speed_mps: -0.02
+  enter_hold_sec: 0.15
+  high_enter_speed_mps: -0.13
+  high_exit_speed_mps: -0.10
+  high_enter_hold_sec: 0.15

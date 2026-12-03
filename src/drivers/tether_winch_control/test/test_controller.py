@@ -9,7 +9,7 @@ from tether_winch_control.transport import make_transport
 
 class Harness:
     def __init__(self, config=None, radius=2.0):
-        self.controller = Controller(config or Config(low_duty=100, high_duty=300))
+        self.controller = Controller(config or Config())
         self.now = 1.0
         self.radius = radius
 
@@ -37,9 +37,9 @@ class Harness:
 class ConfigTests(unittest.TestCase):
     def test_default_and_integer_boundaries(self):
         h = Harness(Config()).ready()
-        self.assertEqual(h.controller.status().target_duty, 100)
+        self.assertEqual(h.controller.status().target_duty, 0)
         self.assertEqual(Config(low_duty=0, high_duty=500, fallback_duty=0).high_duty, 500)
-        for field in ('low_duty', 'high_duty', 'fallback_duty'):
+        for field in ('low_duty', 'mid_duty', 'high_duty', 'fallback_duty'):
             for value in (-1, 501, 0.5, 100.0, True, False, None, '100'):
                 with self.subTest(field=field, value=value), self.assertRaises(ValueError):
                     Config(**{field: value})
@@ -57,7 +57,9 @@ class ConfigTests(unittest.TestCase):
                            dict(min_samples=2), dict(min_samples=3.5), dict(max_samples=2),
                            dict(max_samples=3, min_samples=4),
                            dict(enter_speed_mps=0), dict(exit_speed_mps=-0.1),
-                           dict(enter_hold_sec=-1), dict(anchor=(0, math.nan, 0)),
+                           dict(enter_hold_sec=-1), dict(high_enter_hold_sec=-1),
+                           dict(high_enter_speed_mps=-0.10), dict(high_exit_speed_mps=-0.05),
+                           dict(mid_duty=150, high_duty=140), dict(anchor=(0, math.nan, 0)),
                            dict(attachment_offset=(0, 0)), dict(frame_id=''),
                            dict(child_frame_id=True), dict(near_anchor_m=-1)]:
             with self.subTest(parameters=parameters), self.assertRaises(ValueError):
@@ -88,17 +90,17 @@ class MotionTests(unittest.TestCase):
         h = Harness().ready()
         for state in h.samples(60) + h.samples(60, speed=0.3):
             self.assertEqual(state.mode, 'LOW')
-            self.assertEqual(state.target_duty, 100)
+            self.assertEqual(state.target_duty, 0)
 
     def test_approach_high_then_stop_and_reverse_low(self):
         h = Harness().ready()
         states = h.samples(50, speed=-0.3)
         self.assertEqual(states[-1].mode, 'HIGH')
-        self.assertEqual(states[-1].target_duty, 300)
+        self.assertEqual(states[-1].target_duty, 140)
         self.assertAlmostEqual(states[-1].radial_velocity_mps, -0.3, places=8)
         stopped = h.samples(20)
         first_low = next(index for index, state in enumerate(stopped) if state.mode == 'LOW')
-        self.assertLessEqual((first_low + 1) * 0.02, 0.24)
+        self.assertLessEqual((first_low + 1) * 0.02, h.controller.config.window_sec + 0.04)
         h.samples(40, speed=-0.3)
         self.assertEqual(h.controller.status().mode, 'HIGH')
         self.assertEqual(h.samples(20, speed=0.3)[-1].mode, 'LOW')
@@ -131,11 +133,40 @@ class MotionTests(unittest.TestCase):
         states = h.samples(5, speed=-0.1)
         self.assertTrue(all(s.mode == 'LOW' for s in states))
         h.samples(40, speed=-0.1)
-        self.assertEqual(h.controller.status().mode, 'HIGH')
-        # A speed between thresholds preserves HIGH, but does not enter it from LOW.
-        self.assertEqual(h.samples(40, speed=-0.035)[-1].mode, 'HIGH')
+        self.assertEqual(h.controller.status().mode, 'MID')
+        # A speed between thresholds preserves MID, but does not enter it from LOW.
+        self.assertEqual(h.samples(40, speed=-0.035)[-1].mode, 'MID')
         h.samples(30)
         self.assertEqual(h.samples(40, speed=-0.035)[-1].mode, 'LOW')
+
+    def test_fast_entry_hold_and_hysteresis(self):
+        h = Harness().ready()
+        c = h.controller
+        def level(t, vr, distance=1.0):
+            c._velocity, c._distance = vr, distance
+            c._select_level(t)
+            return c.mode
+        self.assertEqual(level(2.00, -0.20), 'LOW')
+        self.assertEqual(level(2.14, -0.20), 'LOW')
+        self.assertEqual(level(2.15, -0.20), 'MID')
+        self.assertEqual(level(2.29, -0.20), 'MID')
+        self.assertEqual(level(2.30, -0.20), 'HIGH')
+        self.assertEqual(level(2.40, -0.11), 'HIGH')
+        self.assertEqual(level(2.50, -0.10), 'MID')
+        self.assertEqual(level(2.60, -0.20), 'MID')
+        self.assertEqual(level(2.70, -0.12), 'MID')
+        self.assertEqual(level(2.75, -0.20), 'MID')
+        self.assertEqual(level(2.90, -0.20), 'HIGH')
+        self.assertEqual(level(3.00, -0.02), 'LOW')
+        for t in [3.1, 3.25, 3.40]:
+            level(t, -0.2)
+        self.assertEqual(c.mode, 'HIGH')
+        self.assertEqual(level(3.50, -0.20, 0.1), 'LOW')
+        self.assertEqual(level(3.51, -0.20), 'LOW')
+
+    def test_equal_retract_duties_keep_single_retract_level(self):
+        h = Harness(Config(mid_duty=130, high_duty=130)).ready()
+        self.assertEqual({s.mode for s in h.samples(70, speed=-0.3)}, {'LOW', 'MID'})
 
     def test_near_anchor_inhibits_high(self):
         h = Harness(radius=0.09).ready()
@@ -229,7 +260,7 @@ class FaultTests(unittest.TestCase):
         h.samples(30, speed=-0.2)
         self.assertEqual(h.controller.status().mode, 'HIGH')
         # Within timeout, but no longer enough samples within the regression window.
-        self.assertEqual(h.sample(dt=0.3).mode, 'FAULT')
+        self.assertEqual(h.sample(dt=0.35).mode, 'FAULT')
 
     def test_disable_does_not_clear_latched_fault(self):
         h = Harness().ready()
@@ -248,11 +279,11 @@ class TransportTests(unittest.TestCase):
         transport = make_transport('mock')
         h = Harness().ready()
         transport.update(h.controller.status(), h.now)
-        self.assertEqual(transport.last_command.duty, 100)
+        self.assertEqual(transport.last_command.duty, 0)
         self.assertFalse(transport.hardware_feedback_valid)
         h.sample(frame_id='wrong')
         transport.update(h.controller.status(), h.now)
-        self.assertEqual(transport.last_command.duty, 100)
+        self.assertEqual(transport.last_command.duty, 0)
         self.assertEqual(len(transport.commands), 2)
 
     def test_bounded_mock_history_and_invalid_duty(self):

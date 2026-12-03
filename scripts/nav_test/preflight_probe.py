@@ -191,13 +191,19 @@ def fusion(a):
             raise ValueError('rospack 找不到包 ' + name)
     if a.winch:
         try:
-            packages.get_path('tether_winch_control')
+            winch_dir = Path(packages.get_path('tether_winch_control'))
         except rospkg.ResourceNotFound:
             raise ValueError('找不到 tether_winch_control，请在 orange 构建')
         try:
             from tether_winch_control.msg import WinchStatus  # noqa: F401
         except ImportError as exc:
             raise ValueError('绕线器消息不可用，请重新构建 tether_winch_control') from exc
+        if a.winch_high_duty is not None:
+            from tether_winch_control.controller import Config
+            with (winch_dir / 'config' / 'winch.yaml').open() as stream:
+                controller = yaml.safe_load(stream)['controller']
+            controller['mid_duty'] = controller['high_duty'] = a.winch_high_duty
+            Config(**controller)
     report('[ OK ] ROS Noetic 与所选功能包齐备')
     try:
         if not a.roscore_active:
@@ -303,6 +309,7 @@ def main():
     f.add_argument('--roscore-active', action='store_true')
     f.add_argument('--receipt', type=Path)
     f.add_argument('--winch', action='store_true')
+    f.add_argument('--winch-high-duty', type=int)
     f.add_argument('nodes', nargs='+')
     f.set_defaults(run=fusion)
     ev = sub.add_parser('check-ev-ctrl')

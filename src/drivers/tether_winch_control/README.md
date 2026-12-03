@@ -1,10 +1,20 @@
-# 两档系留绕线器控制
+# 三档系留绕线器控制
 
 在当前 Orange 检出中执行 `export ORANGE_ROOT="$(git rev-parse --show-toplevel)"`，下文命令以此定位仓库。
 
 根据 MID360S 定位判断无人机与固定出线点的距离变化，通过 TCP 向绕线器发送
 `DUTY=<整数>#`。电机始终向收线方向施力，DUTY 越大力矩越大；放线由无人机拉动。
 本包不控制飞机，不发送飞行设定值。
+
+## 固定起飞点手飞
+
+飞机静置在起飞点，线盘周围留出空间，在板端执行：
+
+```bash
+~/catkin_ws/scripts/tether_fixed_test.sh --flight
+```
+
+固定锚点入口在 TCP 连通、飞控状态新鲜且已连接上锁后，以 DUTY 130 预收 2.5 秒，约每 0.8 秒补发。预收结束发送 0，静置 0.5 秒再启动 FAST-LIO。预收期间飞控解锁、状态失效、TCP 异常、Ctrl+C 或 SIGTERM 均会中止，并尝试写入 0。归零写入失败会中止定位启动；设备没有张力或归零执行回读。用 `--no-prewind` 可跳过预收，mock 模式也跳过。通道 6 录包，降落上锁后 Ctrl+C 退出。
 
 ## 移动小车锚点
 
@@ -13,7 +23,7 @@
 | 入口 | 用途 |
 |---|---|
 | `./scripts/tether_car_test.sh --handheld --mock` | 手持联调，保留实机阈值与档位，绞盘传输使用 mock |
-| `./scripts/tether_car_test.sh --handheld` | 手持联调并连接真实绞盘，收到第一帧定位前也会尝试发送回落值 100 |
+| `./scripts/tether_car_test.sh --handheld` | 手持联调并连接真实绞盘，收到第一帧定位前也会尝试发送回落值 0 |
 | `./scripts/tether_car_test.sh --flight` | 独立手飞，复用 fusion 和通道 6 录包，着地上锁后 Ctrl+C |
 | `./scripts/tether_car_test.sh --attach --mock` | 接入另一个任务的定位核心，核对地图和车桥实际加载的外参，按需补启重定位或车桥；去掉 `--mock` 使用真实绞盘 |
 
@@ -21,7 +31,7 @@
 
 `anchor_mode:=car` 对应 `config/winch_car.yaml`。地图地面为零，车定位原点高 0.20 m，车体出线偏移为 [0, 0, 0.03] m，机端挂点默认取重定位的雷达 IMU 原点。控制器按无人机时间在相邻车位姿间插值，最大间隔 0.30 s；平移线性插值，车体航向沿最短弧插值。车数据使用板端接收时间，网络延迟仍会影响同步精度。
 
-对 0.4 s 内至少 4 个距离样本拟合斜率。持续靠近用 HIGH=220，静止或远离用 LOW=10，距锚点 0.10 m 内抑制 HIGH。时间配对中断、机车定位失效、静态外参变化或 TCP 出错都会触发回落 100。处理原因后运行 `rosservice call /tether_winch_control/set_enabled true` 显式恢复。启动等待、故障原因以及最后一次 TCP 写入均可在 `/tether_winch_control/status` 查看。
+对 0.4 s 内至少 4 个距离样本拟合斜率。按下方相同门限逐级收线，距锚点 0.10 m 内保持 LOW。时间配对中断、机车定位失效、静态外参变化或 TCP 出错都会触发回落 0。处理原因后运行 `rosservice call /tether_winch_control/set_enabled true` 显式恢复。启动等待、故障原因以及最后一次 TCP 写入均可在 `/tether_winch_control/status` 查看。
 
 `/tether_winch_control/endpoints` 为 `geometry_msgs/PoseArray`，帧名 `map`，时间取本次计算的无人机帧；前两个位置依次是车端出线口、机端挂点，姿态字段为单位四元数。联合页在板端联动期间从这两个位置画线。终端、连续录包和通道 6 bag 使用同一组话题。
 
@@ -35,19 +45,20 @@
 | --- | --- | --- |
 | `auto_enable` | `true` | 启动后定位与通信就绪时自动启用；设为 false 恢复手动启用 |
 | `transport` | `tcp` | 实机 TCP；`mock` 不产生网络流量 |
-| `controller.low_duty` | 100 | 放线、静止、等距离横移时的低档 |
-| `controller.high_duty` | 300 | 持续明确靠近出线点时的收线档 |
-| `controller.fallback_duty` | 100 | 启动禁用、故障、停用和正常退出时的输出 |
-| `tcp.host` / `tcp.port` | `192.168.31.87` / 8080 | 设备 IPv4 地址、端口 |
-| `tcp.timeout_sec` | 0.2 秒 | 分别限制连接和发送；允许大于 0、不超过 5 秒 |
+| `controller.low_duty` | 0 | 放线、静止、等距离横移时的低档 |
+| `controller.mid_duty` | 130 | 慢收 |
+| `controller.high_duty` | 140 | 中收 |
+| `controller.fallback_duty` | 0 | 启动禁用、故障、停用和正常退出时的输出 |
+| `tcp.host` / `tcp.port` | 板端配置 / 8080 | 设备 IPv4 地址、端口 |
+| `tcp.timeout_sec` | 0.5 秒 | 分别限制连接和发送；允许大于 0、不超过 5 秒 |
 | `tcp.resend_sec` | 1 秒 | 稳定档位的重发间隔，最小 0.05 秒 |
 | `odom_topic` | `/fastlio/odom_world` | `nav_msgs/Odometry` |
 | `controller.frame_id` / `child_frame_id` | `drone_odom` / `drone_base` | 严格检查消息坐标系 |
 | `controller.anchor` | `[0, 0, 0]` | 固定出线点在当次 drone_odom 坐标系中的坐标（米） |
 | `controller.attachment_offset` | `[0, 0, 0]` | 雷达 IMU 到挂线点的偏移，按机体轴表达（米） |
 
-三个 DUTY 均必须是 **0～500 的整数**，拒绝浮点数、布尔值、越界值，且要求
-`low_duty < high_duty`。这是设备原始指令值，不是 0～1 比例，也不是测量力矩。
+四个 DUTY 均必须是 **0～500 的整数**，拒绝浮点数、布尔值、越界值，且要求
+`low_duty < mid_duty <= high_duty`。这是设备原始指令值，不是 0～1 比例，也不是测量力矩。
 允许配置 0 不代表本包已验证设备 DUTY=0 时的机械行为。
 
 MID360S 的重力对齐桥接输出姿态对应机体，但位置基点仍是雷达 IMU。
@@ -58,8 +69,7 @@ FAST-LIO 重启或重定位后，需要核对坐标再启用；零偏移仅适�
 ## 判定与异常行为
 
 使用源时间戳窗口内的距离最小二乘拟合计算径向速度，不读取 `Odometry.twist`。
-现有判定参数保留：窗口 0.2 秒、至少 3 个样本；速度小于 -0.05 m/s 连续 0.15 秒
-进入 HIGH，回到 -0.02 m/s 及以上退出 HIGH；距离出线点不超过 0.1 米禁止 HIGH。
+固定锚点窗口 0.30 秒、至少 3 帧。径向速度低于 −0.05 m/s 持续 0.15 秒后由 LOW 进入 MID。进入 MID 后，低于 −0.13 m/s 再持续 0.15 秒才升到 HIGH。速度回到 −0.10 m/s 及以上时 HIGH 降到 MID，回到 −0.02 m/s 及以上时直接回 LOW。距出线点不超过 0.10 m 时直接回 LOW。
 定位超时默认 0.5 秒；时间戳异常、帧错误、位置跳变、无效四元数和样本不足均锁定故障。
 跳变上限为 `position_jump_slack_m + max_position_speed_mps * dt`，默认 0.05 米和 3 m/s。
 源数据和接收年龄都被检查；看门狗使用墙钟线程，ROS `/clock` 停止也会检测接收超时。
@@ -69,7 +79,8 @@ FAST-LIO 重启或重定位后，需要核对坐标再启用；零偏移仅适�
 | --- | --- | --- |
 | DISABLED | 无 | 发送 fallback_duty |
 | LOW | low_duty | 发送低档 |
-| HIGH | high_duty | 发送高档 |
+| MID | mid_duty | 发送慢收档 |
+| HIGH | high_duty | 发送中收档 |
 | FAULT | 无，保持锁定 | 尝试发送 fallback_duty |
 
 默认 `auto_enable: true`：**TCP 模式启动即发送 fallback_duty**，等待足够新鲜定位及
@@ -86,7 +97,7 @@ TCP 写入成功后，自动进入 LOW，随后按距离变化切换，无需调
 等价发送示例（会驱动真实设备，只在准备好时执行）：
 
 ```bash
-printf '%s' 'DUTY=270#' | nc -N 192.168.31.87 8080
+printf '%s' 'DUTY=270#' | nc -N "$WINCH_HOST" "${WINCH_PORT:-8080}"
 ```
 
 使用 Python 标准库 socket，无需运行 shell 或安装 nc。每条命令新建连接，发送 ASCII
@@ -162,7 +173,7 @@ catkin_test_results build/tether_winch_control/test_results
 ```bash
 PYTHONPATH="$ORANGE_ROOT"/src/drivers/tether_winch_control/src \
 python3 "$ORANGE_ROOT"/src/drivers/tether_winch_control/scripts/simulate_winch \
-  --low-duty 100 --high-duty 300 --csv /tmp/tether_winch_trace.csv
+  --low-duty 0 --mid-duty 130 --high-duty 140 --csv /tmp/tether_winch_trace.csv
 ```
 
 模拟只使用 mock，命令行参数独立于 YAML。构建和自动测试不能替代设备通信、实际力矩、

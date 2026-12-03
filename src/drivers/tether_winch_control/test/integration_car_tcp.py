@@ -89,14 +89,16 @@ class Integration(unittest.TestCase):
             wait_for(lambda: self.mode and self.mode.mode == 'LOW', 12)
             self.assertEqual(self.mode.header.frame_id, 'map')
             self.assertEqual(self.mode._connection_header.get('anchor_mode'), 'car')
-            wait_for(lambda: self.pair is not None and b'DUTY=10#' in server.messages)
+            wait_for(lambda: self.pair is not None and b'DUTY=0#' in server.messages)
             self.assertAlmostEqual(self.pair.poses[0].position.z, 0.23)
             self.assertAlmostEqual(self.pair.poses[1].position.z, 0.50)
+            self.speed = 0.09
+            wait_for(lambda: self.mode.mode == 'MID' and server.messages[-1] == b'DUTY=130#')
             self.speed = 0.3
-            wait_for(lambda: b'DUTY=220#' in server.messages and self.mode.mode == 'HIGH')
+            wait_for(lambda: b'DUTY=140#' in server.messages and self.mode.mode == 'HIGH')
             self.car = False
             wait_for(lambda: self.mode.mode == 'FAULT', 1.5)
-            wait_for(lambda: server.messages[-1] == b'DUTY=100#')
+            wait_for(lambda: server.messages[-1] == b'DUTY=0#')
             self.speed = 0.0
             self.car = True
             wait_for(lambda: self.mode.input_valid)
@@ -109,17 +111,17 @@ class Integration(unittest.TestCase):
             wait_for(lambda: self.mode.input_valid)
             self.assertTrue(enable(True).success)
             self.speed = 0.3
-            wait_for(lambda: self.mode.mode == 'HIGH' and server.messages[-1] == b'DUTY=220#')
+            wait_for(lambda: self.mode.mode == 'HIGH' and server.messages[-1] == b'DUTY=140#')
             server.close()
             wait_for(lambda: self.mode.mode == 'FAULT' and self.mode.communication_error, 4)
             server = Server(18081)
             wait_for(lambda: server.messages and not self.mode.communication_error, 5)
-            self.assertEqual(server.messages[-1], b'DUTY=100#')
+            self.assertEqual(server.messages[-1], b'DUTY=0#')
             self.assertEqual(self.mode.mode, 'FAULT')
             self.assertTrue(enable(True).success)
-            wait_for(lambda: self.mode.mode == 'HIGH' and server.messages[-1] == b'DUTY=220#')
+            wait_for(lambda: self.mode.mode == 'HIGH' and server.messages[-1] == b'DUTY=140#')
             rosnode.kill_nodes(['/tether_winch_control'])
-            wait_for(lambda: server.messages[-1] == b'DUTY=100#')
+            wait_for(lambda: server.messages[-1] == b'DUTY=0#')
         finally:
             stop.set()
             thread.join(1)

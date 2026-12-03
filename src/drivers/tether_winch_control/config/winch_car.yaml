@@ -9,9 +9,10 @@ controller:
   frame_id: map
   attachment_offset: [0.0, 0.0, 0.0]
   car_anchor_offset: [0.0, 0.0, 0.03]
-  low_duty: 10
-  high_duty: 220
-  fallback_duty: 100
+  low_duty: 0
+  mid_duty: 130
+  high_duty: 140
+  fallback_duty: 0
   window_sec: 0.4
   min_samples: 4
   pair_gap_sec: 0.30
@@ -20,3 +21,9 @@ controller:
   status_timeout_sec: 2.5
   car_max_position_speed_mps: 2.5
   car_position_jump_slack_m: 0.15
+  enter_speed_mps: -0.05
+  exit_speed_mps: -0.02
+  enter_hold_sec: 0.15
+  high_enter_speed_mps: -0.13
+  high_exit_speed_mps: -0.10
+  high_enter_hold_sec: 0.15

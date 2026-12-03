@@ -126,7 +126,8 @@ function render() {
   scene?.update(drone, vehicle, geometry, calibration, car?.points || [], key);
   const state = auto ? {
     LOW: '放线 · LOW',
-    HIGH: '收线 · HIGH',
+    MID: '慢收 · MID',
+    HIGH: '中收 · HIGH',
     FAULT: '故障',
     DISABLED: '已停用'
   }[auto.mode] || auto.mode : geometry && estimator.vr !== null ? '几何估计 · ' + trendLabel[estimator.trend] : '等待数据';

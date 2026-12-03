@@ -20,7 +20,7 @@ class MockTransport:
     name = 'mock'
     hardware_feedback_valid = False
 
-    def __init__(self, fallback_duty=100, **unused):
+    def __init__(self, fallback_duty=0, **unused):
         self.fallback_duty = validate_duty(fallback_duty)
         self.commands = deque(maxlen=1000)
         self.last_command = None
@@ -48,7 +48,7 @@ class TcpTransport:
     name = 'tcp'
     hardware_feedback_valid = False
 
-    def __init__(self, fallback_duty=100, host='192.168.31.87', port=8080,
+    def __init__(self, fallback_duty=0, host='192.168.31.87', port=8080,
                  timeout_sec=0.2, resend_sec=1.0, on_error=None):
         self.fallback_duty = validate_duty(fallback_duty, 'fallback_duty')
         # Numeric IPv4 avoids an unbounded DNS lookup in the sender thread.
@@ -179,7 +179,7 @@ class TcpTransport:
             self.thread.join(timeout=4 * self.timeout + 1.0)
 
 
-def make_transport(name, fallback_duty=100, **options):
+def make_transport(name, fallback_duty=0, **options):
     if name == 'mock':
         return MockTransport(fallback_duty)
     if name == 'tcp':

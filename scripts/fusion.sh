@@ -11,6 +11,7 @@
 # 用法: ./fusion.sh [选项]
 #   --no-record         不启动 RC 触发录包节点（本次不会有 bag）
 #   --winch             启动绕线器控制（系留时显式开启）
+#   --winch-high-duty N  本次固定锚点收线档位，配合 --winch 使用
 #   --no-winch          不启动绕线器控制（默认，保留兼容）
 #   --no-camera         保留兼容；相机由任务或网页按需启动
 #   --bag-prefix NAME   包名前缀（默认 noprop，产出 NAME_000001.bag）
@@ -89,6 +90,7 @@ FC_TIME_TIMEOUT=20    # 飞控校时脚本的总时限（秒），正常 5~10 s
 DO_RECORD=1
 ALLOW_UNSYNCED_CLOCK=0
 DO_WINCH=0
+WINCH_HIGH_DUTY=""
 BAG_PREFIX="noprop"
 TIMING_DIR=""
 TIMING_TMP=""
@@ -101,6 +103,9 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --no-record) DO_RECORD=0 ;;
     --winch) DO_WINCH=1 ;;
+    --winch-high-duty)
+      [[ ${2:-} =~ ^[0-9]{1,3}$ ]] || { echo "--winch-high-duty 需要整数" >&2; exit 2; }
+      WINCH_HIGH_DUTY=$((10#$2)); shift ;;
     --no-winch) DO_WINCH=0 ;;
     --no-camera) : ;;
     --bag-prefix) BAG_PREFIX="${2:-}"; shift ;;
@@ -110,11 +115,14 @@ while [ $# -gt 0 ]; do
       TIMING_DIR="$2"; shift ;;
     --allow-unsynced-clock) ALLOW_UNSYNCED_CLOCK=1 ;;
     --ev-mode) EV_MODE="${2:-}"; shift ;;
-    -h|--help) sed -n '3,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '3,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "未知参数: $1（-h 看用法）" >&2; exit 2 ;;
   esac
   shift
 done
+if [[ -n $WINCH_HIGH_DUTY && $DO_WINCH -eq 0 ]]; then
+  echo "--winch-high-duty 需要同时启用 --winch" >&2; exit 2
+fi
 [ -n "$BAG_PREFIX" ] || { echo "包名前缀不能为空" >&2; exit 2; }
 [ -n "$BAG_DIR" ] || { echo "包目录不能为空" >&2; exit 2; }
 case "$EV_MODE" in pose|odom) ;; *) echo "--ev-mode 只能是 pose 或 odom（收到：$EV_MODE）" >&2; exit 2 ;; esac
@@ -464,6 +472,7 @@ probe_args=(--ev-mode "$EV_MODE" --roscore-unit "$RESIDENT_ROSCORE_UNIT" --mavro
 if [[ -n ${NT_FUSION_RECEIPT:-} ]]; then probe_args+=(--receipt "$NT_FUSION_RECEIPT"); fi
 if unit_active "$RESIDENT_ROSCORE_UNIT"; then probe_args+=(--roscore-active); fi
 if (( DO_WINCH )); then probe_args+=(--winch); fi
+if [[ -n $WINCH_HIGH_DUTY ]]; then probe_args+=(--winch-high-duty "$WINCH_HIGH_DUTY"); fi
 read -ra check_nodes <<< "$EXPECT_NODES /rc_bag_recorder"
 if ! python3 -B "$DIR/nav_test/preflight_probe.py" fusion "${probe_args[@]}" "${check_nodes[@]}" 2>&1 | tee -a "$LOGFILE"; then exit 1; fi
 
@@ -601,6 +610,7 @@ fi
 if [ "$DO_WINCH" -eq 1 ]; then
   WINCH_ARG=true
   log "绕线器：开启，使用 orange/src/drivers/tether_winch_control/config/winch.yaml"
+  if [[ -n $WINCH_HIGH_DUTY ]]; then log "本次收线 DUTY=$WINCH_HIGH_DUTY"; fi
   warn "绕线器启动即发送备用 DUTY；定位通信就绪后按 YAML 自动启用；退出会尝试发送备用 DUTY"
 else
   WINCH_ARG=false
@@ -670,7 +680,8 @@ MAVROS_SEEN="$MAVROS_PID0"
 log "常驻 MAVROS：mavros_node pid=${MAVROS_PID0:-不在运行}（运行中重启会告警）"
 if [ "$DO_RECORD" -eq 1 ] || [ "$DO_WINCH" -eq 1 ]; then
   if spawn "$AUX_PIDFILE" tee roslaunch --screen "$AUX_LAUNCH" \
-       "record:=$REC_ARG" "winch:=$WINCH_ARG" bag_prefix:="$BAG_PREFIX" bag_dir:="$BAG_DIR"; then
+       "record:=$REC_ARG" "winch:=$WINCH_ARG" "winch_high_duty:=$WINCH_HIGH_DUTY" \
+       bag_prefix:="$BAG_PREFIX" bag_dir:="$BAG_DIR"; then
     log "附属 roslaunch pid=$(proc_pid_now "$AUX_PIDFILE")（录包节点退出自动重启；绕线器退出不重启、只告警）"
   else
     warn "附属 roslaunch 没能在 12 s 内起来：录包 / 绕线器不可用（核心照常运行）"

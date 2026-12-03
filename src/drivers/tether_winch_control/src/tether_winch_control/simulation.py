@@ -10,9 +10,9 @@ from .transport import make_transport
 
 def run_scenario(config=None):
     # EXAMPLE ONLY: these numbers have no hardware calibration or force meaning.
-    config = config or Config(low_duty=100, high_duty=300)
+    config = config or Config()
     controller = Controller(config)
-    transport = make_transport('mock')
+    transport = make_transport('mock', fallback_duty=config.fallback_duty)
     rows = []
     step = 0
     radius, angle = 2.0, 0.0
@@ -56,16 +56,17 @@ def run_scenario(config=None):
 
 def main():
     parser = argparse.ArgumentParser(description='Offline MOCK ONLY winch simulation; no ROS or ESP32.')
-    parser.add_argument('--low-duty', type=int, default=100, help='integer DUTY, 0..500')
-    parser.add_argument('--high-duty', type=int, default=300, help='integer DUTY, 0..500')
-    parser.add_argument('--window-sec', type=float, default=0.2)
+    parser.add_argument('--low-duty', type=int, default=Config.low_duty, help='integer DUTY, 0..500')
+    parser.add_argument('--mid-duty', type=int, default=Config.mid_duty)
+    parser.add_argument('--high-duty', type=int, default=Config.high_duty, help='integer DUTY, 0..500')
+    parser.add_argument('--window-sec', type=float, default=Config.window_sec)
     parser.add_argument('--enter-speed-mps', type=float, default=-0.05)
     parser.add_argument('--exit-speed-mps', type=float, default=-0.02)
     parser.add_argument('--enter-hold-sec', type=float, default=0.15)
     parser.add_argument('--csv', help='optional detailed trace output path')
     args = parser.parse_args()
     try:
-        config = replace(Config(), low_duty=args.low_duty, high_duty=args.high_duty,
+        config = replace(Config(), low_duty=args.low_duty, mid_duty=args.mid_duty, high_duty=args.high_duty,
                          window_sec=args.window_sec, enter_speed_mps=args.enter_speed_mps,
                          exit_speed_mps=args.exit_speed_mps, enter_hold_sec=args.enter_hold_sec)
     except ValueError as error:

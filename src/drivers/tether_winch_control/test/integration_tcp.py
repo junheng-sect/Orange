@@ -47,28 +47,30 @@ class Integration(unittest.TestCase):
             enable = rospy.ServiceProxy('/tether_winch_control/set_enabled', SetBool)
             wait_for(lambda: self.status is not None and bool(server.messages), 10)
             self.assertFalse(self.status.enabled)
-            self.assertEqual(set(server.messages), {b'DUTY=100#'})
+            self.assertEqual(set(server.messages), {b'DUTY=0#'})
             self.available = True
             wait_for(lambda: self.status.input_valid and not self.status.communication_error, 10)
-            self.assertEqual(rospy.get_param('/tether_winch_control/controller/low_duty'), 10)
-            self.assertEqual(rospy.get_param('/tether_winch_control/controller/high_duty'), 220)
+            self.assertEqual(rospy.get_param('/tether_winch_control/controller/low_duty'), 0)
+            self.assertEqual(rospy.get_param('/tether_winch_control/controller/high_duty'), 140)
             self.assertEqual(rospy.get_param('/tether_winch_control/odom_topic'), '/fastlio/odom_world')
             self.assertFalse(self.status.hardware_feedback_valid)
             self.assertTrue(math.isnan(self.status.applied_duty))
-            wait_for(lambda: b'DUTY=100#' in server.messages)
+            wait_for(lambda: b'DUTY=0#' in server.messages)
             if rospy.get_param('/tether_winch_control/auto_enable'):
                 wait_for(lambda: self.status.enabled)  # No enable service call on startup.
             else:
                 self.assertFalse(self.status.enabled)
                 self.assertTrue(enable(True).success)
+            self.speed = -0.09
+            wait_for(lambda: self.status.mode == 'MID' and server.messages[-1] == b'DUTY=130#')
             self.speed = -0.3
             wait_for(lambda: self.status.mode == 'HIGH')
-            wait_for(lambda: b'DUTY=220#' in server.messages)
-            self.assertEqual(self.status.target_duty, 220)
+            wait_for(lambda: b'DUTY=140#' in server.messages)
+            self.assertEqual(self.status.target_duty, 140)
 
             self.available = False
             wait_for(lambda: self.status.mode == 'FAULT')
-            wait_for(lambda: server.messages[-1] == b'DUTY=100#')
+            wait_for(lambda: server.messages[-1] == b'DUTY=0#')
             self.available = True
             self.speed = 0.0
             wait_for(lambda: self.status.input_valid)
@@ -79,7 +81,7 @@ class Integration(unittest.TestCase):
             wait_for(lambda: self.status.mode == 'HIGH')
             self.assertTrue(enable(False).success)
             wait_for(lambda: self.status.mode == 'DISABLED')
-            wait_for(lambda: server.messages[-1] == b'DUTY=100#')
+            wait_for(lambda: server.messages[-1] == b'DUTY=0#')
             time.sleep(0.25)
             self.assertEqual(self.status.mode, 'DISABLED')
 
@@ -90,7 +92,7 @@ class Integration(unittest.TestCase):
             self.assertFalse(enable(True).success)
             server = Server(18080)
             wait_for(lambda: len(server.messages) >= 2)
-            self.assertEqual(set(server.messages), {b'DUTY=100#'})
+            self.assertEqual(set(server.messages), {b'DUTY=0#'})
             wait_for(lambda: not self.status.communication_error and self.status.input_valid)
             self.assertEqual(self.status.mode, 'FAULT')
             self.assertTrue(enable(True).success)
@@ -98,16 +100,16 @@ class Integration(unittest.TestCase):
 
             self.frame = 'wrong'
             wait_for(lambda: self.status.mode == 'FAULT')
-            wait_for(lambda: server.messages[-1] == b'DUTY=100#')
+            wait_for(lambda: server.messages[-1] == b'DUTY=0#')
             self.frame = 'drone_odom'
             wait_for(lambda: self.status.input_valid)
             self.assertTrue(enable(True).success)
             wait_for(lambda: self.status.mode == 'HIGH')
-            wait_for(lambda: server.messages[-1] == b'DUTY=220#')
-            wait_for(lambda: self.status.last_sent_duty == 220)
+            wait_for(lambda: server.messages[-1] == b'DUTY=140#')
+            wait_for(lambda: self.status.last_sent_duty == 140)
             self.assertGreater(self.status.last_send_time.to_sec(), 0)
             rosnode.kill_nodes(['/tether_winch_control'])
-            wait_for(lambda: server.messages[-1] == b'DUTY=100#')
+            wait_for(lambda: server.messages[-1] == b'DUTY=0#')
         finally:
             stop.set()
             thread.join(1)

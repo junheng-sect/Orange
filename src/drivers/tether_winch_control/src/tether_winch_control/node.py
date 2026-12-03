@@ -209,7 +209,7 @@ class WinchNode:
             self.controller.disable()
             self.transport.update(self.controller.status(), time.monotonic())
         self.transport.close()
-        if self.moving and self.transport.name == 'tcp':
+        if self.transport.name == 'tcp':
             result = self.transport.snapshot()
             if result['communication_error']:
                 rospy.logerr('Final fallback TCP write unconfirmed: %s', result['communication_error'])

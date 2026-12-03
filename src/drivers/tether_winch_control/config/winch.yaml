@@ -16,14 +16,18 @@ controller:
   # Cable attachment relative to the lidar IMU position origin, in body axes.
   attachment_offset: [0.0, 0.0, 0.0]
   # Integer device units, inclusive range 0..500. Restart node after edits.
-  low_duty: 10
-  high_duty: 220
-  fallback_duty: 100
+  low_duty: 0
+  mid_duty: 130
+  high_duty: 140
+  fallback_duty: 0
   window_sec: 0.3
   min_samples: 3
   enter_speed_mps: -0.05
   exit_speed_mps: -0.02
   enter_hold_sec: 0.15
+  high_enter_speed_mps: -0.13
+  high_exit_speed_mps: -0.10
+  high_enter_hold_sec: 0.15
   timeout_sec: 0.5
   future_tolerance_sec: 0.05
   near_anchor_m: 0.1

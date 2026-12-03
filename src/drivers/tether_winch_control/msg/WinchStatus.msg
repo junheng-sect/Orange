@@ -1,5 +1,5 @@
 std_msgs/Header header
-# DISABLED / LOW / HIGH / FAULT. FAULT remains latched until explicit enable.
+# DISABLED / LOW / MID / HIGH / FAULT. FAULT remains latched until explicit enable.
 string mode
 bool enabled
 bool input_valid

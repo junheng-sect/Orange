@@ -4,7 +4,7 @@ from collections import deque
 from dataclasses import dataclass
 import math
 
-from .controller import Config, Controller, attachment_position, finite_number, vector
+from .controller import ACTIVE_MODES, Config, Controller, attachment_position, finite_number, vector
 
 
 @dataclass(frozen=True)
@@ -75,7 +75,7 @@ class CarController(Controller):
         self._clear_history()
 
     def _unavailable(self, reason):
-        if self.mode in ('LOW', 'HIGH'):
+        if self.mode in ACTIVE_MODES:
             self.trip(reason)
         else:
             self._reset_pairs()

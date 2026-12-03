@@ -73,6 +73,17 @@ class MovingAnchorTests(unittest.TestCase):
             self.frame(car=-0.955 + 0.02 * i, drone=0.18 - 0.02 * i)
         self.assertEqual(self.c.mode, 'HIGH')
 
+    def test_mid_localization_loss_latches_fault(self):
+        for _ in range(6):
+            self.frame(car=-2)
+        self.assertTrue(self.c.enable(self.t, self.t)[0])
+        for i in range(14):
+            self.frame(car=-2 + 0.009 * i)
+        self.assertEqual(self.c.mode, 'MID')
+        self.c.observe_status('car', dict(SITE, valid=False, stamp=self.t), self.t, self.t)
+        self.assertEqual(self.c.mode, 'FAULT')
+        self.assertIsNone(self.c.status().target_duty)
+
     def test_faults_and_explicit_recovery(self):
         self.enable()
         self.c.observe_status('car', dict(SITE, map_ok=False, stamp=self.t), self.t, self.t)

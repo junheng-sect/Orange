@@ -1,4 +1,4 @@
-"""Two-level winch decision logic, independent of ROS and networking.
+"""Three-level winch decision logic, independent of ROS and networking.
 
 Source stamps and source_now share the localization clock; now is a monotonic
 receipt clock. All mutation must be serialized by the caller.
@@ -7,6 +7,9 @@ from collections import deque
 from dataclasses import dataclass
 import math
 from typing import Optional
+
+
+ACTIVE_MODES = ('LOW', 'MID', 'HIGH')
 
 
 def finite_number(value, name):
@@ -35,14 +38,18 @@ class Config:
     attachment_offset: tuple = (0.0, 0.0, 0.0)
     frame_id: str = 'drone_odom'
     child_frame_id: str = 'drone_base'
-    low_duty: int = 100
-    high_duty: int = 300
-    fallback_duty: int = 100
-    window_sec: float = 0.2
+    low_duty: int = 0
+    mid_duty: int = 130
+    high_duty: int = 140
+    fallback_duty: int = 0
+    window_sec: float = 0.30
     min_samples: int = 3
     enter_speed_mps: float = -0.05
     exit_speed_mps: float = -0.02
     enter_hold_sec: float = 0.15
+    high_enter_speed_mps: float = -0.13
+    high_exit_speed_mps: float = -0.10
+    high_enter_hold_sec: float = 0.15
     timeout_sec: float = 0.5
     future_tolerance_sec: float = 0.05
     near_anchor_m: float = 0.1
@@ -61,7 +68,7 @@ class Config:
         for name in ('window_sec', 'timeout_sec', 'max_position_speed_mps'):
             if finite_number(getattr(self, name), name) <= 0:
                 raise ValueError('%s must be positive' % name)
-        for name in ('enter_hold_sec', 'future_tolerance_sec',
+        for name in ('enter_hold_sec', 'high_enter_hold_sec', 'future_tolerance_sec',
                      'near_anchor_m', 'position_jump_slack_m'):
             if finite_number(getattr(self, name), name) < 0:
                 raise ValueError('%s must be nonnegative' % name)
@@ -75,12 +82,14 @@ class Config:
             raise ValueError('max_samples must be >= min_samples')
         enter = finite_number(self.enter_speed_mps, 'enter_speed_mps')
         leave = finite_number(self.exit_speed_mps, 'exit_speed_mps')
-        if not enter < leave <= 0:
-            raise ValueError('require enter_speed_mps < exit_speed_mps <= 0')
-        for name in ('low_duty', 'high_duty', 'fallback_duty'):
+        fast = finite_number(self.high_enter_speed_mps, 'high_enter_speed_mps')
+        slow = finite_number(self.high_exit_speed_mps, 'high_exit_speed_mps')
+        if not fast < slow < enter < leave <= 0:
+            raise ValueError('require high_enter < high_exit < enter < exit <= 0')
+        for name in ('low_duty', 'mid_duty', 'high_duty', 'fallback_duty'):
             validate_duty(getattr(self, name), name)
-        if self.low_duty >= self.high_duty:
-            raise ValueError('require low_duty < high_duty')
+        if not self.low_duty < self.mid_duty <= self.high_duty:
+            raise ValueError('require low_duty < mid_duty <= high_duty')
 
 
 
@@ -129,7 +138,7 @@ class Controller:
         self._last_stamp = None
         self._last_receive = None
         self._last_position = None
-        self._candidate_since = None
+        self._mid_candidate_since = self._high_candidate_since = None
         self._distance = None
         self._velocity = None
 
@@ -211,7 +220,7 @@ class Controller:
         while self._samples and stamp - self._samples[0][0] > self.config.window_sec + 1e-9:
             self._samples.popleft()
         self._velocity = self._slope()
-        if self.mode in ('LOW', 'HIGH'):
+        if self.mode in ACTIVE_MODES:
             if self._velocity is None:
                 # A rate drop must not keep a previous HIGH command alive.
                 self._trip('insufficient localization samples while enabled')
@@ -234,43 +243,59 @@ class Controller:
         return finite_number(slope, 'radial velocity')
 
     def _select_level(self, stamp):
-        if self._distance <= self.config.near_anchor_m:
-            self.mode, self.reason = 'LOW', 'near anchor: high level inhibited'
-            self._candidate_since = None
+        c = self.config
+        v = self._velocity
+        if self._distance <= c.near_anchor_m:
+            self.mode, self.reason = 'LOW', 'near anchor: retract inhibited'
+            self._mid_candidate_since = self._high_candidate_since = None
+        elif self.mode != 'LOW' and v >= c.exit_speed_mps:
+            self.mode, self.reason = 'LOW', 'approach ended'
+            self._mid_candidate_since = self._high_candidate_since = None
         elif self.mode == 'HIGH':
-            if self._velocity >= self.config.exit_speed_mps:
-                self.mode, self.reason = 'LOW', 'approach ended'
-                self._candidate_since = None
-        elif self._velocity < self.config.enter_speed_mps:
-            if self._candidate_since is None:
-                self._candidate_since = stamp
-            if stamp - self._candidate_since + 1e-9 >= self.config.enter_hold_sec:
-                self.mode, self.reason = 'HIGH', 'sustained approach'
+            if v >= c.high_exit_speed_mps:
+                self.mode, self.reason = 'MID', 'fast approach ended'
+                self._high_candidate_since = None
+        elif self.mode == 'MID':
+            if v >= c.high_enter_speed_mps or c.mid_duty == c.high_duty:
+                self._high_candidate_since = None
+                return
+            if self._high_candidate_since is None:
+                self._high_candidate_since = stamp
+            if stamp - self._high_candidate_since + 1e-9 >= c.high_enter_hold_sec:
+                self.mode, self.reason = 'HIGH', 'sustained fast approach'
+                self._high_candidate_since = None
+        elif v < c.enter_speed_mps:
+            if self._mid_candidate_since is None:
+                self._mid_candidate_since = stamp
+            if stamp - self._mid_candidate_since + 1e-9 >= c.enter_hold_sec:
+                self.mode, self.reason = 'MID', 'sustained approach'
+                self._mid_candidate_since = None
+                if v < c.high_enter_speed_mps and c.mid_duty < c.high_duty:
+                    self._high_candidate_since = stamp
         else:
-            self._candidate_since = None
+            self._mid_candidate_since = None
             self.reason = 'stationary, departing, or within deadband'
 
     def enable(self, now, source_now):
         self.tick(now, source_now)
-        if self.mode in ('LOW', 'HIGH'):
+        if self.mode in ACTIVE_MODES:
             return True, 'already enabled'
         if self._velocity is None or not self._is_fresh(now, source_now):
             return False, 'need enough fresh localization samples'
         self._fault = False
         self.mode, self.reason = 'LOW', 'enabled at low level'
-        self._candidate_since = None
+        self._mid_candidate_since = self._high_candidate_since = None
         return True, self.reason
 
     def disable(self):
-        self._candidate_since = None
+        self._mid_candidate_since = self._high_candidate_since = None
         if not self._fault:
             self.mode, self.reason = 'DISABLED', 'automatic control disabled'
         return self.status()
 
     def status(self):
-        enabled = self.mode in ('LOW', 'HIGH')
-        duty = None
-        if enabled:
-            duty = self.config.high_duty if self.mode == 'HIGH' else self.config.low_duty
+        enabled = self.mode in ACTIVE_MODES
+        duty = {'LOW': self.config.low_duty, 'MID': self.config.mid_duty,
+                'HIGH': self.config.high_duty}.get(self.mode)
         return Status(self.mode, enabled, self._velocity is not None,
                       self.reason, self._distance, self._velocity, duty)

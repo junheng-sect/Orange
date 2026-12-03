@@ -125,7 +125,10 @@ class AttachTest(unittest.TestCase):
                     )
                     self.assertIsNone(child.poll(), log.read_text())
                     self.assertEqual(self.mode.transport, 'mock')
-                    self.assertEqual(self.mode.target_duty, 10)
+                    self.assertEqual(self.mode.target_duty, 0)
+                    config = rospy.get_param('/tether_winch_control/controller')
+                    self.assertEqual([config[k] for k in ('low_duty', 'mid_duty', 'high_duty', 'fallback_duty')],
+                                     [0, 130, 140, 0])
                     wait_for(lambda: bool(list(Path(tmp).rglob('*.bag.active'))), 5)
                     self.map_name = 'changed'
                     wait_for(lambda: self.mode.mode == 'FAULT', 3)
