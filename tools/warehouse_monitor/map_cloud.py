@@ -12,6 +12,12 @@ INDOOR_TEST_ROOM_MAPS = {
 }
 MIXED_MAP_ROOMS = json.loads(Path(__file__).with_name("mixed_map_rooms.json").read_text())
 
+# 同一厂房的两次测图。每次独立拟合墙轴方向及地面、顶棚平面 (z0, dz/du, dz/dv)。
+HALL_SURVEYS = {
+    "20261204_131729_hall2": (-4.0, (-.172, -.0079, .0017), (6.574, -.0084, .0003)),
+    "20261204_134126_hall4": (-3.8, (-.177, -.0094, .0040), (6.565, -.0094, .0023)),
+}
+
 
 def read_pcd(path):
     with path.open("rb") as file:
@@ -55,6 +61,44 @@ def sample(points, size, limit):
     return points[indices]
 
 
+def hall_layers(cloud, angle_deg, floor_plane, ceiling_plane):
+    """在厂房墙轴坐标下分层，返回原地图坐标下的显示点。"""
+    x, y, z = cloud.T
+    angle = np.deg2rad(angle_deg)
+    u = x * np.cos(angle) + y * np.sin(angle)
+    v = y * np.cos(angle) - x * np.sin(angle)
+
+    floor_z = floor_plane[0] + floor_plane[1] * u + floor_plane[2] * v
+    floor = z <= floor_z + .12
+    ceiling_z = ceiling_plane[0] + ceiling_plane[1] * u + ceiling_plane[2] * v
+    main_hall = (u >= -2.3) & (u <= 31.35) & (v >= -6.1) & (v <= 10.85)
+    roof = main_hall & (z >= ceiling_z - 1.05) & (z <= ceiling_z + .35)
+
+    # 第一条折线沿主厅外围，包括东墙的凹凸段和西南角弧形收进处。
+    # 第二条为西侧附厅外墙。中间成排的立柱、横梁和设备保留在结构层。
+    perimeter = (
+        ((-1.58, 10.36), (30.2, 10.36), (30.2, 6.02), (30.92, 6.02),
+         (30.92, 2.90), (30.0, 2.90), (30.0, 2.02), (30.55, 2.02),
+         (30.55, -5.65), (2.28, -5.60), (2.28, -3.97), (2.14, -3.13),
+         (1.90, -2.68), (1.55, -2.24), (.91, -1.88), (-1.84, -1.88),
+         (-1.84, 2.60), (-1.58, 2.60), (-1.58, 10.36)),
+        ((-1.58, 10.36), (-8.84, 10.36), (-8.84, 2.60), (-1.58, 2.60)),
+    )
+    walls = np.zeros(len(cloud), dtype=bool)
+    for line in perimeter:
+        for (u0, v0), (u1, v1) in zip(line, line[1:]):
+            du, dv = u1 - u0, v1 - v0
+            along = np.clip(((u - u0) * du + (v - v0) * dv) / (du * du + dv * dv), 0, 1)
+            walls |= (u - u0 - along * du) ** 2 + (v - v0 - along * dv) ** 2 <= .48 ** 2
+    walls &= ~floor & ~roof & (z <= ceiling_z + .35)
+    return {
+        "floor": sample(cloud[floor], [.20, .20, .12], 26000),
+        "structure": sample(cloud[~(floor | walls | roof)], [.075, .075, .07], 300000),
+        "walls": sample(cloud[walls], [.12, .12, .10], 36000),
+        "roof": sample(cloud[roof], [.16, .16, .12], 32000),
+    }
+
+
 def display_map(path):
     cloud = read_pcd(path)
     if not len(cloud):
@@ -73,6 +117,9 @@ def display_map(path):
             "roof": sample(cloud[roof], [.10, .10, .07], 10000),
         }
         bounds = [[-4.25, -2.05, -.24], [2.55, 1.85, 2.68]]
+    elif path.parent.name in HALL_SURVEYS:
+        layers = hall_layers(cloud, *HALL_SURVEYS[path.parent.name])
+        bounds = np.percentile(cloud, [.5, 99.5], axis=0).tolist()
     else:
         # Only a display heuristic. Navigation keeps using its own original map.
         outside = cloud

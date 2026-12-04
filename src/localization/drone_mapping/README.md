@@ -24,6 +24,7 @@ Voxel-SLAM 不发 `nav_msgs/Odometry`，**飞行定位仍用 FAST-LIO**；实机
 source /opt/ros/noetic/setup.bash && source "$ORANGE_ROOT"/devel/setup.bash
 rosrun drone_mapping build_map                      # 实机：等提示「初始化完成」再走，回到起点按 Ctrl+C
 rosrun drone_mapping build_map --name lab           # 输出目录名加后缀
+rosrun drone_mapping build_map --no-build           # 手持只录 raw.bag，检查帧数并落盘后退出
 rosrun drone_mapping build_map --bag RAW.bag        # 用录好的原始包离线重建（map_flight.sh 落地后就是这样调的）
 rosrun drone_mapping build_map --post DIR           # 只重新拼图（比如换 --voxel），不重跑 SLAM
 rosrun drone_mapping build_map --post DIR --carve 0 # 重新拼图但不去人（默认去掉设备走过空间里的人，见下）
@@ -33,12 +34,33 @@ rosrun drone_mapping build_map --algo fastlio ...   # 旧做法：FAST-LIO 存 s
 `scripts/build_map.py`（工作空间根目录下）是转发到这里的兼容入口，老命令照样能用。
 没 source 也可以直接执行 `src/localization/drone_mapping/scripts/build_map`，它会自己套一层环境。
 
-流程（默认 `--algo voxelslam`）：
+### 仅有局域网 Wi-Fi 时建图
+
+从板端仓库根目录运行。出发前在板端装好 `tmux` 并完成 ROS 工作空间配置。两个采集入口都先打印板端时间和剩余磁盘空间，再以 `--allow-unsynced-clock` 检查一次 chrony。未同步时立即继续，包内绝对时间可能有偏差。录制期间沿用原链路暂停 chronyd，收尾后恢复。
+
+```bash
+# 现场按采集方式任选一条。加 --no-build 适合连续采多趟，省略则收尾后自动建图。
+./scripts/map_offline.sh handheld --name hall --no-build
+./scripts/map_offline.sh flight --name hall --no-build
+
+# 重新 SSH 后查看进度和最近 20 行输出，再接回操作终端
+./scripts/map_offline.sh status
+./scripts/map_offline.sh attach
+
+# 填入采集结束时打印的实际原始包路径，可通过 -- 追加 build_map 参数
+./scripts/map_offline.sh rebuild "/path/to/raw.bag" --name hall_v2 -- --voxel 0.05
+```
+
+- **手持**。标记起点，雷达离地高于 0.12 m，等「初始化完成」再慢走。回到起点静止 3–5 s 后按一次 `Ctrl+C`。原始包在 `~/test_data/mapping/<时间>_hall/raw.bag`。只录包成功时，`meta.json` 中的 `recorded_only` 为 `true`，`lidar_msgs` 记录雷达帧数。
+- **手飞**。CH6 先关闭，等融合链路就绪再开 CH6，每段在地面静止录 5–10 s 再起飞。落地上锁后关闭 CH6，等原始包收尾再按 `Ctrl+C`。重建使用 `~/test_data/mapping/hall_raw_<序号>.bag`。同序号的 `hall_rc_<序号>.bag` 是轻量包。`--prefix` 与 `--name` 等效，可按需加 `--no-winch` 或 `--no-camera`。
+- **断线与收尾**。默认会话是 `orange_map_offline`。按 `Ctrl+B` 再按 `D` 可以暂离，重新 SSH 后用 `status` 或 `attach`。任务结束后可查看退出码，下一次启动会清理已结束的会话。用 `--session NAME` 自定义会话名时，查看和接回也要带上它。从已有 tmux 窗口启动会直接在该窗口运行，按横幅给出的命令接回原会话。缺少 tmux 时脚本会提示退出，显式加 `--no-tmux` 可在前台运行，此时 SSH 断开可能中断任务。
+
+### 建图流程（默认 `--algo voxelslam`）
 
 1. 前置检查：雷达网口和 ping、没有冲突进程（11311 上开机常驻的 master 和 MAVROS 照用）、磁盘、进程锁、等 chrony 对上；
    `--bag` 离线 Voxel-SLAM 不碰 11311，用自己的 master。
 2. 实机：驱动 + FAST-LIO + 重力桥 + `rosbag record` 录 `raw.bag`；FAST-LIO 初始化完成后再静止 3 s 才提示可以走。
-3. Ctrl+C（SIGTERM、ssh 断开的 SIGHUP 也一样）：先停录包，再停 roslaunch，`raw.bag` 落盘。
+3. Ctrl+C（SIGTERM、直接运行时 SSH 断开的 SIGHUP 也一样）：先停录包，再停 roslaunch，`raw.bag` 落盘。实机默认算法加 `--no-build` 时，确认至少有 50 帧雷达、写入 `meta.json` 后结束；以后可用 `--bag` 重建。
 4. 离线 Voxel-SLAM（`drone_mapping/voxelslam.py`）：在 127.0.0.1 的空闲端口上起独立 roscore，
    `roslaunch drone_mapping voxelslam.launch`，1 倍速 `rosbag play`，回放结束后逐帧输出 10 s 不再增加就置 `/finish`，
    等全局 BA 存出位姿 `alidarState.txt`。存下的位姿少于雷达帧数的 90% 当作丢帧失败。
