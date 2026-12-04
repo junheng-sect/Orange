@@ -185,10 +185,10 @@ while :; do sleep 0.1; done
         wait_status('running', 'RECORD_READY')
         self.assertIn('仍在运行', self.invoke('handheld', rc=1))
         subprocess.run([str(mux), 'send-keys', '-t', '=orange_map_offline:', 'C-c'], check=True, timeout=5)
-        wait_status('exited (rc=7)', 'RECORD_CLOSED')
+        wait_status('exited (rc=7)', 'RECORD_CLOSED', 'Ctrl+B')
         (self.root / 'recorder.done').touch()
         self.invoke('handheld')
-        wait_status('exited (rc=0)', 'RESTARTED')
+        wait_status('exited (rc=0)', 'RESTARTED', 'Ctrl+B')
 
 
 if __name__ == '__main__':

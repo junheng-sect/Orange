@@ -14,7 +14,12 @@ if [[ "${ORANGE_MAP_OFFLINE_IN_TMUX:-}" == 1 && -n "${TMUX_PANE:-}" ]]; then
   managed=1
   "$MUX" set-option -w -t "$TMUX_PANE" remain-on-exit on
   # tmux 3.0a 偶尔缺少快速退出进程的 pane_dead_status，连参数检查失败也要保留退出码。
-  trap 'rc=$?; "$MUX" set-option -w -t "$TMUX_PANE" @orange_map_rc "$rc"' EXIT
+  finish_pane() {
+    local rc=$?
+    "$MUX" set-option -w -t "$TMUX_PANE" @orange_map_rc "$rc"
+    printf '\n任务已结束（退出码 %d）。按 Ctrl+B，松开后按 D 返回终端。\n' "$rc"
+  }
+  trap finish_pane EXIT
   # 捕获而非忽略 INT，让前台采集进程收到 Ctrl+C 并完成收尾。
   trap ':' INT
 fi
