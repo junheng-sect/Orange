@@ -24,15 +24,30 @@ class PrewindTests(unittest.TestCase):
     def run_pulse(self):
         with patch.object(console.time, 'sleep', side_effect=self.sleep), \
              patch.object(console.time, 'monotonic', side_effect=lambda: self.clock):
-            console.prewind(self.client, 130, self.check)
+            console.prewind(self.client, 220, self.check)
 
     def duties(self):
         return [call.args[0] for call in self.client.send_duty.call_args_list]
 
     def test_pulse_and_settle(self):
+        sent_at = []
+        def record(duty):
+            sent_at.append(self.clock)
+            return {'online': True}
+        self.client.send_duty.side_effect = record
         self.run_pulse()
-        self.assertEqual(self.duties(), [130, 130, 130, 130, 0])
+        self.assertEqual(self.duties(), [220, 220, 220, 220, 0])
+        self.assertAlmostEqual(sent_at[-1] - sent_at[0], 2.5)
         self.assertAlmostEqual(self.clock, 3.0)
+
+    def test_flight_entry_selects_prewind_duty(self):
+        with patch.object(console, 'prepare_winch') as prepare, \
+             patch.object(console.signal, 'signal'), patch.object(console.subprocess, 'Popen') as launch:
+            launch.return_value.__enter__.return_value.wait.return_value = 0
+            for override, expected in ((None, 220), (180, 180), (300, 220)):
+                with self.subTest(override=override):
+                    self.assertEqual(console.run(override), 0)
+                    self.assertEqual(prepare.call_args.args[2], expected)
 
     def test_disarmed_connected_and_fresh(self):
         stamp = Mock()
@@ -58,13 +73,13 @@ class PrewindTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as exit_status:
                 self.run_pulse()
             self.assertEqual(exit_status.exception.code, 128 + sig)
-            self.assertEqual(self.duties(), [130, 0])
+            self.assertEqual(self.duties(), [220, 0])
 
     def test_failed_send_attempts_zero_and_aborts(self):
         self.client.send_duty.side_effect = [{'online': False, 'error': 'TCP'}, {'online': True}]
-        with self.assertRaisesRegex(OSError, '130'):
+        with self.assertRaisesRegex(OSError, '220'):
             self.run_pulse()
-        self.assertEqual(self.duties(), [130, 0])
+        self.assertEqual(self.duties(), [220, 0])
 
     def test_failed_zero_aborts(self):
         self.client.send_duty.side_effect = lambda d: {'online': bool(d), 'error': 'TCP'}
@@ -76,7 +91,7 @@ class PrewindTests(unittest.TestCase):
         self.check.side_effect = [None, None, ValueError('state lost')]
         with self.assertRaisesRegex(ValueError, 'state lost'):
             self.run_pulse()
-        self.assertEqual(self.duties(), [130, 0])
+        self.assertEqual(self.duties(), [220, 0])
 
     def test_mock_or_skip_never_prewinds(self):
         with patch.object(console, 'prewind_guard') as gate, \

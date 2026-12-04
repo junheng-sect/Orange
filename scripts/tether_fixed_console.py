@@ -170,7 +170,7 @@ def prewind(client, duty, check):
             raise SystemExit(128 + interrupted)
 
 
-def prepare_winch(settings, env, high, no_prewind):
+def prepare_winch(settings, env, prewind_duty, no_prewind):
     if settings['transport'] == 'tcp':
         host, port = resolve_winch_config(None, None, WEB_DIR)
         socket.inet_pton(socket.AF_INET, host)
@@ -185,7 +185,7 @@ def prepare_winch(settings, env, high, no_prewind):
             show('按 --no-prewind 跳过预收')
         else:
             with prewind_guard() as check:
-                prewind(WinchClient(host, port, settings['tcp']['timeout_sec']), min(130, high), check)
+                prewind(WinchClient(host, port, settings['tcp']['timeout_sec']), prewind_duty, check)
     else:
         show('绞盘传输模式 %s，跳过预收' % settings['transport'])
 
@@ -200,7 +200,8 @@ def run(high_duty, no_prewind=False):
     show('步骤 1/3  固定锚点绞盘：放线 %d，慢收 %d，中收 %d，回落 %d。' %
          (cfg.low_duty, mid, high, cfg.fallback_duty))
     env = dict(os.environ, PYTHONUNBUFFERED='1')
-    prepare_winch(settings, env, high, no_prewind)
+    prewind_duty = 220 if high_duty is None else min(220, high_duty)
+    prepare_winch(settings, env, prewind_duty, no_prewind)
 
     cmd = [str(ROOT / 'scripts/fusion.sh'), '--winch', '--ev-mode', 'odom', '--bag-prefix', 'tether_fixed']
     if high_duty is not None:

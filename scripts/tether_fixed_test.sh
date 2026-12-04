@@ -5,7 +5,7 @@ set -euo pipefail
 usage() {
   echo "用法: ${0##*/} --flight [--no-prewind] [--high-duty DUTY]"
   echo "将飞机静置在起飞点后启动。使用 winch.yaml 的固定锚点与档位，遥控器通道 6 录包。"
-  echo "默认放线 0、慢收 130、中收 140。--no-prewind 跳过上锁后的 2.5 秒预收。"
+  echo "默认上锁后以 DUTY 220 预收 2.5 秒，--no-prewind 可跳过。飞行中放线 0、慢收 130、中收 140。"
   echo "--high-duty DUTY 保留旧命令的单收线档用法。"
   echo "绞盘启动时会发送回落 DUTY。降落上锁后用 Ctrl+C 结束。"
 }
