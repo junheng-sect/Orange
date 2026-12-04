@@ -1,21 +1,89 @@
 """drone_mapping 的离线单元测试（不需要 ROS master、雷达和原始包）：
 python3 -m unittest discover -s src/localization/drone_mapping/test"""
+import io
+import json
 import math
 import os
+from contextlib import redirect_stdout
+from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 import numpy as np
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src'))
-from drone_mapping import assemble, mapio, voxelslam  # noqa: E402
+from drone_mapping import assemble, build, mapio, voxelslam  # noqa: E402
 
 
 def rotz(a):
     c, s = math.cos(a), math.sin(a)
     return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]])
+
+
+class TestBuildClockAndArgs(unittest.TestCase):
+    def test_wait_clock_allow_unsynced_skips_wait(self):
+        for status in (None, ('Not synchronised', 0), ('Normal', 0.5), ('Normal', 0.001)):
+            with self.subTest(status=status), mock.patch.object(build, 'clock_status', return_value=status) as probe, \
+                    mock.patch.object(build.time, 'sleep') as sleep, redirect_stdout(io.StringIO()) as output:
+                self.assertTrue(build.wait_clock(True))
+                probe.assert_called_once_with()
+                sleep.assert_not_called()
+                self.assertIn('[OK]' if status == ('Normal', 0.001) else '[WARN]', output.getvalue())
+
+    def test_wait_clock_strict_times_out(self):
+        with mock.patch.object(build, 'clock_status', return_value=('Not synchronised', 0)), \
+                mock.patch.object(build.time, 'monotonic', side_effect=[0, 0, build.CLOCK_SYNC_TIMEOUT]), \
+                mock.patch.object(build.time, 'sleep') as sleep, redirect_stdout(io.StringIO()):
+            self.assertFalse(build.wait_clock(False))
+            sleep.assert_called_once_with(2)
+
+    def test_no_build_rejects_incompatible_modes(self):
+        for args in (['--bag', 'raw.bag'], ['--post', '.'], ['--algo', 'fastlio']):
+            with self.subTest(args=args), mock.patch.object(sys, 'argv', ['build_map', '--no-build'] + args), \
+                    mock.patch.object(build, 'ensure_ros_env'), redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(build.main('build_map'), 2)
+                self.assertIn('--no-build 仅适用于', output.getvalue())
+
+    def test_no_build_validates_bag_and_skips_slam(self):
+        def record(a, out, launch, run_info):
+            Path(out, 'raw.bag').touch()
+            return True
+
+        for frames in (build.MIN_LIDAR_MSGS, build.MIN_LIDAR_MSGS - 1):
+            rosbag = mock.MagicMock()
+            count = rosbag.Bag.return_value.__enter__.return_value.get_message_count
+            count.return_value = frames
+            with self.subTest(frames=frames), tempfile.TemporaryDirectory() as root, \
+                    mock.patch.dict(sys.modules, rosbag=rosbag), mock.patch.object(build, 'git_rev', return_value='test'), \
+                    mock.patch.object(build, 'clock_status', return_value=('Normal', 0)), \
+                    mock.patch.object(build, 'record', side_effect=record), \
+                    mock.patch.object(build, 'slam') as slam, mock.patch.object(build.os, 'sync', create=True) as sync, \
+                    mock.patch.dict(build.LOG, f=None), redirect_stdout(io.StringIO()):
+                args = SimpleNamespace(bag=None, algo='voxelslam', name='hall', rate=1, sets=[], out_root=root,
+                                       no_build=True)
+                try:
+                    rc = build.run(args)
+                finally:
+                    if build.LOG['f']:
+                        build.LOG['f'].close()
+                count.assert_called_once_with('/livox/lidar')
+                slam.assert_not_called()
+                sync.assert_called()
+                meta_path, = Path(root).glob('*/meta.json')
+                meta = json.loads(meta_path.read_text())
+                if frames >= build.MIN_LIDAR_MSGS:
+                    self.assertEqual(rc, 0)
+                    self.assertIs(meta['recorded_only'], True)
+                    self.assertEqual(meta['source_bag'], str(meta_path.parent / 'raw.bag'))
+                    self.assertEqual(meta['lidar_msgs'], frames)
+                    self.assertEqual(meta['run']['mode'], 'live')
+                else:
+                    self.assertEqual(rc, 1)
+                    self.assertFalse(meta.get('recorded_only'))
 
 
 class TestMapio(unittest.TestCase):

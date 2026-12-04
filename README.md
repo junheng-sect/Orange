@@ -31,7 +31,9 @@ flowchart LR
 
 ### 1. 采集与离线建图（板端）
 
-在板端启动建图工具，等待终端提示 FAST-LIO2 初始化完成后，手持或飞行覆盖作业区域并回到起点按 `Ctrl+C`。程序会自动停止录包，离线运行 Voxel-SLAM（含回环与全局 BA）、去人并拼图，在 `~/test_data/mapping/<时间>_<名称>/` 下生成 `map_world.pcd`、`meta.json` 和 `preview.png`。[建图说明](src/localization/drone_mapping/README.md)
+仅有局域网 Wi-Fi 时，在板端用 `./scripts/map_offline.sh handheld` 手持建图，或用 `./scripts/map_offline.sh flight` 手飞建图。可加 `--no-build` 只录包，SSH 断线重连后用 `attach` 接回。[无外网建图操作](src/localization/drone_mapping/README.md#仅有局域网-wi-fi-时建图)
+
+手持采集时，等待终端提示 FAST-LIO2 初始化完成后覆盖作业区域并回到起点按 `Ctrl+C`。程序会自动停止录包，默认离线运行 Voxel-SLAM（含回环与全局 BA）、去人并拼图，在 `~/test_data/mapping/<时间>_<名称>/` 下生成 `map_world.pcd`、`meta.json` 和 `preview.png`。[建图说明](src/localization/drone_mapping/README.md)
 
 ```bash
 source /opt/ros/noetic/setup.bash && source devel/setup.bash

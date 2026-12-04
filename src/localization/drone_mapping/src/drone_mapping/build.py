@@ -14,6 +14,7 @@ Ctrl+C 收尾后离线跑 Voxel-SLAM，再拼图、摆正、降采样、出预�
 
 用法:
   build_map [--name NAME]                          实机建图（雷达要上电），Ctrl+C 结束
+  build_map --no-build                             实机只录 raw.bag，收尾后可用 --bag 重建
   build_map --bag RAW.bag [--rate R] [--name NAME] 用录好的原始包离线重建（只用 /livox/lidar、/livox/imu）
   build_map --post DIR                             只重做 DIR 的拼图 / 后处理（比如换 --voxel），不重跑 SLAM
   共同选项: --algo voxelslam|fastlio（默认 voxelslam）  --voxel 0.05（体素边长，m）  --out-root ~/test_data/mapping
@@ -22,7 +23,7 @@ Ctrl+C 收尾后离线跑 Voxel-SLAM，再拼图、摆正、降采样、出预�
   --carve R       去人：拼图时去掉设备走过空间里（水平 R、上下 0.12 m 以内）只短暂出现的点，默认 0.25，0 关闭
                   （拿设备的人；静止物体全程都看得到，不会被去掉。见 assemble.py；FAST-LIO 那一路不做）
                   同时去掉设备静止时旁边站着、走动的人（只在静止前后出现、其余时间被激光看穿的格子）；0 也一起关掉
-  实机会先等 chrony 对上时间（同 fusion.sh，最多 60 s）；确定没外网也要建图，加 --allow-unsynced-clock。
+  实机会先等 chrony 对上时间（同 fusion.sh，最多 60 s）；--allow-unsynced-clock 检查一次后立即继续。
   录包期间同 fusion.sh 冻结板端时钟（停 chronyd，录完收拢残留再恢复），运行中联网不会跳时间
   --set NAME=VALUE  只对本次覆盖实时 FAST-LIO 的参数，可重复，例如 --set preprocess/blind=1.0 --set filter_size_surf=0.3
 产出（DIR = out-root/<YYYYmmdd_HHMMSS>[_NAME]）:
@@ -33,7 +34,7 @@ Ctrl+C 收尾后离线跑 Voxel-SLAM，再拼图、摆正、降采样、出预�
   voxelslam_state.txt Voxel-SLAM 位姿（--post 靠它重新拼图）；voxelslam.yaml 本次参数；voxelslam.log
   fastlio 时：scans.pcd（camera_init 系、稠密），离线另有 odom.bag（只有后三个话题）
   params.yaml / build_map.launch / roslaunch.log / rosbag.log / build_map.log
-退出码: 0 地图已存好  1 没拿到地图  2 用法错误  3 前置检查不通过  130 中途放弃
+退出码: 0 地图或仅录制的原始包已存好  1 采集或建图失败  2 用法错误  3 前置检查不通过  130 中途放弃
 """
 
 import argparse
@@ -42,6 +43,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import socket
@@ -328,14 +330,14 @@ def wait_clock(allow):
             return True
         else:
             why = 'chrony 已同步，但剩余偏差 %.3f s，还在修正' % st[1]
-        if time.monotonic() - t0 >= CLOCK_SYNC_TIMEOUT:
+        if allow or time.monotonic() - t0 >= CLOCK_SYNC_TIMEOUT:
             break
         if not said:
             said = True
             print('板端时间还没对上（%s），最多等 %.0f s……' % (why, CLOCK_SYNC_TIMEOUT), flush=True)
         time.sleep(2)
     if allow:
-        print('[WARN] 板端时间没对上（%s），按 --allow-unsynced-clock 继续：录包期间时钟冻结、不会跳，'
+        print('[WARN] 板端时间没对上（%s），按 --allow-unsynced-clock 跳过等待。录包期间暂停 chronyd，'
               '但包的绝对时间可能不准' % why)
         return True
     print('[ERROR] 板端时间没对上（%s）。确认外网后重试；确定没外网也要建图，加 --allow-unsynced-clock' % why)
@@ -448,7 +450,7 @@ def preflight(a):
         for n in CONFLICT_PROCS:
             if subprocess.run(['pgrep', '-f', n], stdout=subprocess.DEVNULL).returncode == 0:
                 bad.append('已有 %s 进程在跑' % n)
-    if a.algo == 'voxelslam':
+    if a.algo == 'voxelslam' and not a.no_build:
         if not os.path.isfile(VS_BIN):
             bad.append('没有 %s（工作空间没编译 voxel_slam？跑 scripts/build.sh）' % VS_BIN)
         if not os.path.isfile(VS_CONFIG):
@@ -684,6 +686,14 @@ def run(a):
         if n < MIN_LIDAR_MSGS:
             say('[ERROR] raw.bag %s，不建图' % ('只有 %d 帧雷达' % n if os.path.isfile(raw) else '没录下来（或者没收尾）'))
             write_meta(out, {'run': run_info, 'algo': 'voxelslam'})
+        elif a.no_build:
+            write_meta(out, dict(run=run_info, algo=a.algo, source_bag=os.path.abspath(raw),
+                                 recorded_only=True, lidar_msgs=n))
+            if not recorded:
+                say('[WARN] 录包阶段异常，已保留可读的原始包（%d 帧雷达）' % n)
+            say('已跳过离线建图（--no-build）。原始包在 %s，之后可以运行 rosrun drone_mapping build_map --bag %s'
+                % (raw, shlex.quote(os.path.abspath(raw))))
+            code = 0
         else:
             if not recorded:
                 say('[WARN] 录包阶段不正常，仍然用已录下的 raw.bag（%d 帧雷达）建图' % n)
@@ -701,6 +711,7 @@ def main(entry):
     g = p.add_mutually_exclusive_group()
     g.add_argument('--bag', help='用录好的原始包离线重建')
     g.add_argument('--post', metavar='DIR', help='只重做 DIR 的拼图 / 后处理')
+    p.add_argument('--no-build', action='store_true', help='实机只录 raw.bag 并落盘，跳过离线建图')
     p.add_argument('--algo', choices=['voxelslam', 'fastlio'], default='voxelslam', help='建图算法，默认 voxelslam')
     p.add_argument('--rate', type=float, default=1.0, help='离线回放倍速，默认 1')
     p.add_argument('--name', default='', help='输出目录名后缀')
@@ -709,9 +720,12 @@ def main(entry):
     p.add_argument('--keep-frames', action='store_true', help='保留 Voxel-SLAM 的逐帧点云')
     p.add_argument('--carve', type=float, default=assemble.CARVE_R, metavar='R',
                    help='去人：去掉设备走过空间里（水平 R m 以内）只短暂出现的点和设备静止时旁边的人，默认 %(default)s，0 都关闭')
-    p.add_argument('--allow-unsynced-clock', action='store_true', help='实机：板端时间没对上也照样建图')
+    p.add_argument('--allow-unsynced-clock', action='store_true', help='实机检查一次 chrony，未对时也立即继续')
     p.add_argument('--set', action='append', default=[], metavar='NAME=VALUE', help='只对本次覆盖实时 FAST-LIO 参数，可重复')
     a = p.parse_args()
+    if a.no_build and (a.bag is not None or a.post is not None or a.algo != 'voxelslam'):
+        print('--no-build 仅适用于默认 Voxel-SLAM 实机建图，不能与 --bag、--post 或 --algo fastlio 同用')
+        return 2
     a.sets = []
     for kv in a.set:
         k, sep, v = kv.partition('=')
@@ -760,7 +774,9 @@ def main(entry):
             return
         if STOP['sig'] is None:
             STOP['sig'] = sig
-            if a.algo == 'fastlio':
+            if a.no_build:
+                say('收到 %s，正在停止录包和 FAST-LIO，检查并保存 raw.bag' % nm)
+            elif a.algo == 'fastlio':
                 say('收到 %s，开始收尾，请等它跑完（存图 + 后处理约 10–60 s）' % nm)
             else:
                 say('收到 %s，开始收尾：先停录包和 FAST-LIO，再离线跑 Voxel-SLAM（约等于录制时长）；'
