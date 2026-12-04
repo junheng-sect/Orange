@@ -23,6 +23,7 @@ from board_connection import DEFAULT_ROOT, fingerprint, in_checkout, remote_path
 from camera_view import Camera, MODES
 from map_cloud import display_map
 from scan_connection import ScanConnection
+from viewer_walls import pack_display, viewer_payload
 from inspection import Conflict, Inspection
 from tether_config import TetherConfig, csp_connect_sources
 from task_dispatch import Dispatch, TaskConflict, catalog
@@ -39,6 +40,9 @@ SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
 HTTP = build_opener(ProxyHandler({}))
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/map-viewer": ("map_viewer.html", "text/html; charset=utf-8"),
+    "/map-viewer.js": ("map_viewer.js", "text/javascript; charset=utf-8"),
+    "/map-viewer.css": ("map_viewer.css", "text/css; charset=utf-8"),
     "/tether": ("tether.html", "text/html; charset=utf-8"),
     "/tether.js": ("tether.js", "text/javascript; charset=utf-8"),
     "/tether.css": ("tether.css", "text/css; charset=utf-8"),
@@ -100,8 +104,8 @@ def sync_map(cache, host, map_id):
             temp.replace(local)
         source = local
     metadata, points = display_map(source)
-    header = json.dumps(metadata, separators=(",", ":")).encode()
-    payload = len(header).to_bytes(4, "little") + header + points
+    metadata["sha256"] = expected
+    payload = pack_display(metadata, points)
     display = cache / "display"
     display.mkdir(parents=True, exist_ok=True)
     with temporary_path(display) as temp:
@@ -236,12 +240,14 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
                             self.send_error(404)
                             return
                         self.json_reply(scans.read(key))
-                elif request.path == "/map":
+                elif request.path in ("/map", "/viewer-map"):
                     key = parse_qs(request.query).get("key", [""])[0]
-                    if not MAP_KEY.fullmatch(key):
+                    match = MAP_KEY.fullmatch(key)
+                    if not match:
                         self.send_error(404)
                         return
-                    payload = (cache / "display" / f"{key}.bin").read_bytes()
+                    path = cache / "display" / f"{key}.bin"
+                    payload = viewer_payload(path, match[1]) if request.path == "/viewer-map" else path.read_bytes()
                     self.reply(payload, "application/octet-stream")
                 elif request.path == "/maps":
                     self.json_reply(inspection.catalog())

@@ -78,6 +78,14 @@ warehouse-monitor --sync 20261114_101654_indoor_fly_raw_000001
 - 紫色是 `/drone_nav/cloud` 的显示采样。橙色是采样后的 EGO B 样条，支持普通目标与连续航段。
 - 板端监看启动在 `--telemetry-only` 模式。大地图读取和降采样移到电脑；实时点云发布频率及订阅方式沿用现有监看。
 
+## 地图查看
+
+在巡检或系留页顶部点「地图查看」，或打开[本机地图查看页](http://127.0.0.1:8765/map-viewer)。从下拉框选已同步的地图。左键拖动旋转，Shift 加左键拖动平移，滚轮或触控板双指缩放。「复位视角」回到全图。使用 `warehouse-monitor --offline` 也可以看本机地图。
+
+11 月 14 日室内飞扫图提供四面墙的独立开关。取消勾选可透过墙查看货架，「全部显示」可在原视角恢复点云。切换地图会恢复所有墙面。新图同步后即可查看，有匹配的墙面标注时才显示开关。
+
+新增标注时，以 `map_world.pcd` 原图确认墙面并核对货架、门框，在 `wall_profiles.json` 中按地图目录名和原始 PCD 的 SHA-256 登记。每段墙用地图坐标系中的水平起止点、法向半宽和 Z 范围定义，单位为米。可用 `keep_boxes` 保留与墙面重叠的局部结构。保存配置后重启电脑端服务，已有的轻量缓存即可复用。
+
 ## 前端开发
 
 仓库已带构建后的网页文件，普通部署无需 Node.js。修改前端源码后可在本目录用 esbuild 重新打包：
@@ -85,6 +93,7 @@ warehouse-monitor --sync 20261114_101654_indoor_fly_raw_000001
 ```bash
 npm install --no-save --no-package-lock three@0.180.0 esbuild@0.25.12
 ./node_modules/.bin/esbuild monitor.js --bundle --format=iife --minify --target=es2020 --outfile=web/monitor.js
+./node_modules/.bin/esbuild map_viewer.js --bundle --format=iife --minify --target=es2020 --supported:template-literal=false --outfile=web/map_viewer.js
 ```
 
 ## 预设任务下发

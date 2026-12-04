@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>地图查看 · 无人机控制台</title>
+  <link rel="stylesheet" href="/monitor.css">
+  <link rel="stylesheet" href="/map-viewer.css">
+  <script defer src="/map-viewer.js"></script>
+</head>
+<body>
+<main class="viewer">
+  <header>
+    <div class="view-heading">
+      <h1>地图查看</h1>
+      <nav class="view-tabs" aria-label="控制台视图">
+        <a href="/">巡检监控</a><a href="/tether">系留联合</a><a href="/map-viewer" aria-current="page">地图查看</a>
+      </nav>
+    </div>
+  </header>
+  <div class="viewer-body">
+    <aside class="viewer-panel">
+      <label for="viewer-map">已同步地图</label>
+      <select id="viewer-map" disabled></select>
+      <p id="map-identity" class="dim"></p>
+      <div class="wall-heading">
+        <h2>墙面显示</h2><button type="button" id="show-all" disabled>全部显示</button>
+      </div>
+      <div id="wall-list" role="group" aria-label="墙面开关"></div>
+      <p id="wall-note" class="dim"></p>
+    </aside>
+    <section class="viewer-scene" aria-label="三维点云">
+      <div class="viewer-toolbar">
+        <h2>三维点云</h2><button type="button" id="reset-view" disabled>复位视角</button>
+      </div>
+      <div id="viewer-viewport"><p id="viewer-status" role="status">正在读取地图列表…</p></div>
+      <footer><span>左键旋转 · Shift + 拖动平移 · 滚轮或双指缩放</span><span id="point-count"></span></footer>
+    </section>
+  </div>
+</main>
+</body>
+</html>
