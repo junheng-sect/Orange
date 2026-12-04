@@ -24,14 +24,20 @@
       <select id="viewer-map" disabled></select>
       <p id="map-identity" class="dim"></p>
       <div class="wall-heading">
-        <h2>墙面显示</h2><button type="button" id="show-all" disabled>全部显示</button>
+        <h2>逐面显示</h2>
       </div>
       <div id="wall-list" role="group" aria-label="墙面开关"></div>
       <p id="wall-note" class="dim"></p>
     </aside>
     <section class="viewer-scene" aria-label="三维点云">
       <div class="viewer-toolbar">
-        <h2>三维点云</h2><button type="button" id="reset-view" disabled>复位视角</button>
+        <h2>三维点云</h2>
+        <div class="group"><button type="button" id="reset-view" disabled>全图</button><button type="button" id="top-view" disabled>正上方</button></div>
+      </div>
+      <div class="viewer-layers">
+        <strong>地图图层</strong>
+        <div id="layer-list" role="group" aria-label="地图图层"></div>
+        <button type="button" id="show-all" disabled>全部显示</button>
       </div>
       <div id="viewer-viewport"><p id="viewer-status" role="status">正在读取地图列表…</p></div>
       <footer><span>左键旋转 · Shift + 拖动平移 · 滚轮或双指缩放</span><span id="point-count"></span></footer>

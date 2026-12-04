@@ -31,15 +31,38 @@ class ViewerWallsTest(unittest.TestCase):
         self.original = pack_display(self.meta, self.points.tobytes())
         self.path.write_bytes(self.original)
 
-    def test_legacy_cache_partitions_each_point_once_and_preserves_fixture(self):
+    def test_wall_annotations_preserve_native_layers_and_point_order(self):
         payload = viewer_payload(self.path, "room")
         offset = 4 + int.from_bytes(payload[:4], "little")
         meta = json.loads(payload[4:offset])
-        self.assertEqual(meta["counts"], {"floor": 1, "structure": 4, "wall-1": 2, "wall-2": 1})
+        self.assertEqual(meta["counts"], self.meta["counts"])
         self.assertEqual(meta["wallNames"], {"wall-1": "斜墙", "wall-2": "端墙"})
-        points = np.frombuffer(payload, dtype="<f4", offset=offset).reshape(-1, 3)
-        np.testing.assert_array_equal(points, self.points[[0, 2, 5, 6, 7, 1, 3, 4]])
+        self.assertEqual(meta["wallRuns"], {"structure": [
+            [1, "wall-1"], [2, None], [3, "wall-1"], [4, "wall-2"], [7, None],
+        ]})
+        self.assertEqual(payload[offset:], self.points.tobytes())
         self.assertEqual(self.path.read_bytes(), self.original)
+
+    def test_indoor_source_layers_include_wall_edges(self):
+        map_id = "20261114_101654_indoor_fly_raw_000001"
+        source_hash = "6935f02bebc51734a2ffd9c47a9b114932528bfd911df162160b6baf8b914c52"
+        meta = dict(counts=dict(floor=1, structure=2, walls=3, near=2, roof=1), sha256=source_hash)
+        points = np.array([
+            [0, 1.5, -.2], [1.84, -.9, 1.2], [2.35, 1.15, 1.2],
+            [-4, -1.85, 1.5], [0, -1.79, 1], [-4.18, 1.4, .5],
+            [0, 1.42, 1], [0, 1.65, 2.4], [0, 1.5, 2.41],
+        ], dtype="<f4")
+        self.path.write_bytes(pack_display(meta, points.tobytes()))
+        payload = viewer_payload(self.path, map_id)
+        offset = 4 + int.from_bytes(payload[:4], "little")
+        annotated = json.loads(payload[4:offset])
+        self.assertEqual(annotated["counts"], meta["counts"])
+        self.assertEqual(payload[offset:], points.tobytes())
+        self.assertEqual(annotated["wallRuns"], {
+            "structure": [[1, None], [2, "wall-start"]],
+            "walls": [[1, "wall-far"], [2, "wall-shelf"], [3, "wall-far"]],
+            "near": [[2, "wall-opposite"]],
+        })
 
     def test_map_identity_and_digest_both_required(self):
         self.assertEqual(viewer_payload(self.path, "other"), self.original)

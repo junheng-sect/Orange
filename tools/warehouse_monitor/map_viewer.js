@@ -1,4 +1,4 @@
-import { Box3, Group, MathUtils, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from "three";
+import { Box3, BufferAttribute, Group, MathUtils, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { decodeMap, styles } from "./map_layers.js";
 import { makeCloud } from "./scene_parts.js";
@@ -8,14 +8,16 @@ const select = el("viewer-map");
 const status = el("viewer-status");
 const viewport = el("viewer-viewport");
 const reset = el("reset-view");
+const topView = el("top-view");
 const showAll = el("show-all");
 const wallList = el("wall-list");
+const layerList = el("layer-list");
 const countFormat = new Intl.NumberFormat("zh-CN");
 
 function start() {
   const renderer = new WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-  renderer.setClearColor(0x101922);
+  renderer.setClearColor(0x111b25);
   viewport.append(renderer.domElement);
   const scene = new Scene();
   const layers = new Group();
@@ -45,11 +47,12 @@ function start() {
   resize();
 
   const bounds = new Box3();
-  function fitMap() {
+  let indoorBounds;
+  function fitMap(top = false) {
     if (bounds.isEmpty()) return;
     const center = bounds.getCenter(new Vector3());
     const radius = Math.max(.1, bounds.getSize(new Vector3()).length() / 2);
-    const direction = new Vector3(.46, 1, .34).normalize();
+    const direction = top ? new Vector3(0, -.001, 1).normalize() : new Vector3(.79, 1.01, .69).normalize();
     const right = new Vector3().crossVectors(camera.up, direction).normalize();
     const up = new Vector3().crossVectors(direction, right);
     const tanY = Math.tan(MathUtils.degToRad(camera.fov / 2));
@@ -71,25 +74,66 @@ function start() {
     camera.updateProjectionMatrix();
     controls.target.copy(center);
     camera.position.copy(center).addScaledVector(direction, distance);
+    if (indoorBounds && !top) {
+      // Same room origin and oblique camera as the console's 全图 view.
+      const extent = new Vector3(...indoorBounds[1]).sub(new Vector3(...indoorBounds[0]));
+      const width = Math.max(2.5, extent.x, extent.y, extent.z);
+      const scale = width * Math.max(1, 1.15 / Math.max(.42, camera.aspect));
+      controls.target.set(-.85, -.18, .65);
+      camera.position.copy(controls.target).addScaledVector(new Vector3(.79, 1.01, .69), scale);
+    }
     controls.update();
     redraw();
   }
-  reset.onclick = fitMap;
+  reset.onclick = () => fitMap();
+  topView.onclick = () => fitMap(true);
 
+  const checkboxes = new Map();
+  const parts = [];
   function updateVisibility() {
     let count = 0;
-    for (const layer of layers.children) {
-      if (layer.visible) count += layer.geometry.getAttribute("position").count;
+    for (const cloud of layers.children) {
+      let start = 0, shown = 0;
+      const index = cloud.geometry.index;
+      for (const { end, part } of cloud.userData.runs) {
+        if (part.visible) {
+          if (index) {
+            for (let i = start; i < end; i++) index.array[shown + i - start] = i;
+          }
+          shown += end - start;
+        }
+        start = end;
+      }
+      if (index) index.needsUpdate = true;
+      cloud.geometry.setDrawRange(0, shown);
+      cloud.visible = shown > 0;
+      count += shown;
     }
-    el("point-count").textContent = "可见 " + countFormat.format(count) + " 点";
-    showAll.disabled = !wallList.querySelector("input:not(:checked)");
+    for (const [box, members] of checkboxes) {
+      box.checked = members.every(part => part.visible);
+      box.indeterminate = !box.checked && members.some(part => part.visible);
+    }
+    el("point-count").textContent = "地图 " + countFormat.format(count) + " 点";
+    showAll.disabled = parts.every(part => part.visible);
     redraw();
   }
   showAll.onclick = () => {
-    for (const box of wallList.querySelectorAll("input")) box.checked = true;
-    for (const layer of layers.children) layer.visible = true;
+    for (const part of parts) part.visible = true;
     updateVisibility();
   };
+  function addCheckbox(container, title, members) {
+    if (!members.length) return;
+    const label = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.onchange = () => {
+      for (const part of members) part.visible = box.checked;
+      updateVisibility();
+    };
+    checkboxes.set(box, members);
+    label.append(box, title);
+    container.append(label);
+  }
 
   function clearMap() {
     for (const layer of [...layers.children]) {
@@ -98,39 +142,54 @@ function start() {
       layer.material.dispose();
     }
     bounds.makeEmpty();
+    indoorBounds = null;
+    parts.length = 0;
+    checkboxes.clear();
+    layerList.replaceChildren();
     wallList.replaceChildren();
     el("wall-note").textContent = "";
     el("point-count").textContent = "";
-    reset.disabled = showAll.disabled = true;
+    reset.disabled = topView.disabled = showAll.disabled = true;
     redraw();
   }
-  function drawMap(map) {
+  function drawMap(map, id) {
     for (const [key, coords] of Object.entries(map.layers)) {
       if (!coords.length) continue;
-      const wall = map.wallNames?.[key];
-      const style = wall ? [0x72a6ab, 2.1, .62] : (styles[key.split(".")[0]] ?? styles.structure);
-      const layer = makeCloud(coords, ...style);
+      const layer = makeCloud(coords, ...(styles[key] ?? styles.structure));
+      const segments = map.wallRuns?.[key] ?? [[coords.length / 3, null]];
+      const owners = new Map();
+      layer.userData.runs = segments.map(([end, wall]) => {
+        if (!owners.has(wall)) {
+          const part = { kind: key, wall, visible: key !== "near" && key !== "roof" };
+          owners.set(wall, part);
+          parts.push(part);
+        }
+        return { end, part: owners.get(wall) };
+      });
+      if (owners.size > 1) {
+        layer.geometry.setIndex(new BufferAttribute(new Uint32Array(coords.length / 3), 1));
+      }
       layers.add(layer);
       layer.geometry.computeBoundingBox();
       bounds.union(layer.geometry.boundingBox);
-      if (wall) {
-        const label = document.createElement("label");
-        const box = document.createElement("input");
-        box.type = "checkbox";
-        box.checked = true;
-        box.onchange = () => {
-          layer.visible = box.checked;
-          updateVisibility();
-        };
-        label.append(box, wall);
-        wallList.append(label);
-      }
     }
     if (bounds.isEmpty()) throw new Error("地图没有可显示的点");
+    const hasIndoorLayers = Boolean(map.layers.near && map.layers.roof);
+    if (hasIndoorLayers && ["20261114_101654_indoor_fly_raw_000001", "20261021_110311_indoor"].includes(id)) {
+      indoorBounds = map.bounds;
+    }
+    const names = { floor: "地面", structure: hasIndoorLayers ? "室内陈设" : "环境结构",
+      walls: "外侧墙", near: "近侧墙", roof: "顶棚" };
+    for (const [kind, title] of Object.entries(names)) {
+      addCheckbox(layerList, title, parts.filter(part => part.kind === kind));
+    }
+    for (const [wall, name] of Object.entries(map.wallNames ?? {})) {
+      addCheckbox(wallList, name, parts.filter(part => part.wall === wall));
+    }
     if (!wallList.childElementCount) el("wall-note").textContent = "这版地图尚未标注墙面。";
     updateVisibility();
     fitMap();
-    reset.disabled = false;
+    reset.disabled = topView.disabled = false;
   }
 
   let pending;
@@ -148,7 +207,7 @@ function start() {
       if (!response.ok) throw new Error("无法读取该版本的点云缓存，请重新同步地图。");
       const data = await response.arrayBuffer();
       if (pending !== request) return;
-      drawMap(decodeMap(data));
+      drawMap(decodeMap(data), option.dataset.id);
       status.hidden = true;
     } catch (error) {
       if (pending !== request) return;

@@ -13,7 +13,12 @@
 #wall-list label { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 4px; border-bottom: 1px solid #22303c; cursor: pointer; }
 #wall-list input { width: 16px; height: 16px; margin: 0; accent-color: var(--cyan); }
 #wall-note { margin-top: 12px; }
-.viewer-scene { display: grid; grid-template-rows: auto minmax(0,1fr) auto; overflow: hidden; }
+.viewer-scene { display: grid; grid-template-rows: auto auto minmax(0,1fr) auto; overflow: hidden; }
+.viewer-layers, #layer-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.viewer-layers { padding: 7px 14px; border-bottom: 1px solid var(--border); }
+.viewer-layers button { margin-left: auto; font-size: 12px; }
+#layer-list label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+#layer-list input { margin: 0; accent-color: var(--cyan); }
 .viewer-toolbar, .viewer-scene footer { padding: 9px 14px; }
 .viewer-toolbar { border-bottom: 1px solid var(--border); }
 .viewer-scene footer { border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; flex-wrap: wrap; }

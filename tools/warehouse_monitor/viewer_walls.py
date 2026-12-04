@@ -1,4 +1,4 @@
-"""Partition a cached display cloud using walls reviewed for the original PCD."""
+"""Annotate wall membership without changing the synchronized display layers."""
 import json
 from pathlib import Path
 
@@ -14,6 +14,11 @@ def pack_display(metadata, point_bytes):
 
 
 def wall_mask(points, wall):
+    if "bounds" in wall:
+        lower, upper = wall["bounds"]
+        return np.all((points >= lower) & (points <= upper), axis=1)
+    if "start" not in wall:
+        return np.ones(len(points), dtype=bool)
     start = np.asarray(wall["start"])
     delta = np.asarray(wall["end"]) - start
     length = np.linalg.norm(delta)
@@ -48,21 +53,25 @@ def viewer_payload(path, map_id):
     if sum(meta["counts"].values()) != len(points):
         raise ValueError("地图点数不符")
 
-    # At shared corners each point belongs to exactly one wall.
-    owner = np.full(len(points), -1, dtype=np.int32)
-    for index, wall in enumerate(walls):
-        owner[(owner == -1) & wall_mask(points, wall)] = index
-    groups = {}
+    # Runs address the original buffer in layer-local order. All controls can
+    # therefore use the same points, draw order and materials as the live view.
+    meta["wallNames"] = {}
+    meta["wallRuns"] = {}
     pos = 0
     for layer, count in meta["counts"].items():
-        end = pos + count
-        groups[layer] = points[pos:end][owner[pos:end] == -1]
-        pos = end
-    meta["wallNames"] = {}
-    for index, wall in enumerate(walls):
-        group = points[owner == index]
-        if len(group):
-            groups[wall["id"]] = group
-            meta["wallNames"][wall["id"]] = wall["name"]
-    meta["counts"] = {name: len(group) for name, group in groups.items()}
-    return pack_display(meta, b"".join(points.tobytes() for points in groups.values()))
+        source = points[pos:pos + count]
+        pos += count
+        owner = np.full(count, -1, dtype=np.int32)
+        for index, wall in enumerate(walls):
+            if wall.get("layer", layer) != layer:
+                continue
+            selected = (owner == -1) & wall_mask(source, wall)
+            if selected.any():
+                owner[selected] = index
+                meta["wallNames"][wall["id"]] = wall["name"]
+        if (owner >= 0).any():
+            ends = np.append(np.flatnonzero(owner[:-1] != owner[1:]) + 1, count)
+            meta["wallRuns"][layer] = [
+                [int(end), walls[i]["id"] if i >= 0 else None] for end, i in zip(ends, owner[ends - 1])
+            ]
+    return pack_display(meta, payload[offset:])
