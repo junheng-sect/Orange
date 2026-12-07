@@ -197,3 +197,22 @@ class MovingAnchorTests(unittest.TestCase):
             self.c.tick(now, now)
         self.assertEqual(self.c.mode, 'FAULT')
         self.assertEqual(self.c.reason, 'time-aligned pose pair timeout')
+
+    def test_disabled_keeps_specific_car_offline_reason_across_ticks(self):
+        c = CarController(CFG)
+        c.transform('drone_map', (0, 0, 0.156833), Q)
+        c.transform('car_map', (0, 0, 0), Q)
+        c.observe_status('drone', dict(RELOC, stamp=100.0), 100.0, 100.0)
+        c.observe_status(
+            'car',
+            dict(SITE, valid=False, online=False, why='car offline', stamp=100.0),
+            100.0,
+            100.0,
+        )
+        self.assertEqual(c.mode, 'DISABLED')
+        self.assertEqual(c.reason, 'car: car offline')
+        c.tick(100.5, 100.5)
+        self.assertEqual(c.reason, 'car: car offline')
+        c.observe_status('car', dict(SITE, stamp=101.0), 101.0, 101.0)
+        c.tick(101.1, 101.1)
+        self.assertEqual(c.reason, 'waiting for fresh time-aligned car and drone poses')

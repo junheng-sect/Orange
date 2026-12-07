@@ -62,6 +62,7 @@ class CarController(Controller):
         super().__init__(config)
         self.transforms = {}
         self.health = {}
+        self.side_issues = {}
         self.poses = {}
         self.cars = deque(maxlen=config.max_samples)
         self.drones = deque(maxlen=config.max_samples)
@@ -131,17 +132,24 @@ class CarController(Controller):
                     self._unavailable('car map pair changed')
                 self.identity = pair
             self.health[side] = (now, stamp, name)
+            self.side_issues.pop(side, None)
             reason = self._gate(now, source_now)
             if reason:
                 self._unavailable(reason)
         except (KeyError, TypeError, AttributeError, ValueError) as exc:
             self.health.pop(side, None)
-            self._unavailable(side + ' status: ' + str(exc))
+            detail = str(exc)
+            message = detail if detail.startswith(side + ': ') else side + ' status: ' + detail
+            self.side_issues[side] = (now, message)
+            self._unavailable(message)
 
     def _gate(self, now, source_now):
         for side in ('drone', 'car'):
             state = self.health.get(side)
             if not state:
+                issue = self.side_issues.get(side)
+                if issue and now - issue[0] <= self.config.status_timeout_sec:
+                    return issue[1]
                 return 'waiting for ' + side + ' localization status'
             if max(now - state[0], source_now - state[1]) > self.config.status_timeout_sec:
                 return side + ' status timeout'
@@ -177,6 +185,7 @@ class CarController(Controller):
                 self.reason = 'waiting for fresh time-aligned car and drone poses'
         except ValueError as exc:
             self.health.clear()
+            self.side_issues.clear()
             self.poses.clear()
             self._unavailable(str(exc))
         return self.status()
