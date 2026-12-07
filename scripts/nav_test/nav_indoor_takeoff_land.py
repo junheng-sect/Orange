@@ -10,6 +10,7 @@ import numpy as np
 import rospy
 from mavros_msgs.srv import ParamGet
 from std_msgs.msg import Bool
+from std_srvs.srv import SetBool
 
 from drone_navigation.core import check_goal_bounds, wrap
 from drone_navigation.ros_common import TakeoffTransition, fresh
@@ -19,7 +20,6 @@ from vertical_profile import MAP, MAX_MAP_Z, PARAMETERS, TASK, arguments, valida
 
 class VerticalFlight(FullRunner):
     test_name = record_prefix = TASK
-    arm_prompt = '起飞点预检通过。通道 6 开录包，在 POSCTL 地面人工解锁，本次只原地起降一趟。'
     route = names = holds = ()
     validate_points = staticmethod(tuple)  # This runner has no route or action client.
 
@@ -30,10 +30,88 @@ class VerticalFlight(FullRunner):
         self.fc.before_takeoff_airborne = self.on_early_liftoff
         self.permit = rospy.Publisher('/drone_nav/vertical_test_permit', Bool, queue_size=1)
 
+        self.winch = None
+        self.winch_at = None
+        self.tether_fixed = getattr(self.a, 'tether_fixed', False)
+        if self.tether_fixed:
+            from tether_winch_control.msg import WinchStatus
+            self.winch_sub = rospy.Subscriber('/tether_winch_control/status', WinchStatus,
+                                              self.on_winch, queue_size=10, tcp_nodelay=True)
+
+    def winch_problem(self):
+        if not self.tether_fixed:
+            return ''
+        m = self.winch
+        if not fresh(m, self.winch_at, .5):
+            return '固定锚点绞盘状态未收到、已过期或断流（0.5 s）'
+        if m._connection_header.get('anchor_mode') != 'fixed' or m.transport != 'tcp':
+            return '绞盘状态来源与固定锚点 TCP 配置不一致'
+        if (not m.enabled or not m.command_valid or not m.input_valid
+                or m.mode not in ('LOW', 'MID', 'HIGH') or m.communication_error
+                or m.last_send_time.to_sec() <= 0 or not math.isfinite(m.last_sent_duty)):
+            return '固定锚点绞盘未就绪：%s，%s' % (m.mode, m.communication_error or m.reason)
+        return ''
+
+    def on_winch(self, message):
+        with self.s.lock:
+            now = time.monotonic()
+            gap = self.winch_at is not None and now - self.winch_at > .5
+            self.winch, self.winch_at = message, now
+            if self.s.monitor:
+                why = self.winch_problem() or ('固定锚点绞盘状态曾断流' if gap else '')
+                if why:
+                    self.s.stop(why)
+                    self.permit.publish(False)
+
+    def inputs_problem(self):
+        with self.s.lock:
+            return super().inputs_problem() or self.winch_problem()
+
+    def require_winch(self):
+        # The caller holds the state lock across the readiness decision.
+        why = self.s.issue or self.winch_problem()
+        if why:
+            self.permit.publish(False)
+            raise Stopped(why)
+
+    @property
+    def arm_prompt(self):
+        with self.s.lock:
+            self.require_winch()
+        ready = '固定锚点绞盘已就绪。' if self.tether_fixed else ''
+        return ready + '起飞点预检通过。通道 6 开录包，在 POSCTL 地面人工解锁，本次只原地起降一趟。'
+
+    def fallback_winch(self):
+        # Revoke flight permission first. A missing RPC or status must never delay takeover.
+        requested = time.time()
+        say('尝试禁用绞盘并回落 DUTY=0')
+
+        def disable():
+            try:
+                rospy.wait_for_service('/tether_winch_control/set_enabled', timeout=.5)
+                response = rospy.ServiceProxy('/tether_winch_control/set_enabled', SetBool)(False)
+                if not response.success:
+                    say('绞盘拒绝禁用：' + response.message)
+            except (rospy.ROSException, rospy.ServiceException) as error:
+                say('绞盘禁用服务未确认：' + str(error))
+
+        threading.Thread(target=disable, daemon=True).start()
+        until = time.monotonic() + 2.
+        while time.monotonic() < until and not rospy.is_shutdown():
+            with self.s.lock:
+                m = self.winch
+                if (m is not None and m._connection_header.get('anchor_mode') == 'fixed'
+                        and m.transport == 'tcp' and not m.enabled and not m.communication_error
+                        and m.last_sent_duty == 0 and m.last_send_time.to_sec() >= requested):
+                    say('绞盘回落 DUTY=0 已通过 TCP 写出，设备无执行回执')
+                    return
+            time.sleep(.05)
+        say('尚未确认本次回落 DUTY=0 的 TCP 写入')
+
     def create_records(self):
         super().create_records()
         self.flight.update(parameters={key: getattr(self.a, key) for key in PARAMETERS},
-                           max_horizontal_drift_m=0., MPC_TKO_RAMP_T=None)
+                           tether_fixed=self.tether_fixed, max_horizontal_drift_m=0., MPC_TKO_RAMP_T=None)
         self.save()
 
     def verify_profile(self):
@@ -86,8 +164,7 @@ class VerticalFlight(FullRunner):
 
     def dispatch_takeoff(self, service):
         with self.s.lock:
-            if self.s.issue:
-                raise Stopped(self.s.issue)
+            self.require_winch()
             if not (self.fc.on_ground() and fresh(self.fc.ext, self.fc.landed_at, 1.)
                     and fresh(self.s.est, self.s.est_at, 2.) and not self.s.ekf_problem()):
                 raise Stopped('发起飞请求时着地或 EKF 状态无效')
@@ -140,7 +217,9 @@ class VerticalFlight(FullRunner):
                 raise Stopped('原地起降水平偏移 %.3f m，超过 0.15 m' % drift)
             if (self.reference[0] @ p + self.reference[1])[2] > MAX_MAP_Z:
                 raise Stopped('超过室内地图限高 1.70 m')
-        self.permit.publish(True)
+        with self.s.lock:
+            self.require_winch()
+            self.permit.publish(True)
 
     def check_return(self):
         p, yaw, speed = self.s.pose()
@@ -181,11 +260,14 @@ class VerticalFlight(FullRunner):
             if self.flight and self.flight['end'] != 'SUCCEEDED':
                 self.permit.publish(False)
                 say('原地起降中止：' + self.flight.get('reason', '流程中断'))
+                if self.tether_fixed:
+                    self.fallback_winch()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     arguments(parser)
+    parser.add_argument('--tether-fixed', action='store_true')
     parser.add_argument('--out', required=True)
     a = parser.parse_args(rospy.myargv()[1:])
     validate({key: getattr(a, key) for key in PARAMETERS})

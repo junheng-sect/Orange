@@ -141,6 +141,8 @@ python3 "$ORANGE_ROOT"/tools/warehouse_monitor/export_dll_drift.py "$bag" "${bag
 
 板端也可运行 `scripts/nav_test_indoor_takeoff_land.sh --height 0.50 --hover 3 --delay 3 --land-vel 0.15`。加 `--dry-run` 可离线查看参数。本趟 `navigation.resolved.yaml` 的 `config.vertical_test_land_vel` 和 `flight_*.json` 的 `parameters.land_vel` 记录所选速度，与 bag 同目录。记录中的 `MPC_TKO_RAMP_T` 来自地面只读采样，`null` 表示未读到。
 
+板端命令 `scripts/nav_test_indoor_takeoff_land.sh --tether-fixed` 启用静止平台的固定锚点三挡绞盘。将飞机静置在平台上并保持飞控上锁。默认以 DUTY 220 预收 2.5 s，回 0 并静置 0.5 s 后启动 FAST-LIO。可加 `--no-prewind` 跳过预收。起飞点为固定锚点，飞行中按距离变化选用 0 / 130 / 140，小车保持静止。等终端提示绞盘已就绪，再拨通道 6 开包并人工解锁。飞行中绞盘故障或状态断流时，任务撤销竖直飞行许可，保留外部定位并提示飞手接管。绞盘状态和飞控数据进入同一份通道 6 bag。
+
 ## 空地系留联合视图
 
 启动原来的 `warehouse-monitor`，打开 [系留联合](http://127.0.0.1:8765/tether)，或从巡检页顶栏切换。`--offline` 关闭板端遥测、飞控桥接（板端模式）及相机连接，小车和绕线器仍使用各自独立的连接。独立小车控制台继续使用原 8080 端口。

@@ -22,6 +22,7 @@ from vertical_profile import MAP, TASK
 
 class VerticalFixture(Fixture):
     climb_height = .65
+    tether = None
 
     @property
     def ground_level(self):
@@ -43,6 +44,8 @@ class VerticalFixture(Fixture):
         if self.scenario == 'normal' and self.land_timer is not None and self.land_state == 'TOUCHED':
             # Exercise the runner when it samples a latched trigger after touchdown.
             self.vertical_status['land_press_source'] = 'near_ground_slowdown'
+        if self.tether:
+            self.tether.publish(phase, self.position[2])
         super().publish()
 
     def check(self, req):
@@ -99,6 +102,9 @@ def main(out, scenario):
             fixture.climb_height = fixture.ground_level + height
         fixture.vertical_status['vertical_test_height'] = height
     out.mkdir(parents=True, exist_ok=True)
+    if scenario.startswith('tether_'):
+        from vertical_tether_fixture import TetherFixture
+        fixture.tether = TetherFixture(out, scenario)
     cfg = rospy.get_param('/drone_nav/config')
     cfg['map_id'] = MAP
     write_config({'config': cfg}, Path(MAP), False, out/'navigation.resolved.yaml', TASK, height, land_vel)
@@ -108,7 +114,7 @@ def main(out, scenario):
                       lambda req: ParamGetResponse(req.param_id == 'MPC_TKO_RAMP_T', ParamValue(real=1.2)))
     permits = []
     subscription = rospy.Subscriber('/drone_nav/vertical_test_permit', Bool, lambda m: permits.append(m.data))
-    args = SimpleNamespace(preview=False, out=str(out), height=height, delay=1., land_vel=land_vel,
+    args = SimpleNamespace(tether_fixed=bool(fixture.tether), preview=False, out=str(out), height=height, delay=1., land_vel=land_vel,
                            hover=0. if scenario=='zero' else .3)
 
     class Runner(VerticalFlight):
@@ -121,7 +127,7 @@ def main(out, scenario):
             code = nav.run_full(args, Runner, TASK)
         flight = json.loads(next(out.glob('flight_*.json')).read_text())
         goal = json.loads(next(out.glob('goal_*.json')).read_text())
-        success = scenario in ('normal','zero','platform_030','platform_050')
+        success = scenario in ('normal','zero','platform_030','platform_050','tether_normal')
         assert (code == 0) == success, (scenario, flight.get('reason'))
         assert flight['end'] == goal['end'] == ('SUCCEEDED' if success else 'ABORTED')
         assert not goal['legs'] and not fixture.goals
@@ -149,17 +155,22 @@ def main(out, scenario):
                 time.sleep(.02)
             assert False in permits
             why = dict(early_arm='解锁', map_unknown='预检等待', map_occupied='occupied', height_limit='限高',
+                       tether_before_takeoff='绞盘', tether_tcp_loss='绞盘', tether_silent='绞盘',
                        drift='水平偏移', takeover='模式', stale_landing='断流', landing_drift='水平偏移',
                        speed_mismatch='任务 0.15，配置 0.15，网关 0.1')[scenario]
             assert why in flight['reason'], flight['reason']
-        airborne = success or scenario in ('drift','takeover','stale_landing','landing_drift')
+        airborne = success or scenario in ('tether_tcp_loss','tether_silent','drift','takeover','stale_landing','landing_drift')
         assert fixture.takeoff_count == int(airborne)
-        assert fixture.land_count == int(success or scenario in ('stale_landing','landing_drift'))
+        assert fixture.land_count == int(success or scenario in ('stale_landing','landing_drift','tether_silent'))
         assert len(fixture.requests) == int(airborne)
+        if fixture.tether:
+            fixture.tether.verify()
         print('PASS vertical ' + scenario, flush=True)
     finally:
         subscription.unregister()
         fixture.close()
+        if fixture.tether:
+            fixture.tether.close()
         fixture.server.action_server.stop()
         rospy.signal_shutdown('vertical scenario complete')
 

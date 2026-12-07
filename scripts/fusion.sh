@@ -219,7 +219,12 @@ alive() {
 
 # ------------------------------------------------------------------- 启动锁 ----
 # 用 >> 打开（不截断），抢锁失败时还能读到占用者留下的那行；锁随进程退出释放。
-exec 200>>"$LOCK_FILE"
+if [[ ${ORANGE_FUSION_INHERITED_LOCK:-} == 1 ]]; then
+  [[ /proc/self/fd/200 -ef "$LOCK_FILE" ]] || { err "固定锚点预收未传递定位锁"; exit 1; }
+  unset ORANGE_FUSION_INHERITED_LOCK
+else
+  exec 200>>"$LOCK_FILE"
+fi
 if ! flock -n 200; then
   err "已有入口实例在运行（$LOCK_FILE 被占用）"
   _holder="$(tail -n 1 "$LOCK_FILE" 2>/dev/null)"

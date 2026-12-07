@@ -32,6 +32,7 @@ NT_PIPELINE=0
 NT_DIR="$(cd "$(dirname -- "$(realpath -e -- "${BASH_SOURCE[0]}")")" && pwd)"
 DIR="$(cd "$NT_DIR/.." && pwd)"
 WS="$(cd "$DIR/.." && pwd)"
+NT_FUSION_COMMAND=("$DIR/fusion.sh" --no-winch)
 ROS_SETUP="/opt/ros/noetic/setup.bash"
 WS_SETUP="$WS/devel/setup.bash"
 MAP_ROOT="$HOME/test_data/mapping"
@@ -453,7 +454,7 @@ nt_bringup() {
   if (( NT_DLL )); then _record_env=("NAV_TEST_DLL_TASK=$TEST_NAME"); fi
   if (( NT_RAW_LIDAR )); then _record_env+=("RC_RECORD_RAW_CLOUD=true"); fi
   if (( ${NT_PIPELINE:-0} )); then _record_env+=("NT_FUSION_RECEIPT=$RUN_DIR/preflight.json"); fi
-  start_child "$PF_FUSION" "$NT_LOG_DIR/fusion.log" env "${_record_env[@]}" "$DIR/fusion.sh" --no-camera --no-winch --bag-dir "$OUT" --bag-prefix "$TEST_NAME" --ev-mode "$EV_MODE" "${FUSION_ARGS[@]}"
+  start_child "$PF_FUSION" "$NT_LOG_DIR/fusion.log" env "${_record_env[@]}" "${NT_FUSION_COMMAND[@]}" --no-camera --bag-dir "$OUT" --bag-prefix "$TEST_NAME" --ev-mode "$EV_MODE" "${FUSION_ARGS[@]}"
   local _odom_rc
   start_child "$PF_WAIT_ODOM" "$NT_LOG_DIR/wait_odom.log" python3 -B "$probe" wait-odom "$PF_FUSION"
   ODOM_JOB=$NT_CHILD_JOB

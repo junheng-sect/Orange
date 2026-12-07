@@ -17,6 +17,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 WEB_DIR = ROOT / 'tools' / 'car_web'
 sys.path.insert(0, str(WEB_DIR))
+sys.path.append(str(ROOT / 'src/drivers/tether_winch_control/src'))  # Offline --describe.
 from winch import WinchClient, resolve_winch_config
 
 
@@ -82,7 +83,7 @@ def startup_lock(path):
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise ValueError('已有定位或绞盘任务占用 %s' % path) from exc
-        yield
+        yield stream
 
 
 def check_state(state):
@@ -97,38 +98,38 @@ def prewind_guard():
     import rospy
     from mavros_msgs.msg import State
 
-    with startup_lock('/tmp/mid360s_fusion.lock'):
-        nodes = subprocess.check_output(['rosnode', 'list'], text=True, timeout=3).splitlines()
-        if {'/tether_winch_control', '/laserMapping', '/gravity_bridge'}.intersection(nodes):
-            raise ValueError('已有绞盘或定位节点，不能预收')
-        rospy.init_node('winch_prewind_check', anonymous=True, disable_signals=True)
-        latest = None
-        unsafe = False
-        received = threading.Event()
+    nodes = subprocess.check_output(['rosnode', 'list'], text=True, timeout=3).splitlines()
+    if {'/tether_winch_control', '/laserMapping', '/gravity_bridge'}.intersection(nodes):
+        raise ValueError('已有绞盘或定位节点，不能预收')
+    rospy.init_node('winch_prewind_check', anonymous=True, disable_signals=True)
+    latest = None
+    unsafe = False
+    received = threading.Event()
 
-        def update(msg):
-            nonlocal latest, unsafe
-            latest = msg
-            unsafe = unsafe or msg.armed or not msg.connected
-            received.set()
+    def update(msg):
+        nonlocal latest, unsafe
+        latest = msg
+        unsafe = unsafe or msg.armed or not msg.connected
+        received.set()
 
-        def check():
-            if unsafe:
-                raise ValueError('预收期间飞控已解锁或连接中断')
-            check_state(latest)
+    def check():
+        if unsafe:
+            raise ValueError('预收期间飞控已解锁或连接中断')
+        check_state(latest)
 
-        sub = rospy.Subscriber('/mavros/state', State, update, queue_size=1)
-        try:
-            if not received.wait(2.0):
-                raise ValueError('2 秒内未收到飞控状态，取消预收')
-            check()
-            yield check
-        finally:
-            sub.unregister()
+    sub = rospy.Subscriber('/mavros/state', State, update, queue_size=1)
+    try:
+        if not received.wait(2.0):
+            raise ValueError('2 秒内未收到飞控状态，取消预收')
+        check()
+        yield check
+    finally:
+        sub.unregister()
+        rospy.signal_shutdown('预收状态检查结束')
 
 
 def prewind(client, duty, check):
-    """Only the fixed launch entry runs this pulse. A signal cannot interrupt the final zero."""
+    """A signal during the pulse still allows the final zero write."""
     interrupted = None
 
     def stop(signum, _frame):
@@ -158,9 +159,11 @@ def prewind(client, duty, check):
                     next_send = time.monotonic() + 0.8
                 time.sleep(min(0.05, max(0, start + 2.5 - time.monotonic())))
         finally:
+            show('预收结束，尝试写回 DUTY=0')
             send(0)
+            show('[ OK ] 预收回落 DUTY=0 已通过 TCP 写出')
         check_stop()
-        show('[ OK ] 已写入 DUTY=0，静置 0.5 秒后启动定位')
+        show('静置 0.5 秒后启动定位')
         time.sleep(0.5)
         check_stop()
     finally:
@@ -190,19 +193,44 @@ def prepare_winch(settings, env, prewind_duty, no_prewind):
         show('绞盘传输模式 %s，跳过预收' % settings['transport'])
 
 
-def run(high_duty, no_prewind=False):
+def fixed_settings(high_duty=None):
     settings = yaml.safe_load((ROOT / 'src/drivers/tether_winch_control/config/winch.yaml').read_text())
     controller = settings['controller']
     high = controller['high_duty'] if high_duty is None else high_duty
     mid = controller['mid_duty'] if high_duty is None else high_duty
     from tether_winch_control.controller import Config
     cfg = Config(**dict(controller, mid_duty=mid, high_duty=high))
-    show('步骤 1/3  固定锚点绞盘：放线 %d，慢收 %d，中收 %d，回落 %d。' %
-         (cfg.low_duty, mid, high, cfg.fallback_duty))
-    env = dict(os.environ, PYTHONUNBUFFERED='1')
-    prewind_duty = 220 if high_duty is None else min(220, high_duty)
-    prepare_winch(settings, env, prewind_duty, no_prewind)
+    return settings, cfg, 220 if high_duty is None else min(220, high_duty)
 
+
+def describe(cfg, duty, no_prewind):
+    pulse = '跳过预收' if no_prewind else '上锁预收 DUTY=%d，持续 2.5 s，回 0 后静置 0.5 s' % duty
+    return '固定锚点绞盘：放线 %d，慢收 %d，中收 %d，回落 %d；%s' % (
+        cfg.low_duty, cfg.mid_duty, cfg.high_duty, cfg.fallback_duty, pulse)
+
+
+def prepare_fixed(high_duty, no_prewind, nav_fusion=None):
+    settings, cfg, duty = fixed_settings(high_duty)
+    if nav_fusion is not None and (settings['transport'] != 'tcp' or cfg.fallback_duty != 0):
+        raise ValueError('平台系留要求 TCP 绞盘、故障回落 DUTY=0')
+    show(describe(cfg, duty, no_prewind))
+    env = dict(os.environ, PYTHONUNBUFFERED='1')
+    with startup_lock('/tmp/mid360s_fusion.lock') as lock:
+        prepare_winch(settings, env, duty, no_prewind)
+        if nav_fusion is not None:
+            if no_prewind:
+                with prewind_guard() as check:
+                    check()
+            # Keep the same supervised PID and exclusive lock from prewind through fusion.
+            os.dup2(lock.fileno(), 200, inheritable=True)
+            env['ORANGE_FUSION_INHERITED_LOCK'] = '1'
+            fusion = str(ROOT / 'scripts/fusion.sh')
+            os.execve(fusion, [fusion, '--winch', *nav_fusion], env)
+    return env
+
+
+def run(high_duty, no_prewind=False):
+    env = prepare_fixed(high_duty, no_prewind)
     cmd = [str(ROOT / 'scripts/fusion.sh'), '--winch', '--ev-mode', 'odom', '--bag-prefix', 'tether_fixed']
     if high_duty is not None:
         cmd.extend(['--winch-high-duty', str(high_duty)])
@@ -239,10 +267,20 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--no-prewind', action='store_true')
     parser.add_argument('--high-duty', type=int)
+    parser.add_argument('--describe', action='store_true')
+    parser.add_argument('--nav-fusion', nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
-        with startup_lock('/tmp/orange_tether_fixed_%s.lock' % os.getuid()):
-            rc = run(args.high_duty, args.no_prewind)
+        if args.describe:
+            _, cfg, duty = fixed_settings(args.high_duty)
+            print(describe(cfg, duty, args.no_prewind))
+            rc = 0
+        else:
+            with startup_lock('/tmp/orange_tether_fixed_%s.lock' % os.getuid()):
+                if args.nav_fusion is not None:
+                    prepare_fixed(args.high_duty, args.no_prewind, args.nav_fusion)  # execs fusion
+                else:
+                    rc = run(args.high_duty, args.no_prewind)
     except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError, yaml.YAMLError) as error:
         show('[FAIL] %s' % error)
         rc = 1
