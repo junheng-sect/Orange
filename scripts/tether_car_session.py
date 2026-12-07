@@ -1,6 +1,7 @@
 """Own only the ROS processes spawned by this run."""
 
 import argparse
+from contextlib import contextmanager
 import datetime
 import fcntl
 import ipaddress
@@ -8,11 +9,24 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = ROOT / 'scripts'
+WEB_DIR = ROOT / 'tools/car_web'
+for _path in (SCRIPTS_DIR, WEB_DIR):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
+import tether_fixed_console as prewind_console
+from winch import WinchClient, resolve_winch_config
+
+PREWIND_DUTY = 220
+
+
 SRC = ROOT / 'src'
 RELOC = SRC / 'localization/drone_relocalization'
 CAR = SRC / 'localization/car_bridge'
@@ -51,8 +65,67 @@ def options():
     p.add_argument('--winch-config', type=Path, default=WINCH / 'config/winch_car.yaml')
     p.add_argument('--car', default=os.environ.get('CAR_HOST', 'spirit.local') + ':9090')
     p.add_argument('--mock', action='store_true', help='只模拟绞盘 TCP')
+    p.add_argument('--no-prewind', action='store_true', help='跳过 --flight 起飞前预紧')
     p.add_argument('--no-record', action='store_true', help='关闭连续录包，保留 flight 的通道 6')
     return p.parse_args()
+
+
+@contextmanager
+def flight_prewind_guard():
+    import rospy
+    import rosnode
+    from mavros_msgs.msg import State
+
+    with prewind_console.startup_lock('/tmp/mid360s_fusion.lock'):
+        active = set(rosnode.get_node_names())
+        if {'/tether_winch_control', '/laserMapping', '/gravity_bridge'}.intersection(active):
+            raise ValueError('已有绞盘或定位节点，不能预收')
+        latest = None
+        unsafe = False
+        received = threading.Event()
+
+        def update(msg):
+            nonlocal latest, unsafe
+            latest = msg
+            unsafe = unsafe or msg.armed or not msg.connected
+            received.set()
+
+        def check():
+            if unsafe:
+                raise ValueError('预收期间飞控已解锁或连接中断')
+            prewind_console.check_state(latest)
+
+        sub = rospy.Subscriber('/mavros/state', State, update, queue_size=1)
+        try:
+            if not received.wait(2.0):
+                raise ValueError('2 秒内未收到飞控状态，取消预收')
+            check()
+            yield check
+        finally:
+            sub.unregister()
+
+
+def prepare_flight_prewind(args, cfg, host, port):
+    if args.mode != 'flight':
+        return
+    transport = cfg.get('transport', 'tcp')
+    if args.mock or transport != 'tcp':
+        prewind_console.show('绞盘传输模式 %s，跳过预收' % ('mock' if args.mock else transport))
+        return
+    if args.no_prewind:
+        prewind_console.show('按 --no-prewind 跳过预收')
+        return
+    timeout_sec = cfg.get('tcp', {}).get('timeout_sec', 0.5)
+    try:
+        with socket.create_connection((host, port), timeout=timeout_sec):
+            pass
+    except OSError as exc:
+        raise OSError(
+            '绞盘 %s:%s 连接失败（%s）。请检查供电、Wi-Fi 和设备地址。' % (host, port, exc)
+        ) from exc
+    prewind_console.show('[ OK ] 绞盘 %s:%s TCP 已连通' % (host, port))
+    with flight_prewind_guard() as check:
+        prewind_console.prewind(WinchClient(host, port, timeout_sec), PREWIND_DUTY, check)
 
 
 class Session:
@@ -100,20 +173,19 @@ def run(args, session):
     cfg = yaml.safe_load(args.winch_config.read_text())
     controller = CarConfig(**cfg['controller'])
     env_args = []
+    winch_host = None
+    winch_port = None
     if not args.mock:
-        sys.path.insert(0, str(ROOT / 'tools/car_web'))
-        from winch import resolve_winch_config
-
-        host, port = resolve_winch_config(None, None, ROOT / 'tools/car_web', legacy_defaults=False)
+        host, port = resolve_winch_config(None, None, WEB_DIR, legacy_defaults=False)
         if not host:
             raise ValueError('请设置板端 WINCH_HOST 或 tools/car_web/winch.local.json')
-        host = str(ipaddress.IPv4Address(host))
-        port = port or 8080
-        tcp = dict(cfg.get('tcp', {}), host=host, port=port)
+        winch_host = str(ipaddress.IPv4Address(host))
+        winch_port = port or 8080
+        tcp = dict(cfg.get('tcp', {}), host=winch_host, port=winch_port)
         make_transport(
             'tcp', fallback_duty=controller.fallback_duty, **tcp
         )  # validates without opening a socket
-        env_args = ['winch_host:=' + host, 'winch_port:=' + str(port)]
+        env_args = ['winch_host:=' + winch_host, 'winch_port:=' + str(winch_port)]
     if not args.map.is_dir() or not args.reloc_config.is_file():
         raise ValueError('地图目录或重定位配置不存在')
     site = calib.load(args.map_frame)
@@ -143,6 +215,7 @@ def run(args, session):
     if args.mode != 'attach':
         if has_reloc or has_bridge or '/fastlio/odom_world' in published:
             raise ValueError('定位组件已存在，使用 --attach 接入')
+        prepare_flight_prewind(args, cfg, winch_host, winch_port)
         cmd = (
             [ROOT / 'scripts/start_mid360s_fastlio.sh']
             if args.mode == 'handheld'

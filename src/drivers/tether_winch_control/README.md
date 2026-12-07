@@ -24,7 +24,7 @@
 |---|---|
 | `./scripts/tether_car_test.sh --handheld --mock` | 手持联调，保留实机阈值与档位，绞盘传输使用 mock |
 | `./scripts/tether_car_test.sh --handheld` | 手持联调并连接真实绞盘，收到第一帧定位前也会尝试发送回落值 0 |
-| `./scripts/tether_car_test.sh --flight` | 独立手飞，复用 fusion 和通道 6 录包，着地上锁后 Ctrl+C |
+| `./scripts/tether_car_test.sh --flight` | 独立手飞，默认上锁态以 DUTY 220 预紧 2.5 秒（回 0 静置 0.5 秒）后再启动 fusion 和通道 6 录包，着地上锁后 Ctrl+C；`--no-prewind` 可跳过预紧 |
 | `./scripts/tether_car_test.sh --attach --mock` | 接入另一个任务的定位核心，核对地图和车桥实际加载的外参，按需补启重定位或车桥；去掉 `--mock` 使用真实绞盘 |
 
 可覆盖 `--map`、`--map-frame`、`--reloc-config`、`--winch-config` 和 `--car <主机>:9090`。交互终端使用 tmux 会话 `tether_car`，每次日志和连续 bag 位于 `~/test_data/tether_car_test/<启动时间>/`。`--no-record` 关闭连续 bag，flight 的 RC 录包仍由通道 6 控制。接入模式退出只收尾本次创建的进程。

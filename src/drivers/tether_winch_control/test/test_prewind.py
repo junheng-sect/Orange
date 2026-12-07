@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / 'scripts'))
+import tether_car_session as car_session
 import tether_fixed_console as console
 
 
@@ -102,3 +103,67 @@ class PrewindTests(unittest.TestCase):
             console.prepare_winch({'transport': 'tcp', 'tcp': {'timeout_sec': .2}}, {}, 140, True)
             self.assertEqual(connect.call_count, 1)
             gate.assert_not_called()
+
+
+class CarFlightPrewindTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = 0.0
+
+    def sleep(self, duration):
+        self.clock += duration
+
+    def make_args(self, mode='flight', mock=False, no_prewind=False):
+        return SimpleNamespace(mode=mode, mock=mock, no_prewind=no_prewind)
+
+    def test_flight_runs_2_5s_duty_220_prewind(self):
+        sent = []
+        clock_ref = self
+
+        class RecordingClient:
+            def __init__(self, host, port, timeout):
+                self.args = (host, port, timeout)
+
+            def send_duty(self, duty):
+                sent.append((clock_ref.clock, duty))
+                return {'online': True}
+
+        @car_session.contextmanager
+        def fake_guard():
+            yield Mock()
+
+        cfg = {'transport': 'tcp', 'tcp': {'timeout_sec': 0.5}}
+        with patch.object(car_session.socket, 'create_connection') as connect, \
+             patch.object(car_session, 'flight_prewind_guard', side_effect=fake_guard), \
+             patch.object(car_session, 'WinchClient', RecordingClient), \
+             patch.object(console.time, 'sleep', side_effect=self.sleep), \
+             patch.object(console.time, 'monotonic', side_effect=lambda: self.clock):
+            car_session.prepare_flight_prewind(self.make_args(), cfg, '127.0.0.1', 8080)
+
+        connect.assert_called_once_with(('127.0.0.1', 8080), timeout=0.5)
+        self.assertEqual([duty for _, duty in sent], [220, 220, 220, 220, 0])
+        self.assertAlmostEqual(sent[-1][0] - sent[0][0], 2.5)
+        self.assertAlmostEqual(self.clock, 3.0)
+
+    def test_skips_for_non_flight_mock_or_no_prewind(self):
+        cases = [
+            (self.make_args(mode='handheld'), {'transport': 'tcp'}),
+            (self.make_args(mode='attach'), {'transport': 'tcp'}),
+            (self.make_args(mode='flight', mock=True), {'transport': 'tcp'}),
+            (self.make_args(mode='flight', no_prewind=True), {'transport': 'tcp'}),
+            (self.make_args(mode='flight'), {'transport': 'mock'}),
+        ]
+        for args, cfg in cases:
+            with self.subTest(args=args, cfg=cfg):
+                with patch.object(car_session.socket, 'create_connection') as connect, \
+                     patch.object(car_session, 'flight_prewind_guard') as guard:
+                    car_session.prepare_flight_prewind(args, cfg, '127.0.0.1', 8080)
+                    connect.assert_not_called()
+                    guard.assert_not_called()
+
+    def test_tcp_connect_failure_aborts_before_guard(self):
+        cfg = {'transport': 'tcp', 'tcp': {'timeout_sec': 0.3}}
+        with patch.object(car_session.socket, 'create_connection', side_effect=OSError('refused')), \
+             patch.object(car_session, 'flight_prewind_guard') as guard:
+            with self.assertRaisesRegex(OSError, '连接失败'):
+                car_session.prepare_flight_prewind(self.make_args(), cfg, '127.0.0.1', 8080)
+            guard.assert_not_called()
