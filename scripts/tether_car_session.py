@@ -8,6 +8,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import subprocess
@@ -27,6 +28,44 @@ from winch import WinchClient, resolve_winch_config
 PREWIND_DUTY = 220
 
 
+def _normalize_car_endpoint(raw):
+    value = raw.strip()
+    for prefix in ('ws://', 'wss://'):
+        if value.startswith(prefix):
+            value = value[len(prefix):]
+            break
+    value = value.rstrip('/')
+    if not value:
+        return None
+    return value if ':' in value else value + ':9090'
+
+
+def resolve_car_endpoint(cli_car=None, env_file=None):
+    if cli_car:
+        endpoint = _normalize_car_endpoint(cli_car)
+        if endpoint:
+            return endpoint
+    for key in ('CAR_HOST', 'CAR_ROSBRIDGE_URL'):
+        if os.environ.get(key):
+            endpoint = _normalize_car_endpoint(os.environ[key])
+            if endpoint:
+                return endpoint
+    path = ROOT / '.env' if env_file is None else Path(env_file)
+    if path.is_file():
+        values = {}
+        for line in path.read_text().splitlines():
+            match = re.fullmatch(
+                r"""\s*(?:export\s+)?(CAR_HOST|CAR_ROSBRIDGE_URL)\s*=\s*("[^"]*"|'[^']*'|[^\s#]*)\s*(?:#.*)?""",
+                line,
+            )
+            if match:
+                values[match.group(1)] = match.group(2).strip("'\"")
+        for key in ('CAR_HOST', 'CAR_ROSBRIDGE_URL'):
+            if values.get(key):
+                endpoint = _normalize_car_endpoint(values[key])
+                if endpoint:
+                    return endpoint
+    return 'spirit.local:9090'
 SRC = ROOT / 'src'
 RELOC = SRC / 'localization/drone_relocalization'
 CAR = SRC / 'localization/car_bridge'
@@ -63,7 +102,7 @@ def options():
     p.add_argument('--map-frame', type=Path, default=CAR / 'config/map_frame_indoor_fly.yaml')
     p.add_argument('--reloc-config', type=Path, default=RELOC / 'config/indoor.yaml')
     p.add_argument('--winch-config', type=Path, default=WINCH / 'config/winch_car.yaml')
-    p.add_argument('--car', default=os.environ.get('CAR_HOST', 'spirit.local') + ':9090')
+    p.add_argument('--car', default=None, help='车端 rosbridge host[:port]，默认读取 CAR_HOST/.env 或 spirit.local:9090')
     p.add_argument('--mock', action='store_true', help='只模拟绞盘 TCP')
     p.add_argument('--no-prewind', action='store_true', help='跳过 --flight 起飞前预紧')
     p.add_argument('--no-record', action='store_true', help='关闭连续录包，保留 flight 的通道 6')
@@ -262,7 +301,9 @@ def run(args, session):
             '--save',
             session.out,
         )
+    car_endpoint = None
     if not has_bridge:
+        car_endpoint = resolve_car_endpoint(args.car)
         session.start(
             'bridge',
             'rosrun',
@@ -273,7 +314,7 @@ def run(args, session):
             '--frames',
             args.map_frame,
             '--car',
-            args.car,
+            car_endpoint,
         )
     if winch_in_use():
         raise ValueError('绞盘控制器在启动检查期间上线')

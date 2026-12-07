@@ -167,3 +167,18 @@ class CarFlightPrewindTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, '连接失败'):
                 car_session.prepare_flight_prewind(self.make_args(), cfg, '127.0.0.1', 8080)
             guard.assert_not_called()
+
+    def test_resolve_car_endpoint_precedence(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / '.env'
+            env_file.write_text('CAR_HOST=192.0.2.10\nCAR_ROSBRIDGE_URL=ws://192.0.2.20:9091/\n')
+            with patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(car_session.resolve_car_endpoint('192.0.2.30', env_file), '192.0.2.30:9090')
+                self.assertEqual(car_session.resolve_car_endpoint('192.0.2.30:9999', env_file), '192.0.2.30:9999')
+                self.assertEqual(car_session.resolve_car_endpoint(None, env_file), '192.0.2.10:9090')
+                env_file.write_text('CAR_ROSBRIDGE_URL="ws://192.0.2.20:9091/"\n')
+                self.assertEqual(car_session.resolve_car_endpoint(None, env_file), '192.0.2.20:9091')
+                self.assertEqual(car_session.resolve_car_endpoint(None, Path(tmp) / 'missing'), 'spirit.local:9090')
+            with patch.dict(os.environ, {'CAR_HOST': '192.0.2.40'}, clear=True):
+                self.assertEqual(car_session.resolve_car_endpoint(None, env_file), '192.0.2.40:9090')
