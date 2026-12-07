@@ -6,6 +6,7 @@ import datetime
 import fcntl
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -106,7 +107,182 @@ def options():
     p.add_argument('--mock', action='store_true', help='只模拟绞盘 TCP')
     p.add_argument('--no-prewind', action='store_true', help='跳过 --flight 起飞前预紧')
     p.add_argument('--no-record', action='store_true', help='关闭连续录包，保留 flight 的通道 6')
+    p.add_argument('--verbose', action='store_true', help='每秒打印详细坐标、距离与径向速度')
     return p.parse_args()
+
+
+MODE_LABELS = {'handheld': '手持', 'flight': '飞行', 'attach': '接入'}
+LEVEL_LABELS = {'LOW': '放线 / 静止', 'MID': '慢收', 'HIGH': '中收'}
+REASON_LABELS = {
+    'waiting for drone localization status': '等待无人机重定位状态',
+    'waiting for car localization status': '等待小车定位状态',
+    'waiting for map -> drone_map static TF': '等待无人机统一坐标外参',
+    'waiting for map -> car_map static TF': '等待小车统一坐标外参',
+    'waiting for fresh time-aligned car and drone poses': '等待车机时间对齐位姿',
+    'waiting for successful TCP fallback send': '等待绕线器 TCP 首次归零写入',
+    'car: car offline': '小车离线（未连上 rosbridge）',
+    'car: car localization unavailable': '小车定位不可用',
+}
+
+
+def format_reason(reason):
+    text = (reason or '').strip()
+    if text in REASON_LABELS:
+        return REASON_LABELS[text]
+    if text.startswith('waiting for TCP fallback send: '):
+        return '等待绕线器 TCP 归零写入：%s' % text.split(': ', 1)[1]
+    return text
+
+
+class CoreLogTailer:
+    """增量读取 fusion core.log，仅透传与固定原点控制台一致的关键事件。"""
+
+    def __init__(self, path, emit=None, emit_raw=None):
+        self.path = Path(path)
+        self.emit = emit or prewind_console.show
+        self.emit_raw = emit_raw or (lambda text: print(text, flush=True))
+        self._offset = 0
+        self._partial = ''
+        self._seen_recorder = False
+
+    def poll(self):
+        if not self.path.is_file():
+            return
+        try:
+            with self.path.open('r', encoding='utf-8', errors='replace') as stream:
+                stream.seek(self._offset)
+                chunk = stream.read()
+                self._offset = stream.tell()
+        except OSError:
+            return
+        if not chunk:
+            return
+        data = self._partial + chunk
+        lines = data.splitlines(keepends=True)
+        if lines and not lines[-1].endswith(('\n', '\r')):
+            self._partial = lines.pop()
+        else:
+            self._partial = ''
+        for raw in lines:
+            self.consume_line(raw)
+
+    def consume_line(self, raw):
+        line = re.sub(r'\x1b\[[0-9;]*m', '', raw).strip()
+        if not line:
+            return
+        if '[ OK ] 录包节点已注册' in line and not self._seen_recorder:
+            self._seen_recorder = True
+            self.emit('[ OK ] 通道 6 录包待命')
+        elif re.match(r'^\[\d\d:\d\d:\d\d\] \[(WARN|FAIL)\]', line):
+            if '收到 SIG' not in line and '绕线器启动即发送备用' not in line:
+                self.emit_raw(line)
+        elif re.match(r'^\[core_watch [\d:]+\] (STALE|RESUMED|CLOCK JUMP|LAG|EV_RESID)\b', line):
+            self.emit_raw(line)
+
+
+class CarConsole:
+    """事件驱动的车机协同终端状态展示，对齐固定原点飞控制台风格。"""
+
+    def __init__(self, mode, verbose=False, emit=None):
+        self.mode = mode
+        self.verbose = verbose
+        self.emit = emit or prewind_console.show
+        self.drone_ready = False
+        self.car_ready = False
+        self.ready = False
+        self.levels = set()
+        self.last_wait = None
+        self.last_fault = None
+        self.last_comm_error = ''
+        self.waiting_status_shown = False
+
+    def on_drone_status(self, data):
+        if self.drone_ready or not isinstance(data, dict):
+            return
+        if data.get('valid') is True and data.get('state') == 'LOCALIZED':
+            self.drone_ready = True
+            name = data.get('map') or '未知'
+            self.emit('[ OK ] 无人机重定位完成（地图 %s）' % name)
+
+    def on_car_status(self, data):
+        if self.car_ready or not isinstance(data, dict):
+            return
+        if all(data.get(k) is True for k in ('valid', 'online', 'map_ok', 'drone_map_ok')):
+            self.car_ready = True
+            name = data.get('map_name') or data.get('map_id') or '已标定'
+            self.emit('[ OK ] 小车定位在线（地图 %s）' % name)
+
+    def on_winch_missing(self):
+        if self.verbose:
+            self.emit('等待绞盘状态')
+        elif not self.waiting_status_shown:
+            self.waiting_status_shown = True
+            self.emit('等待绞盘状态……')
+
+    def on_winch_status(self, s, endpoints=None):
+        self.waiting_status_shown = False
+        comm_err = (s.communication_error or '').strip()
+        if self.verbose:
+            points = ''
+            if endpoints and s.input_valid:
+                points = ' '.join(
+                    '%s=(%.3f,%.3f,%.3f)' % (name, v.position.x, v.position.y, v.position.z)
+                    for name, v in zip(('车', '机'), endpoints.poses)
+                )
+            self.emit(
+                '%s %s d=%.3f m vr=%.3f m/s 目标=%g 最近写出=%g %s %s'
+                % (
+                    s.mode,
+                    points,
+                    s.distance_m,
+                    s.radial_velocity_mps,
+                    s.target_duty,
+                    s.last_sent_duty,
+                    s.reason,
+                    comm_err,
+                )
+            )
+            return
+
+        if comm_err and comm_err != self.last_comm_error and s.mode != 'FAULT':
+            self.emit('[WARN] 绕线器通信异常：%s' % comm_err)
+        self.last_comm_error = comm_err
+
+        mode = s.mode
+        reason = format_reason(s.reason)
+        if mode == 'FAULT':
+            detail = reason if not comm_err or comm_err in reason else '%s（%s）' % (reason, comm_err)
+            if self.ready or detail != self.last_fault:
+                self.ready = False
+                self.levels.clear()
+                self.last_fault = detail
+                self.last_wait = None
+                self.emit('[FAULT] 绞盘 %s' % (detail or '故障锁存'))
+            return
+
+        if mode == 'DISABLED':
+            if self.ready:
+                self.ready = False
+                self.levels.clear()
+                self.last_fault = None
+                self.last_wait = reason
+                self.emit('[DISABLED] 绞盘 %s' % (reason or '已停用'))
+            elif reason and reason != self.last_wait:
+                self.last_wait = reason
+                self.emit('等待中：%s' % reason)
+            return
+
+        if mode in LEVEL_LABELS:
+            self.last_wait = None
+            self.last_fault = None
+            if not self.ready:
+                hint = '降落上锁后按 Ctrl+C 结束。' if self.mode == 'flight' else '按 Ctrl+C 结束。'
+                self.emit('[ OK ] 绞盘自动控制已启用（联合页 /tether）。%s' % hint)
+                self.ready = True
+            if mode not in self.levels:
+                dist = '（距离 %.2f m）' % s.distance_m if math.isfinite(s.distance_m) else ''
+                self.emit('%s %s，目标 DUTY=%g%s' % (mode, LEVEL_LABELS[mode], s.target_duty, dist))
+                self.levels.add(mode)
 
 
 @contextmanager
@@ -171,29 +347,39 @@ class Session:
     def __init__(self, out):
         self.children = {}
         self.out = out
+        self._closed = False
 
     def start(self, name, *cmd):
         with (self.out / (name + '.log')).open('w') as log:
             proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         self.children[name] = proc
-        print('启动', name, 'pid', proc.pid, flush=True)
 
     def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        alive = [name for name in ('winch', 'bag', 'bridge', 'reloc', 'core')
+                 if name in self.children and self.children[name].poll() is None]
+        if alive:
+            prewind_console.show('正在关闭绞盘和定位，等待数据落盘……')
+        timed_out = False
         for name in ('winch', 'bag', 'bridge', 'reloc', 'core'):
             proc = self.children.get(name)
             if proc is None or proc.poll() is not None:
                 continue
-            print('收尾', name, flush=True)
             proc.send_signal(signal.SIGTERM if name == 'core' else signal.SIGINT)
             try:
                 proc.wait(timeout=50 if name == 'core' else 25)
             except subprocess.TimeoutExpired:
-                print('收尾未确认', name, 'pid', proc.pid, file=sys.stderr)
+                timed_out = True
+                prewind_console.show('[WARN] 收尾未确认 %s (pid %d)' % (name, proc.pid))
                 # Do not stop the external positioning dependencies before the winch exits.
                 if name == 'winch':
                     raise RuntimeError('绞盘退出超时，请核对进程及设备')
         if 'bag' in self.children:
             os.sync()
+        if alive and not timed_out:
+            prewind_console.show('[ OK ] 本次节点已退出')
 
 
 def run(args, session):
@@ -251,22 +437,52 @@ def run(args, session):
     published = topics()
     has_reloc = '/drone_reloc' in existing or '/drone_reloc/status' in published
     has_bridge = '/car_bridge' in existing or '/car/status' in published
+    mode_tag = MODE_LABELS.get(args.mode, args.mode)
+    if args.mock:
+        mode_tag += ' / mock'
+    prewind_console.show(
+        '步骤 1/3  车机协同绞盘（%s）：放线 %d，慢收 %d，中收 %d，回落 %d。'
+        % (mode_tag, controller.low_duty, controller.mid_duty, controller.high_duty, controller.fallback_duty)
+    )
+    core_tailer = None
     if args.mode != 'attach':
         if has_reloc or has_bridge or '/fastlio/odom_world' in published:
             raise ValueError('定位组件已存在，使用 --attach 接入')
         prepare_flight_prewind(args, cfg, winch_host, winch_port)
+        step2 = (
+            '步骤 2/3  启动手持定位核心并等待里程计。请保持设备静止。'
+            if args.mode == 'handheld'
+            else '步骤 2/3  启动融合定位核心、重定位、车桥和通道 6 录包。请保持飞机静止。'
+        )
+        prewind_console.show(step2)
         cmd = (
             [ROOT / 'scripts/start_mid360s_fastlio.sh']
             if args.mode == 'handheld'
             else [ROOT / 'scripts/fusion.sh', '--no-winch', '--no-camera', '--ev-mode', 'odom']
         )
         session.start('core', *cmd)
-    print('等待现有定位核心' if args.mode == 'attach' else '等待定位核心', flush=True)
-    odom = rospy.wait_for_message(
-        '/fastlio/odom_world', Odometry, timeout=5 if args.mode == 'attach' else 120
-    )
+        if args.mode == 'flight':
+            core_tailer = CoreLogTailer(session.out / 'core.log')
+    else:
+        prewind_console.show('步骤 2/3  接入现有定位核心并核对地图与外参。')
+    deadline = time.monotonic() + (5 if args.mode == 'attach' else 120)
+    odom = None
+    while odom is None:
+        if core_tailer:
+            core_tailer.poll()
+        core_proc = session.children.get('core')
+        if core_proc is not None and core_proc.poll() is not None:
+            raise RuntimeError('定位核心已提前退出，见 ' + str(session.out / 'core.log'))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError('等待定位核心 /fastlio/odom_world 超时')
+        try:
+            odom = rospy.wait_for_message('/fastlio/odom_world', Odometry, timeout=min(1.0, remaining))
+        except rospy.ROSException:
+            continue
     if not -0.05 <= rospy.get_time() - odom.header.stamp.to_sec() <= 0.5:
         raise ValueError('定位核心时间戳无效')
+    prewind_console.show('[ OK ] FAST-LIO 已输出里程计')
 
     # Check actual loaded identities before starting any missing component or transport.
     def status(topic):
@@ -328,74 +544,102 @@ def run(args, session):
         'simulation_values:=' + str(args.mock).lower(),
         *env_args,
     )
+    notes = []
+    if car_endpoint:
+        notes.append('小车 ' + car_endpoint)
+    notes.append('连续录包关闭' if args.no_record else '连续录包已开启')
+    prewind_console.show('[ OK ] 车机协同组件已启动（%s）' % '，'.join(notes))
+    prewind_console.show('步骤 3/3  等待无人机重定位、小车定位和绞盘自动使能。')
     latest = {}
+    console = CarConsole(args.mode, verbose=args.verbose)
 
     def update(m, key):
         latest[key] = (time.monotonic(), m)
 
+    def update_json(m, key):
+        try:
+            latest[key] = (time.monotonic(), json.loads(m.data))
+        except ValueError:
+            pass
+
     _subscribers = [
-        rospy.Subscriber('/tether_winch_control/' + key, typ, update, callback_args=key)
-        for key, typ in [('status', WinchStatus), ('endpoints', PoseArray)]
+        rospy.Subscriber('/tether_winch_control/status', WinchStatus, update, callback_args='status'),
+        rospy.Subscriber('/drone_reloc/status', String, update_json, callback_args='drone_status'),
+        rospy.Subscriber('/car/status', String, update_json, callback_args='car_status'),
     ]
-    print('联合页 /tether；退出用 Ctrl+C，飞行模式请着地上锁后结束。', flush=True)
+    if args.verbose:
+        _subscribers.append(
+            rospy.Subscriber('/tether_winch_control/endpoints', PoseArray, update, callback_args='endpoints')
+        )
+    warned_dead = set()
     while not rospy.is_shutdown():
+        if core_tailer:
+            core_tailer.poll()
         for name, proc in session.children.items():
             if proc.poll() is not None:
                 if args.mode == 'flight' and name != 'core':
-                    print(name, '已退出，定位核心持续运行', file=sys.stderr)
+                    if name not in warned_dead:
+                        warned_dead.add(name)
+                        prewind_console.show('[WARN] %s 已退出，定位核心持续运行（日志：%s）' % (name, session.out / (name + '.log')))
                 else:
                     raise RuntimeError(name + ' 已退出，见 ' + str(session.out))
         now = time.monotonic()
+        _, d_st = latest.get('drone_status', (0, None))
+        _, c_st = latest.get('car_status', (0, None))
+        if d_st:
+            console.on_drone_status(d_st)
+        if c_st:
+            console.on_car_status(c_st)
         at, s = latest.get('status', (0, None))
         pt, p = latest.get('endpoints', (0, None))
         if s and now - at < 1.5:
-            points = ''
-            if p and now - pt <= 0.5 and s.input_valid:
-                points = ' '.join(
-                    '%s=(%.3f,%.3f,%.3f)' % (name, v.position.x, v.position.y, v.position.z)
-                    for name, v in zip(('车', '机'), p.poses)
-                )
-            print(
-                '%s %s d=%.3f m vr=%.3f m/s 目标=%g 最近写出=%g %s %s'
-                % (
-                    s.mode,
-                    points,
-                    s.distance_m,
-                    s.radial_velocity_mps,
-                    s.target_duty,
-                    s.last_sent_duty,
-                    s.reason,
-                    s.communication_error,
-                ),
-                flush=True,
-            )
+            console.on_winch_status(s, p if (p and now - pt <= 0.5) else None)
         else:
-            print('等待绞盘状态', flush=True)
-        time.sleep(1)
+            console.on_winch_missing()
+        time.sleep(1.0 if args.verbose else 0.25)
 
 
 def main():
     args = options()
     stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S_%f')
     out = Path.home() / 'test_data/tether_car_test' / stamp
-    with open('/tmp/orange-tether-car-%d.lock' % os.getuid(), 'a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        out.mkdir(parents=True)
-        print('本次记录', out, flush=True)
-        session = Session(out)
+    rc = 0
+    created_out = False
+    try:
+        with open('/tmp/orange-tether-car-%d.lock' % os.getuid(), 'a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ValueError('已有车机协同绞盘任务在运行') from exc
+            out.mkdir(parents=True)
+            created_out = True
+            session = Session(out)
 
-        def stop(*unused):
-            raise KeyboardInterrupt
+            def stop(*unused):
+                raise KeyboardInterrupt
 
-        signal.signal(signal.SIGTERM, stop)
+            signal.signal(signal.SIGTERM, stop)
+            try:
+                run(args, session)
+            except KeyboardInterrupt:
+                pass
+            finally:
+                signal.signal(signal.SIGINT, signal.SIG_IGN)
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                session.close()
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else 1
+    except Exception as error:
+        prewind_console.show('[FAIL] %s' % error)
+        rc = 1
+    if created_out:
+        prewind_console.show('本次记录 %s' % out)
+    if rc not in (0, 130, 143) and os.environ.get('TETHER_CAR_OWN_TMUX') and sys.stdin.isatty():
         try:
-            run(args, session)
-        except KeyboardInterrupt:
+            input('按回车关闭这个 tmux 会话 ')
+        except (EOFError, KeyboardInterrupt):
             pass
-        finally:
-            signal.signal(signal.SIGINT, signal.SIG_IGN)
-            signal.signal(signal.SIGTERM, signal.SIG_IGN)
-            session.close()
+    sys.exit(rc)
 
 
 if __name__ == '__main__':

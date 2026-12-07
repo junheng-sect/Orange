@@ -8,9 +8,9 @@ if [[ -t 0 && -z ${TMUX:-} ]] && command -v tmux >/dev/null; then
     echo 'tether_car 会话已存在，使用 tmux attach -t tether_car 查看' >&2
     exit 1
   fi
-  exec tmux new-session -s tether_car "$(printf '%q ' "$root/scripts/tether_car_test.sh" "$@")"
+  exec tmux new-session -s tether_car "TETHER_CAR_OWN_TMUX=1 $(printf '%q ' "$root/scripts/tether_car_test.sh" "$@")"
 fi
 source /opt/ros/noetic/setup.bash
 source "$root/devel/setup.bash"
 source "$root/scripts/ros_net.sh"
-exec python3 -u "$root/scripts/tether_car_session.py" "$@"
+exec python3 -uB "$root/scripts/tether_car_session.py" "$@"

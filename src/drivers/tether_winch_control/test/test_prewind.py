@@ -182,3 +182,70 @@ class CarFlightPrewindTests(unittest.TestCase):
                 self.assertEqual(car_session.resolve_car_endpoint(None, Path(tmp) / 'missing'), 'spirit.local:9090')
             with patch.dict(os.environ, {'CAR_HOST': '192.0.2.40'}, clear=True):
                 self.assertEqual(car_session.resolve_car_endpoint(None, env_file), '192.0.2.40:9090')
+
+
+class CarConsoleTests(unittest.TestCase):
+    def make_status(self, mode='DISABLED', reason='', distance=float('nan'),
+                    vr=float('nan'), target=float('nan'), sent=0.0, comm_err='', valid=False):
+        return SimpleNamespace(
+            mode=mode,
+            reason=reason,
+            distance_m=distance,
+            radial_velocity_mps=vr,
+            target_duty=target,
+            last_sent_duty=sent,
+            communication_error=comm_err,
+            input_valid=valid,
+        )
+
+    def test_deduplicated_startup_levels_and_fault_reset(self):
+        lines = []
+        ui = car_session.CarConsole('flight', verbose=False, emit=lines.append)
+        ui.on_winch_missing()
+        ui.on_winch_missing()
+        ui.on_winch_status(self.make_status('DISABLED', 'car: car offline'))
+        ui.on_winch_status(self.make_status('DISABLED', 'car: car offline'))
+        ui.on_drone_status({'valid': True, 'state': 'LOCALIZED', 'map': 'indoor_fly'})
+        ui.on_drone_status({'valid': True, 'state': 'LOCALIZED', 'map': 'indoor_fly'})
+        ui.on_car_status({'valid': True, 'online': True, 'map_ok': True, 'drone_map_ok': True, 'map_name': '10.21'})
+        ui.on_winch_status(self.make_status('LOW', 'enabled at low level', distance=0.72, target=0, valid=True))
+        ui.on_winch_status(self.make_status('LOW', 'stationary', distance=0.73, target=0, valid=True))
+        ui.on_winch_status(self.make_status('MID', 'sustained approach', distance=1.10, target=130, valid=True))
+        ui.on_winch_status(self.make_status('LOW', 'approach ended', distance=1.05, target=0, valid=True))
+        ui.on_winch_status(self.make_status('FAULT', 'car pose timeout'))
+        ui.on_winch_status(self.make_status('FAULT', 'car pose timeout'))
+        ui.on_winch_status(self.make_status('LOW', 'enabled at low level', distance=0.80, target=0, valid=True))
+
+        self.assertEqual(lines, [
+            '等待绞盘状态……',
+            '等待中：小车离线（未连上 rosbridge）',
+            '[ OK ] 无人机重定位完成（地图 indoor_fly）',
+            '[ OK ] 小车定位在线（地图 10.21）',
+            '[ OK ] 绞盘自动控制已启用（联合页 /tether）。降落上锁后按 Ctrl+C 结束。',
+            'LOW 放线 / 静止，目标 DUTY=0（距离 0.72 m）',
+            'MID 慢收，目标 DUTY=130（距离 1.10 m）',
+            '[FAULT] 绞盘 car pose timeout',
+            '[ OK ] 绞盘自动控制已启用（联合页 /tether）。降落上锁后按 Ctrl+C 结束。',
+            'LOW 放线 / 静止，目标 DUTY=0（距离 0.80 m）',
+        ])
+
+    def test_core_log_tailer_forwards_key_events_only(self):
+        import tempfile
+        emitted, raw = [], []
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'core.log'
+            tailer = car_session.CoreLogTailer(log, emit=emitted.append, emit_raw=raw.append)
+            log.write_text(
+                '\x1b[32m[21:30:10] [ OK ] 录包节点已注册\x1b[0m\n'
+                '[21:30:10] 普通调试行\n'
+                '[21:30:11] [WARN] 绕线器启动即发送备用值\n'
+                '[21:30:12] [WARN] 激光帧率偏低\n'
+                '[core_watch 21:30:13] LAG dt=0.25s\n'
+            )
+            tailer.poll()
+            tailer.poll()
+        self.assertEqual(emitted, ['[ OK ] 通道 6 录包待命'])
+        self.assertEqual(raw, [
+            '[21:30:12] [WARN] 激光帧率偏低',
+            '[core_watch 21:30:13] LAG dt=0.25s',
+        ])
