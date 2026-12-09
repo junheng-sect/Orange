@@ -5,7 +5,7 @@ from nav_msgs.msg import Odometry,Path
 from std_msgs.msg import Bool,String,Empty
 from std_srvs.srv import Trigger,TriggerResponse
 from mavros_msgs.msg import PositionTarget,State,EstimatorStatus,ExtendedState
-from mavros_msgs.srv import CommandBool
+from mavros_msgs.srv import CommandBool, SetMode
 from drone_navigation.msg import NavigationCommand
 from .core import Alignment,brake,deployment,yaw,heading,rz,competing_publishers,climb_profile,descend_profile
 from .ros_common import *
@@ -100,6 +100,9 @@ class Gateway:
             if not 0.<self.land_v<=.5:raise ValueError('land_vel must be in (0, 0.5] m/s')
         # No arming request is ever sent. Only ordinary value=False requests after fresh PX4 touchdown.
         self.disarm_service=rospy.ServiceProxy('/mavros/cmd/arming',CommandBool) if self.real else None
+        self.posctl_service = rospy.ServiceProxy('/mavros/set_mode', SetMode) if self.real else None
+        self.postflight_mode = ''
+        self.postflight_until = 0.
         self.preview=rospy.Publisher('/drone_nav/setpoint_preview',PositionTarget,queue_size=1)
         self.output=rospy.Publisher('/mavros/setpoint_raw/local',PositionTarget,queue_size=1) if self.real else None
         self.stat=rospy.Publisher('/drone_nav/gateway_status',String,queue_size=1)
@@ -130,6 +133,9 @@ class Gateway:
         rospy.Service('/drone_nav/takeoff',Trigger,self.takeoff)
         rospy.Service('/drone_nav/land',Trigger,self.land_start)
         loop(self.ownership,2);loop(self.tick)
+        if self.posctl_service is not None:
+            # Separate from the setpoint loop. A slow MAVROS service cannot stall flight control.
+            loop(self.restore_ground_mode, 10)
     def ownership(self):
         try:
             pubs,_,_=rosgraph.Master(rospy.get_name()).getSystemState()
@@ -147,7 +153,50 @@ class Gateway:
             # Freeze the latest measured hold point on the OFFBOARD edge, including
             # movement since the preceding 50 Hz tick. Never retain the prepare pose.
             if off and not self.was_offboard and self.prepared:self.capture_hold()
+            if time.monotonic() - self.state_at > 2.:
+                self.postflight_mode = ''
+            previous = self.state
             self.was_offboard=off;self.state=m;self.state_at=time.monotonic()
+            if self.posctl_service is not None:
+                self.track_ground_mode(previous)
+
+    def track_ground_mode(self, previous):
+        state = self.state
+        if not state.connected or not fresh(state, self.state_at, 2.):
+            self.postflight_mode = ''
+        elif state.armed:
+            if state.mode != 'OFFBOARD' or not previous or not previous.armed:
+                self.postflight_mode = ''
+            if (self.prepared and state.mode == 'OFFBOARD' and fresh(self.ext, self.ext_at, 1.5)
+                    and self.ext.landed_state == ExtendedState.LANDED_STATE_IN_AIR):
+                self.postflight_mode = 'airborne'
+        elif state.mode != 'OFFBOARD':
+            if state.mode != 'POSCTL' or self.postflight_mode not in ('requested', 'confirmed', 'unconfirmed'):
+                self.postflight_mode = ''
+            elif fresh(self.ext, self.ext_at, 1.5) and self.on_ground():
+                self.postflight_mode = 'confirmed'
+        elif self.postflight_mode == 'airborne':
+            # The disarm and extended-state messages may arrive in either order.
+            self.postflight_mode = 'wait_ground'
+            self.postflight_until = time.monotonic() + 4.
+
+    def restore_ground_mode(self):
+        with self.lock:
+            if (self.postflight_mode != 'wait_ground' or time.monotonic() >= self.postflight_until
+                    or not fresh(self.state, self.state_at, 2.)
+                    or not self.state.connected or self.state.armed or self.state.mode != 'OFFBOARD'
+                    or not fresh(self.ext, self.ext_at, 1.5) or not self.on_ground()):
+                return
+            self.postflight_mode = 'requested'
+            self.postflight_until = time.monotonic() + 4.
+            deadline = self.postflight_until
+        try:
+            sent = self.posctl_service(base_mode=0, custom_mode='POSCTL').mode_sent
+        except rospy.ServiceException:
+            sent = False
+        with self.lock:
+            if not sent and self.postflight_mode == 'requested' and self.postflight_until == deadline:
+                self.postflight_mode = 'unconfirmed'
     def on_est(self,m):
         with self.lock:
             self.est=m;self.est_at=time.monotonic()
@@ -402,6 +451,8 @@ class Gateway:
     def tick(self):
         with self.lock:
             wall=time.monotonic();now=rospy.Time.now().to_sec()
+            if self.postflight_mode in ('wait_ground', 'requested') and wall >= self.postflight_until:
+                self.postflight_mode = 'unconfirmed'
             if self.last_clock is None or now>self.last_clock:self.clock_at=wall
             if self.last_clock is not None and now<self.last_clock:self.fail('ROS clock rollback');self.prepared=False
             self.last_clock=now
@@ -425,7 +476,7 @@ class Gateway:
             ready=self.ready=self.prepared and not self.fault and pxok and (not self.real or (self.was_offboard and wall-self.state_at<2. and wall-self.prepared_at>=1.))
             if self.climb is not None and not ready:self.climb=None;self.takeoff_state='STOPPED' # never resume a climb clock that kept running
             if self.land is not None and not ready:self.land=None;self.land_state='STOPPED' # never resume a descent clock that kept running
-            status(self.stat,'READY' if ready else ('FAULT' if self.fault else 'PREPARED' if self.prepared else 'ALIGNING'),reason=self.fault,real_output=self.real,takeoff=self.takeoff_state,land=self.land_state,
+            status(self.stat,'READY' if ready else ('FAULT' if self.fault else 'PREPARED' if self.prepared else 'ALIGNING'),reason=self.fault,real_output=self.real,takeoff=self.takeoff_state,land=self.land_state,postflight_mode=self.postflight_mode,
                    land_target_z=self.land_target_z,land_ground_z=self.ground_z,land_limit_z=self.land_limit_z,land_limit_reached=self.land_limit_reached,land_press_source=self.land_press_source,
                    land_z_velocity_only=self.land_velocity_only,land_command_vz=float(self.hold_v[2]),land_disarm_requests=self.land_disarm_count,land_disarm_result=self.land_disarm_result, **self.vertical_status)
             if not self.prepared or not pxok or self.hold_p is None:return

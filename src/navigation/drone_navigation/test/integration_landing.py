@@ -6,7 +6,7 @@ import numpy as np
 import rospy,rosgraph
 from nav_msgs.msg import Odometry
 from mavros_msgs.msg import State,ExtendedState,EstimatorStatus,PositionTarget
-from mavros_msgs.srv import CommandBool,CommandBoolResponse
+from mavros_msgs.srv import CommandBool,CommandBoolResponse,SetMode,SetModeResponse
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from drone_navigation.gateway import Gateway,LAND_PRESS
@@ -15,7 +15,7 @@ assert os.environ.get('ROS_MASTER_URI')=='http://127.0.0.1:11448'
 rospy.init_node('landing_real_gateway_fixture')
 rospy.set_param('~enable_output',False)
 g=Gateway();g.real=True
-assert g.output is None and g.disarm_service is None
+assert g.output is None and g.disarm_service is None and g.posctl_service is None
 
 class FCU:
     def __init__(self):
@@ -31,6 +31,8 @@ class FCU:
         rospy.Subscriber('/drone_nav/setpoint_preview',PositionTarget,self.on_preview)
         rospy.Subscriber('/drone_nav/gateway_status',String,self.on_status)
         self.service=rospy.Service('/landing_fixture/disarm',CommandBool,self.disarm)
+        self.mode_requests = []
+        self.mode_service = rospy.Service('/landing_fixture/set_mode', SetMode, self.set_mode)
         self.thread=threading.Thread(target=self.pump,daemon=True);self.thread.start()
     def on_preview(self,m):
         self.preview=m;self.preview_count+=1
@@ -52,6 +54,12 @@ class FCU:
         self.requests.append(dict(value=req.value,landed=self.landed,accepted=accepted,previews_during_rpc=self.preview_count-before))
         if accepted:self.disarm_ack_at=time.monotonic()
         return CommandBoolResponse(success=accepted,result=0 if accepted else 2)
+    def set_mode(self, req):
+        assert self.landed == 1 and not self.armed and self.mode == 'OFFBOARD'
+        assert req.base_mode == 0 and req.custom_mode == 'POSCTL'
+        self.mode_requests.append(req.custom_mode)
+        self.mode = req.custom_mode
+        return SetModeResponse(mode_sent=True)
     def pump(self):
         last=time.monotonic()
         while not self.closed and not rospy.is_shutdown():
@@ -93,6 +101,9 @@ def wait(predicate,timeout,label):
         time.sleep(.02)
 
 f=FCU();g.disarm_service=rospy.ServiceProxy('/landing_fixture/disarm',CommandBool)
+g.posctl_service = rospy.ServiceProxy('/landing_fixture/set_mode', SetMode)
+from drone_navigation.ros_common import loop
+loop(g.restore_ground_mode, 10)
 results=[]
 prepare_ground=rospy.ServiceProxy('/drone_nav/prepare_takeoff',Trigger)
 prepare=rospy.ServiceProxy('/drone_nav/prepare',Trigger)
@@ -102,6 +113,7 @@ def airborne(scenario):
     f.follow=False;f.mode='POSCTL';f.z=0.;f.armed=True;f.landed=1
     f.scenario=scenario;f.contact_at=f.ground_at=f.disarm_ack_at=None
     f.pressed=f.drop_ext=f.input_bad=False
+    f.mode_requests = []
     wait(lambda:g.alignment.r is not None and g.owners_ok and g.on_ground() and
          not g.was_offboard and g.px is not None and abs(g.px.pose.pose.position.z)<.01,8,'ground reference')
     r=prepare_ground();assert r.success,r.message
@@ -128,8 +140,11 @@ try:
             wait(lambda:not f.armed and g.land_state=='DONE',8,'ordinary disarm then actual state')
             assert f.requests and all(not r['value'] for r in f.requests)
             assert any(e.get('land')=='TOUCHED' for e in f.events)
+            wait(lambda:g.postflight_mode=='confirmed', 4, 'FCU confirms ground POSCTL')
+            assert f.mode_requests == ['POSCTL']
         else:
             wait(lambda:g.land_state=='STOPPED',8,'bounded stop on fault')
+            assert not f.mode_requests
             if scenario=='never_landed':assert 'landing not detected' in g.fault and not f.requests
             if scenario=='disarm_rejected':assert 'landed but not disarmed' in g.fault and len(f.requests)>=2
             if scenario=='press_takeover':assert 'OFFBOARD exited' in g.fault and not f.requests

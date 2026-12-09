@@ -111,22 +111,35 @@ fc_armed() { timeout 3 rostopic echo -n1 /mavros/state 2>/dev/null | grep -q '^a
 
 nt_ground_stop() { timeout 8 python3 -B "$NT_DIR/test12_state.py" ground-stop; }
 
+nt_confirm_cleanup_ground() {
+  nt_ground_stop && return 0
+  warn "收尾被拒：等待飞控确认已着地并上锁，保留正在运行的链路"
+  [[ $1 == force ]] || return 1
+  # A failed bringup must neither tear down the airborne stack nor resume startup.
+  until nt_ground_stop; do sleep 2; done
+}
+
 # ---------------------------------------------------------------- 收尾 ------
 SHUTTING_DOWN=0
 finish() { # finish <退出码> [force]：信号触发时飞机还解锁着就不收尾；启动失败、链路掉了用 force
   local _code="$1" _ground_guard=0
   [ "$SHUTTING_DOWN" -eq 1 ] && return
+  SHUTTING_DOWN=1
   if [ "${2:-}" != force ] && { [ -n "${WAREHOUSE_TASK_ID:-}" ] || [ "${NT_GROUND_CLEANUP:-0}" = 1 ]; }; then
     _ground_guard=1
-    if ! nt_ground_stop; then
-      warn "收尾被拒：等待飞控确认已着地并上锁"
-      return
-    fi
+  elif [[ ${NT_GROUND_CLEANUP:-0} == 1 && ${2:-} == force ]] && {
+    child_pid "$PF_FUSION" >/dev/null || child_pid "$PF_RELOC" >/dev/null ||
+    child_pid "$PF_CAR" >/dev/null || child_pid "$PF_NAV" >/dev/null; }; then
+    _ground_guard=1
   elif [ "${2:-}" != force ] && fc_armed; then
     echo; warn "飞机还在解锁状态，不收尾（停链路会断飞控的外部定位）。降落上锁后再 Ctrl+C"
+    SHUTTING_DOWN=0
     return
   fi
-  SHUTTING_DOWN=1
+  if (( _ground_guard )) && ! nt_confirm_cleanup_ground "${2:-}"; then
+    SHUTTING_DOWN=0
+    return
+  fi
   if [ -n "${WAREHOUSE_RUNNER_PID:-}" ]; then
     kill -INT -- "-$WAREHOUSE_RUNNER_PID" 2>/dev/null || true
     local _waited=0
@@ -148,9 +161,8 @@ finish() { # finish <退出码> [force]：信号触发时飞机还解锁着就�
     test_cleanup || _cleanup_ok=0
   fi
   # Camera/runner cleanup can take seconds. Recheck before releasing the flight chain.
-  if (( _ground_guard )) && ! nt_ground_stop; then
+  if (( _ground_guard )) && ! nt_confirm_cleanup_ground "${2:-}"; then
     SHUTTING_DOWN=0
-    warn "收尾被拒：飞控未确认着地上锁，导航和定位继续运行"
     return
   fi
   if [[ -n ${PF_GATEWAY:-} ]]; then stop_child "$PF_GATEWAY" "网关" INT 10 || _cleanup_ok=0; fi

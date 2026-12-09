@@ -33,7 +33,7 @@ class FlightClient(base.Client):
 
 
 class Harness(base.Harness):
-    def __init__(self):
+    def __init__(self, runner_type=nav.FullRunner):
         super().__init__()
         self.patches.extend([patch.object(nav, 'time', self.clock),
                              patch.object(nav_global, 'time', self.clock),
@@ -68,9 +68,9 @@ class Harness(base.Harness):
         self.cfg.update(map_id='synthetic', takeoff_height=1., yaw_rate_deg=45.,
                         max_vel=1., max_acc=1., max_vel_z=.3, max_acc_z=.3, goal_boundary_margin=.30)
         self.args = NS(preview=False, delay=3., out=self.tmp.name)
-        self.runner = nav.FullRunner(self.args, self.cfg, self.state, self, self.prepare, self.check,
-                                     self.client, self.fc, self.prepare_takeoff, self.takeoff,
-                                     self.land_start, self.set_mode)
+        self.runner = runner_type(self.args, self.cfg, self.state, self, self.prepare, self.check,
+                                  self.client, self.fc, self.prepare_takeoff, self.takeoff,
+                                  self.land_start, self.set_mode)
         self.publish()
         self.publish()
 
@@ -185,15 +185,16 @@ class Harness(base.Harness):
 
 
 class FullTests(unittest.TestCase):
-    def harness(self):
-        h = Harness()
+    def harness(self, runner_type=nav.FullRunner):
+        h = Harness(runner_type)
         self.addCleanup(h.close)
         return h
 
     def test_vertical_takeoff_transition_during_service_delivery(self):
         for scenario in ('clears', 'expires', 'reasserts', 'invalid', 'stale', 'before_request'):
             with self.subTest(scenario=scenario):
-                h = self.harness()
+                with patch.object(rospy, 'Publisher'):
+                    h = self.harness(VerticalFlight)
                 s = h.state
                 s.phase = 'TAKEOFF'
                 h.mode, h.armed = 'OFFBOARD', True
@@ -201,7 +202,6 @@ class FullTests(unittest.TestCase):
                 s.begin(True, 'synthetic')
                 with patch.object(ros_common, 'time', h.clock):
                     if scenario == 'before_request':
-                        h.fc.before_takeoff_airborne = lambda: VerticalFlight.on_early_liftoff(h.runner)
                         h.const_pos = False
                         h.landed = 2
                         h.publish()
@@ -232,7 +232,7 @@ class FullTests(unittest.TestCase):
                         elif scenario == 'stale':
                             s.est.header.stamp = rospy.Time.from_sec(rospy.Time.now().to_sec() - 2.1)
                         return True
-                    self.assertTrue(VerticalFlight.dispatch_takeoff(h.runner, service))
+                    self.assertTrue(h.runner.dispatch_takeoff(service))
                     self.assertEqual(bool(s.ekf_problem()), scenario != 'clears')
 
     def test_route_and_profile(self):
@@ -727,6 +727,22 @@ class FullTests(unittest.TestCase):
                 with self.assertRaises(nav.Stopped):
                     h.runner.run_once()
                 release.set()
+
+    def test_offboard_heartbeat_during_entry_guard_uses_one_mode_snapshot(self):
+        h = self.harness()
+        original = h.fc.ext_fresh
+        requests = []
+        def request(**kw):
+            requests.append(kw)
+            return NS(mode_sent=True)
+        h.runner.set_mode = request
+        def heartbeat():
+            if requests and h.state.phase == 'OFFBOARD_ENTRY' and h.state.offboard_entered_at is None:
+                h.mode, h.gw = 'OFFBOARD', 'READY'
+                h.state.on_fcu(NS(connected=True, armed=True, mode=h.mode))
+            return original()
+        with patch.object(h.fc, 'ext_fresh', side_effect=heartbeat):
+            self.assertTrue(h.runner.run_once(), h.runner.flight.get('reason'))
 
     def test_offboard_entry_recovery_is_takeover_not_retry(self):
         h = self.harness()

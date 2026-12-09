@@ -366,8 +366,11 @@ class FullRunner(GlobalRunner):
                 self.s.stop('地图变换已重置，本轮作废')
                 raise Stopped(self.s.issue)
         if self.real:
-            f = self.s.fcu
-            if f is None or time.monotonic() - self.s.fcu_at >= 2. or not f.connected:
+            # on_fcu updates the mode and its entry latch together. Keep this check on one heartbeat.
+            with self.s.lock:
+                f, fcu_at = self.s.fcu, self.s.fcu_at
+                offboard_entered_at = self.s.offboard_entered_at
+            if f is None or time.monotonic() - fcu_at >= 2. or not f.connected:
                 raise Stopped('飞控状态断流或连接断开')
             if not self.fc.ext_fresh() or self.fc.pos() is None or self.fc.descent() is None:
                 raise Stopped('飞控着地/位置/速度状态断流')
@@ -380,11 +383,11 @@ class FullRunner(GlobalRunner):
             allowed = {'PREFLIGHT': ('POSCTL',), 'WAIT_ARM': ('POSCTL',),
                        'COUNTDOWN': ('POSCTL',), 'OFFBOARD_ENTRY': ('POSCTL', 'OFFBOARD'),
                        'TAKEOFF': ('OFFBOARD',), 'ROUTE': ('OFFBOARD',), 'HOVER': ('OFFBOARD',),
-                       'LAND_REQUEST': ('OFFBOARD',),
+                       'LAND_REQUEST': ('OFFBOARD', 'POSCTL') if not f.armed and self.fc.on_ground() else ('OFFBOARD',),
                        'LANDING': ('OFFBOARD', 'POSCTL') if not f.armed else ('OFFBOARD',)}[phase]
             if f.mode not in allowed:
                 raise Stopped('飞手接管/模式改变：' + f.mode)
-            if phase == 'OFFBOARD_ENTRY' and f.mode != 'OFFBOARD' and self.s.offboard_entered_at is not None:
+            if phase == 'OFFBOARD_ENTRY' and f.mode != 'OFFBOARD' and offboard_entered_at is not None:
                 raise Stopped('切入 OFFBOARD 后又切出，本轮终止')
             if phase in ('ROUTE', 'HOVER') and self.fc.landed != ExtendedState.LANDED_STATE_IN_AIR:
                 raise Stopped('航线期间飞控不再报在空中')
@@ -900,7 +903,7 @@ def run_full(a, runner_cls, test_name, state_cls=None, wait_release=None, releas
                  '/drone_nav/prepare_takeoff', '/drone_nav/takeoff', '/drone_nav/land', '/mavros/set_mode'):
         rospy.wait_for_service(name, timeout=10)
     client = None
-    if runner_cls.route:
+    if runner_cls.route or getattr(runner_cls, 'dynamic_route', False):
         client = actionlib.SimpleActionClient('/drone_nav/execute_route', ExecuteRouteAction)
         if not client.wait_for_server(rospy.Duration(10)):
             raise Stopped('10 s没等到 execute_route')

@@ -168,6 +168,65 @@ class GatewayLandTests(unittest.TestCase):
         self.assertTrue(g.ready, g.fault)
         return g
 
+    def test_ground_posctl_once_per_flight_requires_fresh_disarmed_ground_and_echo(self):
+        g = self.gateway()
+        g.posctl_service = Mock(return_value=Mock(mode_sent=True))
+
+        def state(armed, mode='OFFBOARD', connected=True):
+            msg = State(connected=connected, armed=armed, mode=mode)
+            msg.header.stamp = rospy.Time.now()
+            g.on_state(msg)
+
+        state(False)
+        g.restore_ground_mode()
+        g.posctl_service.assert_not_called()
+        for flight in (1, 2):
+            g.prepared = True
+            self.refresh(g, airborne=True, state=False)
+            state(True)
+            g.restore_ground_mode()
+            state(False)
+            g.restore_ground_mode()
+            self.refresh(g, airborne=False, state=False)
+            g.ext.header.stamp = rospy.Time.from_sec(self.now - 2.)
+            g.restore_ground_mode()
+            self.assertEqual(g.posctl_service.call_count, flight - 1)
+            self.refresh(g, airborne=False, state=False)
+            g.restore_ground_mode()
+            g.restore_ground_mode()
+            self.assertEqual(g.postflight_mode, 'requested')
+            self.assertEqual(g.posctl_service.call_count, flight)
+            g.posctl_service.assert_called_with(base_mode=0, custom_mode='POSCTL')
+            state(False, 'POSCTL')
+            self.assertEqual(g.postflight_mode, 'confirmed')
+        # A pilot selection between touchdown and the request takes precedence.
+        g.prepared = True
+        self.refresh(g, airborne=True, state=False)
+        state(True)
+        self.refresh(g, airborne=False, state=False)
+        state(False)
+        state(False, 'ALTCTL')
+        g.restore_ground_mode()
+        self.assertEqual(g.posctl_service.call_count, 2)
+
+    def test_ground_posctl_refusal_or_missing_echo_is_visible_without_repeat(self):
+        for sent in (False, True):
+            g = self.gateway()
+            g.posctl_service = Mock(return_value=Mock(mode_sent=sent))
+            g.prepared = True
+            self.refresh(g, airborne=True, state=False)
+            for armed in (True, False):
+                m = State(connected=True, armed=armed, mode='OFFBOARD')
+                m.header.stamp = rospy.Time.now()
+                g.on_state(m)
+            self.refresh(g, airborne=False, state=False)
+            g.restore_ground_mode()
+            self.now += 4.1
+            g.tick()
+            g.restore_ground_mode()
+            self.assertEqual(g.postflight_mode, 'unconfirmed')
+            g.posctl_service.assert_called_once()
+
     def test_land_start_requires_ready_and_a_ground_reference(self):
         g = self.gateway()  # never prepared a takeoff, so the ground reference is unknown
         self.assertTrue(g.prepare(None).success)
