@@ -137,6 +137,10 @@ python3 "$ORANGE_ROOT"/tools/warehouse_monitor/export_dll_drift.py "$bag" "${bag
 
 ### 室内原地起降测试
 
+巡检页选择「室内图 → 预设任务 → 系流test1 · 静止平台原地起降」。填写相对平台的起飞高度（默认 0.70 m，范围 0.30–2.50 m）和降落速度（默认 0.10 m/s，范围 0.10–0.20 m/s）。确认后飞控保持上锁、小车静止，绞盘先预收。等网页提示绞盘和预检就绪，再拨通道 6 录包，在 POSCTL 人工解锁。3 秒后自动起飞，停稳后再悬停 3 秒，原地慢降。板端还会校验起飞终点的地图高度上限 1.70 m。
+
+使用导航网关的任务，在本趟 OFFBOARD 飞行后，飞控确认着地、上锁且仍处于 OFFBOARD 时，网关会请求切回 POSCTL。网页任务终端显示飞控的模式回报。若显示切换未确认，请保持上锁并用遥控器核对模式。关通道 6、等待封包并结束本趟后，即可下发下一趟。空中悬停或飞手已切到其他模式时保留当前模式。
+
 在「室内图」选择「室内原地起降测试」。起飞高度相对本趟起飞位置，默认 0.50 m。连续停稳 2 s 后额外悬停，默认 3 s，再原地慢降。确认框显示本趟起飞高度、悬停时间、解锁倒计时和降落速度。预检通过后拨通道 6 录包，在 POSCTL 地面人工解锁。确认着地上锁后关通道 6，等待封包并在网页收尾。
 
 网页「降落速度」默认为 0.10 m/s，可填 0.10–0.20 m/s。最后 15 cm 继续使用所填速度。进入 `PRESSING` 有两种方式。本趟已从 5 cm 以上向下运动超过 4 cm/s，下降目标到起飞面后，若在参考面上方 5 cm 以内、实测垂速绝对值 ≤4 cm/s 且水平速度 ≤25 cm/s 持续 0.5 s，走快速路径。后备路径在参考面上方 15 cm 以内、垂速绝对值和水平速度均 ≤25 cm/s 持续 3 s 时触发。两条路径均受实测高度下限约束，触发后改发 0.65 m/s 向下速度。可在飞行记录的 `landing_states[].state.land_press_source` 查到 `near_ground_slowdown` 或 `low_slow_hold`。0.50 m 无有效 HTE 的复测目标是从首次下压到飞控实际上锁约 3 s 内，现场观察触地有无弹跳。用配对 bag 和 ULog 核对 `hover_thrust_estimate.valid`、`has_low_throttle`，分别量取首次下压至 PX4 `landed`、`landed` 至实际上锁的时间。
@@ -158,3 +162,20 @@ python3 "$ORANGE_ROOT"/tools/warehouse_monitor/export_dll_drift.py "$bag" "${bag
 - 两个页面默认共用同一台电脑的手动控制后端。点「手动接管绞盘」并确认板端让权后，选档、按住输出、松手回零。点「归还板端」先回零。任务启动前可归还待命；自动节点运行中由板端复核定位、锚点和通信后恢复收放线。也可用 `warehouse-monitor --car-web-port 8080` 经独立小车控制台转发相同的操作。此模式从本机小车控制台读取设备地址和 TCP 超时；小车控制台停止时，联合面板会显示连接错误。
 - **构建**。在本目录运行 `./node_modules/.bin/esbuild tether.js --bundle --format=iife --minify --target=es2020 --supported:template-literal=false --outfile=web/tether.js`。若修改共用的地图渲染源码，还需按上面的命令重新打包 `monitor.js`。
 - **验证**。运行 `node --test test_tether_math.mjs`、`python3 -m unittest test_tether_console` 和 `node --test test_tether_ui.cjs`（Chrome、Playwright）。设置 `TETHER_SCREENSHOT` 可保存浏览器测试截图。板端 `test_tether_telemetry.py` 需在已加载工作空间的 ROS Noetic 环境运行。
+
+### 系流 test2 · 飞机先飞，小车跟进
+
+在系留联合页点击「系留 test2」，或在巡检页的室内飞扫图下选择预设任务「系流test2」。填写相对车顶起飞高度（默认 0.70 m）和车机共用前进距离（默认 1 m，最小 0.20 m）。确认框会显示本趟高度、距离和降落速度。
+
+初始车机同向，小车静止，飞机放在车顶预定落脚位置。飞控上锁时绞盘预收，板端检查起飞包络，并向 M65 查询一次路径和净空。地面路线不合格时结束本轮，飞机保持上锁。网页提示预检通过后，拨通道 6 开包，在 POSCTL 人工解锁。飞机升至所填高度，停稳后悬停 3 s，再沿初始车头方向前飞。到点停稳后，板端重新查询路线和净空，通过后才给小车发一个导航目标。
+
+系留 test1 和 test2 的自动绞盘与 FAST-LIO 随定位链路运行。路线被拒、飞手接管或动作程序退出时，健康的绞盘继续按距离变化自动收放线。控制器自己处理输入失效、通信故障和人工禁用。结束飞行并确认着地上锁后，可从网页收尾。
+
+板端使用标定的 M65 地图和本车实测起姿，请求 `/get_plan_movebase`，检查路径方向、长度、地图与激光净空，再向车端 `/move_base_simple/goal` 发送一个 PoseStamped。车辆自行调速。规划横偏允许 8 cm，行驶中横偏超过 10 cm 或车头偏离初始方向超过 15° 会中止。净空检查使用车身外接圆加 10 cm，未知栅格和地图外均拒绝。系留保护使用移动锚点距离变化，任务没有系留线夹角门限。
+
+收到本趟进行中及到达反馈后，核对实测车姿与 `/raw_odom`。线速度 ≤0.01 m/s、角速度 ≤0.03 rad/s，并且车姿连续稳定 2 s 后，按停车车姿旋转和平移起飞时记录的车体落点。飞机水平误差超过 10 cm 时中止，3–10 cm 可微调一次，误差 ≤3 cm 且连续停稳 2 s 才允许下降。默认飞机降速 0.10 m/s。中止时撤销飞行许可，尝试 `/navi_stop` 并用新反馈复核。提示「停车未确认」时由现场叫停并确认车辆，重新连接只允许复核及停车。
+
+按现场顺序使用板端入口。
+
+1. `scripts/nav_tether_test2.sh --car-only --distance 1` 按所填距离单独执行车端流程。先移开飞机和系留线，确认前方净空及急停条件。峰值车速、起步到车姿和里程计均进入最终停稳窗口的耗时、实际停车误差和采样序列写入 `~/test_data/nav_test/tether_test2_car/m65_<距离>m_*.json`。与原低速工况用相同起停口径比较，确认停车误差在 10 cm 内后再联飞。
+2. `scripts/nav_tether_test2.sh --height 0.70 --distance 1 --land-vel 0.10` 执行联飞。网页与 CLI 使用同一入口。通道 6 bag、动作记录和车端采样位于本趟 `~/test_data/nav_test/*_tether_test2*/`。核对 `flight_*.json` 中的 `parameters.distance`、`m65.confirmed_wall`、`aligned_wall`、`land_request_wall` 及 bag 内的实际下降时序。两个命令加 `--dry-run` 均仅打印配置。

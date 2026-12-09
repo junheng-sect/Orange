@@ -105,6 +105,7 @@ export function createTasks({ rig, focusRoute, redraw }) {
   rig?.world.add(overlay, scanOverlay);
   let scanKey = "";
   let data = { maps: {}, tasks: [] };
+  let requestedTask = new URLSearchParams(location.search).get("task");
   let map = null;
   let status = null;
   let busy = false;
@@ -258,8 +259,11 @@ export function createTasks({ rig, focusRoute, redraw }) {
     byId("task-damper-row").hidden = task?.id !== "test_indoor3_5";
     const fields = byId("task-vertical");
     fields.hidden = !task?.verticalParameters;
-    if (fields.hidden) fields.replaceChildren();
-    else if (!fields.childElementCount) {
+    if (fields.dataset.task !== (task?.id ?? "")) {
+      fields.replaceChildren();
+      fields.dataset.task = task?.id ?? "";
+    }
+    if (!fields.hidden && !fields.childElementCount) {
       for (const [name, spec] of Object.entries(task.verticalParameters)) {
         const row = document.createElement("div");
         const term = document.createElement("dt");
@@ -267,7 +271,7 @@ export function createTasks({ rig, focusRoute, redraw }) {
         const label = document.createElement("label");
         const input = document.createElement("input");
         input.id = "vertical-" + name;
-        Object.assign(input, {type: "number", min: spec.min, max: spec.max,
+        Object.assign(input, {type: "number", min: spec.min, max: spec.max ?? "",
           step: "any", required: true, value: spec.default});
         label.htmlFor = input.id;
         label.textContent = spec.label + "（" + spec.unit + "）";
@@ -312,7 +316,12 @@ export function createTasks({ rig, focusRoute, redraw }) {
     for (const task of available.reverse()) {
       selector.add(new Option(`${task.label} · ${task.title}`, task.id));
     }
-    selector.value = previous;
+    if (requestedTask && available.some(task => task.id === requestedTask)) {
+      selector.value = requestedTask;
+      requestedTask = null;
+    } else {
+      selector.value = previous;
+    }
     if (selector.selectedIndex < 0) selector.selectedIndex = 0;
     const empty = byId("task-empty");
     const stale = !available.some(task => task.mapId !== null) && data.maps[map?.id] && data.maps[map.id].key !== map.key;
@@ -381,7 +390,7 @@ export function createTasks({ rig, focusRoute, redraw }) {
     }
 
     const task = data.tasks.find(item => item.id === current.taskId);
-    const region = !task?.mapId ? "" : task.id.startsWith("test_indoor") ? "室内 " : "室外 ";
+    const region = !task?.mapId ? "" : task.id.startsWith("test_indoor") || task.id.startsWith("tether_test") ? "室内 " : "室外 ";
     const taskLabel = task ? (task.mission ? task.title : `${region}${task.label} · ${task.title}`) : "当前任务";
     labelEl.textContent = taskLabel;
     const phaseText = (labels[current.state] ?? current.state)
@@ -512,6 +521,7 @@ export function createTasks({ rig, focusRoute, redraw }) {
   byId("task-vertical").addEventListener("input", () => { nextId = null; });
   byId("task-damper").addEventListener("input", () => { nextId = null; });
   selector.addEventListener("change", () => {
+    requestedTask = null;
     byId("task-damper").value = "";
     nextId = null;
     report();
@@ -529,7 +539,10 @@ export function createTasks({ rig, focusRoute, redraw }) {
       const summary = byId("task-vertical-confirm");
       summary.hidden = !body.vertical;
       if (body.vertical) {
-        summary.textContent = `起飞高度 ${body.vertical.height} m，停稳后悬停 ${body.vertical.hover} s，以 ${body.vertical.land_vel} m/s 降至近地下压阶段。`;
+        const prewind = task.id === "tether_test1" ? "保持小车静止，飞控上锁时绞盘会先预收。" : "";
+        const distance = body.vertical.distance ?? 1;
+        const follow = task.id === "tether_test2" ? `上锁预收，飞机先飞 ${distance} m，停稳后小车跟进 ${distance} m。确认停车并对准车顶后下降。` : "";
+        summary.textContent = `${follow}${prewind}起飞高度 ${body.vertical.height} m，停稳后悬停 ${body.vertical.hover ?? task.hover} s，以 ${body.vertical.land_vel} m/s 降至近地下压阶段。`;
       }
       dialog.returnValue = "cancel";
       dialog.showModal();

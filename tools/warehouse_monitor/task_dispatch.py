@@ -48,6 +48,18 @@ def catalog(root, cache=None, board=False):
                               mapId=vertical_profile.MAP, automatic=True, fixed=False, points=[], stops=[],
                               verticalParameters=vertical_profile.PARAMETERS, route='从本次起飞点垂直爬升，停稳后悬停',
                               finish='原地慢降至着地上锁'))
+    data['tasks'].append(dict(id=vertical_profile.TETHER_TASK, label='系流test1', title='静止平台原地起降',
+                              mapId=vertical_profile.MAP, automatic=True, fixed=False, points=[], stops=[],
+                              verticalParameters=vertical_profile.TETHER_PARAMETERS,
+                              hover=vertical_profile.PARAMETERS['hover']['default'],
+                              delay=vertical_profile.PARAMETERS['delay']['default'],
+                              route='小车静止，上锁预收后启用固定锚点三挡收放线，从平台垂直起飞并悬停',
+                              finish='原地慢降，着地上锁后自动请求 POSCTL'))
+    data['tasks'].append(dict(id=vertical_profile.TETHER_FOLLOW, label='系流test2', title='飞机先飞，小车跟进',
+                              mapId=vertical_profile.MAP, automatic=True, fixed=False, points=[], stops=[],
+                              verticalParameters=vertical_profile.FOLLOW_PARAMETERS, hover=3., delay=3.,
+                              route='车顶起飞并悬停 3 s，飞机沿初始车头方向前飞，到点停稳后 M65 跟进相同距离',
+                              finish='小车停车，对准原车顶落点至 3 cm 内连续 2 s 后慢降上锁'))
     data['tasks'].append(dict(id=MANUAL_FASTLIO, label='手飞', title='FAST-LIO 融合',
                               mapId=None, automatic=False, manual=True, fixed=False, points=[], stops=[],
                               route='自由手飞，FAST-LIO2 通过 MAVROS 发送位姿和速度',
@@ -75,8 +87,8 @@ def check_damper(body):
 
 
 def check_vertical(body):
-    if body.get('taskId') == vertical_profile.TASK:
-        body['vertical'] = vertical_profile.validate(body.get('vertical'))
+    if body.get('taskId') in vertical_profile.VERTICAL_TASKS:
+        body['vertical'] = vertical_profile.validate_web(body['taskId'], body.get('vertical'))
     elif 'vertical' in body:
         raise ValueError('当前任务不接受原地起降参数')
 

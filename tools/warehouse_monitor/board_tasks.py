@@ -35,6 +35,11 @@ CONFLICT_NODES = {"/drone_reloc", "/car_bridge", "/waypoint_manager", "/offboard
 
 MAX_LOGS = 200
 WAIT_FCU = "板端已收到任务，等待飞控连接"
+GROUND_MODE_NOTES = {
+    'requested': '着地上锁，已请求切回 POSCTL，等待飞控回报',
+    'confirmed': '飞控已确认切回 POSCTL，可在收尾后准备下一趟',
+    'unconfirmed': '自动切回 POSCTL 未确认，请保持上锁并用遥控器核对模式',
+}
 
 
 def log_time():
@@ -145,7 +150,7 @@ def submit(body):
         raise ValueError("请确认自动起飞任务")
     previous = get_record(request_id)
     if previous:
-        if previous.get('taskId') == vertical_profile.TASK:
+        if previous.get('taskId') in vertical_profile.VERTICAL_TASKS:
             check_vertical(previous)
         if "taskId" in previous and any(previous.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "damperDeg", "vertical")):
             raise ValueError("请求 ID 已用于另一任务")
@@ -229,12 +234,17 @@ def script_command(task, damper_deg=None, vertical=None):
         return [str(SCRIPTS / "fusion.sh"), "--ev-mode", "odom", "--no-record", "--no-camera", "--no-winch"]
     if task["id"] == "test12_ywl":
         return [str(SCRIPTS / "nav_test12.sh"), "--ywl"]
-    command = [str(SCRIPTS / ("nav_" + task["id"] + ".sh"))]
-    if task["id"] == vertical_profile.TASK:
-        vertical = vertical_profile.validate(vertical)
-        for key in vertical_profile.PARAMETERS:
-            command += ["--" + key.replace('_', '-'), str(vertical[key])]
+    if task["id"] in vertical_profile.VERTICAL_TASKS:
+        command = [str(SCRIPTS / "nav_test_indoor_takeoff_land.sh")]
+        if task["id"] == vertical_profile.TETHER_FOLLOW:
+            command = [str(SCRIPTS / "nav_tether_test2.sh")]
+        elif task["id"] == vertical_profile.TETHER_TASK:
+            command.append("--tether-fixed")
+        values = vertical_profile.validate_web(task["id"], vertical)
+        for key, value in values.items():
+            command += ["--" + key.replace('_', '-'), str(value)]
         return command
+    command = [str(SCRIPTS / ("nav_" + task["id"] + ".sh"))]
     if task["id"].startswith("test_indoor"):
         command += ["--map", str(MAPS / task["mapId"]),
                     "--nav-config", str(SCRIPTS / "nav_test/indoor_fly_nav.yaml"),
@@ -377,14 +387,15 @@ class FlightStatus:
                 observer_tracking, observer_note = False, ""
             stream = ready and self.prepared_at is not None and now - self.prepared_at >= 1.0
             return dict(connected=connected, mode=mode, armed=armed, landed=landed, ground=ground,
-                        ready=ready, stream=stream, estimate=estimate, observer_tracking=observer_tracking, observer_note=observer_note)
+                        ready=ready, stream=stream, estimate=estimate, observer_tracking=observer_tracking, observer_note=observer_note,
+                        postflight_mode=gateway.get('postflight_mode', ''))
 
 
-def can_start_on_ground(health):
-    return health["ground"] and health["mode"] != "OFFBOARD"
+def can_start_on_ground(health, require_posctl=False):
+    return health["ground"] and (health["mode"] == "POSCTL" if require_posctl else health["mode"] != "OFFBOARD")
 
 
-def start_wait_reason(health):
+def start_wait_reason(health, require_posctl=False):
     if not health["connected"]:
         return WAIT_FCU
     if health["armed"]:
@@ -393,8 +404,8 @@ def start_wait_reason(health):
         raise ValueError("飞控未着地，请着地上锁后重新下发")
     if not health["ground"]:
         return "飞控已连接，等待 PX4 确认着地"
-    if not can_start_on_ground(health):
-        return "飞控已连接、已着地上锁，仍在 OFFBOARD。保持上锁，用遥控器切回定点模式（POSCTL），本次请求会继续"
+    if not can_start_on_ground(health, require_posctl):
+        return f"已着地上锁，当前模式 {health['mode']}。等待定点模式（POSCTL），切回后本次请求会继续"
     return None
 
 
@@ -413,6 +424,7 @@ class Progress:
         self.stop_refused = False
         self.clean_exit = False
         self.vertical_error = None
+        self.fixed_winch_ready = False
         self.manual_ready = False
         self.fusion_stopped = False
         self.video_state = ""
@@ -465,8 +477,17 @@ class Progress:
                         continue
                     except (ValueError, KeyError, TypeError):
                         pass
+                if "系流test2 中止：" in line and not self.vertical_error:
+                    self.vertical_error = line.split("系流test2 中止：", 1)[1]
+                if "停车未确认" in line and self.vertical_error and "停车未确认" not in self.vertical_error:
+                    self.vertical_error += "。停车未确认"
                 if "原地起降中止：" in line and not self.vertical_error:
                     self.vertical_error = line.split("原地起降中止：", 1)[1]
+                if not self.vertical_error and ("[FAIL] M65 " in line or
+                                                ("[FAIL] 绞盘 " in line and "连接失败" in line)):
+                    self.vertical_error = line.split("[FAIL] ", 1)[1]
+                if "固定锚点绞盘已就绪。起飞点预检通过" in line:
+                    self.fixed_winch_ready = True
                 append_log(self.logs, line)
                 if "AprilTag 观察 " in line:
                     self.tag_coverage = line[line.index("AprilTag 观察 "):][:250]
@@ -571,15 +592,21 @@ class Progress:
                     return "preparing", health["observer_note"]
                 return "preparing", note or "等待录包器、FAST-LIO2 和室外重定位"
             if task["automatic"]:
-                if task["id"] == vertical_profile.TASK:
+                if task["id"] in vertical_profile.VERTICAL_TASKS:
                     if self.vertical_error:
+                        if task["id"] in (vertical_profile.TETHER_TASK, vertical_profile.TETHER_FOLLOW) and has_flown and not health["ground"]:
+                            return "action_done", self.vertical_error + "。请飞手接管"
                         return "action_done", self.vertical_error
+                    if task["id"] == vertical_profile.TETHER_TASK and phase == "WAIT_ARM" and not self.fixed_winch_ready:
+                        return "preparing", "等待固定锚点绞盘就绪"
                     if phase == "DONE":
                         return "action_done", "已确认着地上锁，等待收尾"
                     labels = {"COUNTDOWN": "人工解锁后倒计时", "OFFBOARD_ENTRY": "切入 OFFBOARD",
                               "TAKEOFF": f"原地起飞 {vertical['height']:g} m",
-                              "HOVER": f"原地悬停 {vertical['hover']:g} s",
+                              "HOVER": f"原地悬停 {vertical.get('hover', task.get('hover')):g} s",
                               "LAND_REQUEST": "准备原地慢降", "LANDING": "原地慢降，等待着地上锁"}
+                    if task["id"] == vertical_profile.TETHER_FOLLOW:
+                        labels.update(ROUTE=note, LAND_REQUEST="车顶对准，准备下降", LANDING="车顶慢降，等待着地上锁")
                     if phase in labels:
                         return "running", labels[phase]
                 if phase == "DONE" or finished:
@@ -600,7 +627,7 @@ class Progress:
                     return "action_done", note
                 if preflight_passed and health["ready"] and health["ground"]:
                     if health["mode"] == "POSCTL":
-                        delay = vertical["delay"] if vertical else 3
+                        delay = (vertical or {}).get("delay", task.get("delay", 3))
                         return "wait_arm", f"预检通过。按通道 6 录包，地面遥控解锁后约 {delay:g} s 自动起飞"
                     return "preparing", "保持地面上锁，用遥控器切到定点模式（POSCTL）"
             elif finished or (has_flown and health["ground"]):
@@ -645,6 +672,7 @@ def supervise(request_id):
         return
     data = catalog(ROOT, board=True)
     task = task_for(data, value["taskId"], value["mapKey"])
+    require_posctl = task["id"] in vertical_profile.VERTICAL_TASKS
     rospy.init_node("warehouse_task", anonymous=True, disable_signals=True)
     flight = FlightStatus(rospy, task)
     while True:
@@ -658,7 +686,7 @@ def supervise(request_id):
                 append_log(value.setdefault("logs", []), value["message"], "error")
                 save(value)
                 return
-            reason = start_wait_reason(health)
+            reason = start_wait_reason(health, require_posctl)
             if reason and (reason, health["mode"]) != (value["message"], value.get("mode", "")):
                 value.update(message=reason, mode=health["mode"], armed=health["armed"], landed=health["landed"])
                 append_log(value.setdefault("logs", []), reason, "warn")
@@ -666,7 +694,7 @@ def supervise(request_id):
         if reason is None:
             check_map(data, task)
             verify_idle()
-            if can_start_on_ground(flight.snapshot(task)):
+            if can_start_on_ground(flight.snapshot(task), require_posctl):
                 break
         time.sleep(.25)
     with locked():
@@ -678,7 +706,7 @@ def supervise(request_id):
             append_log(value.setdefault("logs", []), value["message"], "error")
             save(value)
             return
-        if not can_start_on_ground(flight.snapshot(task)):
+        if not can_start_on_ground(flight.snapshot(task), require_posctl):
             raise ValueError("启动时飞控地面上锁状态已变化")
         message = "开始定位与录包预检" if task.get("manual") else "开始定位与导航预检"
         if task["id"] == MANUAL_FASTLIO:
@@ -706,6 +734,9 @@ def supervise(request_id):
         health = flight.snapshot(task)
         has_flown = has_flown or bool(health["armed"] and health["landed"] == 2)
         state, message = progress.stage(task, health, has_flown, value.get("vertical"))
+        mode_note = GROUND_MODE_NOTES.get(health.get('postflight_mode'))
+        if mode_note and health["ground"]:
+            message += " · " + mode_note
         if not health["connected"]:
             message = "飞控状态中断，等待新的飞控数据"
         with progress.lock:
@@ -760,8 +791,9 @@ def supervise(request_id):
         if result and result["end"] in {"ABORTED", "INTERRUPTED"}:
             final_message = (result.get("reason") or result["end"]) + (" · 已收尾" if cleaned else " · 收尾异常")
             cleaned = False
-        if task["id"] == vertical_profile.TASK and (progress.vertical_error or progress.phase != "DONE"):
-            final_message = progress.vertical_error or "原地起降未完成"
+        if task["id"] in vertical_profile.VERTICAL_TASKS and (progress.vertical_error or progress.phase != "DONE"):
+            final_message = progress.vertical_error or (
+                "系流test2 未完成" if task["id"] == vertical_profile.TETHER_FOLLOW else "原地起降未完成")
             cleaned = False
         with progress.lock:
             progress.log_message(final_message, "ok" if cleaned else "error")

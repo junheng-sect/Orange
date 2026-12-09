@@ -114,6 +114,79 @@ class VerticalDispatchTest(unittest.TestCase):
             self.assertIn('error', board_tasks.rpc('submit', dict(payload, vertical=dict(legacy, land_vel=.2))))
             tmux.assert_not_called()
 
+    def test_fixed_tether_preset_round_trip_and_replay(self):
+        task = task_for(self.data, vertical_profile.TETHER_TASK, self.key)
+        self.assertEqual(task['label'], '系流test1')
+        specs = task['verticalParameters']
+        self.assertEqual({k: v['default'] for k, v in specs.items()}, dict(height=.7, land_vel=.1))
+        body = dict(self.body, taskId=task['id'], vertical=dict(height=.7, land_vel=.15))
+        for change in (dict(vertical={}), dict(vertical=dict(height=.7, land_vel=.21)),
+                       dict(vertical=dict(body['vertical'], delay=3)), dict(confirmAuto=False), dict(mapKey='outdoor')):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.queue.submit(dict(body, **change))
+        with patch.object(board_tasks, 'STATE', self.cache / 'board'), \
+                patch.object(board_tasks, 'catalog', return_value=self.data), \
+                patch.object(board_tasks, 'session_exists', return_value=False), \
+                patch.object(board_tasks, 'tmux') as tmux, patch.object(self.queue, 'remote', board_tasks.rpc):
+            tmux.return_value.returncode = 0
+            self.queue.submit(body)
+            self.queue.tick()
+            self.queue.submit(dict(body))
+            payload = dict(body, remaining=60, boot=board_tasks.BOOT)
+            self.assertNotIn('error', board_tasks.rpc('submit', payload))
+            self.assertIn('error', board_tasks.rpc('submit', dict(payload, vertical=dict(body['vertical'], height=.8))))
+            tmux.assert_called_once()
+            record = board_tasks.get_record(body['id'])
+        command = board_tasks.script_command(task, vertical=record['vertical'])
+        self.assertEqual(command[1:], ['--tether-fixed', '--height', '0.7', '--land-vel', '0.15'])
+        dry = subprocess.check_output(command + ['--dry-run'], text=True)
+        for value in ('0.7 m', '0.15 m/s', '固定锚点', '预收'):
+            self.assertIn(value, dry)
+        progress = board_tasks.Progress()
+        health = dict(ready=True, ground=True, mode='POSCTL', armed=False)
+        progress.collect(['test_indoor_takeoff_land 阶段：WAIT_ARM'])
+        self.assertEqual(progress.stage(task, health, False, body['vertical'])[0], 'preparing')
+        progress.collect(['固定锚点绞盘已就绪。起飞点预检通过。通道 6 开录包'])
+        self.assertEqual(progress.stage(task, health, False, body['vertical'])[0], 'wait_arm')
+        progress.collect(['test_indoor_takeoff_land 阶段：HOVER'])
+        self.assertIn('3 s', progress.stage(task, health, True, body['vertical'])[1])
+        progress.collect(['原地起降中止：固定锚点绞盘状态断流'])
+        self.assertIn('绞盘状态断流', progress.stage(task, health, True, body['vertical'])[1])
+
+    def test_follow_dispatch_to_its_board_entry(self):
+        task = task_for(self.data, vertical_profile.TETHER_FOLLOW, self.key)
+        legacy = dict(height=.85, land_vel=.12)
+        self.assertEqual(vertical_profile.validate_web(task['id'], legacy), dict(legacy, distance=1.))
+        body = dict(self.body, taskId=task['id'], vertical=dict(legacy, distance=1.4))
+        for distance in (None, False, '1', -.3, 0, .19, float('nan'), float('inf')):
+            with self.subTest(distance=distance), self.assertRaises(ValueError):
+                self.queue.submit(dict(body, vertical=dict(legacy, distance=distance)))
+        self.queue.submit(body)
+        command = board_tasks.script_command(task, vertical=self.queue.request['vertical'])
+        self.assertEqual(Path(command[0]).name, 'nav_tether_test2.sh')
+        self.assertEqual(command[1:], ['--height', '0.85', '--distance', '1.4', '--land-vel', '0.12'])
+        dry = subprocess.check_output(command + ['--dry-run'], text=True)
+        for text in ('移动锚点', '0.85 m', '先飞 1.4 m', '跟进 1.4 m', '3 s', '0.12 m/s'):
+            self.assertIn(text, dry)
+        car = subprocess.check_output(command + ['--car-only', '--dry-run'], text=True)
+        self.assertIn('前进 1.4 m', car)
+        progress = board_tasks.Progress()
+        progress.collect(['系流test2 中止：小车断线', '停车未确认，请现场急停并复核'])
+        state, message = progress.stage(task, dict(ready=True, ground=False, armed=True, mode='OFFBOARD'),
+                                        True, body['vertical'])
+        self.assertEqual(state, 'action_done')
+        self.assertIn('停车未确认', message)
+
+    def test_tether_preflight_failure_survives_cleanup(self):
+        for prefix, reason in (('', '绞盘 127.0.0.1:8080 连接失败（timed out）。'),
+                               ('', 'M65 通信或反馈中断，停车未确认：小车栅格地图无效'),
+                               ('系流test2 中止：', 'M65 反馈校验失败：小车 /map 尺寸与栅格数据不符')):
+            with self.subTest(reason=reason):
+                progress = board_tasks.Progress()
+                progress.collect(['[FAIL] fusion.sh 或首帧探针已退出，最后几行：',
+                                  '[FAIL] ' + prefix + reason, '收尾', '全部记录：test'])
+                self.assertEqual(progress.vertical_error, reason)
+
     def test_invalid_options_never_queue(self):
         values = self.body['vertical']
         for bad in ({}, None, dict(values, height=.29), dict(values, hover=31), dict(values, delay=.5),
