@@ -249,11 +249,12 @@ test('桌面工作区与视区坐标：图层、滚轮锚点、拖拽目标、�
   assert.ok(Math.hypot(goal.x - world[0], goal.y - world[1]) < 0.01 && Math.abs(goal.yaw) < 0.01);
 });
 
-test('绕线器徽章、档位、输入、发送锁、强制探测和切图互不影响', async t => {
+test('绕线器徽章、离线直连、点击档位/下发持续保持、回零、强制探测和切图互不影响', async t => {
   const posts = [], gets = [];
-  let captured = false;
+  let captured = false, boardOffline = true;
   const state = { available: true, configured: true, online: true, host: 'winch.test', port: 8080,
-    rtt_ms: 8.4, last_sent_duty: null, last_send_time: null, error: '' };
+    rtt_ms: 8.4, last_sent_duty: null, last_send_time: null, control: 'board', owner_page: '',
+    requested_duty: 0, zero_pending: false, board_offline: false, error: '' };
   const page = await consolePage(t, { width: 1440, height: 900 }, async page => {
     await page.route('http://console.test/**', async route => {
       const url = new URL(route.request().url());
@@ -264,16 +265,24 @@ test('绕线器徽章、档位、输入、发送锁、强制探测和切图互�
       if (url.pathname.startsWith('/api/winch/')) {
         const action = url.pathname.split('/').pop(), command = route.request().postDataJSON();
         if (action === 'take') {
-          captured = true; Object.assign(state,{control:'manual',owner_page:'小车控制台'});
-          return route.fulfill({ json:{...state,session:'tab'} });
+          if (boardOffline && !command.offline) {
+            state.board_offline = true;
+            return route.fulfill({ status: 503, json: { ...state, control_error: '板端不在线，无法确认让权' } });
+          }
+          captured = true;
+          Object.assign(state, { control: command.offline ? 'local' : 'manual', owner_page: '小车控制台', board_offline: false, requested_duty: 0, last_sent_duty: 0 });
+          return route.fulfill({ json: { ...state, session: 'tab' } });
         }
         assert.ok(captured && command.session === 'tab');
-        if (action === 'press') return route.fulfill({json:{...state,press:'hold'}});
         if (action === 'duty' || action === 'release') {
-          state.last_sent_duty = action === 'duty' ? command.duty : 0;
+          state.requested_duty = state.last_sent_duty = action === 'duty' ? command.duty : 0;
           posts.push(state.last_sent_duty);
+        } else if (action === 'restore' || action === 'leave') {
+          captured = false;
+          Object.assign(state, { control: 'board', owner_page: '', requested_duty: 0, last_sent_duty: 0 });
+          posts.push(0);
         }
-        return route.fulfill({json:state});
+        return route.fulfill({ json: state });
       }
       const asset = url.pathname.slice(1) || 'index.html';
       if (asset === 'config.local.js') return route.fulfill({ body: '', contentType: 'text/javascript' });
@@ -286,9 +295,15 @@ test('绕线器徽章、档位、输入、发送锁、强制探测和切图互�
   await selectMap(page);
   await page.click('#map-switch');
   assert.equal(await page.isDisabled('#b-nav'), true);
+  // 板端离线时先提示并展示「离线直连」按钮，点击后进入独立直连模式
   await page.click('#winch-take');
+  await page.waitForFunction(() => !$('winch-take-offline').hidden);
+  await page.click('#winch-take-offline');
+  await page.waitForFunction(() => $('winch-owner').textContent.includes('离线直连'));
+  assert.equal(await page.textContent('#winch-restore'), '退出直连');
+  // 点击快捷档位立即下发并持续保持
   await page.click('#winch-presets button[data-duty="220"]');
-  assert.deepEqual(posts, []);
+  await page.waitForFunction(() => $('winch-last-duty').textContent === '220');
   assert.equal(await page.getAttribute('[data-duty="220"]', 'aria-pressed'), 'true');
   await page.locator('#winch-slider').fill('156');
   assert.equal(await page.inputValue('#winch-input'), '156');
@@ -296,18 +311,30 @@ test('绕线器徽章、档位、输入、发送锁、强制探测和切图互�
     await page.fill('#winch-input', invalid);
     assert.equal(await page.isDisabled('#winch-send'), true);
   }
-  await page.fill('#winch-input','321');
-  await page.locator('#winch-send').focus();
-  await page.keyboard.down('Space');
+  await page.fill('#winch-input', '321');
+  await page.click('#winch-send');
   await page.waitForFunction(() => $('winch-last-duty').textContent === '321');
-  await page.keyboard.up('Space');
+  // 切换标签页（hidden）不回零、保持输出
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  assert.equal(await page.textContent('#winch-last-duty'), '321');
+  await page.evaluate(() => {
+    delete document.hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  // 点击回零立即停机，点击退出直连回到待机状态
+  await page.click('#winch-zero');
   await page.waitForFunction(() => $('winch-last-duty').textContent === '0');
-  assert.deepEqual(posts,[321,0]);
-  state.online=false; state.rtt_ms=null; state.error='通信失败';
+  await page.click('#winch-restore');
+  await page.waitForFunction(() => $('winch-owner').textContent.includes('板端'));
+  assert.deepEqual(posts, [220, 321, 0, 0]);
+  state.online = false; state.rtt_ms = null; state.error = '通信失败';
   await page.click('#winch-probe');
   await page.waitForFunction(() => $('winch-badge').textContent === '离线');
-  assert.equal(gets.at(-1),'?probe=1');
-  assert.equal(await page.getAttribute('#c-winch','data-level'),'bad');
+  assert.equal(gets.at(-1), '?probe=1');
+  assert.equal(await page.getAttribute('#c-winch', 'data-level'), 'bad');
   await page.clock.install();
   const before = gets.length;
   await page.evaluate(() => {

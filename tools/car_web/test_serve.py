@@ -141,13 +141,12 @@ class WinchApiTests(unittest.TestCase):
         self.assertEqual(self.frames.get(timeout=1), b'')
         self.assertEqual(self.frames.get(timeout=1), b'DUTY=0#')
         for index, duty in enumerate((0, 10, 220, 500)):
-            seq = 3*index+1
-            press = self.api('press',dict(session=session,seq=seq))[1]['press']
-            code, state = self.api('duty', dict(duty=duty,session=session,seq=seq+1,press=press))
+            seq = 2*index+1
+            code, state = self.api('duty', dict(duty=duty, session=session, seq=seq))
             self.assertEqual(code, 200)
             self.assertEqual(state['last_sent_duty'], duty)
             self.assertEqual(self.frames.get(timeout=1), f'DUTY={duty}#'.encode())
-            self.api('release',dict(session=session,seq=seq+2))
+            self.api('release', dict(session=session, seq=seq+1))
             self.assertEqual(self.frames.get(timeout=1), b'DUTY=0#')
         self.receiver.shutdown()
         self.receiver.server_close()

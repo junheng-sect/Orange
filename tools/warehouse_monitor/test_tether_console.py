@@ -61,11 +61,10 @@ class TetherConfigTests(unittest.TestCase):
             self.assertEqual(post(base,'duty',{'duty':10})[0],409)
             session=post(base,'take',{'page':'系留联合页'})[1]['session']
             self.assertEqual(post(f'http://127.0.0.1:{backend.server_port}','take',{'page':'小车控制台'})[0],409)
-            press=post(base,'press',dict(session=session,seq=1))[1]['press']
-            self.assertEqual(post(base,'duty',dict(session=session,seq=2,press=press,duty=10))[0],200)
+            self.assertEqual(post(base,'duty',dict(session=session,seq=1,duty=10))[0],200)
             for expected in (b'',b'DUTY=0#',b'DUTY=10#'):
                 self.assertEqual(frames.get(timeout=1),expected)
-            post(base,'leave',dict(session=session,seq=3))
+            post(base,'leave',dict(session=session,seq=2))
             self.assertEqual(frames.get(timeout=1),b'DUTY=0#')
             backend.shutdown()
             backend.server_close()

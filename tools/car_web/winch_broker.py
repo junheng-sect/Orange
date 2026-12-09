@@ -118,7 +118,7 @@ def serve(args):
                     server.handle_request()
                     with control.lock:
                         if (time.monotonic()-last_client[0] > 45 and not control.session
-                                and not control.zero_pending and not control.press_id):
+                                and not control.zero_pending and not control.requested):
                             break
         finally:
             control.close()
