@@ -15,6 +15,7 @@ GOAL, STOP, PLAN = '/move_base_simple/goal', '/navi_stop', '/get_plan_movebase'
 SCAN, GRID, FLOOR = '/scan', '/map', '/current_floormap'
 LOC, ANDROID_LOC = '/location_status', '/androidmsg_locationstatus'
 TASK = '/androidmsg_navigationstatus'
+DRIVER = '/driver_info'
 MAX_GAP = .5
 REST_S = 2.
 YAW_LIMIT = math.radians(45)
@@ -203,7 +204,7 @@ class CarTrip:
                            sample_fields=['s_since_goal', 'speed_mps', 'abs_yaw_rate_radps', 'pose_map_xyyaw',
                                           'odom_source_s', 'pose_source_s'])
         try:
-            for topic in (POSE, ODOM, NAV, SCAN, GRID, FLOOR, LOC, ANDROID_LOC, TASK, GOAL, STOP, '/task_op'):
+            for topic in (POSE, ODOM, DRIVER, NAV, SCAN, GRID, FLOOR, LOC, ANDROID_LOC, TASK, GOAL, STOP, '/task_op'):
                 self.send(dict(op='subscribe', topic=topic, queue_length=1,
                                throttle_rate=100 if topic == SCAN else 0))
             for topic, kind in ((GOAL, 'geometry_msgs/PoseStamped'), (STOP, 'std_msgs/Int16')):
@@ -360,8 +361,20 @@ class CarTrip:
             self.get(ODOM, MAX_GAP)
             return self.get(POSE, MAX_GAP)
 
+    def require_drive_mode(self):
+        with self.lock:
+            feedback = self.latest.get(DRIVER)
+            require(feedback and time.monotonic() - feedback[0] <= MAX_GAP,
+                    '预检不通过：M65 电机锁反馈 /driver_info 缺失或过期')
+            value = feedback[1].get('MotorEnabled')
+            # On the M65, 1 is freewheel; autonomous driving reports 0.
+            require(type(value) is int and value in (0, 1),
+                    '预检不通过：M65 电机锁反馈 MotorEnabled 无效：%r' % value)
+            require(value == 0, '预检不通过：M65 电机锁已打开，当前为自由手推；请关闭电机锁后重试')
+
     def capture(self, distance=FOLLOW_PARAMETERS['distance']['default']):
         with self.lock:
+            self.require_drive_mode()
             p = self.check()
             require(not self.sent and self.plan_id is None, '目标已规划，禁止重设起点')
             require(self.stopped(), '起始车姿及 /raw_odom 尚未连续停稳 2 s')

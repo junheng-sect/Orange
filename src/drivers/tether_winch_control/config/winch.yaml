@@ -25,6 +25,9 @@ controller:
   enter_speed_mps: -0.05
   exit_speed_mps: -0.02
   enter_hold_sec: 0.15
+  slack_enter_m: 0.15
+  slack_retract_sec: 1.0
+  slack_abort_depart_speed_mps: 0.03
   high_enter_speed_mps: -0.13
   high_exit_speed_mps: -0.10
   high_enter_hold_sec: 0.15

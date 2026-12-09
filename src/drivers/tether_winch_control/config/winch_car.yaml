@@ -8,7 +8,10 @@ tcp:
 controller:
   frame_id: map
   attachment_offset: [0.0, 0.0, 0.0]
-  car_anchor_offset: [0.0, 0.0, 0.03]
+  car_anchor_offset: [0.0, 0.0, 0.20]
+  slack_enter_m: 0.15
+  slack_retract_sec: 1.0
+  slack_abort_depart_speed_mps: 0.03
   low_duty: 0
   mid_duty: 130
   high_duty: 140

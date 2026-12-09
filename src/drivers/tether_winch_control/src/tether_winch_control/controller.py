@@ -56,6 +56,9 @@ class Config:
     max_position_speed_mps: float = 3.0
     position_jump_slack_m: float = 0.05
     max_samples: int = 1000
+    slack_enter_m: float = 0.15
+    slack_retract_sec: float = 1.0
+    slack_abort_depart_speed_mps: float = 0.03
 
     def __post_init__(self):
         object.__setattr__(self, 'anchor', vector(self.anchor, 3, 'anchor'))
@@ -65,11 +68,12 @@ class Config:
             value = getattr(self, name)
             if not isinstance(value, str) or not value or value.strip() != value:
                 raise ValueError('%s must be a nonempty frame name' % name)
-        for name in ('window_sec', 'timeout_sec', 'max_position_speed_mps'):
+        for name in ('window_sec', 'timeout_sec', 'max_position_speed_mps', 'slack_retract_sec'):
             if finite_number(getattr(self, name), name) <= 0:
                 raise ValueError('%s must be positive' % name)
         for name in ('enter_hold_sec', 'high_enter_hold_sec', 'future_tolerance_sec',
-                     'near_anchor_m', 'position_jump_slack_m'):
+                     'near_anchor_m', 'position_jump_slack_m', 'slack_enter_m',
+                     'slack_abort_depart_speed_mps'):
             if finite_number(getattr(self, name), name) < 0:
                 raise ValueError('%s must be nonnegative' % name)
         if self.window_sec >= self.timeout_sec:
@@ -141,6 +145,7 @@ class Controller:
         self._mid_candidate_since = self._high_candidate_since = None
         self._distance = None
         self._velocity = None
+        self._slack_ref_distance = self._slack_retract_until = None
 
     def trip(self, reason):
         self._trip(reason)
@@ -245,36 +250,64 @@ class Controller:
     def _select_level(self, stamp):
         c = self.config
         v = self._velocity
+        if self.mode != 'LOW' or self._distance <= c.near_anchor_m:
+            self._slack_ref_distance = self._distance
         if self._distance <= c.near_anchor_m:
             self.mode, self.reason = 'LOW', 'near anchor: retract inhibited'
             self._mid_candidate_since = self._high_candidate_since = None
-        elif self.mode != 'LOW' and v >= c.exit_speed_mps:
-            self.mode, self.reason = 'LOW', 'approach ended'
-            self._mid_candidate_since = self._high_candidate_since = None
+            self._slack_retract_until = None
+            return
+
+        if self.mode == 'LOW':
+            self._slack_ref_distance = max(self._slack_ref_distance, self._distance)
+            if v < c.enter_speed_mps:
+                if self._mid_candidate_since is None:
+                    self._mid_candidate_since = stamp
+            else:
+                self._mid_candidate_since = None
+                self.reason = 'stationary, departing, or within deadband'
+            if (self._mid_candidate_since is not None and
+                    stamp - self._mid_candidate_since + 1e-9 >= c.enter_hold_sec):
+                self.reason = 'sustained approach'
+            elif (c.slack_enter_m > 0 and v < c.slack_abort_depart_speed_mps and
+                  self._slack_ref_distance - self._distance + 1e-9 >= c.slack_enter_m):
+                self.reason = 'accumulated slack'
+                self._slack_retract_until = stamp + c.slack_retract_sec
+            else:
+                return
+            self.mode = 'MID'
+            self._slack_ref_distance = self._distance
+            self._mid_candidate_since = None
+            if v < c.high_enter_speed_mps and c.mid_duty < c.high_duty:
+                self._high_candidate_since = stamp
+            return
+
+        expired = False
+        if self._slack_retract_until is not None:
+            if v >= c.slack_abort_depart_speed_mps:
+                self.mode, self.reason = 'LOW', 'slack retract aborted: departing'
+                self._slack_retract_until = self._high_candidate_since = None
+                return
+            if stamp + 1e-9 >= self._slack_retract_until:
+                self._slack_retract_until = None
+                self.reason = 'sustained approach'
+                expired = True
+
+        if self._slack_retract_until is None and v >= c.exit_speed_mps:
+            self.mode, self.reason = 'LOW', ('slack retract ended' if expired else 'approach ended')
+            self._high_candidate_since = None
         elif self.mode == 'HIGH':
             if v >= c.high_exit_speed_mps:
                 self.mode, self.reason = 'MID', 'fast approach ended'
                 self._high_candidate_since = None
-        elif self.mode == 'MID':
-            if v >= c.high_enter_speed_mps or c.mid_duty == c.high_duty:
-                self._high_candidate_since = None
-                return
+        elif v >= c.high_enter_speed_mps or c.mid_duty == c.high_duty:
+            self._high_candidate_since = None
+        else:
             if self._high_candidate_since is None:
                 self._high_candidate_since = stamp
             if stamp - self._high_candidate_since + 1e-9 >= c.high_enter_hold_sec:
                 self.mode, self.reason = 'HIGH', 'sustained fast approach'
-                self._high_candidate_since = None
-        elif v < c.enter_speed_mps:
-            if self._mid_candidate_since is None:
-                self._mid_candidate_since = stamp
-            if stamp - self._mid_candidate_since + 1e-9 >= c.enter_hold_sec:
-                self.mode, self.reason = 'MID', 'sustained approach'
-                self._mid_candidate_since = None
-                if v < c.high_enter_speed_mps and c.mid_duty < c.high_duty:
-                    self._high_candidate_since = stamp
-        else:
-            self._mid_candidate_since = None
-            self.reason = 'stationary, departing, or within deadband'
+                self._high_candidate_since = self._slack_retract_until = None
 
     def enable(self, now, source_now):
         self.tick(now, source_now)
@@ -285,10 +318,13 @@ class Controller:
         self._fault = False
         self.mode, self.reason = 'LOW', 'enabled at low level'
         self._mid_candidate_since = self._high_candidate_since = None
+        self._slack_ref_distance = self._distance
+        self._slack_retract_until = None
         return True, self.reason
 
     def disable(self):
         self._mid_candidate_since = self._high_candidate_since = None
+        self._slack_ref_distance = self._slack_retract_until = None
         if not self._fault:
             self.mode, self.reason = 'DISABLED', 'automatic control disabled'
         return self.status()

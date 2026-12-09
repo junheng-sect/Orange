@@ -20,6 +20,8 @@ FORWARD_XY_TOLERANCE = .10
 ROOF_XY_TOLERANCE = .05
 ROOF_SETTLE_SEC = 1.
 HOVER_SPEED_LIMIT = .10
+FOLLOW_XY_TOLERANCE = .15
+FOLLOW_SPEED_LIMIT = .20
 
 
 class FollowFlight(VerticalFlight):
@@ -87,7 +89,8 @@ class FollowFlight(VerticalFlight):
         super().preflight()
         self.car.checked_plan(self.guard, preflight=True)
         self.guard()
-        say('地面上锁预检：M65 直达路径及净空通过，飞机前飞停稳后重新规划')
+        self.car.require_drive_mode()
+        say('地面上锁预检：M65 电机锁已关闭，直达路径及净空通过，飞机前飞停稳后重新规划')
 
     def set_step(self, step):
         self.step = step
@@ -117,8 +120,8 @@ class FollowFlight(VerticalFlight):
             along = np.clip(np.dot(p[:2]-self.home[:2], d)/np.dot(d,d), 0., 1.)
             if np.linalg.norm(p[:2]-self.home[:2]-along*d) > .15:
                 raise Stopped('飞机偏离前飞直线')
-            if self.step == '小车跟进' and (np.linalg.norm(p[:2]-self.forward_goal[:2]) > FORWARD_XY_TOLERANCE+1e-9
-                                        or speed > HOVER_SPEED_LIMIT):
+            if self.step == '小车跟进' and (np.linalg.norm(p[:2]-self.forward_goal[:2]) > FOLLOW_XY_TOLERANCE+1e-9
+                                        or speed > FOLLOW_SPEED_LIMIT):
                 raise Stopped('小车跟进期间飞机未保持到点悬停')
         if self.landing_goal is not None:
             error = np.linalg.norm(p[:2]-self.target_above(car)[:2])

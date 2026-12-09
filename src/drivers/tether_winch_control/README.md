@@ -29,7 +29,7 @@
 
 可覆盖 `--map`、`--map-frame`、`--reloc-config`、`--winch-config` 和 `--car <主机>:9090`。交互终端使用 tmux 会话 `tether_car`，默认按固定起飞点同款分步骤事件方式输出（加 `--verbose` 可恢复每秒打印坐标与速度），每次日志和连续 bag 位于 `~/test_data/tether_car_test/<启动时间>/`。`--no-record` 关闭连续 bag，flight 的 RC 录包仍由通道 6 控制。接入模式退出只收尾本次创建的进程。
 
-`anchor_mode:=car` 对应 `config/winch_car.yaml`。地图地面为零，车定位原点高 0.20 m，车体出线偏移为 [0, 0, 0.03] m，机端挂点默认取重定位的雷达 IMU 原点。控制器按无人机时间在相邻车位姿间插值，最大间隔 0.30 s；平移线性插值，车体航向沿最短弧插值。车数据使用板端接收时间，网络延迟仍会影响同步精度。
+`anchor_mode:=car` 对应 `config/winch_car.yaml`。地图地面为零，车定位原点高 0.20 m，车体出线偏移为 [0, 0, 0.20] m，因此出线口在 `map` 系中高 0.40 m。机端挂点默认取重定位的雷达 IMU 原点。控制器按无人机时间在相邻车位姿间插值，最大间隔 0.30 s；平移线性插值，车体航向沿最短弧插值。车数据使用板端接收时间，网络延迟仍会影响同步精度。
 
 对 0.4 s 内至少 4 个距离样本拟合斜率。按下方相同门限逐级收线，距锚点 0.10 m 内保持 LOW。时间配对中断、机车定位失效、静态外参变化或 TCP 出错都会触发回落 0。处理原因后运行 `rosservice call /tether_winch_control/set_enabled true` 显式恢复。启动等待、故障原因以及最后一次 TCP 写入均可在 `/tether_winch_control/status` 查看。
 
@@ -48,6 +48,9 @@
 | `controller.low_duty` | 0 | 放线、静止、等距离横移时的低档 |
 | `controller.mid_duty` | 130 | 慢收 |
 | `controller.high_duty` | 140 | 中收 |
+| `controller.slack_enter_m` | 0.15 m | LOW 期间端点斜距从最大值缩短这么多即进入 MID；设为 0 关闭该入口 |
+| `controller.slack_retract_sec` | 1.0 s | 松线触发后的收线保持时间，不延迟安全早退 |
+| `controller.slack_abort_depart_speed_mps` | +0.03 m/s | 达到该拉远速度立即中止松线收线 |
 | `controller.fallback_duty` | 0 | 启动禁用、故障、停用和正常退出时的输出 |
 | `tcp.host` / `tcp.port` | 板端配置 / 8080 | 设备 IPv4 地址、端口 |
 | `tcp.timeout_sec` | 0.5 秒 | 分别限制连接和发送；允许大于 0、不超过 5 秒 |
@@ -67,6 +70,8 @@ FAST-LIO 重启或重定位后，需要核对坐标再启用；零偏移仅适�
 挂线点位置计算为 `p_odom + R(orientation) * attachment_offset`。
 
 ## 判定与异常行为
+
+固定和移动锚点都启用累计松线判定。速度条件未触发而斜距已缩短 0.15 m 时，状态为 `MID`，原因是 `accumulated slack`。此时保持收线 1 s，期间进入近锚区或达到拉远速度门限会立即回 LOW；快速靠近仍可按原条件升 HIGH。保持期满，径向速度仍低于 −0.02 m/s 时继续按速度收线，否则回 LOW。退出收线时从当前距离重新累计，不会因同一段缩短量反复触发。
 
 使用源时间戳窗口内的距离最小二乘拟合计算径向速度，不读取 `Odometry.twist`。
 固定锚点窗口 0.30 秒、至少 3 帧。径向速度低于 −0.05 m/s 持续 0.15 秒后由 LOW 进入 MID。进入 MID 后，低于 −0.13 m/s 再持续 0.15 秒才升到 HIGH。速度回到 −0.10 m/s 及以上时 HIGH 降到 MID，回到 −0.02 m/s 及以上时直接回 LOW。距出线点不超过 0.10 m 时直接回 LOW。

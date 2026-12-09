@@ -179,6 +179,18 @@ echo resumed
         self.assertEqual(h.runner.car.report['goal_attempts'], 0)
         self.assertEqual(h.land_calls, 0)
 
+    def test_drone_at_follow_limits_can_continue(self):
+        samples = []
+        def at_limit(h):
+            if h.runner.step == '小车跟进' and h.runner.car.motion_at is not None and h.vendor.still_at is None:
+                h.state.odom.pose.pose.position.x = h.runner.forward_goal[0] - .15
+                h.state.odom.twist.twist.linear.z = .20
+                samples.append(h.clock.t)
+
+        h, success = self.run_flight(1., odom_hook=at_limit)
+        self.assertTrue(samples)
+        self.assertTrue(success, h.runner.flight.get('reason'))
+
     def test_drone_outside_follow_limits_stops_car(self):
         for limit in ('position', 'speed'):
             with self.subTest(limit=limit):
@@ -186,9 +198,9 @@ echo resumed
                     if h.runner.car.motion_at is None:
                         return
                     if limit == 'position':
-                        h.state.odom.pose.pose.position.x = h.runner.forward_goal[0] + .101
+                        h.state.odom.pose.pose.position.x = h.runner.forward_goal[0] - .151
                     else:
-                        h.state.odom.twist.twist.linear.x = .101
+                        h.state.odom.twist.twist.linear.x = .201
 
                 h, success = self.run_flight(1., odom_hook=violate)
                 self.assertFalse(success)
@@ -263,6 +275,13 @@ echo resumed
         task.abort.assert_not_called()
         task.server.set_succeeded.assert_called_once()
         self.assertGreaterEqual(clock.t - start, 2.5)
+
+    def test_hand_push_rejected_before_takeoff_or_car_goal(self):
+        h, result = self.run_flight(1., scenario='hand_push')
+        self.assertFalse(result)
+        self.assertIn('自由手推', h.runner.flight['reason'])
+        self.assertEqual(h.takeoff_calls, 0)
+        self.assertFalse(any(f['op'] == 'publish' for f in h.vendor.frames))
 
     def test_detour_rejected_before_unlock_and_rechecked_before_car_motion(self):
         for stage in ('preflight', 'navigation'):

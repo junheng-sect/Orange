@@ -94,7 +94,7 @@ class Integration(unittest.TestCase):
             self.assertEqual(self.mode.header.frame_id, 'map')
             self.assertEqual(self.mode._connection_header.get('anchor_mode'), 'car')
             wait_for(lambda: self.pair is not None and b'DUTY=0#' in server.messages)
-            self.assertAlmostEqual(self.pair.poses[0].position.z, 0.23)
+            self.assertAlmostEqual(self.pair.poses[0].position.z, 0.40)
             self.assertAlmostEqual(self.pair.poses[1].position.z, 0.50)
             self.speed = 0.09
             wait_for(lambda: self.mode.mode == 'MID' and server.messages[-1] == b'DUTY=130#')

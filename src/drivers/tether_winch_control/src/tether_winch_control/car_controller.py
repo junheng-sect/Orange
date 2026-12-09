@@ -10,7 +10,7 @@ from .controller import ACTIVE_MODES, Config, Controller, attachment_position, f
 @dataclass(frozen=True)
 class CarConfig(Config):
     frame_id: str = 'map'
-    car_anchor_offset: tuple = (0.0, 0.0, 0.03)
+    car_anchor_offset: tuple = (0.0, 0.0, 0.20)
     car_timeout_sec: float = 1.0
     status_timeout_sec: float = 2.5
     pair_gap_sec: float = 0.30

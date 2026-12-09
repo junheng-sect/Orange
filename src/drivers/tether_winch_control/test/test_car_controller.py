@@ -37,9 +37,38 @@ class MovingAnchorTests(unittest.TestCase):
 
     def test_vertical_and_yaw(self):
         for yaw in (0, math.pi / 2, math.pi, -math.pi / 4):
-            self.frame(q=(0, 0, math.sin(yaw / 2), math.cos(yaw / 2)))
-            self.assertAlmostEqual(self.c.status().distance_m, 0.27)
-            self.assertAlmostEqual(self.c.endpoints[1][2], 0.23)
+            self.frame(z=0.70, q=(0, 0, math.sin(yaw / 2), math.cos(yaw / 2)))
+            self.assertAlmostEqual(self.c.status().distance_m, 0.30)
+            self.assertAlmostEqual(self.c.endpoints[1][2], 0.40)
+
+    def test_one_meter_slow_car_follow(self):
+        # 10 Hz paired poses: car travels from x=-2 to -1, drone hovers at z=0.70.
+        for _ in range(6):
+            self.frame(car=-2, z=0.70)
+        self.assertTrue(self.c.enable(self.t, self.t)[0])
+        reference = math.hypot(2, 0.30)
+        pulses = 0
+        for step in range(1, 401):
+            x = -2 + step / 400  # 0.025 m/s; radial speed alone cannot trigger MID
+            distance = math.hypot(x, 0.30)
+            self.frame(car=x, z=0.70)
+            state = self.c.status()
+            self.assertAlmostEqual(state.distance_m, distance)
+            self.assertGreater(state.radial_velocity_mps, -0.05)
+            if reference - distance < 0.15:
+                self.assertEqual(state.mode, 'LOW')
+                continue
+            self.assertAlmostEqual(state.radial_velocity_mps, -0.025, delta=0.002)
+            self.assertEqual((state.mode, state.reason, state.target_duty),
+                             ('MID', 'accumulated slack', 130))
+            # Pause here: once stationary the 1 s pulse must expire, not hand off.
+            for tick in range(1, 11):
+                self.frame(car=x, z=0.70)
+                self.assertEqual(self.c.mode, 'MID' if tick < 10 else 'LOW')
+            self.assertEqual(self.c.reason, 'slack retract ended')
+            pulses += 1
+            reference = distance
+        self.assertEqual(pulses, 6)
 
     def test_asynchronous_parallel(self):
         for i in range(40):

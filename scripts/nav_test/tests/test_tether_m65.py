@@ -68,6 +68,7 @@ class Vendor:
         p = m.pose_msg([*(self.initial[:2]+m.rotate([self.dist, 0], self.yaw)), self.yaw])
         p['header']['stamp'] = stamp
         self.trip.observe(m.POSE, p, now)
+        self.trip.observe(m.DRIVER, dict(MotorEnabled=int(self.scenario == 'hand_push')), now)
         self.trip.observe(m.ODOM, dict(header=dict(stamp=stamp), twist=dict(twist=dict(
             linear=dict(x=v, y=0), angular=dict(z=0)))), now)
         self.trip.observe(m.SCAN, dict(header=dict(frame_id='scan', stamp=stamp), ranges=[5.]*360,
@@ -110,6 +111,22 @@ class CarTests(unittest.TestCase):
     def enter(self, ctx):
         self.addCleanup(ctx.stop)
         return ctx.start()
+
+    def test_motor_lock_requires_fresh_known_drive_state(self):
+        vendor, trip = self.open(capture=False)
+        now = vendor.clock.t
+        self.assertTrue(any(f['op'] == 'subscribe' and f['topic'] == m.DRIVER for f in vendor.frames))
+        del trip.latest[m.DRIVER]
+        with self.assertRaisesRegex(m.TripError, '电机锁反馈'):
+            trip.capture()
+        for msg, age in [({}, 0), ({'MotorEnabled': 2}, 0), ({'MotorEnabled': False}, 0),
+                         ({'MotorEnabled': 0}, .51), ({'MotorEnabled': 1}, 0)]:
+            with self.subTest(msg=msg, age=age):
+                trip.observe(m.DRIVER, msg, now-age)
+                with self.assertRaisesRegex(m.TripError, '预检不通过'):
+                    trip.capture()
+        trip.observe(m.DRIVER, {'MotorEnabled': 0}, now)
+        trip.capture()
 
     def test_native_goal_heading_rollout_and_one_send(self):
         for yaw in (0., math.pi/2, -2.5):
