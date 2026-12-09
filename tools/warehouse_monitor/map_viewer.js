@@ -8,6 +8,7 @@ const select = el("viewer-map");
 const status = el("viewer-status");
 const viewport = el("viewer-viewport");
 const reset = el("reset-view");
+const focusRoom = el("focus-room");
 const topView = el("top-view");
 const showAll = el("show-all");
 const wallList = el("wall-list");
@@ -47,11 +48,12 @@ function start() {
   resize();
 
   const bounds = new Box3();
+  let focusBounds, comparisonGroup;
   let indoorBounds;
-  function fitMap(top = false) {
-    if (bounds.isEmpty()) return;
-    const center = bounds.getCenter(new Vector3());
-    const radius = Math.max(.1, bounds.getSize(new Vector3()).length() / 2);
+  function fitMap(top = false, frameBounds = bounds) {
+    if (frameBounds.isEmpty()) return;
+    const center = frameBounds.getCenter(new Vector3());
+    const radius = Math.max(.1, frameBounds.getSize(new Vector3()).length() / 2);
     const direction = top ? new Vector3(0, -.001, 1).normalize() : new Vector3(.79, 1.01, .69).normalize();
     const right = new Vector3().crossVectors(camera.up, direction).normalize();
     const up = new Vector3().crossVectors(direction, right);
@@ -59,9 +61,9 @@ function start() {
     const tanX = tanY * camera.aspect;
     let distance = .4;
     // Fit all eight corners, including their depth in this oblique view.
-    for (const x of [bounds.min.x, bounds.max.x]) {
-      for (const y of [bounds.min.y, bounds.max.y]) {
-        for (const z of [bounds.min.z, bounds.max.z]) {
+    for (const x of [frameBounds.min.x, frameBounds.max.x]) {
+      for (const y of [frameBounds.min.y, frameBounds.max.y]) {
+        for (const z of [frameBounds.min.z, frameBounds.max.z]) {
           const delta = new Vector3(x, y, z).sub(center);
           const margin = Math.max(Math.abs(delta.dot(right)) / tanX, Math.abs(delta.dot(up)) / tanY);
           distance = Math.max(distance, delta.dot(direction) + 1.17 * margin);
@@ -69,8 +71,9 @@ function start() {
       }
     }
     controls.minDistance = Math.min(.1, radius / 10);
-    controls.maxDistance = distance * 6;
-    camera.far = distance * 12;
+    const extent = frameBounds === bounds ? distance : Math.max(distance, bounds.getSize(new Vector3()).length());
+    controls.maxDistance = extent * 6;
+    camera.far = extent * 12;
     camera.updateProjectionMatrix();
     controls.target.copy(center);
     camera.position.copy(center).addScaledVector(direction, distance);
@@ -86,7 +89,8 @@ function start() {
     redraw();
   }
   reset.onclick = () => fitMap();
-  topView.onclick = () => fitMap(true);
+  topView.onclick = () => fitMap(true, focusBounds ?? bounds);
+  focusRoom.onclick = () => fitMap(false, focusBounds);
 
   const checkboxes = new Map();
   const parts = [];
@@ -143,6 +147,8 @@ function start() {
     }
     bounds.makeEmpty();
     indoorBounds = null;
+    focusBounds = null;
+    focusRoom.hidden = true;
     parts.length = 0;
     checkboxes.clear();
     layerList.replaceChildren();
@@ -174,6 +180,10 @@ function start() {
       bounds.union(layer.geometry.boundingBox);
     }
     if (bounds.isEmpty()) throw new Error("地图没有可显示的点");
+    if (map.focusBounds) {
+      focusBounds = new Box3(...map.focusBounds.map(corner => new Vector3(...corner)));
+      focusRoom.hidden = false;
+    }
     const hasIndoorLayers = Boolean(map.layers.near && map.layers.roof);
     if (hasIndoorLayers && ["20261114_101654_indoor_fly_raw_000001", "20261021_110311_indoor"].includes(id)) {
       indoorBounds = map.bounds;
@@ -188,7 +198,10 @@ function start() {
     }
     if (!wallList.childElementCount) el("wall-note").textContent = "这版地图尚未标注墙面。";
     updateVisibility();
-    fitMap();
+    if (!map.comparisonGroup || map.comparisonGroup !== comparisonGroup) {
+      fitMap(false, focusBounds ?? bounds);
+    }
+    comparisonGroup = map.comparisonGroup;
     reset.disabled = topView.disabled = false;
   }
 
@@ -215,7 +228,12 @@ function start() {
       status.textContent = error.message;
     }
   }
-  select.onchange = loadMap;
+  select.onchange = () => {
+    const url = new URL(location.href);
+    url.searchParams.set("map", select.value);
+    history.replaceState(null, "", url);
+    loadMap();
+  };
   async function loadCatalog() {
     const response = await fetch("/maps");
     if (!response.ok) throw new Error("无法读取本机地图列表。");
@@ -234,6 +252,9 @@ function start() {
       option.dataset.id = id;
       select.add(option);
     }
+    const requested = new URLSearchParams(location.search).get("map");
+    const choice = maps.find(map => map.key === requested || map.id === requested);
+    if (choice) select.value = choice.key;
     select.disabled = false;
     await loadMap();
   }
