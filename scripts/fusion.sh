@@ -19,6 +19,7 @@
 #   --bag-dir PATH      包输出目录（默认 ~/test_data/bags）
 #   --allow-unsynced-clock  不等对时，直接按板端本地时间启动（没外网时用）
 #   --ev-mode MODE      外部定位送飞控的方式：pose（默认，只发位姿）/ odom（位姿 + 速度，要 MAVROS 用 MAVLink2）
+#   --voxel-size M      FAST-LIO 扫描和地图共用的体素边长（米，0.2 或 0.5，默认 0.2）
 #   -h|--help           帮助
 #
 # 目标：Wi-Fi 没连、断开、换网、重连都不让 FAST-LIO 停止、重启或重新初始化，飞控外部定位不因此中断。
@@ -98,6 +99,7 @@ BAG_DIR="$HOME/test_data/bags"
 # 外部定位送飞控的方式（重力桥 ev_mode）：pose = /mavros/vision_pose/pose_cov 只发位姿；
 # odom = /mavros/odometry/out 位姿 + 速度。启动时选定，运行中不切换（见 gravity_bridge.launch）。
 EV_MODE="pose"
+VOXEL_SIZE=0.2
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -115,7 +117,10 @@ while [ $# -gt 0 ]; do
       TIMING_DIR="$2"; shift ;;
     --allow-unsynced-clock) ALLOW_UNSYNCED_CLOCK=1 ;;
     --ev-mode) EV_MODE="${2:-}"; shift ;;
-    -h|--help) sed -n '3,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --voxel-size)
+      [[ ${2:-} =~ ^0\.[25]0*$ ]] || { echo "--voxel-size 需要 0.2 或 0.5（米）" >&2; exit 2; }
+      VOXEL_SIZE="$2"; shift ;;
+    -h|--help) sed -n '/^# 融合快速启动/,/^#   -h|--help/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "未知参数: $1（-h 看用法）" >&2; exit 2 ;;
   esac
   shift
@@ -604,6 +609,7 @@ reap_fc_time() {
 
 # ============================================================== 启动 =========
 hr; log "步骤 2/3：在常驻 roscore / MAVROS 上启动核心 / 附属（scripts/launch/）"
+log "FAST-LIO 扫描和地图体素：${VOXEL_SIZE} m"
 if [ "$DO_RECORD" -eq 1 ]; then
   log "录包：RC 通道 6 触发，前缀 $BAG_PREFIX，目录 $BAG_DIR"
   REC_ARG=true
@@ -676,7 +682,7 @@ else
 fi
 
 spawn "$CORE_PIDFILE" tee roslaunch --screen --required "$CORE_LAUNCH" send_to_mavros:=true \
-  ev_mode:="$EV_MODE" frame_timing:="$FRAME_TIMING" || start_fail "核心 roslaunch 没能在 12 s 内起来"
+  ev_mode:="$EV_MODE" frame_timing:="$FRAME_TIMING" voxel_size:="$VOXEL_SIZE" || start_fail "核心 roslaunch 没能在 12 s 内起来"
 CORE_SETSID_PID="$SPAWN_PID"
 log "核心 roslaunch pid=$(proc_pid_now "$CORE_PIDFILE")（雷达驱动 / FAST-LIO / 重力桥，任一退出整组停）"
 # 从这里起盯常驻 MAVROS：mavros_node 的 PID 变了就是重启过（check_mavros）
