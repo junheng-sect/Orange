@@ -251,7 +251,7 @@ test('桌面工作区与视区坐标：图层、滚轮锚点、拖拽目标、�
 
 test('绕线器徽章、档位、输入、发送锁、强制探测和切图互不影响', async t => {
   const posts = [], gets = [];
-  let holdNext = false, release;
+  let captured = false;
   const state = { available: true, configured: true, online: true, host: 'winch.test', port: 8080,
     rtt_ms: 8.4, last_sent_duty: null, last_send_time: null, error: '' };
   const page = await consolePage(t, { width: 1440, height: 900 }, async page => {
@@ -261,12 +261,19 @@ test('绕线器徽章、档位、输入、发送锁、强制探测和切图互�
         gets.push(url.search);
         return route.fulfill({ json: state });
       }
-      if (url.pathname === '/api/winch/duty') {
-        const { duty } = route.request().postDataJSON();
-        posts.push(duty);
-        if (holdNext) await new Promise(resolve => { release = resolve; });
-        if (state.online) state.last_sent_duty = duty;
-        return route.fulfill({ status: state.online ? 200 : 502, json: state });
+      if (url.pathname.startsWith('/api/winch/')) {
+        const action = url.pathname.split('/').pop(), command = route.request().postDataJSON();
+        if (action === 'take') {
+          captured = true; Object.assign(state,{control:'manual',owner_page:'小车控制台'});
+          return route.fulfill({ json:{...state,session:'tab'} });
+        }
+        assert.ok(captured && command.session === 'tab');
+        if (action === 'press') return route.fulfill({json:{...state,press:'hold'}});
+        if (action === 'duty' || action === 'release') {
+          state.last_sent_duty = action === 'duty' ? command.duty : 0;
+          posts.push(state.last_sent_duty);
+        }
+        return route.fulfill({json:state});
       }
       const asset = url.pathname.slice(1) || 'index.html';
       if (asset === 'config.local.js') return route.fulfill({ body: '', contentType: 'text/javascript' });
@@ -279,8 +286,9 @@ test('绕线器徽章、档位、输入、发送锁、强制探测和切图互�
   await selectMap(page);
   await page.click('#map-switch');
   assert.equal(await page.isDisabled('#b-nav'), true);
+  await page.click('#winch-take');
   await page.click('#winch-presets button[data-duty="220"]');
-  await page.waitForFunction(() => $('winch-last-duty').textContent === '220');
+  assert.deepEqual(posts, []);
   assert.equal(await page.getAttribute('[data-duty="220"]', 'aria-pressed'), 'true');
   await page.locator('#winch-slider').fill('156');
   assert.equal(await page.inputValue('#winch-input'), '156');
@@ -288,26 +296,18 @@ test('绕线器徽章、档位、输入、发送锁、强制探测和切图互�
     await page.fill('#winch-input', invalid);
     assert.equal(await page.isDisabled('#winch-send'), true);
   }
-  await page.fill('#winch-input', '321');
-  assert.equal(await page.inputValue('#winch-slider'), '321');
-  holdNext = true;
-  await page.locator('#winch-input').press('Enter');
-  await page.waitForFunction(() => $('winch-send').disabled);
-  await page.evaluate(() => document.querySelector('[data-duty="300"]').click());
-  assert.deepEqual(posts, [220, 321]);
-  release();
-  holdNext = false;
+  await page.fill('#winch-input','321');
+  await page.locator('#winch-send').focus();
+  await page.keyboard.down('Space');
   await page.waitForFunction(() => $('winch-last-duty').textContent === '321');
-  state.online = false; state.rtt_ms = null; state.error = '绕线器 TCP 通信失败';
+  await page.keyboard.up('Space');
+  await page.waitForFunction(() => $('winch-last-duty').textContent === '0');
+  assert.deepEqual(posts,[321,0]);
+  state.online=false; state.rtt_ms=null; state.error='通信失败';
   await page.click('#winch-probe');
   await page.waitForFunction(() => $('winch-badge').textContent === '离线');
-  assert.equal(gets.at(-1), '?probe=1');
-  assert.equal(await page.getAttribute('#c-winch', 'data-level'), 'bad');
-  await page.click('[data-duty="10"]');
-  await page.waitForFunction(() => !$('winch-send').disabled);
-  assert.match(await page.textContent('#winch-msg'), /通信失败/);
-  assert.equal(await page.textContent('#winch-last-duty'), '321');
-  assert.deepEqual(posts, [220, 321, 10]);
+  assert.equal(gets.at(-1),'?probe=1');
+  assert.equal(await page.getAttribute('#c-winch','data-level'),'bad');
   await page.clock.install();
   const before = gets.length;
   await page.evaluate(() => {

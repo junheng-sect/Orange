@@ -7,7 +7,9 @@ import json
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from winch import WinchClient, resolve_winch_config
+from winch import resolve_winch_config
+from manual_control import ACTIONS
+from winch_broker import BrokerClient
 
 DIRECTORY = Path(__file__).resolve().parent
 ASSETS = {"index.html", "app.js", "config.local.js", "maps.js", "rosbridge.js", "winch.js", "style.css"}
@@ -47,21 +49,21 @@ class Handler(SimpleHTTPRequestHandler):
             super().do_GET()
 
     def do_POST(self):
-        if urlsplit(self.path).path != "/api/winch/duty":
+        action = urlsplit(self.path).path.rsplit("/", 1)[-1]
+        if self.path != "/api/winch/" + action or action not in ACTIONS:
             return self.reply(404, {"error": "未知接口"})
         origin = self.headers.get("Origin")
         host = self.headers.get("Host")
-        if origin and origin not in (f"http://{host}", f"https://{host}"):
+        if origin not in (f"http://{host}", f"https://{host}"):
             return self.reply(403, {"error": "请从本控制台下发"})
         try:
             size = int(self.headers.get("Content-Length", 0))
             if self.headers.get_content_type() != "application/json" or not 0 < size <= 1024:
                 raise ValueError("请提交包含 duty 的 JSON 对象")
             data = json.loads(self.rfile.read(size))
-            state = self.winch.send_duty(data.get("duty") if isinstance(data, dict) else None)
+            status, state = self.winch.command(action, data)
         except (ValueError, RecursionError) as exc:
             return self.reply(400, {"error": str(exc)})
-        status = 200 if state["online"] else (502 if state["configured"] else 503)
         self.reply(status, state)
 
 
@@ -75,7 +77,7 @@ def main():
     args = parser.parse_args()
     try:
         host, port = resolve_winch_config(args.winch_host, args.winch_port, DIRECTORY)
-        winch = WinchClient(host, port, args.winch_timeout)
+        winch = BrokerClient(host, port, args.winch_timeout)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     with ThreadingHTTPServer((args.host, args.port), partial(Handler, winch=winch)) as server:

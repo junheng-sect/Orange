@@ -17,6 +17,8 @@ import unittest
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
+from manual_control import ManualControl
+from tether_winch_control.ownership import Authority
 from server import Handler
 from winch import WinchClient, resolve_winch_config
 
@@ -92,7 +94,11 @@ class WinchApiTests(unittest.TestCase):
         self.receiver.allow_reuse_address = True
         self.serve(self.receiver)
         self.winch = WinchClient(*self.receiver.server_address)
-        httpd = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, winch=self.winch))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        control = ManualControl(self.winch, Authority(Path(tmp.name)/'board').command, Path(tmp.name)/'session')
+        self.addCleanup(control.close)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, winch=control))
         self.serve(httpd)
         self.base = f"http://127.0.0.1:{httpd.server_port}/api/winch/"
 
@@ -105,7 +111,7 @@ class WinchApiTests(unittest.TestCase):
 
     def api(self, path, body=None):
         request = Request(self.base + path, data=None if body is None else json.dumps(body).encode(),
-                          headers={"Content-Type": "application/json"})
+                          headers={"Content-Type": "application/json", "Origin": self.base.split("/api/")[0]})
         try:
             response = HTTP.open(request, timeout=2)
         except HTTPError as error:
@@ -128,12 +134,21 @@ class WinchApiTests(unittest.TestCase):
             self.frames.get(timeout=0.08)
 
     def test_exact_command_and_last_success(self):
-        for duty in (0, 10, 220, 500):
-            code, state = self.api("duty", {"duty": duty})
+        self.assertEqual(self.api('duty', {'duty':220})[0],409)
+        code, granted = self.api('take', {'page':'小车控制台'})
+        self.assertEqual(code,200)
+        session = granted['session']
+        self.assertEqual(self.frames.get(timeout=1), b'')
+        self.assertEqual(self.frames.get(timeout=1), b'DUTY=0#')
+        for index, duty in enumerate((0, 10, 220, 500)):
+            seq = 3*index+1
+            press = self.api('press',dict(session=session,seq=seq))[1]['press']
+            code, state = self.api('duty', dict(duty=duty,session=session,seq=seq+1,press=press))
             self.assertEqual(code, 200)
-            self.assertEqual(state["last_sent_duty"], duty)
-            self.assertGreater(state["last_send_time"], 0)
-            self.assertEqual(self.frames.get(timeout=1), f"DUTY={duty}#".encode())
+            self.assertEqual(state['last_sent_duty'], duty)
+            self.assertEqual(self.frames.get(timeout=1), f'DUTY={duty}#'.encode())
+            self.api('release',dict(session=session,seq=seq+2))
+            self.assertEqual(self.frames.get(timeout=1), b'DUTY=0#')
         self.receiver.shutdown()
         self.receiver.server_close()
         code, state = self.api("status?probe=1")
@@ -141,8 +156,8 @@ class WinchApiTests(unittest.TestCase):
         self.assertFalse(state["online"])
         self.assertTrue(state["error"])
         code, state = self.api("duty", {"duty": 10})
-        self.assertEqual(code, 502)
-        self.assertEqual(state["last_sent_duty"], 500)
+        self.assertEqual(code, 409)
+        self.assertEqual(state["last_sent_duty"], 0)
 
     def test_invalid_input_and_unconfigured(self):
         for value in (-1, 501, 12.5, True, "abc", "10", None):
@@ -151,11 +166,14 @@ class WinchApiTests(unittest.TestCase):
         self.assertEqual(self.api("duty", {})[0], 400)
         with self.assertRaises(Empty):
             self.frames.get(timeout=0.08)
-        unconfigured = WinchClient(None, None)
-        httpd = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, winch=unconfigured))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        control = ManualControl(WinchClient(None,None), None,Path(tmp.name)/'session')
+        self.addCleanup(control.close)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, winch=control))
         self.serve(httpd)
         self.base = f"http://127.0.0.1:{httpd.server_port}/api/winch/"
-        code, state = self.api("duty", {"duty": 10})
+        code, state = self.api("take", {"page": "小车控制台"})
         self.assertEqual(code, 503)
         self.assertFalse(state["configured"])
 

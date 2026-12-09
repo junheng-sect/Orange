@@ -76,15 +76,20 @@
       <h3>导航任务</h3><div class="row"><button class="primary" id="b-goal" aria-pressed="false">地图设目标</button><button class="primary" id="b-nav" aria-controls="points">选点位</button></div>
       <h3>辅助维护</h3><div class="row"><button id="b-joy" aria-pressed="false">摇杆</button><button id="b-charge">回充</button><button id="b-reloc" aria-pressed="false">重定位</button></div>
     </section>
-    <section class="card control" id="winch-panel"><div class="card-head"><h2>系留绕线器</h2><span id="winch-badge" class="badge lamp" data-level="muted">待探测</span></div>
-      <dl class="metrics"><div><dt>最近下发 DUTY</dt><dd id="winch-last-duty">—</dd></div><div><dt>连接延迟 / ms</dt><dd id="winch-rtt">—</dd></div></dl>
-      <h3>快捷下发</h3><div id="winch-presets"></div>
-      <div class="duty-range"><label for="winch-slider">自定 DUTY</label><span>0 – 500</span></div>
-      <input id="winch-slider" type="range" min="0" max="500" step="1" value="100" disabled>
-      <form class="row" id="winch-form"><input id="winch-input" type="number" min="0" max="500" step="1" value="100" required aria-label="精确 DUTY" disabled><button id="winch-send" class="primary" disabled>下发 DUTY</button></form>
-      <div class="endpoint"><span id="winch-endpoint">—</span><button id="winch-probe" disabled>探测</button></div>
+    <section class="card control" id="winch-panel">
+      <div class="card-head"><h2>系留绕线器</h2><span id="winch-badge" class="badge lamp" data-level="muted">待探测</span></div>
+      <div class="winch-ownership"><span id="winch-owner" aria-live="polite">控制方待核对</span>
+        <button type="button" id="winch-take" disabled>手动接管绞盘</button><button type="button" id="winch-restore" hidden disabled>归还板端</button></div>
+      <dl class="winch-values"><div><dt>请求 DUTY</dt><dd id="winch-request">—</dd></div><div><dt>电脑写出</dt><dd id="winch-last-duty">—</dd></div><div><dt>写出时间</dt><dd id="winch-last-time">—</dd></div></dl>
+      <div id="winch-presets" role="group" aria-label="选择 DUTY 档位"></div>
+      <form id="winch-form">
+        <input id="winch-slider" type="range" min="0" max="500" step="1" value="100" aria-label="调节 DUTY，0 到 500" disabled>
+        <input id="winch-input" type="number" min="0" max="500" step="1" value="100" required aria-label="精确 DUTY，0 到 500" disabled>
+        <button id="winch-send" class="primary" type="button" disabled>按住输出</button><button type="button" id="winch-zero" disabled>回零</button>
+      </form>
+      <div class="endpoint"><span id="winch-endpoint">—</span><small><span id="winch-rtt">—</span> ms</small><button id="winch-probe" type="button" disabled>探测</button></div>
+      <p class="hint">接管会中止自动飞行。松手回零，设备无执行回执。</p>
       <p id="winch-msg" role="status"></p>
-      <p class="hint">板端自动绕线运行时，手动值会被下一次自动下发覆盖（默认每秒一次）。</p>
     </section>
   </aside>
 </div>

@@ -1,119 +1,168 @@
 'use strict';
 
 (() => {
-  const el = id => document.getElementById(id);
+  const el = id => document.getElementById('winch-' + id);
+  const panel = el('panel');
   const http = ['http:', 'https:'].includes(location.protocol);
-  const slider = el('winch-slider'), input = el('winch-input'), presets = el('winch-presets');
-  const defaults = [[0, '零力矩'], [10, '放线'], [100, '默认'], [220, '收线'], [300, '强收']]
-    .map(([value, desc]) => ({ value, label: String(value), desc }));
-  let state = {}, message = '', presetKey = '', timer = 0;
-  let sending = false, polling = false, revision = 0;
-
-  function dutyValue() {
-    return /^\d+$/.test(input.value) && input.valueAsNumber <= 500 ? input.valueAsNumber : null;
-  }
+  const page = location.pathname === '/tether' ? '系留联合页' : '小车控制台';
+  const presets = [[0,'零力矩'],[10,'放线'],[100,'默认'],[220,'收线'],[300,'强收']];
+  const slider = el('slider'), input = el('input'), send = el('send');
+  let state = {}, session = '', held = null, seq = 0, change = false, feedback = '';
+  let serial = 0, painted = 0, timer, hb;
+  const duty = () => /^\d+$/.test(input.value) && input.valueAsNumber <= 500 ? input.valueAsNumber : null;
 
   function render() {
-    const items = state.presets || defaults;
-    const key = JSON.stringify(items);
-    if (key !== presetKey) {
-      presetKey = key;
-      presets.replaceChildren(...items.map(item => {
-        const button = document.createElement('button'), desc = document.createElement('small');
-        button.type = 'button';
-        button.dataset.duty = item.value;
-        desc.textContent = item.desc;
-        button.append(item.label, desc);
-        return button;
-      }));
+    const manual = state.control === 'manual';
+    const mine = manual && Boolean(session);
+    el('owner').textContent = ({board:'板端 · 本机未接管', unknown:'接管未确认',
+      manual:state.owner_page ? '手动 · ' + state.owner_page : '手动 · 等待页面接管'})[state.control] || '待核对';
+    el('request').textContent = manual ? String(state.requested_duty ?? 0) : '—';
+    el('last-duty').textContent = state.last_sent_duty ?? '—';
+    el('last-time').textContent = state.last_send_time ? new Date(state.last_send_time * 1000).toLocaleTimeString() : '—';
+    el('rtt').textContent = state.rtt_ms ?? '—';
+    el('endpoint').textContent = state.configured ? state.host + ':' + state.port : '—';
+    const badge = !http ? '未启用' : state.online === true ? '在线' : state.online === false ? '离线' : '待探测';
+    el('badge').textContent = badge;
+    const chip = document.getElementById('c-winch');
+    el('badge').dataset.level = chip.dataset.level = state.online ? 'ok' : state.online === false ? 'bad' : 'muted';
+    chip.lastElementChild.textContent = badge + (state.online && state.rtt_ms != null ? ' · ' + state.rtt_ms + ' ms' : '');
+    el('take').hidden = mine;
+    el('restore').hidden = !mine;
+    el('take').disabled = !http || !state.configured || change || Boolean(state.owner_page && manual);
+    el('restore').disabled = !mine || change || Boolean(held);
+    const locked = !mine || change || state.zero_pending;
+    slider.disabled = input.disabled = locked || Boolean(held);
+    send.disabled = locked || duty() === null;
+    el('zero').disabled = !mine || change;
+    el('probe').disabled = !http || change;
+    for (const b of el('presets').children) {
+      b.disabled = slider.disabled;
+      b.setAttribute('aria-pressed', String(Number(b.dataset.duty) === duty()));
     }
-    const locked = sending || !http || !state.configured;
-    for (const button of presets.children) {
-      button.disabled = locked;
-      button.setAttribute('aria-pressed', String(Number(button.dataset.duty) === state.last_sent_duty));
-    }
-    slider.disabled = input.disabled = locked;
-    el('winch-send').disabled = locked || dutyValue() === null;
-    el('winch-probe').disabled = !http || polling || sending;
-    const online = state.online;
-    const badge = online === true ? '在线' : online === false ? '离线' : '待探测';
-    const level = online === true ? 'ok' : online === false ? 'bad' : 'muted';
-    el('winch-badge').textContent = badge;
-    el('winch-badge').dataset.level = el('c-winch').dataset.level = level;
-    el('c-winch').lastElementChild.textContent = badge + (online && state.rtt_ms != null ? ' · ' + state.rtt_ms + ' ms' : '');
-    el('winch-last-duty').textContent = state.last_sent_duty ?? '—';
-    el('winch-last-duty').title = state.last_send_time ? new Date(state.last_send_time * 1000).toLocaleString() : '';
-    el('winch-rtt').textContent = state.rtt_ms ?? '—';
-    el('winch-endpoint').textContent = state.configured ? state.host + ':' + state.port : '—';
-    const info = el('winch-msg');
-    info.dataset.level = state.error ? 'bad' : 'muted';
-    info.textContent = sending ? '正在下发…' : state.error || message;
+    el('msg').textContent = !http ? '请通过 car-web 或 serve.sh 打开控制台。' :
+      [state.zero_pending ? '回零未确认，正在重试' : '', feedback || state.control_error || state.error].filter(Boolean).join(' · ');
   }
 
-  function schedule(started = performance.now()) {
-    clearTimeout(timer);
-    if (http && !document.hidden) timer = setTimeout(() => probe(false), Math.max(0, 3000 - (performance.now() - started)));
-  }
-
-  async function readResponse(response) {
+  async function request(action, body, options = {}) {
+    const stamp = ++serial;
+    const response = await fetch('/api/winch/' + action, body === null ? {cache:'no-store'} :
+      {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body), ...options});
     const data = await response.json();
-    if (typeof data.configured !== 'boolean') throw new Error(data.error || '控制台服务返回了无效状态');
+    if (stamp >= painted && typeof data.configured === 'boolean') {
+      state = data;
+      painted = stamp;
+    }
+    if (!response.ok) throw Error(data.control_error || data.error || '绞盘请求失败');
     return data;
   }
 
-  async function probe(force) {
-    if (document.hidden || sending || polling) return;
-    const version = revision, started = performance.now();
-    polling = true;
-    render();
-    try {
-      const response = await fetch('/api/winch/status' + (force ? '?probe=1' : ''), { cache: 'no-store' });
-      const data = await readResponse(response);
-      if (version === revision) state = data;
-    } catch (error) {
-      if (version === revision) state = { ...state, online: null, configured: false, error: '无法读取绕线器状态：' + error.message };
-    } finally {
-      polling = false;
-      render();
-      schedule(started);
-    }
-  }
-
-  async function send(value) {
-    if (sending || !state.configured || !Number.isInteger(value) || value < 0 || value > 500) return;
-    ++revision;
+  async function poll(force=false) {
     clearTimeout(timer);
-    sending = true;
-    slider.value = input.value = String(value);
-    render();
+    if (!http || document.hidden) return;
     try {
-      const response = await fetch('/api/winch/duty', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ duty: value }) });
-      state = await readResponse(response);
-      message = response.ok ? '已下发 DUTY ' + value : '';
-    } catch (error) {
-      state = { ...state, online: null, error: '下发结果待核对：' + error.message };
-      message = state.error;
+      if (session && !force) {
+        const current = session;
+        const data = await request('presence', {session:current});
+        if (session === current && data.control !== 'manual') session = '';
+      } else await request('status' + (force ? '?probe=1' : ''), null);
+    } catch (e) {
+      feedback = e.message;
+      if (session && (!state.owner_page || state.control !== 'manual' || e.message.includes('没有手动控制权'))) session = '';
     } finally {
-      sending = false;
       render();
-      schedule();
+      if (!document.hidden) timer = setTimeout(() => poll(), 2000);
     }
   }
 
-  presets.onclick = event => {
-    const button = event.target.closest('button');
-    if (button) send(Number(button.dataset.duty));
+  function stopHold(leaving=false) {
+    const was = held;
+    held = null;
+    clearInterval(hb);
+    if (!session || (!was && !leaving)) return;
+    const body = {session, seq:++seq};
+    if (leaving) session = '';
+    render();
+    request(leaving ? 'leave' : 'release', body, {keepalive:true})
+      .catch(e => { feedback = e.message; }).finally(render);
+  }
+
+  async function begin() {
+    if (send.disabled || held || !session) return;
+    if (duty() === 0) { held = {}; stopHold(); return; }
+    const press = held = {value:duty()};
+    const current = session;
+    feedback = '';
+    render();
+    try {
+      const reply = await request('press', {session:current, seq:++seq});
+      if (held !== press || session !== current) return;
+      const packet = () => ({session:current, seq:++seq, press:reply.press});
+      await request('duty', {...packet(), duty:press.value});
+      if (held !== press || session !== current) return;
+      let pending = false;
+      hb = setInterval(async () => {
+        if (pending || held !== press) return;
+        try {
+          pending = true;
+          await request('renew', packet());
+        } catch (e) {
+          if (held === press) { feedback = e.message; stopHold(); }
+        } finally { pending = false; render(); }
+      }, 200);
+    } catch (e) {
+      if (held === press) { feedback = e.message; stopHold(); }
+    } finally { render(); }
+  }
+
+  for (const [val, desc] of presets) {
+    const b = document.createElement('button'), label = document.createElement('small');
+    b.type = 'button'; b.dataset.duty = val; label.textContent = desc; b.append(val, label);
+    b.onclick = () => { slider.value = input.value = String(val); render(); };
+    el('presets').append(b);
+  }
+  el('take').onclick = async () => {
+    change = true; feedback = '正在确认板端让权'; render();
+    try {
+      const reply = await request('take', {page});
+      session = reply.session; seq = 0; feedback = '';
+      if (document.hidden) stopHold(true);
+    } catch (e) { feedback = e.message; }
+    finally { change = false; render(); }
   };
+  el('restore').onclick = async () => {
+    change = true; feedback = '正在回零并归还板端控制权'; render();
+    try {
+      await request('restore', {session, seq:++seq});
+      session = ''; feedback = '控制权已归还板端';
+    } catch (e) {
+      feedback = e.message;
+      if (state.control !== 'manual') session = '';
+    } finally { change = false; render(); }
+  };
+  el('zero').onclick = () => {
+    if (!held) held = {};
+    stopHold();
+  };
+  el('form').onsubmit = e => e.preventDefault();
   slider.oninput = () => { input.value = slider.value; render(); };
-  input.oninput = () => { if (dutyValue() !== null) slider.value = input.value; render(); };
-  el('winch-form').onsubmit = event => { event.preventDefault(); send(dutyValue()); };
-  el('winch-probe').onclick = () => probe(true);
+  input.oninput = () => { if (duty() !== null) slider.value = input.value; render(); };
+  send.onpointerdown = e => {
+    if (e.button !== 0 || !e.isPrimary || held) return;
+    e.preventDefault(); send.setPointerCapture(e.pointerId); void begin();
+  };
+  for (const evt of ['pointerup','pointercancel','lostpointercapture']) send.addEventListener(evt, () => stopHold());
+  send.onkeydown = e => {
+    if ([' ', 'Enter'].includes(e.key)) { e.preventDefault(); if (!e.repeat) void begin(); }
+  };
+  send.onkeyup = e => { if ([' ', 'Enter'].includes(e.key)) { e.preventDefault(); stopHold(); } };
+  send.onblur = () => stopHold();
+  window.addEventListener('blur', () => stopHold());
+  window.addEventListener('pagehide', () => stopHold(true));
   document.addEventListener('visibilitychange', () => {
-    clearTimeout(timer);
-    if (http && !document.hidden) probe(false);
+    if (document.hidden) { clearTimeout(timer); stopHold(true); }
+    else void poll();
   });
-  if (!http) message = '需通过 car-web 或 serve.sh 启动服务以控制绕线器。';
+  el('probe').onclick = () => { feedback = ''; void poll(true); };
   render();
-  if (http) probe(false);
+  if (http && panel) void poll();
 })();

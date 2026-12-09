@@ -18,7 +18,8 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/car_web"))
-from winch import WinchClient, resolve_winch_config, validate_duty
+from winch import resolve_winch_config
+from winch_broker import BrokerClient
 sys.path.insert(0, str(ROOT / "src/localization/car_bridge/src"))
 from car_bridge import calib
 
@@ -153,38 +154,41 @@ class CarWebWinch:
         self.port = port
 
     def probe(self, force=False):
-        return self._request("GET", "/api/winch/status" + ("?probe=1" if force else ""))
+        return self._request("GET", "/api/winch/status" + ("?probe=1" if force else ""))[1]
 
-    def send_duty(self, duty):
-        payload = json.dumps({"duty": validate_duty(duty)})
-        return self._request("POST", "/api/winch/duty", payload)
+    def command(self, action, body):
+        from manual_control import ACTIONS
+        if action not in ACTIONS:
+            raise ValueError("未知绞盘操作")
+        return self._request("POST", "/api/winch/" + action, json.dumps(body))
 
     def _request(self, method, path, payload=None):
-        connection = HTTPConnection("127.0.0.1", self.port, timeout=4)
+        connection = HTTPConnection("127.0.0.1", self.port, timeout=23)
         try:
-            connection.request(method, path, payload, {"Content-Type": "application/json"})
+            connection.request(method, path, payload, {"Content-Type": "application/json",
+                                                      "Origin": f"http://127.0.0.1:{self.port}"})
             with connection.getresponse() as response:
-                if response.status not in (200, 502, 503):
+                if response.status not in (200, 400, 409, 502, 503):
                     raise ValueError(f"HTTP {response.status}")
                 state = json.loads(response.read(65536))
                 if not isinstance(state, dict) or type(state.get("configured")) is not bool or "online" not in state:
                     raise ValueError("状态格式无效")
-                return state
+                return response.status, state
         except (OSError, HTTPException, ValueError) as exc:
             message = "下发结果待核对" if method == "POST" else "无法读取绕线器状态"
-            return dict(available=False, configured=False, online=None,
+            return 503, dict(available=False, configured=False, online=None,
                         error=f"{message}，请检查本机 {self.port} 小车控制台：{exc}")
         finally:
             connection.close()
 
 
 class TetherConfig:
-    def __init__(self, cache, temporary_path, urls=None, host=None, port=None, timeout=.5, car_web_port=None):
+    def __init__(self, cache, temporary_path, urls=None, host=None, port=None, timeout=.5, car_web_port=None, board_host=None):
         self.urls = resolve_car_ws_urls(urls, ROOT)
         self.sites = load_site_calibrations(ROOT)
         self.store = AlignmentStore(cache / "tether_alignment.json", temporary_path)
         if car_web_port is None:
-            self.winch = WinchClient(*resolve_winch_config(host, port, ROOT / "tools/car_web"), timeout)
+            self.winch = BrokerClient(*resolve_winch_config(host, port, ROOT / "tools/car_web"), timeout, board_host)
         else:
             self.winch = CarWebWinch(car_web_port)
 

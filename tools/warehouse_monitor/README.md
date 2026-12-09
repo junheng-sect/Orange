@@ -155,6 +155,6 @@ python3 "$ORANGE_ROOT"/tools/warehouse_monitor/export_dll_drift.py "$bag" "${bag
 - **收放与 DUTY**。几何卡片显示两端直线距离、高度差、相对航向和距离变化率。连线的弯曲仅用于示意。板端消息新鲜时显示自动节点模式、目标 DUTY 和节点径向速度；缺少自动遥测时，从两端距离最近 0.5 s 的拟合斜率显示几何趋势。移动锚点模式下，连线与高度差取自板端 `/tether_winch_control/endpoints`，距离、径向速度和最近 TCP 写出取自同一控制节点；数据失效时清空控制几何。TCP 徽章反映桌面到设备的握手结果，最近下发值记录该桌面服务的写入。实际放出线长和电机力矩均无硬件回传。
 - **行车操作**。选点位先读取用户点、预览车端规划并显示路径长度，再确认出发。摇杆按住才发速度，松手、页面隐藏或窗口失焦会发零。紧急停止只控制小车。
 - **配置**。小车地址优先级为 `--car-ws`（可重复、可逗号分隔）、`CAR_ROSBRIDGE_URLS`、独立小车页的 `config.local.js`、`CAR_HOST`、默认 mDNS 主机。绕线器支持 `--winch-host`、`--winch-port`、`--winch-timeout`，复用 [小车控制台的配置和协议](../car_web/README.md)。仅联合页面的 CSP 放行配置中的小车 WebSocket 来源。
-- 如果电脑上已运行独立小车控制台，可用 `warehouse-monitor --car-web-port 8080` 让两个页面共用绕线器连接和最近下发记录。此模式从本机小车控制台读取设备地址和 TCP 超时；小车控制台停止时，联合面板会显示连接错误。
+- 两个页面默认共用同一台电脑的手动控制后端。点「手动接管绞盘」并确认板端让权后，选档、按住输出、松手回零。点「归还板端」先回零。任务启动前可归还待命；自动节点运行中由板端复核定位、锚点和通信后恢复收放线。也可用 `warehouse-monitor --car-web-port 8080` 经独立小车控制台转发相同的操作。此模式从本机小车控制台读取设备地址和 TCP 超时；小车控制台停止时，联合面板会显示连接错误。
 - **构建**。在本目录运行 `./node_modules/.bin/esbuild tether.js --bundle --format=iife --minify --target=es2020 --supported:template-literal=false --outfile=web/tether.js`。若修改共用的地图渲染源码，还需按上面的命令重新打包 `monitor.js`。
 - **验证**。运行 `node --test test_tether_math.mjs`、`python3 -m unittest test_tether_console` 和 `node --test test_tether_ui.cjs`（Chrome、Playwright）。设置 `TETHER_SCREENSHOT` 可保存浏览器测试截图。板端 `test_tether_telemetry.py` 需在已加载工作空间的 ROS Noetic 环境运行。

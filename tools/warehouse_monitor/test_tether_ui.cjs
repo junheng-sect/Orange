@@ -63,8 +63,25 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   const port = await listen(temp);
   await new Promise(resolve => temp.close(resolve));
   const base = 'http://127.0.0.1:' + port;
+  // Substitute only the SSH ownership RPC; both real web apps share their Unix broker.
+  const driver = path.resolve(__dirname, '../../src/drivers/tether_winch_control/src');
+  await fs.writeFile(path.join(cache,'ssh'), `#!/usr/bin/env python3
+import json,sys
+sys.path.insert(0, ${JSON.stringify(driver)})
+from tether_winch_control.ownership import Authority
+req=json.load(sys.stdin)
+assert req['endpoint']==['127.0.0.1',${winchPort}]
+print(json.dumps(Authority().command(req['action'],req['token'],req['revision'])))
+`, {mode:0o700});
+  const env = {...process.env, PATH:cache+':'+process.env.PATH, HOME:cache, TMPDIR:cache,
+    ORANGE_WINCH_STATE_DIR:path.join(cache,'board')};
+  const extra=net.createServer(), carPort=await listen(extra);
+  await new Promise(resolve=>extra.close(resolve));
+  const carServer=spawn('python3',['-B',path.resolve(__dirname,'../car_web/server.py'),String(carPort),
+    '--host','127.0.0.1','--winch-host','127.0.0.1','--winch-port',String(winchPort)],{env});
+  t.after(()=>carServer.kill());
   const child = spawn('python3', ['-B', path.join(__dirname, 'desktop.py'), '--offline', '--port', String(port), '--cache', cache, '--car-ws', 'ws://127.0.0.1:19090', '--winch-host', '127.0.0.1', '--winch-port', String(winchPort)], {
-    stdio: ['ignore', 'pipe', 'pipe']
+    stdio: ['ignore', 'pipe', 'pipe'],env
   });
   t.after(async () => {
     if (child.exitCode === null) {
@@ -242,9 +259,45 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   const stored = JSON.parse(await fs.readFile(path.join(cache, 'tether_alignment.json')));
   assert.equal(stored[indoor + '::88'].source, 'colocated');
   assert.equal(await page.isVisible('#auto-warning'), true);
+  const controls = await browser.newPage();
+  await controls.goto('http://127.0.0.1:'+carPort+'/');
+  await page.bringToFront();
+  await page.click('#winch-take');
   await page.click('[data-duty="220"]');
+  assert.ok(!frames.includes('DUTY=220#'));
+  await controls.locator('#winch-probe').evaluate(b=>b.click());
+  await controls.waitForFunction(()=>document.querySelector('#winch-owner').textContent.includes('系留联合页'));
+  assert.equal(await controls.isDisabled('#winch-send'),true);
+  const send=page.locator('#winch-send');
+  await send.focus(); await page.keyboard.down('Space');
   await page.waitForFunction(() => document.querySelector('#winch-last-duty').textContent === '220');
+  await new Promise(resolve=>setTimeout(resolve,850));
+  assert.equal(frames.filter(Boolean).at(-1),'DUTY=220#');
+  await page.keyboard.up('Space');
+  await page.waitForFunction(() => document.querySelector('#winch-last-duty').textContent === '0');
   assert.ok(frames.includes('DUTY=220#'));
+  await send.focus(); await page.keyboard.down('Space');
+  await page.waitForFunction(() => document.querySelector('#winch-last-duty').textContent === '220');
+  await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
+  await page.waitForFunction(() => document.querySelector('#winch-last-duty').textContent === '0');
+  await page.keyboard.up('Space');
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  await controls.bringToFront();
+  await controls.click('#winch-probe');
+  await controls.click('#winch-take');
+  await controls.click('[data-duty="100"]');
+  await controls.locator('#winch-send').focus(); await controls.keyboard.down('Space');
+  await controls.waitForFunction(()=>document.querySelector('#winch-last-duty').textContent==='100');
+  await controls.close();
+  await page.waitForFunction(()=>document.querySelector('#winch-last-duty').textContent==='0');
+  await new Promise(resolve=>setTimeout(resolve,750));
+  assert.equal(frames.filter(Boolean).at(-1),'DUTY=0#');
+  await page.click('#winch-take');
+  await page.getByRole('button', {name:'归还板端', exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('#winch-msg').textContent.includes('控制权已归还板端'));
+  assert.equal(await page.isDisabled('#winch-send'),true);
+  assert.equal(JSON.parse(await fs.readFile(path.join(cache,'board/authority.json'))).mode,'auto');
+  assert.equal(frames.filter(Boolean).at(-1),'DUTY=0#');
   assert.ok(frames.includes(''));
   await page.click('#car-points');
   await page.click('#car-preview');

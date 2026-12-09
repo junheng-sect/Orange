@@ -26,6 +26,7 @@ from scan_connection import ScanConnection
 from viewer_walls import pack_display, viewer_payload
 from inspection import Conflict, Inspection
 from tether_config import TetherConfig, csp_connect_sources
+from manual_control import ACTIONS as WINCH_ACTIONS
 from task_dispatch import Dispatch, TaskConflict, catalog
 
 
@@ -324,7 +325,8 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
             if not self.allowed_host() or (origin and origin != "http://" + host):
                 self.send_error(403)
                 return
-            if self.path in ("/api/tether/alignment", "/api/winch/duty"):
+            winch_action = self.path.rsplit("/", 1)[-1]
+            if self.path == "/api/tether/alignment" or (self.path == "/api/winch/" + winch_action and winch_action in WINCH_ACTIONS):
                 if not self.tether_origin(require=True):
                     return
                 try:
@@ -335,8 +337,8 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
                     if self.path.endswith("/alignment"):
                         self.json_reply(tether.store.write(body["droneMapId"], body["carMapId"], body))
                     else:
-                        state = tether.winch.send_duty(body["duty"])
-                        self.json_reply(state, 200 if state["online"] else (502 if state["configured"] else 503))
+                        code, state = tether.winch.command(winch_action, body)
+                        self.json_reply(state, code)
                 except (KeyError, TypeError, ValueError, RecursionError) as error:
                     self.json_reply({"error": str(error)}, 400)
                 except OSError as error:
@@ -488,7 +490,7 @@ def main():
     scans = None if args.offline else ScanConnection(SSH, args.host)
     try:
         tether = TetherConfig(args.cache, temporary_path, args.car_ws, args.winch_host, args.winch_port,
-                              args.winch_timeout, car_web_port=args.car_web_port)
+                              args.winch_timeout, car_web_port=args.car_web_port, board_host=args.host)
     except (ValueError, OSError, SyntaxError) as exc:
         parser.error(str(exc))
     with (closing(scans) if scans else nullcontext()), serve(
