@@ -59,7 +59,7 @@ def catalog(root, cache=None, board=False):
                               mapId=vertical_profile.MAP, automatic=True, fixed=False, points=[], stops=[],
                               verticalParameters=vertical_profile.FOLLOW_PARAMETERS, hover=3., delay=3.,
                               route='车顶起飞并悬停 3 s，飞机沿初始车头方向前飞，到点停稳后 M65 跟进相同距离',
-                              finish='小车停车，对准原车顶落点至 3 cm 内连续 2 s 后慢降上锁'))
+                              finish='小车停车，对准原车顶落点至 5 cm 内连续 1 s 后慢降上锁'))
     data['tasks'].append(dict(id=MANUAL_FASTLIO, label='手飞', title='FAST-LIO 融合',
                               mapId=None, automatic=False, manual=True, fixed=False, points=[], stops=[],
                               route='自由手飞，FAST-LIO2 通过 MAVROS 发送位姿和速度',

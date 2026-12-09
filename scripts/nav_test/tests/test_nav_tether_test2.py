@@ -119,7 +119,7 @@ echo resumed
         waited = h.runner.flight['forward_settled_wall'] - h.runner.record['legs'][0]['hold_end_wall']
         self.assertGreaterEqual(waited, 1.)
         self.assertLess(waited, 1.1)
-        self.assertGreater(h.land_at-h.vendor.still_at, 4.)
+        self.assertGreater(h.land_at-h.vendor.still_at, 3.)
         self.assertEqual(h.land_calls, 1)
         self.assertAlmostEqual(car.report['stop_error_m'], .06)
         np.testing.assert_allclose(h.runner.landing_goal[:2],
@@ -144,7 +144,7 @@ echo resumed
         h, result = self.run_flight(1., yaw=-1.7)
         self.assertTrue(result, h.runner.flight.get('reason'))
         self.assertEqual(len(h.client.goals), 1)
-        self.assertGreaterEqual(h.land_at-h.vendor.still_at, 4.)
+        self.assertGreaterEqual(h.land_at-h.vendor.still_at, 3.)
         self.assertEqual(h.land_calls, 1)
 
     def test_forward_settle_restarts_after_speed_spike(self):
@@ -211,11 +211,11 @@ echo resumed
                     if .5 <= h.clock.t - ready_at < .7:
                         v.y = .11
 
-        h, success = self.run_flight(.97, yaw=0., odom_hook=hover)
+        h, success = self.run_flight(.95, yaw=0., odom_hook=hover)
         self.assertTrue(success, h.runner.flight.get('reason'))
         self.assertEqual(len(h.client.goals), 1)
-        self.assertGreaterEqual(h.land_at - ready_at, 2.7)
-        self.assertLess(h.land_at - ready_at, 2.85)
+        self.assertGreaterEqual(h.land_at - ready_at, 1.7)
+        self.assertLess(h.land_at - ready_at, 1.85)
         self.assertEqual(h.land_calls, 1)
 
     def test_short_roof_correction_requires_slow_start_and_finish(self):

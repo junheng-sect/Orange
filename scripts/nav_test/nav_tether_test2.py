@@ -11,13 +11,14 @@ import rospy
 from drone_navigation.core import check_goal_bounds, heading
 from nav_indoor_takeoff_land import VerticalFlight
 from nav_outdoor_full import Stopped, run_full, say
-from tether_m65 import REST_S, TripError, rotate, wrap
+from tether_m65 import TripError, rotate, wrap
 from tether_test2_entry import interrupt_task, open_trip
 from vertical_profile import FOLLOW_PARAMETERS, MAX_MAP_Z, TETHER_FOLLOW, arguments, validate_web
 
 
 FORWARD_XY_TOLERANCE = .10
-ROOF_XY_TOLERANCE = .03
+ROOF_XY_TOLERANCE = .05
+ROOF_SETTLE_SEC = 1.
 HOVER_SPEED_LIMIT = .10
 
 
@@ -124,7 +125,8 @@ class FollowFlight(VerticalFlight):
             if error > .10+1e-9:
                 raise Stopped('车顶落点误差 %.3f m 超过 10 cm' % error)
             if self.aligned and error > ROOF_XY_TOLERANCE+1e-9:
-                raise Stopped('车顶落点误差 %.3f m 超过下降许可 3 cm' % error)
+                raise Stopped('车顶落点误差 %.2f mm 超过下降许可 %.0f mm' %
+                              (error * 1000, ROOF_XY_TOLERANCE * 1000))
 
     def send_translation(self, target):
         i = len(self.record['legs'])
@@ -137,7 +139,7 @@ class FollowFlight(VerticalFlight):
         self.yaws = [self.home_yaw, self.home_yaw]
         self.send_leg(i, target, gm, heading(r, self.home_yaw))
 
-    def wait_settled(self, target, tolerance, roof=False, seconds=REST_S):
+    def wait_settled(self, target, tolerance, *, seconds, roof=False):
         until, since = time.monotonic()+10., None
         while time.monotonic() < until:
             self.guard(stopped=True)
@@ -171,11 +173,10 @@ class FollowFlight(VerticalFlight):
             self.reprepare()
             self.guard()
             self.send_translation(self.landing_goal)
-        # A new prepare captures the measured hold point. Capture inside 3 cm first,
-        # then count the final 2 s on the very hold stream the landing RPC will use.
+        # Reprepare inside the roof tolerance, then time the hold used for landing.
         self.wait_settled(self.landing_goal, ROOF_XY_TOLERANCE, roof=True, seconds=0.)
         self.reprepare()
-        self.wait_settled(self.landing_goal, ROOF_XY_TOLERANCE, roof=True)
+        self.wait_settled(self.landing_goal, ROOF_XY_TOLERANCE, roof=True, seconds=ROOF_SETTLE_SEC)
         self.aligned = True
         self.flight['aligned_wall'] = time.time()
         self.save()
