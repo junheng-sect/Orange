@@ -48,6 +48,12 @@ class TetherFixture:
             self.closed_bag.set()
 
     def publish(self, phase, height):
+        if self.scenario == 'tether_manual' and phase == 'HOVER' and not self.injected:
+            from tether_winch_control.ownership import Authority
+            gate = Authority()
+            assert gate.directory == self.out/'authority'
+            gate.command('take', 'e'*64, gate.read()['revision'])
+            self.injected = True
         if self.scenario == 'tether_tcp_loss' and phase == 'TAKEOFF' and height > .1 and not self.injected:
             self.server.close()
             self.injected = True

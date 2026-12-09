@@ -379,7 +379,9 @@ nt_launch_reloc() {
     launch=(env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 rosrun)
   fi
   start_child "$PF_RELOC" "$NT_LOG_DIR/reloc.log" "${launch[@]}" drone_relocalization relocalize --map "$MAP" --config "$RELOC_CONFIG" --save "$OUT" "${opts[@]}"
-  if [ -n "$MAP_FRAME" ]; then start_child "$PF_CAR" "$NT_LOG_DIR/car_bridge.log" roslaunch car_bridge car_bridge.launch drone_map:="$MAP" frames:="$MAP_FRAME"; fi
+  local car_args=()
+  if [[ -n ${NT_CAR_ENDPOINT:-} ]]; then car_args+=("car_rosbridge:=$NT_CAR_ENDPOINT"); fi
+  if [ -n "$MAP_FRAME" ]; then start_child "$PF_CAR" "$NT_LOG_DIR/car_bridge.log" roslaunch car_bridge car_bridge.launch drone_map:="$MAP" frames:="$MAP_FRAME" "${car_args[@]}"; fi
 }
 
 # The resolved config, limits and prior-grid identity are local to nt_bringup.

@@ -49,7 +49,7 @@ done
 if [[ $port == 11452 ]]; then
   rosparam load "$DIR/../indoor_fly_nav.yaml" /drone_nav
   shift || true
-  cases=(normal platform_030 platform_050 zero early_arm map_unknown map_occupied height_limit speed_mismatch drift takeover stale_landing landing_drift tether_normal tether_before_takeoff tether_tcp_loss tether_silent)
+  cases=(normal platform_030 platform_050 zero early_arm map_unknown map_occupied height_limit speed_mismatch drift takeover stale_landing landing_drift tether_normal tether_manual tether_before_takeoff tether_tcp_loss tether_silent)
   if (( $# )); then cases=("$@"); fi
   for scenario in "${cases[@]}"; do
     python3 -B -u "$DIR/integration_vertical.py" "$OUT/$scenario" "$scenario" 2>&1 | tee -a "$OUT/integration.log"

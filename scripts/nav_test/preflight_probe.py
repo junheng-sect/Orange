@@ -13,7 +13,7 @@ import threading
 import time
 
 import yaml
-from vertical_profile import PARAMETERS, validate_value
+from vertical_profile import PARAMETERS, TASK, TETHER_FOLLOW, validate_value
 
 
 class Deadline(BaseException):
@@ -90,7 +90,7 @@ def write_config(document, folder, preview, destination, task, height, land_vel=
     cfg['map_id'] = str(folder)
     if task == 'test_indoor6':
         cfg['takeoff_height'] = .50
-    elif task == 'test_indoor_takeoff_land':
+    elif task in (TASK, TETHER_FOLLOW):
         if land_vel is None:
             land_vel = PARAMETERS['land_vel']['default']
         cfg.update(takeoff_height=float(height), vertical_test_guard=True,

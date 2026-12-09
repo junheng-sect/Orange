@@ -13,6 +13,7 @@
   -->
   <arg name="record"     default="true"/>
   <arg name="winch"      default="true"/>
+  <arg name="winch_anchor" default="fixed"/>
   <arg name="winch_high_duty" default=""/>
   <arg name="bag_prefix" default="noprop"/>
   <arg name="bag_dir"    default="$(env HOME)/test_data/bags"/>
@@ -27,6 +28,7 @@
   <!-- winch:=false 完全跳过该包解析与节点启动 -->
   <group if="$(arg winch)">
     <include file="$(find tether_winch_control)/launch/tether_winch.launch">
+      <arg name="anchor_mode" value="$(arg winch_anchor)"/>
       <arg name="high_duty" value="$(arg winch_high_duty)"/>
     </include>
   </group>

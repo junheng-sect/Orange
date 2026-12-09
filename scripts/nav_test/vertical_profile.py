@@ -1,7 +1,11 @@
 """Parameters shared by the indoor vertical test, its CLI and the web dispatcher."""
 import argparse
+import sys
 
 TASK = 'test_indoor_takeoff_land'
+TETHER_TASK = 'tether_test1'
+TETHER_FOLLOW = 'tether_test2'
+VERTICAL_TASKS = (TASK, TETHER_TASK, TETHER_FOLLOW)
 MAP = '20261114_101654_indoor_fly_raw_000001'
 MAX_MAP_Z = 1.70
 PARAMETERS = {
@@ -10,11 +14,33 @@ PARAMETERS = {
     'delay': dict(default=3., min=1., max=4., label='解锁倒计时', unit='s'),
     'land_vel': dict(default=.10, min=.10, max=.20, label='降落速度', unit='m/s'),
 }
+TETHER_PARAMETERS = {'height': dict(PARAMETERS['height'], default=.70), 'land_vel': PARAMETERS['land_vel']}
+FOLLOW_PARAMETERS = {
+    'height': dict(TETHER_PARAMETERS['height'], label='相对车顶起飞高度'),
+    # The M65 arrival feedback already accepts poses within 0.18 m of its goal.
+    'distance': dict(default=1., min=.20, label='车机共用前进距离', unit='m'),
+    'land_vel': TETHER_PARAMETERS['land_vel'],
+}
 
 
-def validate_value(key, value):
-    spec = PARAMETERS[key]
-    if type(value) not in (float, int) or not spec['min'] <= value <= spec['max']:
+def validate_web(task, values):
+    if task == TETHER_FOLLOW and isinstance(values, dict):
+        # Older requests and board receipts used a fixed one-metre route.
+        values = {'distance': FOLLOW_PARAMETERS['distance']['default'], **values}
+    if task in (TETHER_TASK, TETHER_FOLLOW):
+        specs = FOLLOW_PARAMETERS if task == TETHER_FOLLOW else TETHER_PARAMETERS
+        if not isinstance(values, dict) or values.keys() != specs.keys():
+            label = '系流test2' if task == TETHER_FOLLOW else '系流test1'
+            raise ValueError(label + ' 需要' + '、'.join(spec['label'] for spec in specs.values()))
+        return {key: validate_value(key, values[key], specs) for key in specs}
+    return validate(values)
+
+
+def validate_value(key, value, specs=PARAMETERS):
+    spec = specs[key]
+    if type(value) not in (float, int) or not spec['min'] <= value <= spec.get('max', sys.float_info.max):
+        if 'max' not in spec:
+            raise ValueError('%s 须为不小于 %g %s 的有限数值' % (spec['label'], spec['min'], spec['unit']))
         raise ValueError('%s 应在 %g–%g %s 范围内' %
                          (spec['label'], spec['min'], spec['max'], spec['unit']))
     return value
@@ -26,13 +52,11 @@ def validate(values):
         values = {'land_vel': PARAMETERS['land_vel']['default'], **values}
     if not isinstance(values, dict) or values.keys() != PARAMETERS.keys():
         raise ValueError('原地起降任务参数缺失或含未知字段')
-    for key in PARAMETERS:
-        validate_value(key, values[key])
-    return values
+    return {key: validate_value(key, values[key]) for key in PARAMETERS}
 
 
-def arguments(parser):
-    for key, spec in PARAMETERS.items():
+def arguments(parser, specs=PARAMETERS):
+    for key, spec in specs.items():
         parser.add_argument('--' + key.replace('_', '-'), type=float, default=spec['default'], help=spec['label'])
 
 

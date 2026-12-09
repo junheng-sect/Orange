@@ -103,6 +103,7 @@ def main(out, scenario):
         fixture.vertical_status['vertical_test_height'] = height
     out.mkdir(parents=True, exist_ok=True)
     if scenario.startswith('tether_'):
+        os.environ['ORANGE_WINCH_STATE_DIR'] = str(out/'authority')
         from vertical_tether_fixture import TetherFixture
         fixture.tether = TetherFixture(out, scenario)
     cfg = rospy.get_param('/drone_nav/config')
@@ -155,11 +156,11 @@ def main(out, scenario):
                 time.sleep(.02)
             assert False in permits
             why = dict(early_arm='解锁', map_unknown='预检等待', map_occupied='occupied', height_limit='限高',
-                       tether_before_takeoff='绞盘', tether_tcp_loss='绞盘', tether_silent='绞盘',
+                       tether_manual='手动接管', tether_before_takeoff='绞盘', tether_tcp_loss='绞盘', tether_silent='绞盘',
                        drift='水平偏移', takeover='模式', stale_landing='断流', landing_drift='水平偏移',
                        speed_mismatch='任务 0.15，配置 0.15，网关 0.1')[scenario]
             assert why in flight['reason'], flight['reason']
-        airborne = success or scenario in ('tether_tcp_loss','tether_silent','drift','takeover','stale_landing','landing_drift')
+        airborne = success or scenario in ('tether_manual','tether_tcp_loss','tether_silent','drift','takeover','stale_landing','landing_drift')
         assert fixture.takeoff_count == int(airborne)
         assert fixture.land_count == int(success or scenario in ('stale_landing','landing_drift','tether_silent'))
         assert len(fixture.requests) == int(airborne)

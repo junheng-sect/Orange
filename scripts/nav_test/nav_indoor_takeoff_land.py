@@ -10,7 +10,6 @@ import numpy as np
 import rospy
 from mavros_msgs.srv import ParamGet
 from std_msgs.msg import Bool
-from std_srvs.srv import SetBool
 
 from drone_navigation.core import check_goal_bounds, wrap
 from drone_navigation.ros_common import TakeoffTransition, fresh
@@ -20,6 +19,9 @@ from vertical_profile import MAP, MAX_MAP_Z, PARAMETERS, TASK, arguments, valida
 
 class VerticalFlight(FullRunner):
     test_name = record_prefix = TASK
+    record_parameters = tuple(PARAMETERS)
+    anchor_mode = "fixed"
+    anchor_label = "固定锚点"
     route = names = holds = ()
     validate_points = staticmethod(tuple)  # This runner has no route or action client.
 
@@ -33,23 +35,29 @@ class VerticalFlight(FullRunner):
         self.winch = None
         self.winch_at = None
         self.tether_fixed = getattr(self.a, 'tether_fixed', False)
-        if self.tether_fixed:
+        if self.tether_fixed or self.anchor_mode == "car":
+            from tether_winch_control.ownership import Authority
             from tether_winch_control.msg import WinchStatus
+            self.winch_owner = Authority()
+            self.start_handoffs = self.winch_owner.read().get('handoffs', 0)
             self.winch_sub = rospy.Subscriber('/tether_winch_control/status', WinchStatus,
                                               self.on_winch, queue_size=10, tcp_nodelay=True)
 
     def winch_problem(self):
-        if not self.tether_fixed:
+        if not self.tether_fixed and self.anchor_mode != "car":
             return ''
+        owner = self.winch_owner.read()
+        if owner['mode'] != 'auto' or owner.get('handoffs', 0) != self.start_handoffs:
+            return '绞盘已手动接管，本轮自动飞行终止，请飞手接管'
         m = self.winch
         if not fresh(m, self.winch_at, .5):
-            return '固定锚点绞盘状态未收到、已过期或断流（0.5 s）'
-        if m._connection_header.get('anchor_mode') != 'fixed' or m.transport != 'tcp':
-            return '绞盘状态来源与固定锚点 TCP 配置不一致'
+            return self.anchor_label + '绞盘状态未收到、已过期或断流（0.5 s）'
+        if m._connection_header.get('anchor_mode') != self.anchor_mode or m.transport != 'tcp':
+            return '绞盘状态来源与%s TCP 配置不一致' % self.anchor_label
         if (not m.enabled or not m.command_valid or not m.input_valid
                 or m.mode not in ('LOW', 'MID', 'HIGH') or m.communication_error
                 or m.last_send_time.to_sec() <= 0 or not math.isfinite(m.last_sent_duty)):
-            return '固定锚点绞盘未就绪：%s，%s' % (m.mode, m.communication_error or m.reason)
+            return self.anchor_label + '绞盘未就绪：%s，%s' % (m.mode, m.communication_error or m.reason)
         return ''
 
     def on_winch(self, message):
@@ -58,7 +66,7 @@ class VerticalFlight(FullRunner):
             gap = self.winch_at is not None and now - self.winch_at > .5
             self.winch, self.winch_at = message, now
             if self.s.monitor:
-                why = self.winch_problem() or ('固定锚点绞盘状态曾断流' if gap else '')
+                why = self.winch_problem() or (self.anchor_label + '绞盘状态曾断流' if gap else '')
                 if why:
                     self.s.stop(why)
                     self.permit.publish(False)
@@ -81,36 +89,9 @@ class VerticalFlight(FullRunner):
         ready = '固定锚点绞盘已就绪。' if self.tether_fixed else ''
         return ready + '起飞点预检通过。通道 6 开录包，在 POSCTL 地面人工解锁，本次只原地起降一趟。'
 
-    def fallback_winch(self):
-        # Revoke flight permission first. A missing RPC or status must never delay takeover.
-        requested = time.time()
-        say('尝试禁用绞盘并回落 DUTY=0')
-
-        def disable():
-            try:
-                rospy.wait_for_service('/tether_winch_control/set_enabled', timeout=.5)
-                response = rospy.ServiceProxy('/tether_winch_control/set_enabled', SetBool)(False)
-                if not response.success:
-                    say('绞盘拒绝禁用：' + response.message)
-            except (rospy.ROSException, rospy.ServiceException) as error:
-                say('绞盘禁用服务未确认：' + str(error))
-
-        threading.Thread(target=disable, daemon=True).start()
-        until = time.monotonic() + 2.
-        while time.monotonic() < until and not rospy.is_shutdown():
-            with self.s.lock:
-                m = self.winch
-                if (m is not None and m._connection_header.get('anchor_mode') == 'fixed'
-                        and m.transport == 'tcp' and not m.enabled and not m.communication_error
-                        and m.last_sent_duty == 0 and m.last_send_time.to_sec() >= requested):
-                    say('绞盘回落 DUTY=0 已通过 TCP 写出，设备无执行回执')
-                    return
-            time.sleep(.05)
-        say('尚未确认本次回落 DUTY=0 的 TCP 写入')
-
     def create_records(self):
         super().create_records()
-        self.flight.update(parameters={key: getattr(self.a, key) for key in PARAMETERS},
+        self.flight.update(parameters={key: getattr(self.a, key) for key in self.record_parameters},
                            tether_fixed=self.tether_fixed, max_horizontal_drift_m=0., MPC_TKO_RAMP_T=None)
         self.save()
 
@@ -203,8 +184,7 @@ class VerticalFlight(FullRunner):
         self.check_map_ceiling()
         return super().preflight_targets()  # FullRunner adds the takeoff endpoint to the empty route.
 
-    def guard(self, **kwargs):
-        super().guard(**kwargs)
+    def guard_geometry(self):
         if self.home is None:
             return
         p, _, _ = self.s.pose()
@@ -217,6 +197,12 @@ class VerticalFlight(FullRunner):
                 raise Stopped('原地起降水平偏移 %.3f m，超过 0.15 m' % drift)
             if (self.reference[0] @ p + self.reference[1])[2] > MAX_MAP_Z:
                 raise Stopped('超过室内地图限高 1.70 m')
+
+    def guard(self, **kwargs):
+        super().guard(**kwargs)
+        if self.home is None:
+            return
+        self.guard_geometry()
         with self.s.lock:
             self.require_winch()
             self.permit.publish(True)
@@ -259,9 +245,10 @@ class VerticalFlight(FullRunner):
         finally:
             if self.flight and self.flight['end'] != 'SUCCEEDED':
                 self.permit.publish(False)
-                say('原地起降中止：' + self.flight.get('reason', '流程中断'))
-                if self.tether_fixed:
-                    self.fallback_winch()
+                self.report_abort()
+
+    def report_abort(self):
+        say('原地起降中止：' + self.flight.get('reason', '流程中断'))
 
 
 def main():

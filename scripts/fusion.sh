@@ -11,6 +11,7 @@
 # 用法: ./fusion.sh [选项]
 #   --no-record         不启动 RC 触发录包节点（本次不会有 bag）
 #   --winch             启动绕线器控制（系留时显式开启）
+#   --winch-car         启动移动锚点绞盘（使用 winch_car.yaml）
 #   --winch-high-duty N  本次固定锚点收线档位，配合 --winch 使用
 #   --no-winch          不启动绕线器控制（默认，保留兼容）
 #   --no-camera         保留兼容；相机由任务或网页按需启动
@@ -92,6 +93,7 @@ DO_RECORD=1
 ALLOW_UNSYNCED_CLOCK=0
 DO_WINCH=0
 WINCH_HIGH_DUTY=""
+WINCH_ANCHOR=fixed
 BAG_PREFIX="noprop"
 TIMING_DIR=""
 TIMING_TMP=""
@@ -105,6 +107,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --no-record) DO_RECORD=0 ;;
     --winch) DO_WINCH=1 ;;
+    --winch-car) DO_WINCH=1; WINCH_ANCHOR=car ;;
     --winch-high-duty)
       [[ ${2:-} =~ ^[0-9]{1,3}$ ]] || { echo "--winch-high-duty 需要整数" >&2; exit 2; }
       WINCH_HIGH_DUTY=$((10#$2)); shift ;;
@@ -125,6 +128,9 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+if [[ -n $WINCH_HIGH_DUTY && $WINCH_ANCHOR == car ]]; then
+  echo '--winch-high-duty 仅适用于固定锚点' >&2; exit 2
+fi
 if [[ -n $WINCH_HIGH_DUTY && $DO_WINCH -eq 0 ]]; then
   echo "--winch-high-duty 需要同时启用 --winch" >&2; exit 2
 fi
@@ -225,7 +231,7 @@ alive() {
 # ------------------------------------------------------------------- 启动锁 ----
 # 用 >> 打开（不截断），抢锁失败时还能读到占用者留下的那行；锁随进程退出释放。
 if [[ ${ORANGE_FUSION_INHERITED_LOCK:-} == 1 ]]; then
-  [[ /proc/self/fd/200 -ef "$LOCK_FILE" ]] || { err "固定锚点预收未传递定位锁"; exit 1; }
+  [[ /proc/self/fd/200 -ef "$LOCK_FILE" ]] || { err "绞盘预收未传递定位锁"; exit 1; }
   unset ORANGE_FUSION_INHERITED_LOCK
 else
   exec 200>>"$LOCK_FILE"
@@ -620,7 +626,7 @@ fi
 
 if [ "$DO_WINCH" -eq 1 ]; then
   WINCH_ARG=true
-  log "绕线器：开启，使用 orange/src/drivers/tether_winch_control/config/winch.yaml"
+  log "绕线器：开启，锚点模式 $WINCH_ANCHOR"
   if [[ -n $WINCH_HIGH_DUTY ]]; then log "本次收线 DUTY=$WINCH_HIGH_DUTY"; fi
   warn "绕线器启动即发送备用 DUTY；定位通信就绪后按 YAML 自动启用；退出会尝试发送备用 DUTY"
 else
@@ -691,7 +697,7 @@ MAVROS_SEEN="$MAVROS_PID0"
 log "常驻 MAVROS：mavros_node pid=${MAVROS_PID0:-不在运行}（运行中重启会告警）"
 if [ "$DO_RECORD" -eq 1 ] || [ "$DO_WINCH" -eq 1 ]; then
   if spawn "$AUX_PIDFILE" tee roslaunch --screen "$AUX_LAUNCH" \
-       "record:=$REC_ARG" "winch:=$WINCH_ARG" "winch_high_duty:=$WINCH_HIGH_DUTY" \
+       "record:=$REC_ARG" "winch:=$WINCH_ARG" "winch_anchor:=$WINCH_ANCHOR" "winch_high_duty:=$WINCH_HIGH_DUTY" \
        bag_prefix:="$BAG_PREFIX" bag_dir:="$BAG_DIR"; then
     log "附属 roslaunch pid=$(proc_pid_now "$AUX_PIDFILE")（录包节点退出自动重启；绕线器退出不重启、只告警）"
   else
