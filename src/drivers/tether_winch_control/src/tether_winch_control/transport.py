@@ -49,7 +49,7 @@ class TcpTransport:
     hardware_feedback_valid = False
 
     def __init__(self, fallback_duty=0, host='192.168.31.87', port=8080,
-                 timeout_sec=0.2, resend_sec=1.0, on_error=None):
+                 timeout_sec=0.2, resend_sec=1.0, on_error=None, authority=None):
         self.fallback_duty = validate_duty(fallback_duty, 'fallback_duty')
         # Numeric IPv4 avoids an unbounded DNS lookup in the sender thread.
         try:
@@ -63,10 +63,12 @@ class TcpTransport:
         if not 0 < self.timeout <= 5 or self.resend < 0.05:
             raise ValueError('require 0 < timeout_sec <= 5 and resend_sec >= 0.05')
         self.address = (host, port)
+        self.authority = authority
         self.on_error = on_error
         self.cv = threading.Condition()
         self.target = self.fallback_duty
         self.generation = 0
+        self.final_written = False
         self.stopping = False
         self.started = False
         self.fault_latched = False
@@ -109,6 +111,22 @@ class TcpTransport:
                         communication_error=self.communication_error)
 
     def _send(self, duty, generation=None):
+        if self.authority is None:
+            return self._write(duty, generation)
+        with self.authority.locked() as state:
+            if state['mode'] != 'auto':
+                return False
+            return self._write(duty, generation)
+
+    def restore_zero(self):
+        # Called only while the node holds exclusive board ownership.
+        self._write(self.fallback_duty)
+        with self.cv:
+            self.target = self.fallback_duty
+            self.generation += 1
+            self.cv.notify_all()
+
+    def _write(self, duty, generation=None):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
             connection.settimeout(self.timeout)
             connection.connect(self.address)
@@ -163,7 +181,7 @@ class TcpTransport:
             deadline = time.monotonic() + self.resend
         # Serialized after any in-flight write: shutdown's final command is low.
         try:
-            self._send(self.fallback_duty)
+            self.final_written = self._send(self.fallback_duty)
         except OSError as error:
             self._failure(error, notify=False)
 

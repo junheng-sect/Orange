@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 import json
+import os
+import time
+from pathlib import Path
 import threading
 import unittest
 
@@ -12,6 +15,7 @@ from std_srvs.srv import SetBool
 from tf2_msgs.msg import TFMessage
 from tether_winch_control.msg import WinchStatus
 from test_transport import Server, wait_for
+from tether_winch_control.ownership import Authority
 
 
 class Integration(unittest.TestCase):
@@ -119,6 +123,29 @@ class Integration(unittest.TestCase):
             self.assertEqual(server.messages[-1], b'DUTY=0#')
             self.assertEqual(self.mode.mode, 'FAULT')
             self.assertTrue(enable(True).success)
+            wait_for(lambda: self.mode.mode == 'HIGH' and server.messages[-1] == b'DUTY=140#')
+            # Only exercise ownership on the private test endpoint and directory.
+            assert Path(os.environ['ORANGE_WINCH_STATE_DIR']).parent == Path('/tmp')
+            owner = Authority()
+            token = 'a' * 64
+            rev = owner.read()['revision']
+            granted = owner.command('take', token, rev)
+            wait_for(lambda: self.mode.mode == 'MANUAL' and not self.mode.enabled)
+            before = len(server.messages)
+            self.map_ok = False
+            wait_for(lambda: not self.mode.input_valid)
+            failed = owner.command('restore', token, granted['revision'])
+            self.assertEqual(failed['mode'], 'manual')
+            self.assertFalse(enable(True).success)
+            time.sleep(1.15)
+            self.assertEqual(len(server.messages), before)
+            self.speed = 0.
+            self.map_ok = True
+            wait_for(lambda: self.mode.input_valid)
+            self.assertEqual(owner.command('restore', token, failed['revision'])['mode'], 'auto')
+            wait_for(lambda: self.mode.enabled and self.mode.mode == 'LOW')
+            self.assertEqual(server.messages[before], b'DUTY=0#')
+            self.speed = .30
             wait_for(lambda: self.mode.mode == 'HIGH' and server.messages[-1] == b'DUTY=140#')
             rosnode.kill_nodes(['/tether_winch_control'])
             wait_for(lambda: server.messages[-1] == b'DUTY=0#')

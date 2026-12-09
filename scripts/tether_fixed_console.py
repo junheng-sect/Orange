@@ -19,6 +19,7 @@ WEB_DIR = ROOT / 'tools' / 'car_web'
 sys.path.insert(0, str(WEB_DIR))
 sys.path.append(str(ROOT / 'src/drivers/tether_winch_control/src'))  # Offline --describe.
 from winch import WinchClient, resolve_winch_config
+from tether_winch_control.ownership import Authority
 
 
 def show(message):
@@ -130,6 +131,11 @@ def prewind_guard():
 
 def prewind(client, duty, check):
     """A signal during the pulse still allows the final zero write."""
+    authority = Authority()
+    initial = authority.read()
+    if initial['mode'] != 'auto':
+        raise ValueError('绞盘已让权，请在手动控制页面点「归还板端」，成功后重新启动任务')
+    epoch = initial.get('handoffs', 0)
     interrupted = None
 
     def stop(signum, _frame):
@@ -142,7 +148,10 @@ def prewind(client, duty, check):
         check()
 
     def send(value):
-        result = client.send_duty(value)
+        with authority.locked() as owner:
+            if owner['mode'] != 'auto' or owner.get('handoffs', 0) != epoch:
+                raise ValueError('绞盘已让权，预收中止')
+            result = client.send_duty(value)
         if not result['online']:
             raise OSError('预收 DUTY=%s 写入失败：%s' % (value, result['error']))
 
@@ -173,15 +182,25 @@ def prewind(client, duty, check):
             raise SystemExit(128 + interrupted)
 
 
+def probe_fixed_winch(host, port, timeout):
+    # Only the empty, preflight handshake is retried. A Wi-Fi wakeup can outlast a DUTY write timeout.
+    attempts = 3
+    for attempt in range(1, attempts + 1):
+        try:
+            with socket.create_connection((host, port), timeout=max(2., timeout)):
+                return
+        except OSError as exc:
+            if attempt == attempts:
+                raise OSError(f'绞盘 {host}:{port} 连接失败（{attempts} 次 TCP 握手均失败，最后一次：{exc}）。请检查绞盘供电和 Wi-Fi。') from exc
+            show(f'[WARN] 绞盘 {host}:{port} 第 {attempt}/{attempts} 次握手失败（{exc}），0.5 秒后重试')
+            time.sleep(.5)
+
+
 def prepare_winch(settings, env, prewind_duty, no_prewind):
     if settings['transport'] == 'tcp':
         host, port = resolve_winch_config(None, None, WEB_DIR)
         socket.inet_pton(socket.AF_INET, host)
-        try:
-            with socket.create_connection((host, port), timeout=settings['tcp']['timeout_sec']):
-                pass
-        except OSError as exc:
-            raise OSError('绞盘 %s:%s 连接失败（%s）。请检查供电、Wi-Fi 和设备地址。' % (host, port, exc)) from exc
+        probe_fixed_winch(host, port, settings['tcp']['timeout_sec'])
         env.update(ORANGE_FIXED_WINCH_HOST=host, ORANGE_FIXED_WINCH_PORT=str(port))
         show('[ OK ] 绞盘 %s:%s TCP 已连通' % (host, port))
         if no_prewind:

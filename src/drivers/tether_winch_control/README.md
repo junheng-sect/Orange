@@ -78,12 +78,13 @@ FAST-LIO 重启或重定位后，需要核对坐标再启用；零偏移仅适�
 | 状态 | 自动目标 | TCP 行为 |
 | --- | --- | --- |
 | DISABLED | 无 | 发送 fallback_duty |
+| MANUAL | 无 | 桌面独占，板端暂停所有写入 |
 | LOW | low_duty | 发送低档 |
 | MID | mid_duty | 发送慢收档 |
 | HIGH | high_duty | 发送中收档 |
 | FAULT | 无，保持锁定 | 尝试发送 fallback_duty |
 
-默认 `auto_enable: true`：**TCP 模式启动即发送 fallback_duty**，等待足够新鲜定位及
+默认 `auto_enable: true`：板端持有控制权时，**TCP 模式启动即发送 fallback_duty**，等待足够新鲜定位及
 TCP 写入成功后，自动进入 LOW，随后按距离变化切换，无需调用启用服务。
 首次启用前若定位或网络暂未就绪，会持续等待恢复；首次自动启用后不再自动重试启用。
 运行期间故障仍保持锁定，可排查后重启节点或调用启用服务恢复。
@@ -94,11 +95,7 @@ TCP 写入成功后，自动进入 LOW，随后按距离变化切换，无需调
 
 ## TCP 协议和状态
 
-等价发送示例（会驱动真实设备，只在准备好时执行）：
-
-```bash
-printf '%s' 'DUTY=270#' | nc -N "$WINCH_HOST" "${WINCH_PORT:-8080}"
-```
+**手动操作使用网页接管入口。** 设备接收的帧形如 `DUTY=130#`。
 
 使用 Python 标准库 socket，无需运行 shell 或安装 nc。每条命令新建连接，发送 ASCII
 文本，不带换行，随后关闭写端并关闭连接。不等待或解释设备应答。
@@ -178,3 +175,8 @@ python3 "$ORANGE_ROOT"/src/drivers/tether_winch_control/scripts/simulate_winch \
 
 模拟只使用 mock，命令行参数独立于 YAML。构建和自动测试不能替代设备通信、实际力矩、
 温升及飞行测试。本包没有张力、电流或放线长度反馈。
+
+
+### 网页手动接管
+
+真实 TCP 发送、预收和关闭时的最后一次写入都经过同一个板端文件锁。控制权及交接版本保存在板端用户的 `~/.local/state/orange-winch/authority.json`。电脑经 SSH 确认板端让权后直接控制设备。节点保持发布遥测，`mode=MANUAL` 时板端停止写入。此时 `set_enabled` 无法恢复自动；在接管页面点「归还板端」，电脑先写零。有自动节点时由节点检查输入和 TCP 后从 LOW 开始；没有自动节点时只归还控制权，之后启动的任务按原流程预检、预收。TCP 节点从启动到关闭持有 controller.lock，使归还操作能区分这两种情况。

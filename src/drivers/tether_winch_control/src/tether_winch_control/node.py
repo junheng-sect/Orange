@@ -1,6 +1,8 @@
 """ROS adapter. Wall-clock watchdog keeps running when /clock stops."""
+from contextlib import nullcontext
 import json
 import math
+from pathlib import Path
 import threading
 import time
 
@@ -15,10 +17,11 @@ from tether_winch_control.msg import WinchStatus
 from .car_controller import CarConfig, CarController
 from .controller import Config, Controller, finite_number
 from .transport import make_transport
+from .ownership import Authority
 
 
 class WinchNode:
-    def __init__(self):
+    def __init__(self, transport_name, authority):
         params = dict(rospy.get_param('~controller', {}))
         mode = rospy.get_param('~anchor_mode', 'fixed')
         if mode not in ('fixed', 'car'):
@@ -33,8 +36,10 @@ class WinchNode:
         self.auto_enable_pending = auto_enable
         self.lock = threading.RLock()
         self.stop_event = threading.Event()
+        self.authority = authority
+        self.manual = bool(self.authority and self.authority.read()['mode'] != 'auto')
         self.transport = make_transport(
-            rospy.get_param('~transport', 'tcp'),
+            transport_name, authority=self.authority,
             fallback_duty=self.controller.config.fallback_duty,
             on_error=self.on_transport_error, **dict(rospy.get_param('~tcp', {})))
         rate = finite_number(rospy.get_param('~status_rate_hz', 20.0), 'status_rate_hz')
@@ -67,7 +72,7 @@ class WinchNode:
                       self.controller.config.fallback_duty)
 
     def try_startup_enable(self, now, source_now):
-        if not self.auto_enable_pending or not self.controller.status().input_valid:
+        if self.manual or not self.auto_enable_pending or not self.controller.status().input_valid:
             return
         if not self.transport.prepare_enable():
             if self.moving and self.controller.mode == 'DISABLED':
@@ -148,6 +153,8 @@ class WinchNode:
             if self.stop_event.is_set():
                 return SetBoolResponse(success=False, message='node is shutting down')
             now, source_now = time.monotonic(), rospy.get_time()
+            if self.authority and self.authority.read()['mode'] != 'auto':
+                return SetBoolResponse(success=False, message='绞盘已交给手动控制')
             if request.data:
                 if not self.transport.prepare_enable():
                     return SetBoolResponse(success=False,
@@ -175,6 +182,10 @@ class WinchNode:
                                        if state.radial_velocity_mps is not None else math.nan)
         message.command_valid = state.target_duty is not None
         message.target_duty = state.target_duty if message.command_valid else math.nan
+        if self.manual:
+            message.mode, message.reason = 'MANUAL', '绞盘已手动接管，请飞手接管'
+            message.enabled = message.command_valid = False
+            message.target_duty = math.nan
         message.transport = self.transport.name
         message.hardware_feedback_valid = False
         message.applied_duty = math.nan
@@ -188,6 +199,41 @@ class WinchNode:
                           state.target_duty)
             self.last_mode = state.mode
 
+    def check_authority(self):
+        if not self.authority:
+            return
+        state = self.authority.read()
+        self.manual = state['mode'] != 'auto'
+        if not self.manual:
+            return
+        self.auto_enable_pending = False
+        self.controller.disable()
+        if state['mode'] != 'restoring':
+            return
+        with self.authority.locked(exclusive=True) as current:
+            if current != state:
+                return
+            try:
+                if (time.monotonic() >= current['until'] or
+                        Path('/proc/sys/kernel/random/boot_id').read_text().strip() != current['boot']):
+                    raise ValueError('恢复请求已过期')
+                if current.get('endpoint') and tuple(current['endpoint']) != self.transport.address:
+                    raise ValueError('自动节点与手动绞盘地址不同')
+                if not self.controller.status().input_valid:
+                    raise ValueError('定位或锚点输入未就绪：' + self.controller.status().reason)
+                self.transport.restore_zero()
+                if not self.transport.prepare_enable():
+                    raise ValueError('板端 TCP 尚未就绪')
+                ok, reason = self.controller.enable(time.monotonic(), rospy.get_time())
+                if not ok:
+                    raise ValueError(reason)
+            except (ValueError, OSError) as error:
+                self.controller.disable()
+                self.authority.change(current, 'manual', current['token'], str(error))
+                return
+            self.authority.change(current, 'auto', '')
+            self.manual = False
+
     def watchdog(self):
         while not self.stop_event.wait(self.period):
             if rospy.is_shutdown():
@@ -196,6 +242,7 @@ class WinchNode:
                 now = time.monotonic()
                 source_now = rospy.get_time()
                 self.controller.tick(now, source_now)
+                self.check_authority()
                 self.try_startup_enable(now, source_now)
                 self.transport.update(self.controller.status(), now)
                 self.publish_status()
@@ -213,7 +260,7 @@ class WinchNode:
             result = self.transport.snapshot()
             if result['communication_error']:
                 rospy.logerr('Final fallback TCP write unconfirmed: %s', result['communication_error'])
-            else:
+            elif self.transport.final_written:
                 rospy.loginfo('Final TCP write DUTY=%s (no hardware feedback)', result['last_sent_duty'])
         if threading.current_thread() is not self.thread:
             self.thread.join(timeout=1.0)
@@ -221,10 +268,15 @@ class WinchNode:
 
 def main():
     rospy.init_node('tether_winch_control')
-    try:
-        node = WinchNode()
-    except (ValueError, TypeError) as error:
-        rospy.logfatal('Invalid winch configuration: %s', error)
-        raise SystemExit(2)
-    rospy.spin()
-    node.shutdown()
+    transport = rospy.get_param('~transport', 'tcp')
+    authority = Authority() if transport == 'tcp' else None
+    with authority.controller_session() if authority else nullcontext():
+        try:
+            node = WinchNode(transport, authority)
+        except (ValueError, TypeError) as error:
+            rospy.logfatal('Invalid winch configuration: %s', error)
+            raise SystemExit(2)
+        try:
+            rospy.spin()
+        finally:
+            node.shutdown()

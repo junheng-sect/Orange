@@ -1,4 +1,5 @@
 <launch>
+  <env name="ORANGE_WINCH_STATE_DIR" value="/tmp/$(anon winch_tcp_car_ownership)" />
   <include file="$(find tether_winch_control)/launch/tether_winch.launch">
     <arg name="anchor_mode" value="car"/>
     <arg name="winch_host" value="127.0.0.1"/>

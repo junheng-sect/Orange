@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import os
+from contextlib import nullcontext
 from pathlib import Path
+import tempfile
 import signal
 import sys
 from types import SimpleNamespace
@@ -14,6 +16,11 @@ import tether_fixed_console as console
 
 class PrewindTests(unittest.TestCase):
     def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        env = patch.dict(os.environ, ORANGE_WINCH_STATE_DIR=directory.name)
+        env.start()
+        self.addCleanup(env.stop)
         self.clock = 0.0
         self.client = Mock()
         self.client.send_duty.return_value = {'online': True}
@@ -49,6 +56,35 @@ class PrewindTests(unittest.TestCase):
                 with self.subTest(override=override):
                     self.assertEqual(console.run(override), 0)
                     self.assertEqual(prepare.call_args.args[2], expected)
+
+    def test_prewind_takeover_suppresses_pending_and_final_frames(self):
+        owner = console.Authority()
+        def check():
+            if self.duties() and owner.read()['mode'] == 'auto':
+                owner.command('take', 'd'*64, owner.read()['revision'])
+        self.check.side_effect = check
+        with self.assertRaisesRegex(ValueError, '让权'):
+            self.run_pulse()
+        self.assertEqual(self.duties(), [220])
+        self.client.reset_mock()
+        with self.assertRaisesRegex(ValueError, '让权'):
+            self.run_pulse()
+        self.assertEqual(self.duties(), [])
+
+    def test_idle_handback_allows_only_a_new_prewind(self):
+        owner = console.Authority()
+        token = 'd'*64
+        def take_and_return():
+            if self.duties() == [220] and not owner.read().get('handoffs'):
+                granted = owner.command('take', token, owner.read()['revision'])
+                owner.command('restore', token, granted['revision'])
+        self.check.side_effect = take_and_return
+        with self.assertRaisesRegex(ValueError, '让权'):
+            self.run_pulse()
+        self.assertEqual(self.duties(), [220])
+        self.client.reset_mock()
+        self.run_pulse()
+        self.assertEqual(self.duties(), [220, 220, 220, 220, 0])
 
     def test_disarmed_connected_and_fresh(self):
         stamp = Mock()
@@ -104,9 +140,41 @@ class PrewindTests(unittest.TestCase):
             self.assertEqual(connect.call_count, 1)
             gate.assert_not_called()
 
+    def test_fixed_probe_retries_same_endpoint_before_one_prewind(self):
+        sock = Mock()
+        settings = {'transport': 'tcp', 'tcp': {'timeout_sec': .5}}
+        env = {}
+        with patch.object(console, 'resolve_winch_config', return_value=('127.0.0.1', 8080)), \
+             patch.object(console.socket, 'create_connection', side_effect=[TimeoutError(), nullcontext(sock)]) as connect, \
+             patch.object(console.time, 'sleep') as sleep, patch.object(console, 'prewind_guard'), \
+             patch.object(console, 'prewind') as pulse:
+            console.prepare_winch(settings, env, 220, False)
+        self.assertEqual(connect.call_count, 2)
+        for attempt in connect.call_args_list:
+            self.assertEqual(attempt.args, (('127.0.0.1', 8080),))
+            self.assertEqual(attempt.kwargs, {'timeout': 2.})
+        sleep.assert_called_once_with(.5)
+        sock.sendall.assert_not_called()
+        pulse.assert_called_once()
+        self.assertEqual(env, dict(ORANGE_FIXED_WINCH_HOST='127.0.0.1', ORANGE_FIXED_WINCH_PORT='8080'))
+
+    def test_fixed_probe_exhaustion_stops_before_prewind(self):
+        with patch.object(console, 'resolve_winch_config', return_value=('127.0.0.1', 8080)), \
+             patch.object(console.socket, 'create_connection', side_effect=TimeoutError('timed out')) as connect, \
+             patch.object(console.time, 'sleep'), patch.object(console, 'prewind_guard') as gate:
+            with self.assertRaisesRegex(OSError, r'127\.0\.0\.1:8080 连接失败.*3 次.*timed out'):
+                console.prepare_winch({'transport':'tcp', 'tcp':{'timeout_sec':.5}}, {}, 220, False)
+        self.assertEqual(connect.call_count, 3)
+        gate.assert_not_called()
+
 
 class CarFlightPrewindTests(unittest.TestCase):
     def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        env = patch.dict(os.environ, ORANGE_WINCH_STATE_DIR=directory.name)
+        env.start()
+        self.addCleanup(env.stop)
         self.clock = 0.0
 
     def sleep(self, duration):
