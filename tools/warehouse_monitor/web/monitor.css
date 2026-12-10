@@ -242,3 +242,12 @@ button[aria-pressed=true] { color: #bdedf2; border-color: #438490; background: #
 .view-tabs { gap:2px; border:1px solid var(--border); border-radius:8px; padding:2px; background:var(--inset); }
 .view-tabs a { padding:4px 10px; color:var(--muted); text-decoration:none; border-radius:5px; font-size:13px; }
 .view-tabs a[aria-current=page] { color:var(--cyan); background:#1a3943; }
+#task-base-banner { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:5px 9px; border-radius:6px; font-size:12.5px; background:#173026; border:1px solid #366f53; color:var(--green); }
+#task-base-banner[data-ready=false] { background:#352f23; border-color:#6b5832; color:var(--amber); }
+#task-base-banner a { color:var(--cyan); text-decoration:none; white-space:nowrap; font-weight:600; }
+#task-checks-bar { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; font-size:12px; }
+.mini-check { padding:3px 7px; border-radius:5px; background:var(--inset); border:1px solid var(--border); color:#c5d6e2; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.mini-check[data-state=ok] { color:var(--green); border-color:#2f6b4f; background:#11221b; }
+.mini-check[data-state=live], .mini-check[data-state=recording], .mini-check[data-state=pairing] { color:var(--cyan); border-color:#387484; background:#102028; }
+.mini-check[data-state=warn] { color:var(--amber); border-color:#6b5832; background:#221d14; }
+.mini-check[data-state=bad] { color:var(--red); border-color:#8b3d39; background:#261414; }

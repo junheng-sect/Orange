@@ -21,6 +21,18 @@ TERMINAL = {"done", "failed", "cancelled", "expired"}
 REMOTE = "tools/warehouse_monitor/board_tasks.py"
 MAX_LOGS = 250
 MANUAL_FASTLIO = "manual_fastlio"
+HANDFLY_WINCH = "handfly_winch"
+CONTINUOUS_FOLLOW = "continuous_follow"
+ATTACH_TASKS = (vertical_profile.TETHER_FOLLOW, vertical_profile.TETHER_TASK, CONTINUOUS_FOLLOW, HANDFLY_WINCH)
+ATTACH_ONLY_TASKS = (CONTINUOUS_FOLLOW, HANDFLY_WINCH)
+CONTINUOUS_FOLLOW_PARAMETERS = {
+    'height': dict(vertical_profile.FOLLOW_PARAMETERS['height']),
+    'step_distance': dict(default=.60, min=.20, label='单段前进距离', unit='m'),
+    'steps': dict(default=2, min=1, max=10, step=1, integer=True, label='连续跟随段数', unit='段'),
+    'hover': dict(default=2., min=0., max=30., label='起飞悬停', unit='s'),
+    'land_vel': dict(vertical_profile.FOLLOW_PARAMETERS['land_vel']),
+}
+OPTIONAL_SUBMIT_FIELDS = {"damperDeg", "vertical", "attachBase", "follow", "skipPrewind"}
 
 
 def _log_time():
@@ -50,6 +62,7 @@ def catalog(root, cache=None, board=False):
                               finish='原地慢降至着地上锁'))
     data['tasks'].append(dict(id=vertical_profile.TETHER_TASK, label='系流test1', title='静止平台原地起降',
                               mapId=vertical_profile.MAP, automatic=True, fixed=False, points=[], stops=[],
+                              attachProfile='tether_fixed_base', attachOnly=False,
                               verticalParameters=vertical_profile.TETHER_PARAMETERS,
                               hover=vertical_profile.PARAMETERS['hover']['default'],
                               delay=vertical_profile.PARAMETERS['delay']['default'],
@@ -57,9 +70,21 @@ def catalog(root, cache=None, board=False):
                               finish='原地慢降，着地上锁后自动请求 POSCTL'))
     data['tasks'].append(dict(id=vertical_profile.TETHER_FOLLOW, label='系流test2', title='飞机先飞，小车跟进',
                               mapId=vertical_profile.MAP, automatic=True, fixed=False, points=[], stops=[],
+                              attachProfile='tether_test2_base', attachOnly=False,
                               verticalParameters=vertical_profile.FOLLOW_PARAMETERS, hover=3., delay=3.,
                               route='车顶起飞并悬停 3 s，飞机沿初始车头方向前飞，到点停稳后 M65 跟进相同距离',
                               finish='小车停车，对准原车顶落点至 5 cm 内连续 1 s 后慢降上锁'))
+    data['tasks'].append(dict(id=CONTINUOUS_FOLLOW, label='连续跟随', title='多段车机连续跟随',
+                              mapId=vertical_profile.MAP, automatic=True, fixed=False, points=[], stops=[],
+                              attachProfile='tether_test2_base', attachOnly=True,
+                              followParameters=CONTINUOUS_FOLLOW_PARAMETERS, delay=3.,
+                              route='附着常驻底座，车顶起飞后连续执行多段「飞机前飞 + M65 跟进」',
+                              finish='末段车顶对准至 5 cm 内连续 1 s 后慢降上锁（底座保持常驻）'))
+    data['tasks'].append(dict(id=HANDFLY_WINCH, label='手飞绞盘', title='固定锚点手飞预收',
+                              mapId=None, automatic=False, manual=True, fixed=False, points=[], stops=[],
+                              attachProfile='handfly_winch_base', attachOnly=True,
+                              route='附着固定锚点手飞底座，可选串行预收后持续监视绞盘与通道 6 录包',
+                              finish='遥控降落、着地上锁并关通道 6 后结束本趟（底座保持运行）'))
     data['tasks'].append(dict(id=MANUAL_FASTLIO, label='手飞', title='FAST-LIO 融合',
                               mapId=None, automatic=False, manual=True, fixed=False, points=[], stops=[],
                               route='自由手飞，FAST-LIO2 通过 MAVROS 发送位姿和速度',
@@ -91,6 +116,42 @@ def check_vertical(body):
         body['vertical'] = vertical_profile.validate_web(body['taskId'], body.get('vertical'))
     elif 'vertical' in body:
         raise ValueError('当前任务不接受原地起降参数')
+
+
+def check_follow(body):
+    if body.get('taskId') == CONTINUOUS_FOLLOW:
+        values = body.get('follow')
+        if not isinstance(values, dict) or values.keys() != CONTINUOUS_FOLLOW_PARAMETERS.keys():
+            raise ValueError('连续跟随参数缺失或含未知字段')
+        cleaned = {}
+        for key, spec in CONTINUOUS_FOLLOW_PARAMETERS.items():
+            val = values[key]
+            if spec.get('integer'):
+                if type(val) is not int or not spec['min'] <= val <= spec['max']:
+                    raise ValueError(f"{spec['label']} 应为 {spec['min']}–{spec['max']} 的整数")
+                cleaned[key] = val
+            else:
+                if type(val) not in (int, float) or not math.isfinite(val):
+                    raise ValueError(f"{spec['label']} 须为有限数值")
+                cleaned[key] = vertical_profile.validate_value(key, val, CONTINUOUS_FOLLOW_PARAMETERS)
+        body['follow'] = cleaned
+    elif 'follow' in body:
+        raise ValueError('当前任务不接受连续跟随参数')
+
+
+def check_attach(body):
+    task_id = body.get('taskId')
+    if 'attachBase' in body and type(body['attachBase']) is not bool:
+        raise ValueError('attachBase 须为布尔值')
+    attach = bool(body.get('attachBase', False))
+    if task_id in ATTACH_ONLY_TASKS:
+        if not attach:
+            raise ValueError('该任务仅支持附着常驻底座运行，请先启动对应底座')
+    elif attach and task_id not in ATTACH_TASKS:
+        raise ValueError('当前任务不支持附着常驻底座运行')
+    if 'skipPrewind' in body:
+        if task_id != HANDFLY_WINCH or type(body['skipPrewind']) is not bool:
+            raise ValueError('skipPrewind 仅适用于手飞绞盘任务且须为布尔值')
 
 
 class Dispatch:
@@ -186,17 +247,20 @@ class Dispatch:
             logs = [dict(time=item["time"], text=item["text"], level=item["level"])
                     for item in self.history.get(current_id, [])]
             return dict(request={key: val for key, val in self.request.items()
-                                 if key in {"id", "taskId", "mapKey", "state", "message", "expiresAt", "vertical"}}
+                                 if key in {"id", "taskId", "mapKey", "state", "message", "expiresAt",
+                                            "vertical", "attachBase", "follow", "skipPrewind"}}
                                 if self.request else None,
                         board=self.board, online=self.online, enabled=True, logs=logs)
 
-    def submit(self, body):
-        if not isinstance(body, dict) or set(body) - {"damperDeg", "vertical"} != {"id", "taskId", "mapKey", "confirmAuto"}:
+    def submit(self, body, *, stack_snapshot=None):
+        if not isinstance(body, dict) or set(body) - OPTIONAL_SUBMIT_FIELDS != {"id", "taskId", "mapKey", "confirmAuto"}:
             raise ValueError("任务请求字段无效")
         if not isinstance(body["id"], str) or not REQUEST_ID.fullmatch(body["id"]):
             raise ValueError("请求 ID 无效")
         check_damper(body)
         check_vertical(body)
+        check_follow(body)
+        check_attach(body)
         task = task_for(self.data, body["taskId"], body["mapKey"])
         if type(body["confirmAuto"]) is not bool or (task["automatic"] and not body["confirmAuto"]):
             raise ValueError("请确认地面解锁后自动起飞")
@@ -208,20 +272,55 @@ class Dispatch:
                 raise ValueError("电脑缓存与任务绑定的 PCD 不匹配，请同步该地图")
         with self.lock:
             if self.request and self.request["id"] == body["id"]:
-                if self.request.get("damperDeg") != body.get("damperDeg") or any(self.request.get(key) != val for key, val in body.items()):
+                if (any(self.request.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "damperDeg", "vertical", "follow"))
+                        or bool(self.request.get("attachBase", False)) != bool(body.get("attachBase", False))
+                        or bool(self.request.get("skipPrewind", False)) != bool(body.get("skipPrewind", False))):
                     raise TaskConflict("请求 ID 已用于另一任务")
                 return
             if (self.request and self.request["state"] not in TERMINAL) or (
                 self.board and self.board.get("active")
             ):
                 raise TaskConflict("已有待下发任务或板端任务")
-            self.request = dict(body, state="queued", message="等待 Orange Pi 上线",
-                                expiresAt=int(time.time()) + TTL,
-                                deadline=time.monotonic() + TTL, boot=None, sent=False, command=None)
-            entries = self._logs(body["id"])
-            label = " · ".join(part for part in (task.get("label"), task.get("title")) if part) or task["id"]
-            entries.append(dict(time=_log_time(), text=f"已确认任务 {label}，等待 Orange Pi 上线", level="info", source="desktop"))
-            self.wake.set()
+            if not body.get("attachBase"):
+                self.request = dict(body, state="queued", message="等待 Orange Pi 上线",
+                                    expiresAt=int(time.time()) + TTL,
+                                    deadline=time.monotonic() + TTL, boot=None, sent=False, command=None)
+                entries = self._logs(body["id"])
+                label = " · ".join(part for part in (task.get("label"), task.get("title")) if part) or task["id"]
+                entries.append(dict(time=_log_time(), text=f"已确认任务 {label}，等待 Orange Pi 上线", level="info", source="desktop"))
+                self.wake.set()
+                return
+            stack = stack_snapshot() if stack_snapshot else {}
+            if (not stack.get("online") or not stack.get("boot") or not stack.get("canOperate")
+                    or task['attachProfile'] not in (stack.get("readyProfiles") or [])):
+                raise TaskConflict("附着派发需要在线且空闲的就绪底座；未排队，请刷新后重新确认")
+            base_map = (stack.get("profileStates") or {}).get(task["attachProfile"], {}).get("mapId")
+            if task["mapId"] is not None and base_map is not None and base_map != task["mapId"]:
+                raise TaskConflict(f"底座地图 {base_map} 与任务地图 {task['mapId']} 不匹配")
+            request = self.request = dict(body, state="sending", boot=stack["boot"], sent=True, command=None,
+                                          message="正在向在线底座派发本趟任务")
+
+        # Never queue or replay an attach. If SSH drops after delivery, poll
+        # the receipt by ID rather than submitting again on reconnect.
+        try:
+            result = self.remote("submit", dict(body, boot=request["boot"], remaining=TTL))
+            with self.lock:
+                self.board, self.online = result, True
+                self._sync_board_logs(result)
+                receipt = result.get("request")
+                if result.get("error"):
+                    request.update(state="failed", message=result["error"])
+                elif receipt and receipt.get("id") == request["id"]:
+                    state = receipt["state"] if receipt["state"] in TERMINAL else "delivered"
+                    request.update(state=state, message=receipt["message"])
+                else:
+                    raise ValueError("板端未返回本趟回执")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            with self.lock:
+                self.online = False
+                request.update(state="unconfirmed", message=f"派发回执未确认，仅查询、不重发：{exc}")
+                self._record_log(request["id"], request["message"], "warn")
+        self.wake.set()
 
     def control(self, body, verb):
         if not isinstance(body, dict) or set(body) != {"id"} or not isinstance(body["id"], str):
@@ -253,22 +352,28 @@ class Dispatch:
     def tick(self):
         with self.lock:
             request = self.request
+            if request and request["state"] == "sending":
+                return
             send = request and request["state"] == "queued"
             command = request and request.get("command")
             if send and time.monotonic() >= request["deadline"] and not request["sent"]:
                 request.update(state="expired", message="任务已过期，请重新确认")
                 self._record_log(request["id"], request["message"], "error")
                 send = False
-            if not (send or command or (request and request["state"] == "delivered")
+            if not (send or command or (request and request["state"] in {"delivered", "unconfirmed"})
                     or (self.board and self.board.get("active")) or
                     time.monotonic() - self.watched_at < 15):
                 return
             request_id = request["id"] if request else ""
-        response = self.remote("status", {"id": request_id})
+            reconcile = bool(request and request["state"] == "unconfirmed")
+            payload = dict(id=request_id, boot=request["boot"]) if reconcile else dict(id=request_id)
+        response = self.remote("resolve_attach" if reconcile else "status", payload)
         with self.lock:
+            if self.request is not request:
+                return  # A newer submission superseded this status query.
             self.board, self.online = response, True
             self._sync_board_logs(response)
-            if not request or self.request is not request:
+            if not request:
                 return
             if request.get("boot") and request["boot"] != response["boot"]:
                 if request["state"] not in TERMINAL:
@@ -276,9 +381,11 @@ class Dispatch:
                     self._record_log(request["id"], request["message"], "error")
                 return
             matching = response.get("request")
-            if matching:
+            if matching and matching.get("id") == request_id:
                 state = matching["state"] if matching["state"] in TERMINAL else "delivered"
                 request.update(state=state, message=matching["message"], boot=response["boot"])
+            elif reconcile:
+                return  # Keep waiting for a definitive receipt for the same request ID.
             command = request.get("command")
             if command:
                 verb = command
@@ -295,7 +402,7 @@ class Dispatch:
                 verb = "submit"
                 request.update(sent=True, boot=response["boot"])
                 payload = {key: request[key] for key in ("id", "taskId", "mapKey", "confirmAuto", "boot")}
-                for field in ("damperDeg", "vertical"):
+                for field in OPTIONAL_SUBMIT_FIELDS:
                     if field in request:
                         payload[field] = request[field]
                 payload["remaining"] = math.ceil(request["deadline"] - time.monotonic())

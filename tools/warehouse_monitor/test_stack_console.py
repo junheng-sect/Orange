@@ -1,0 +1,201 @@
+"""HTTP & StackManager/Dispatch integration tests for the Stage-4 dual-pane console."""
+from contextlib import ExitStack
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
+
+import board_stack
+import board_tasks
+from desktop import serve
+from stack_dispatch import StackManager
+from task_dispatch import CONTINUOUS_FOLLOW, HANDFLY_WINCH, Dispatch, catalog, vertical_profile
+from test_board_stack import _fake_running_modules
+
+
+class _TelemetryStub(BaseHTTPRequestHandler):
+    stack_health = {}
+
+    def do_GET(self):
+        payload = json.dumps({"offline": False, "stackHealth": self.stack_health}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *_):
+        pass
+
+
+class StackConsoleHttpTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cache = Path(self.tmp.name)
+        self.data = catalog(board_tasks.ROOT)
+        version = self.data["maps"][vertical_profile.MAP]
+        self.map_key = version["key"]
+        display = self.cache / "display"
+        display.mkdir()
+        (display / f"{self.map_key}.json").write_text(json.dumps(version))
+        (display / f"{self.map_key}.bin").touch()
+
+    def test_offline_stack_endpoints_are_read_only(self):
+        with serve(0, self.cache, None, stack=None, dispatch=None) as http:
+            Thread(target=http.serve_forever, daemon=True).start()
+            self.addCleanup(http.shutdown)
+            base = f"http://127.0.0.1:{http.server_port}"
+            opener = build_opener(ProxyHandler({}))
+            with opener.open(base + "/stack", timeout=3) as resp:
+                html = resp.read().decode()
+                self.assertIn("底座控制区", html)
+                self.assertIn("任务派发区", html)
+            with opener.open(base + "/api/stack", timeout=3) as resp:
+                snap = json.load(resp)
+                self.assertFalse(snap["enabled"])
+                self.assertEqual(len(snap["profiles"]), 5)
+                self.assertEqual(len(snap["modules"]), 8)
+            req = Request(base + "/api/stack/up",
+                          data=json.dumps({"profile": "tether_test2_base"}).encode(),
+                          headers={"Origin": base, "Content-Type": "application/json"})
+            with self.assertRaises(HTTPError) as ctx:
+                opener.open(req, timeout=3)
+            self.assertEqual(ctx.exception.code, 403)
+
+    def test_online_stack_health_merge_mutations_and_multi_trip_dispatch(self):
+        raw_modules = _fake_running_modules("tether_test2_base")
+        _TelemetryStub.stack_health = {
+            "fusion": {"ok": True, "state": "READY", "detail": "里程计新鲜"},
+            "reloc": {"ok": True, "state": "LOCALIZED", "detail": "已对齐"},
+            "car_bridge": {"ok": True, "online": True, "mapOk": True, "detail": "车机已对齐"},
+            "recorder": {"ok": True, "state": "IDLE", "healthy": True, "bags": 1, "detail": "IDLE · 1 包"},
+            "winch": {"ok": True, "mode": "LOW", "anchorMode": "car", "enabled": True, "inputValid": True, "detail": "LOW"},
+            "car_motion": {"ok": True, "state": "READY", "stopConfirmed": True, "allowLanding": True, "detail": "停稳已复核 · 允许下降"},
+            "drone_gateway": {"ok": True, "state": "PREPARED", "runSeq": 2, "detail": "PREPARED · seq=2"},
+            "ego_planner": {"ok": True, "executor": "IDLE", "priorGridReady": True, "detail": "执行器 IDLE · 先验栅格就绪"},
+        }
+        with ExitStack() as stack_ctx:
+            tel_srv = stack_ctx.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), _TelemetryStub))
+            Thread(target=tel_srv.serve_forever, daemon=True).start()
+            stack_ctx.callback(tel_srv.shutdown)
+            upstream = f"http://127.0.0.1:{tel_srv.server_port}"
+
+            stopped = Event()
+            dispatch = Dispatch(self.data, self.cache, "mock", [], stopped)
+            stack_mgr = StackManager("mock", [], stopped)
+            stack_ctx.enter_context(patch.object(board_stack, "STATE", self.cache / "board_stack"))
+            stack_ctx.enter_context(patch.object(board_stack, "TRIP_LOCK", self.cache / "trip.lock"))
+            stack_ctx.enter_context(patch.object(board_tasks, "STATE", self.cache / "board_tasks"))
+            stack_ctx.enter_context(patch.object(board_tasks, "NAV_OUT_ROOT", self.cache / "nav_out"))
+            stack_ctx.enter_context(patch.object(board_tasks, "catalog", return_value=self.data))
+            stack_ctx.enter_context(patch.object(board_stack.stack_ctl, "collect_status", return_value=raw_modules))
+            stack_ctx.enter_context(patch.object(board_stack, "session_exists", return_value=False))
+            stack_ctx.enter_context(patch.object(board_tasks, "session_exists", return_value=False))
+            tmux_s = stack_ctx.enter_context(patch.object(board_stack, "tmux"))
+            tmux_s.return_value.returncode = 0
+            tmux_t = stack_ctx.enter_context(patch.object(board_tasks, "tmux"))
+            tmux_t.return_value.returncode = 0
+            stack_ctx.enter_context(patch.object(dispatch, "remote", side_effect=board_tasks.rpc))
+            stack_ctx.enter_context(patch.object(stack_mgr, "remote", side_effect=board_tasks.rpc))
+
+            http = stack_ctx.enter_context(serve(0, self.cache, upstream, dispatch=dispatch, stack=stack_mgr))
+            Thread(target=http.serve_forever, daemon=True).start()
+            stack_ctx.callback(http.shutdown)
+
+            base = f"http://127.0.0.1:{http.server_port}"
+            opener = build_opener(ProxyHandler({}))
+
+            def post(path, body, origin=base):
+                headers = {"Content-Type": "application/json"}
+                if origin:
+                    headers["Origin"] = origin
+                req = Request(base + path, data=json.dumps(body).encode(), headers=headers)
+                try:
+                    resp = opener.open(req, timeout=3)
+                except HTTPError as exc:
+                    resp = exc
+                with resp:
+                    raw = resp.read().decode("utf-8", errors="replace")
+                    return resp.code, (json.loads(raw) if raw.lstrip().startswith("{") else raw)
+
+            # Prime stack status via tick and check merged 8-module lamps
+            stack_mgr.watched_at = 1e18
+            stack_mgr.tick()
+            with opener.open(base + "/api/stack", timeout=3) as resp:
+                snap = json.load(resp)
+            self.assertTrue(snap["online"])
+            self.assertIn("tether_test2_base", snap["readyProfiles"])
+            for mod in ("fusion", "reloc", "car_bridge", "recorder", "winch", "car_motion", "drone_gateway", "ego_planner"):
+                self.assertEqual(snap["modules"][mod]["lamp"], "ready")
+
+            # Cross-origin rejected
+            code, _ = post("/api/stack/restart", {"module": "ego_planner"}, origin="http://evil.local")
+            self.assertEqual(code, 403)
+
+            # Restart ego_planner & reloc accepted (202)
+            code, body = post("/api/stack/restart", {"module": "ego_planner"})
+            self.assertEqual(code, 202)
+            self.assertEqual(body["job"]["action"], "restart")
+            self.assertEqual(body["job"]["target"], "ego_planner")
+
+            # Mark job done so we can test consecutive multi-trip dispatch with different parameters
+            with board_stack.locked():
+                j = board_stack.load_job()
+                j["state"] = "done"
+                board_stack.save_job(j)
+            stack_mgr.tick()
+
+            # Trip #1: tether_test2 (H=0.70, D=1.0, V=0.10)
+            trip1 = dict(id="1" * 32, taskId=vertical_profile.TETHER_FOLLOW, mapKey=self.map_key,
+                         confirmAuto=True, attachBase=True, vertical=dict(height=0.70, distance=1.0, land_vel=0.10))
+            code, _ = post("/task/submit", trip1)
+            self.assertEqual(code, 202)
+            dispatch.tick()
+            # Simulate trip 1 finished with paired bags
+            with board_tasks.locked():
+                rec1 = board_tasks.get_record(trip1["id"])
+                out1 = Path(rec1["outDir"])
+                out1.mkdir(parents=True, exist_ok=True)
+                (out1 / "tether_test2_000001.bag").write_bytes(b"d1")
+                (out1 / "car_m65_000001.bag").write_bytes(b"c1")
+                (out1 / "car_m65_000001_meta.json").write_text(json.dumps({"pulled": True, "sha256": "a" * 64, "error": None}))
+                rec1["state"] = "done"
+                rec1["checks"]["configureRun"].update(state="ok", runSeq=1, height=0.70, landVel=0.10)
+                rec1["checks"]["prewind"].update(state="ok", writes=24)
+                rec1["checks"]["carStop"].update(state="ok", stopConfirmed=True, allowLanding=True)
+                board_tasks.save(rec1)
+                board_tasks.update_recent(rec1)
+            dispatch.tick()
+
+            # Trip #2: continuous_follow with different parameters
+            trip2 = dict(id="2" * 32, taskId=CONTINUOUS_FOLLOW, mapKey=self.map_key,
+                         confirmAuto=True, attachBase=True,
+                         follow=dict(height=0.85, step_distance=0.55, steps=2, hover=1.5, land_vel=0.15))
+            code, _ = post("/task/submit", trip2)
+            self.assertEqual(code, 202)
+            dispatch.tick()
+
+            with opener.open(base + "/task", timeout=3) as resp:
+                task_snap = json.load(resp)
+            recent = task_snap["board"]["recent"]
+            self.assertEqual(len(recent), 2)
+            self.assertEqual(recent[0]["taskId"], CONTINUOUS_FOLLOW)
+            self.assertEqual(recent[0]["params"]["steps"], 2)
+            self.assertEqual(recent[1]["taskId"], vertical_profile.TETHER_FOLLOW)
+            self.assertTrue(recent[1]["checks"]["recording"]["paired"])
+            self.assertTrue(recent[1]["checks"]["recording"]["sha256Ok"])
+
+            # handfly_winch rejects attachBase=False
+            bad_hf = dict(id="3" * 32, taskId=HANDFLY_WINCH, mapKey="", confirmAuto=False, attachBase=False)
+            code, _ = post("/task/submit", bad_hf)
+            self.assertEqual(code, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

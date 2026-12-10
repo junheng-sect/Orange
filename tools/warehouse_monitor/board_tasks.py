@@ -3,38 +3,81 @@
 from contextlib import contextmanager
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 from threading import Lock, Thread
 import time
+from urllib.parse import urlsplit
+from xmlrpc.client import Error as XmlRpcError, ServerProxy, Transport
 
 from board_connection import fingerprint
+import board_stack
+from board_stack import trip_lock_busy as _trip_lock_busy
 from manual_flight_log import ManualFlightLog
-from task_dispatch import MANUAL_FASTLIO, REQUEST_ID, TERMINAL, TTL, catalog, check_damper, check_vertical, task_for, vertical_profile
+from task_dispatch import (
+    CONTINUOUS_FOLLOW,
+    HANDFLY_WINCH,
+    MANUAL_FASTLIO,
+    OPTIONAL_SUBMIT_FIELDS,
+    REQUEST_ID,
+    TERMINAL,
+    TTL,
+    catalog,
+    check_attach,
+    check_damper,
+    check_follow,
+    check_vertical,
+    task_for,
+    vertical_profile,
+)
 
 ROOT = Path(__file__).resolve().parent
 HOME = Path.home()
 WORKSPACE = ROOT.parents[1]
 SCRIPTS = WORKSPACE / "scripts"
 MAPS = HOME / "test_data/mapping"
+NAV_OUT_ROOT = HOME / "test_data/nav_test"
 BOOT = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 STATE = HOME / ".cache/warehouse-monitor/board-tasks" / BOOT
 SESSION = "warehouse-nav"
 ENV = ("source /opt/ros/noetic/setup.bash && "
        f"source {shlex.quote(str(WORKSPACE / 'devel/setup.bash'))} && "
        f"source {shlex.quote(str(SCRIPTS / 'ros_net.sh'))}")
-CONFLICT_NODES = {"/drone_reloc", "/car_bridge", "/waypoint_manager", "/offboard_gateway",
-                  "/trajectory_executor", "/laserMapping", "/gravity_bridge",
-                  "/ywl_localization", "/ywl_init_adapter", "/fastlio_dll"}
+CONFLICT_NODE_OWNERS = {
+    "/laserMapping": "fusion", "/gravity_bridge": "fusion",
+    "/drone_reloc": "reloc", "/car_bridge": "car_bridge",
+    "/nav_inputs": "drone_gateway", "/offboard_gateway": "drone_gateway",
+    "/drone_0_ego_planner_node": "ego_planner", "/waypoint_manager": "ego_planner",
+    "/trajectory_executor": "ego_planner", "/car_motion": "car_motion",
+    "/tether_winch_control": "winch", "/rc_bag_recorder": "recorder",
+}
+CONFLICT_NODES = {*CONFLICT_NODE_OWNERS, "/ywl_localization", "/ywl_init_adapter", "/fastlio_dll"}
 
 
 MAX_LOGS = 200
+MAX_RECENT = 12
 WAIT_FCU = "板端已收到任务，等待飞控连接"
+CONFIGURE_OK_RE = re.compile(
+    r"网关地面装参与回读通过（run_seq=(\d+),\s*height=([0-9.]+)m,\s*land_vel=([0-9.]+)m/s）"
+)
+PREWIND_OK_RE = re.compile(r"绞盘串行预收通过：(.+?)（writes=(\d+)）")
+CAR_LANDING_OK = "[ OK ] 本趟小车已复核停车，允许车顶下降"
+BAG_SEQ_RE = re.compile(r"_(\d{6,})\.bag\Z")
+BAG_ACTIVE_RE = re.compile(r"_(\d{6,})\.bag\.active\Z")
+CAR_FOLLOW_TASKS = {vertical_profile.TETHER_FOLLOW, CONTINUOUS_FOLLOW}
+ATTACH_BAG_PREFIX = {
+    vertical_profile.TETHER_FOLLOW: "tether_test2",
+    vertical_profile.TETHER_TASK: "test_indoor_takeoff_land",
+    CONTINUOUS_FOLLOW: "continuous_follow",
+    HANDFLY_WINCH: "tether_fixed",
+}
 GROUND_MODE_NOTES = {
     'requested': '着地上锁，已请求切回 POSCTL，等待飞控回报',
     'confirmed': '飞控已确认切回 POSCTL，可在收尾后准备下一趟',
@@ -110,21 +153,195 @@ def save(value):
     write(record_path(value["id"]), value)
 
 
+def load_recent():
+    data = read(STATE / "recent.json")
+    items = data.get("items") if isinstance(data, dict) else None
+    return list(items) if isinstance(items, list) else []
+
+
+def save_recent(items):
+    write(STATE / "recent.json", dict(boot=BOOT, items=items[-MAX_RECENT:]))
+
+
+def inspect_trip_bags(out_dir, prefix, expect_car_bag=False, session_info=None):
+    """Inspect a trip's output directory for CH6 drone bag and M65 paired car bag status."""
+    sess = session_info if isinstance(session_info, dict) else {}
+    switched = bool(sess.get("sessionSwitched"))
+    deferred = bool(sess.get("deferred"))
+    result = dict(
+        state="pending",
+        sessionSwitched=switched,
+        deferred=deferred,
+        droneBag="",
+        carBag="",
+        paired=False,
+        sha256Ok=False,
+        detail="",
+    )
+    folder = Path(out_dir) if out_dir else None
+    prefix_head = (str(prefix or "") + "_") if prefix else ""
+    active_bags = []
+    closed_bags = []
+    if folder and folder.is_dir():
+        try:
+            for entry in sorted(folder.iterdir(), key=lambda p: p.name):
+                name = entry.name
+                if not entry.is_file() or name.startswith("car_m65_"):
+                    continue
+                if prefix_head and not name.startswith(prefix_head):
+                    continue
+                if BAG_ACTIVE_RE.search(name):
+                    active_bags.append(name)
+                elif BAG_SEQ_RE.search(name):
+                    closed_bags.append(name)
+        except OSError:
+            pass
+    if active_bags:
+        result["state"] = "recording"
+        result["droneBag"] = active_bags[-1]
+        result["detail"] = f"录包中：{active_bags[-1]}" + ("（同步录 M65 车包）" if expect_car_bag else "")
+        return result
+    if closed_bags:
+        drone_name = closed_bags[-1]
+        seq = BAG_SEQ_RE.search(drone_name).group(1)
+        result["droneBag"] = drone_name
+        if not expect_car_bag:
+            result["state"] = "ok"
+            result["paired"] = True
+            result["detail"] = f"已封包：{drone_name}"
+            return result
+        car_name = f"car_m65_{seq}.bag"
+        meta_path = folder / f"car_m65_{seq}_meta.json"
+        meta = None
+        if meta_path.is_file():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                meta = None
+        if isinstance(meta, dict) and meta.get("error"):
+            result["state"] = "bad"
+            result["carBag"] = car_name
+            result["detail"] = f"配对失败（{car_name}）：{meta['error']}"
+            return result
+        sha_ok = bool(isinstance(meta, dict) and meta.get("pulled") is True
+                      and re.fullmatch(r"[0-9a-fA-F]{64}", str(meta.get("sha256") or "")))
+        if sha_ok and (folder / car_name).is_file():
+            result["state"] = "ok"
+            result["carBag"] = car_name
+            result["paired"] = True
+            result["sha256Ok"] = True
+            result["detail"] = f"双包已配对：{drone_name} ↔ {car_name}（SHA-256 ✓）"
+            return result
+        result["state"] = "pairing"
+        result["detail"] = f"机包 {drone_name} 已封，等待 M65 回传校验…"
+        return result
+    if deferred:
+        result["state"] = "warn"
+        result["detail"] = "上一包未封口，延后至下一新包切入本趟目录"
+    elif switched:
+        result["state"] = "pending"
+        result["detail"] = "录包会话已就绪，拨通道 6 开始录包"
+    else:
+        result["state"] = "pending"
+        result["detail"] = "等待录包会话切换"
+    return result
+
+
+def _trip_params(value):
+    if value.get("vertical"):
+        return dict(value["vertical"])
+    if value.get("follow"):
+        return dict(value["follow"])
+    if "skipPrewind" in value:
+        return dict(skipPrewind=bool(value["skipPrewind"]))
+    if "damperDeg" in value:
+        return dict(damperDeg=value["damperDeg"])
+    return {}
+
+
+def update_recent(value):
+    if not isinstance(value, dict) or not value.get("id"):
+        return
+    items = load_recent()
+    entry = dict(
+        id=value["id"],
+        seq=value.get("seq"),
+        taskId=value.get("taskId", ""),
+        attachBase=bool(value.get("attachBase", False)),
+        params=_trip_params(value),
+        state=value.get("state", ""),
+        message=value.get("message", ""),
+        outDir=value.get("outDir", ""),
+        bagPrefix=value.get("bagPrefix", ""),
+        expectCarBag=bool(value.get("expectCarBag", False)),
+        startedAt=value.get("startedAt"),
+        endedAt=value.get("endedAt"),
+        checks=value.get("checks"),
+    )
+    replaced = False
+    for idx, item in enumerate(items):
+        if item.get("id") == entry["id"]:
+            items[idx] = entry
+            replaced = True
+            break
+    if not replaced:
+        items.append(entry)
+    save_recent(items)
+
+
+def _refresh_recent_recordings(items):
+    refreshed = []
+    dirty = False
+    for item in items:
+        cur = dict(item)
+        if cur.get("attachBase") and cur.get("outDir"):
+            checks = dict(cur.get("checks") or {})
+            prev_rec = checks.get("recording") if isinstance(checks.get("recording"), dict) else {}
+            new_rec = inspect_trip_bags(
+                cur["outDir"],
+                cur.get("bagPrefix", ""),
+                expect_car_bag=bool(cur.get("expectCarBag", False)),
+                session_info=prev_rec,
+            )
+            if new_rec != prev_rec:
+                checks["recording"] = new_rec
+                cur["checks"] = checks
+                dirty = True
+        refreshed.append(cur)
+    if dirty:
+        save_recent(refreshed)
+    return refreshed
+
+
 def active_record():
     pointer = read(STATE / "current.json")
     value = get_record(pointer["id"]) if pointer else None
     if value and value["state"] not in TERMINAL:
         if session_exists():
             return value
-        value.update(state="failed", message="板端任务会话已退出，请检查运行日志")
+        value.update(state="failed", message="板端任务会话已退出，请检查运行日志", endedAt=time.time())
         append_log(value.setdefault("logs", []), value["message"], "error")
         save(value)
+        update_recent(value)
     return None
 
 
 def snapshot(request_id, error=None):
     active = active_record()
-    response = dict(boot=BOOT, active=active, request=get_record(request_id))
+    recent = _refresh_recent_recordings(load_recent())
+    req_record = get_record(request_id)
+    latest = next((item for item in recent if item["id"] == request_id), None)
+    if latest and req_record and latest.get("checks"):
+        req_record["checks"] = latest["checks"]
+    elif req_record and req_record.get("attachBase") and req_record.get("outDir"):
+        checks = dict(req_record.get("checks") or {})
+        prev_rec = checks.get("recording") if isinstance(checks.get("recording"), dict) else {}
+        checks["recording"] = inspect_trip_bags(
+            req_record["outDir"], req_record.get("bagPrefix", ""),
+            expect_car_bag=bool(req_record.get("expectCarBag", False)), session_info=prev_rec,
+        )
+        req_record["checks"] = checks
+    response = dict(boot=BOOT, active=active, request=req_record, recent=list(reversed(recent)))
     if active:
         is_fresh = time.monotonic() - active.get("healthAt", -100) < 2
         active["canCancel"] = active["state"] == "waiting_fcu"
@@ -142,7 +359,9 @@ def submit(body):
     expected = {"id", "taskId", "mapKey", "confirmAuto", "remaining", "boot"}
     check_damper(body)
     check_vertical(body)
-    if set(body) - {"damperDeg", "vertical"} != expected or type(body["remaining"]) is not int or not 0 < body["remaining"] <= TTL:
+    check_follow(body)
+    check_attach(body)
+    if set(body) - OPTIONAL_SUBMIT_FIELDS != expected or type(body["remaining"]) is not int or not 0 < body["remaining"] <= TTL:
         raise ValueError("下发请求无效或已过期")
     request_id = body["id"]
     task = task_for(catalog(ROOT, board=True), body["taskId"], body["mapKey"])
@@ -152,22 +371,46 @@ def submit(body):
     if previous:
         if previous.get('taskId') in vertical_profile.VERTICAL_TASKS:
             check_vertical(previous)
-        if "taskId" in previous and any(previous.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "damperDeg", "vertical")):
+        if "taskId" in previous and (
+            any(previous.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "damperDeg", "vertical", "follow"))
+            or bool(previous.get("attachBase", False)) != bool(body.get("attachBase", False))
+            or bool(previous.get("skipPrewind", False)) != bool(body.get("skipPrewind", False))
+        ):
             raise ValueError("请求 ID 已用于另一任务")
         return
     if active_record():
         raise ValueError("板端已有网页任务，请先收尾")
     if session_exists():
         raise ValueError("板端上一任务会话正在退出，稍后重新下发")
-    value = dict(id=request_id, taskId=body["taskId"], mapKey=body["mapKey"],
+    attach_base = bool(body.get("attachBase", False))
+    if board_stack.job_running() or _trip_lock_busy():
+        raise ValueError("底座操作或其他导航任务正在运行，请等待完成后再派发任务")
+    recent = load_recent()
+    next_seq = max((int(item.get("seq") or 0) for item in recent), default=0) + 1
+    out_dir = ""
+    bag_prefix = ""
+    expect_car_bag = False
+    if attach_base:
+        out_dir = str(NAV_OUT_ROOT / f"{time.strftime('%Y%m%d_%H%M%S')}_{task['id']}_{request_id[:8]}")
+        bag_prefix = ATTACH_BAG_PREFIX.get(task["id"], task["id"])
+        modules = board_stack.collect_modules()
+        map_dir = MAPS / task["mapId"] if task["mapId"] is not None else None
+        board_stack.verify_base_for_task(task["id"], modules, map_dir=map_dir)
+        expect_car_bag = modules["recorder"]["meta"]["car_bag"] is True
+    value = dict(id=request_id, seq=next_seq, taskId=body["taskId"], mapKey=body["mapKey"],
                  confirmAuto=body["confirmAuto"], boot=BOOT, state="waiting_fcu",
                  message=WAIT_FCU, deadline=time.monotonic() + body["remaining"],
-                 safeGround=False, logs=[])
+                 safeGround=False, startedAt=time.time(), endedAt=None,
+                 attachBase=attach_base, outDir=out_dir, bagPrefix=bag_prefix,
+                 expectCarBag=expect_car_bag, logs=[])
+    if attach_base:
+        value["checks"] = initial_checks(task["id"], skip_prewind=bool(body.get("skipPrewind", False)))
     append_log(value["logs"], value["message"], "info")
-    for field in ("damperDeg", "vertical"):
+    for field in OPTIONAL_SUBMIT_FIELDS:
         if field in body:
             value[field] = body[field]
     save(value)
+    update_recent(value)
     write(STATE / "current.json", dict(id=request_id, boot=BOOT))
     command = ENV + " && exec " + shlex.join(["python3", "-B", str(Path(__file__).resolve()), "run", request_id])
     try:
@@ -175,9 +418,10 @@ def submit(body):
         if result.returncode:
             raise ValueError(result.stderr.strip() or "无法创建板端任务会话")
     except (OSError, subprocess.SubprocessError, ValueError) as error:
-        value.update(state="failed", message=str(error))
+        value.update(state="failed", message=str(error), endedAt=time.time())
         append_log(value["logs"], value["message"], "error")
         save(value)
+        update_recent(value)
 
 
 def control(verb, request_id):
@@ -193,7 +437,7 @@ def control(verb, request_id):
             return
         if value["state"] != "waiting_fcu":
             raise ValueError("导航已开始准备，着地上锁后可收尾")
-        value.update(state="cancelled", message="已取消待启动任务")
+        value.update(state="cancelled", message="已取消待启动任务", endedAt=time.time())
         append_log(value.setdefault("logs", []), value["message"], "warn")
     else:
         if value and (value["state"] == "stopping" or value["state"] in TERMINAL):
@@ -205,9 +449,15 @@ def control(verb, request_id):
         value["stopRequested"] = True
         append_log(value.setdefault("logs", []), "收到收尾请求，正在通知任务脚本退出", "warn")
     save(value)
+    update_recent(value)
 
 
 def rpc(verb, body):
+    if verb in {"stack_status", "stack_up", "stack_down", "stack_restart"}:
+        # Always acquire the task lock before the stack lock. Reserve the job
+        # before releasing it so a simultaneous submit cannot pass both gates.
+        with locked():
+            return board_stack.rpc(verb[len("stack_"):], body, has_active_task=bool(active_record()))
     request_id = body.get("id", "")
     if not isinstance(request_id, str) or (not REQUEST_ID.fullmatch(request_id)
                                             and (request_id or verb != "status")):
@@ -218,6 +468,14 @@ def rpc(verb, body):
                 raise ValueError("Orange Pi 已重启，请重新下发")
             if verb == "submit":
                 submit(body)
+            elif verb == "resolve_attach":
+                # Close the race with a delayed submit from an ambiguous SSH
+                # call. Return an existing receipt or reserve this ID against delivery.
+                if get_record(request_id) is None:
+                    value = dict(id=request_id, boot=BOOT, state="failed", logs=[],
+                                 message="板端未收到本趟派发，已关闭原请求，请重新确认")
+                    append_log(value["logs"], value["message"], "warn")
+                    save(value)
             elif verb in {"cancel", "stop"}:
                 control(verb, request_id)
             elif verb != "status":
@@ -227,19 +485,80 @@ def rpc(verb, body):
         return snapshot(request_id)
 
 
-def script_command(task, damper_deg=None, vertical=None):
+def initial_checks(task_id, skip_prewind=False):
+    needs_car = task_id in CAR_FOLLOW_TASKS
+    needs_gw = task_id != HANDFLY_WINCH
+    return dict(
+        configureRun=dict(
+            state="pending" if needs_gw else "na",
+            runSeq=None, height=None, landVel=None,
+            detail="等待网关地面装参回读" if needs_gw else "手飞底座（无导航网关）",
+        ),
+        prewind=dict(
+            state="warn" if skip_prewind else "pending",
+            writes=None,
+            detail="已跳过串行预收" if skip_prewind else "等待绞盘串行预收",
+        ),
+        carStop=dict(
+            state="pending" if needs_car else "na",
+            carState="", stopConfirmed=None, allowLanding=None,
+            detail="等待 M65 停车复核状态" if needs_car else "固定锚点（无小车跟进）",
+        ),
+        recording=dict(
+            state="pending",
+            sessionSwitched=False, deferred=False,
+            droneBag="", carBag="", paired=False, sha256Ok=False,
+            detail="等待录包会话切换",
+        ),
+    )
+
+
+def script_command(task, damper_deg=None, vertical=None, attach_base=False, out_dir=None, follow=None, skip_prewind=False):
     if task.get("mission"):
         return ["rosrun", "drone_inspection", "run_mission", "--mission", "missions/" + task["mission"]]
     if task["id"] == MANUAL_FASTLIO:
         return [str(SCRIPTS / "fusion.sh"), "--ev-mode", "odom", "--no-record", "--no-camera", "--no-winch"]
+    if task["id"] == HANDFLY_WINCH:
+        command = [str(SCRIPTS / "tether_fixed_test.sh"), "--attach-base", "--bag-prefix", "tether_fixed"]
+        if out_dir:
+            command += ["--out", str(out_dir)]
+        if skip_prewind:
+            command.append("--no-prewind")
+        return command
+    if task["id"] == CONTINUOUS_FOLLOW:
+        body = dict(taskId=CONTINUOUS_FOLLOW, follow=follow)
+        check_follow(body)
+        vals = body["follow"]
+        command = [
+            sys.executable, "-uB",
+            str(SCRIPTS / "nav_test/mission_sdk/examples/continuous_follow.py"),
+            "--attach-base",
+            "--map", str(MAPS / task["mapId"]),
+            "--frames", str(SCRIPTS.parent / "src/localization/car_bridge/config/map_frame_indoor_fly.yaml"),
+            "--reloc-config", str(SCRIPTS.parent / "src/localization/drone_relocalization/config/indoor.yaml"),
+            "--height", str(vals["height"]),
+            "--step-distance", str(vals["step_distance"]),
+            "--steps", str(vals["steps"]),
+            "--hover", str(vals["hover"]),
+            "--land-vel", str(vals["land_vel"]),
+        ]
+        if out_dir:
+            command += ["--out", str(out_dir)]
+        return command
     if task["id"] == "test12_ywl":
         return [str(SCRIPTS / "nav_test12.sh"), "--ywl"]
     if task["id"] in vertical_profile.VERTICAL_TASKS:
         command = [str(SCRIPTS / "nav_test_indoor_takeoff_land.sh")]
         if task["id"] == vertical_profile.TETHER_FOLLOW:
             command = [str(SCRIPTS / "nav_tether_test2.sh")]
+            if attach_base:
+                command.append("--attach-base")
         elif task["id"] == vertical_profile.TETHER_TASK:
+            if attach_base:
+                command.append("--attach-base")
             command.append("--tether-fixed")
+        if attach_base and out_dir:
+            command += ["--out", str(out_dir)]
         values = vertical_profile.validate_web(task["id"], vertical)
         for key, value in values.items():
             command += ["--" + key.replace('_', '-'), str(value)]
@@ -297,6 +616,17 @@ class FlightStatus:
             self.subscribers.append(rospy.Subscriber("/fastlio/vision_odom", Odometry, self.set,
                                                      callback_args="vision_odom", queue_size=1))
             return
+        if task["id"] == HANDFLY_WINCH:
+            from tether_winch_control.msg import WinchStatus
+            self.subscribers.append(rospy.Subscriber("/tether_winch_control/status", WinchStatus, self.set,
+                                                     callback_args="winch", queue_size=1))
+            self.subscribers.append(rospy.Subscriber("/fastlio/odom_world", Odometry, self.set,
+                                                     callback_args="fastlio", queue_size=1))
+            self.subscribers.append(rospy.Subscriber("/rc_record/session", String, self.status,
+                                                     callback_args="rc_session", queue_size=3))
+            self.subscribers.append(rospy.Subscriber("/rc_record/status", String, self.text_status,
+                                                     callback_args="rc_status", queue_size=3))
+            return
         self.subscribers.extend([
             rospy.Subscriber("/mavros/estimator_status", EstimatorStatus, self.set,
                              callback_args="estimator", queue_size=3),
@@ -306,8 +636,11 @@ class FlightStatus:
             rospy.Subscriber("/ywl/odom", Odometry, self.set, callback_args="ywl_pose", queue_size=1),
         ])
         for topic, name in (("/drone_nav/gateway_status", "gateway"), ("/drone_nav/input_status", "input"),
-                            ("/drone_reloc/status", "reloc"), ("/drone_reloc/result", "result")):
+                            ("/drone_reloc/status", "reloc"), ("/drone_reloc/result", "result"),
+                            ("/car_motion/status", "car_motion"), ("/rc_record/session", "rc_session")):
             self.subscribers.append(rospy.Subscriber(topic, String, self.status, callback_args=name, queue_size=3))
+        self.subscribers.append(rospy.Subscriber("/rc_record/status", String, self.text_status,
+                                                 callback_args="rc_status", queue_size=3))
 
     def set(self, message, name):
         with self.lock:
@@ -325,6 +658,14 @@ class FlightStatus:
             if isinstance(value, dict):
                 self.set(value, name)
         except (ValueError, AttributeError):
+            pass
+
+    def text_status(self, message, name):
+        try:
+            text = str(message.data or "").strip()
+            if text:
+                self.set(text, name)
+        except AttributeError:
             pass
 
     def snapshot(self, task):
@@ -353,12 +694,28 @@ class FlightStatus:
                 ready = (connected and odom is not None and odom.header.frame_id == "px4_odom"
                          and odom.child_frame_id == "drone_base")
                 return dict(connected=connected, mode=mode, armed=armed, landed=landed, ground=ground, ready=ready)
+            if task["id"] == HANDFLY_WINCH:
+                odom = fresh("fastlio", .6, stamped=True)
+                w = fresh("winch", .5, stamped=True)
+                winch_ok = bool(w and (w._connection_header or {}).get("anchor_mode") == "fixed"
+                                and w.transport == "tcp" and w.enabled and w.input_valid and w.command_valid
+                                and w.mode in ("LOW", "MID", "HIGH") and not w.communication_error
+                                and w.last_send_time.to_sec() > 0 and math.isfinite(w.last_sent_duty))
+                ready = bool(connected and odom and odom.header.frame_id == "drone_odom"
+                             and odom.child_frame_id == "drone_base" and winch_ok)
+                return dict(connected=connected, mode=mode, armed=armed, landed=landed, ground=ground,
+                            ready=ready, winchReady=winch_ok,
+                            rc_status=fresh("rc_status", 3.0) or "",
+                            rc_session=self.latest.get("rc_session", (0, {}))[1] or {})
             est = fresh("estimator", 2)
             estimate = bool(est and est.attitude_status_flag and est.velocity_horiz_status_flag
                             and est.velocity_vert_status_flag
                             and (est.pos_horiz_rel_status_flag or est.pos_horiz_abs_status_flag)
                             and (est.pos_vert_abs_status_flag or est.pos_vert_agl_status_flag))
             nav, gateway = fresh("input", .6) or {}, fresh("gateway", .6) or {}
+            car_motion = fresh("car_motion", 2.5) or {}
+            rc_status = fresh("rc_status", 3.0) or ""
+            rc_session = self.latest.get("rc_session", (0, {}))[1] or {}
             loc = fresh("reloc", 2.5) or {}
             result = self.latest.get("result", (0, {}))[1]
             localized = (connected and loc.get("state") == "LOCALIZED" and loc.get("valid") is True
@@ -388,7 +745,9 @@ class FlightStatus:
             stream = ready and self.prepared_at is not None and now - self.prepared_at >= 1.0
             return dict(connected=connected, mode=mode, armed=armed, landed=landed, ground=ground,
                         ready=ready, stream=stream, estimate=estimate, observer_tracking=observer_tracking, observer_note=observer_note,
-                        postflight_mode=gateway.get('postflight_mode', ''))
+                        postflight_mode=gateway.get('postflight_mode', ''),
+                        gateway=gateway, car_motion=car_motion,
+                        rc_status=rc_status, rc_session=rc_session)
 
 
 def can_start_on_ground(health, require_posctl=False):
@@ -410,9 +769,11 @@ def start_wait_reason(health, require_posctl=False):
 
 
 class Progress:
-    def __init__(self, manual_flight=False):
+    def __init__(self, manual_flight=False, attach_base=False, skip_prewind=False):
         self.lock = Lock()
         self.manual_log = ManualFlightLog() if manual_flight else None
+        self.attach_base = bool(attach_base)
+        self.skip_prewind = bool(skip_prewind)
         self.note = ""
         self.scan = None
         self.tag_coverage = ""
@@ -425,10 +786,20 @@ class Progress:
         self.clean_exit = False
         self.vertical_error = None
         self.fixed_winch_ready = False
+        self.handfly_ready = False
         self.manual_ready = False
         self.fusion_stopped = False
         self.video_state = ""
         self.recording = ""
+        self.configure_info = None
+        self.configure_error = ""
+        self.prewind_info = None
+        self.prewind_error = ""
+        self.car_stop_note = ""
+        self.car_stop_unconfirmed = False
+        self.car_landing_confirmed = False
+        self.rec_session_switched = False
+        self.rec_session_deferred = False
         self.logs = []
 
     def collect(self, stream):
@@ -479,15 +850,59 @@ class Progress:
                         pass
                 if "系流test2 中止：" in line and not self.vertical_error:
                     self.vertical_error = line.split("系流test2 中止：", 1)[1]
-                if "停车未确认" in line and self.vertical_error and "停车未确认" not in self.vertical_error:
-                    self.vertical_error += "。停车未确认"
+                if "continuous_follow 终止：" in line and not self.vertical_error:
+                    self.vertical_error = line.split("continuous_follow 终止：", 1)[1]
+                if "continuous_follow 地面终止：" in line and not self.vertical_error:
+                    self.vertical_error = line.split("continuous_follow 地面终止：", 1)[1]
+                if "停车未确认" in line:
+                    self.car_stop_unconfirmed = True
+                    self.car_landing_confirmed = False
+                    self.car_stop_note = line[:250]
+                    if self.vertical_error and "停车未确认" not in self.vertical_error:
+                        self.vertical_error += "。停车未确认"
+                if line.endswith(CAR_LANDING_OK):
+                    self.car_landing_confirmed = True
+                elif "已复核停车" in line:
+                    self.car_stop_unconfirmed = False
+                    self.car_stop_note = line[:250]
                 if "原地起降中止：" in line and not self.vertical_error:
                     self.vertical_error = line.split("原地起降中止：", 1)[1]
+                if "[FAIL] 底座开趟准备失败：" in line:
+                    err = line.split("[FAIL] 底座开趟准备失败：", 1)[1]
+                    if not self.vertical_error:
+                        self.vertical_error = err
+                    if "装参" in err or "网关" in err:
+                        self.configure_error = err
+                    if "预收" in err or "绞盘" in err:
+                        self.prewind_error = err
                 if not self.vertical_error and ("[FAIL] M65 " in line or
                                                 ("[FAIL] 绞盘 " in line and "连接失败" in line)):
                     self.vertical_error = line.split("[FAIL] ", 1)[1]
                 if "固定锚点绞盘已就绪。起飞点预检通过" in line:
                     self.fixed_winch_ready = True
+                if "已附着到常驻手飞绞盘底座" in line:
+                    self.handfly_ready = True
+                m_cfg = CONFIGURE_OK_RE.search(line)
+                if m_cfg:
+                    self.configure_info = dict(
+                        runSeq=int(m_cfg.group(1)),
+                        height=float(m_cfg.group(2)),
+                        landVel=float(m_cfg.group(3)),
+                    )
+                    self.configure_error = ""
+                m_pw = PREWIND_OK_RE.search(line)
+                if m_pw:
+                    self.prewind_info = dict(message=m_pw.group(1), writes=int(m_pw.group(2)))
+                    self.prewind_error = ""
+                if "录包会话切换成功" in line:
+                    self.rec_session_switched = True
+                    self.rec_session_deferred = "延后至下一新包生效" in line
+                if "网关地面装参失败：" in line or "降落速度不一致" in line or "网关起飞高度或竖直限制与本趟配置不一致" in line:
+                    self.configure_error = line[:250]
+                if "绞盘串行预收失败：" in line:
+                    self.prewind_error = line[:250]
+                if "M65 电机锁已关闭，直达路径及净空通过" in line and not self.car_stop_note:
+                    self.car_stop_note = "地面路径与电机锁预检通过"
                 append_log(self.logs, line)
                 if "AprilTag 观察 " in line:
                     self.tag_coverage = line[line.index("AprilTag 观察 "):][:250]
@@ -533,9 +948,97 @@ class Progress:
             tag = {"warn": "[WARN] ", "error": "[ERROR] "}.get(level, "")
             print(f"[{log_time()}] {tag}{message}", flush=True)
 
-    def stage(self, task, health, has_flown, vertical=None):
+    def build_checks(self, task_id, health=None, out_dir="", bag_prefix="", expect_car_bag=False):
+        health = health or {}
+        cm = health.get("car_motion") if isinstance(health.get("car_motion"), dict) else {}
+        with self.lock:
+            checks = initial_checks(task_id, skip_prewind=self.skip_prewind)
+            # 1. Gateway configure_run readback
+            if task_id != HANDFLY_WINCH:
+                if self.configure_error:
+                    checks["configureRun"].update(state="bad", detail=self.configure_error)
+                elif self.configure_info:
+                    ci = self.configure_info
+                    checks["configureRun"].update(
+                        state="ok",
+                        runSeq=ci["runSeq"], height=ci["height"], landVel=ci["landVel"],
+                        detail=f"run_seq=#{ci['runSeq']} · 高度 {ci['height']:.2f} m · 降速 {ci['landVel']:.2f} m/s",
+                    )
+            # 2. Winch serial prewind
+            if self.prewind_error:
+                checks["prewind"].update(state="bad", detail=self.prewind_error)
+            elif self.prewind_info:
+                pi = self.prewind_info
+                checks["prewind"].update(
+                    state="ok", writes=pi["writes"],
+                    detail=f"串行预收通过（writes={pi['writes']}）",
+                )
+            elif self.skip_prewind:
+                checks["prewind"].update(state="warn", detail="已跳过串行预收")
+            # 3. Car parking verification
+            if task_id in CAR_FOLLOW_TASKS:
+                cm_state = str(cm.get("state") or "")
+                if self.car_stop_unconfirmed or cm_state == "STOP_UNCONFIRMED":
+                    checks["carStop"].update(
+                        state="bad", carState="STOP_UNCONFIRMED",
+                        stopConfirmed=False, allowLanding=False,
+                        detail=self.car_stop_note or cm.get("reason") or "停车未确认，禁止自动下降",
+                    )
+                elif cm_state == "FAULT" or cm.get("error"):
+                    checks["carStop"].update(
+                        state="bad", carState=cm_state or "FAULT",
+                        stopConfirmed=False, allowLanding=False,
+                        detail=str(cm.get("error") or cm.get("reason") or "M65 故障"),
+                    )
+                elif cm_state in ("PLANNING", "MOVING", "SETTLING", "STOPPING"):
+                    checks["carStop"].update(
+                        state="live", carState=cm_state,
+                        stopConfirmed=False, allowLanding=False,
+                        detail=str(cm.get("reason") or f"小车状态 {cm_state}"),
+                    )
+                elif cm_state == "DISCONNECTED":
+                    checks["carStop"].update(
+                        state="warn", carState="DISCONNECTED",
+                        stopConfirmed=bool(cm.get("stop_confirmed")), allowLanding=False,
+                        detail=str(cm.get("reason") or "小车未连接"),
+                    )
+                elif self.car_landing_confirmed:
+                    checks["carStop"].update(
+                        state="ok", carState=cm_state or "STOPPED",
+                        stopConfirmed=True, allowLanding=True,
+                        detail="本趟已通过停车复核与车顶下降检查",
+                    )
+                elif self.car_stop_note:
+                    checks["carStop"].update(
+                        state="warn" if "已复核停车" in self.car_stop_note else "pending",
+                        carState=cm_state,
+                        stopConfirmed=True if "已复核停车" in self.car_stop_note else None,
+                        allowLanding=False,
+                        detail=self.car_stop_note,
+                    )
+            # 4. Recording & car bag pairing
+            checks["recording"] = inspect_trip_bags(
+                out_dir, bag_prefix, expect_car_bag=expect_car_bag,
+                session_info=dict(
+                    sessionSwitched=self.rec_session_switched,
+                    deferred=self.rec_session_deferred,
+                ),
+            )
+            return checks
+
+    def stage(self, task, health, has_flown, vertical=None, follow=None):
         with self.lock:
             phase, note, finished = self.phase, self.note, self.finished
+            if task.get("id") == HANDFLY_WINCH:
+                if has_flown and health["ground"]:
+                    return "action_done", "已着地上锁，关通道 6 后可结束本趟（底座保持运行）"
+                if health["armed"]:
+                    return "running", ("手飞监视中（固定锚点绞盘运行中）" if health.get("winchReady")
+                                       else "手飞监视：绞盘状态异常或中断，请飞手核对")
+                if self.handfly_ready and health["ground"] and health["ready"] and health.get("winchReady"):
+                    prewind = "已跳过预收" if self.skip_prewind else "预收完成"
+                    return "wait_pilot", f"固定锚点绞盘就绪，{prewind}；拨通道 6 录包后可遥控手飞"
+                return "preparing", "等待地面上锁、定位与真实固定锚点绞盘就绪"
             if task.get("id") == MANUAL_FASTLIO:
                 if health["ready"]:
                     self.manual_ready = True
@@ -592,9 +1095,10 @@ class Progress:
                     return "preparing", health["observer_note"]
                 return "preparing", note or "等待录包器、FAST-LIO2 和室外重定位"
             if task["automatic"]:
-                if task["id"] in vertical_profile.VERTICAL_TASKS:
+                if task["id"] in vertical_profile.VERTICAL_TASKS or task["id"] == CONTINUOUS_FOLLOW:
+                    params = follow if task["id"] == CONTINUOUS_FOLLOW else (vertical or {})
                     if self.vertical_error:
-                        if task["id"] in (vertical_profile.TETHER_TASK, vertical_profile.TETHER_FOLLOW) and has_flown and not health["ground"]:
+                        if task["id"] in (vertical_profile.TETHER_TASK, vertical_profile.TETHER_FOLLOW, CONTINUOUS_FOLLOW) and has_flown and not health["ground"]:
                             return "action_done", self.vertical_error + "。请飞手接管"
                         return "action_done", self.vertical_error
                     if task["id"] == vertical_profile.TETHER_TASK and phase == "WAIT_ARM" and not self.fixed_winch_ready:
@@ -602,10 +1106,10 @@ class Progress:
                     if phase == "DONE":
                         return "action_done", "已确认着地上锁，等待收尾"
                     labels = {"COUNTDOWN": "人工解锁后倒计时", "OFFBOARD_ENTRY": "切入 OFFBOARD",
-                              "TAKEOFF": f"原地起飞 {vertical['height']:g} m",
-                              "HOVER": f"原地悬停 {vertical.get('hover', task.get('hover')):g} s",
+                              "TAKEOFF": f"原地起飞 {params['height']:g} m",
+                              "HOVER": f"原地悬停 {params.get('hover', task.get('hover', 3)):g} s",
                               "LAND_REQUEST": "准备原地慢降", "LANDING": "原地慢降，等待着地上锁"}
-                    if task["id"] == vertical_profile.TETHER_FOLLOW:
+                    if task["id"] in (vertical_profile.TETHER_FOLLOW, CONTINUOUS_FOLLOW):
                         labels.update(ROUTE=note, LAND_REQUEST="车顶对准，准备下降", LANDING="车顶慢降，等待着地上锁")
                     if phase in labels:
                         return "running", labels[phase]
@@ -645,22 +1149,74 @@ class Progress:
                 return "wait_pilot", "定位就绪，可手飞起飞。悬停后等设定值预发送"
             return "preparing", note or "等待定位与导航预检"
 
-    def stopped_cleanly(self, task, stopping, returncode):
+    def stopped_cleanly(self, task, stopping, returncode, attach_base=False):
+        if attach_base:
+            if task["id"] == HANDFLY_WINCH:
+                return stopping and returncode in (0, 130, -signal.SIGTERM, 128 + signal.SIGTERM)
+            return returncode == 0 and self.phase == "DONE" and not self.vertical_error
         if task["id"] == MANUAL_FASTLIO:
             # fusion.sh handles TERM, checks its child processes and exits with 128 + SIGTERM.
             return stopping and self.fusion_stopped and returncode == 128 + signal.SIGTERM
         return self.clean_exit and returncode in (0, 130)
 
 
-def verify_idle():
+class NodeTransport(Transport):
+    def make_connection(self, host):
+        connection = super().make_connection(host)
+        connection.timeout = 0.5
+        return connection
+
+
+def node_owned_by(uri, module):
+    try:
+        host = urlsplit(uri).hostname
+        local = {"127.0.0.1", "::1", "localhost", socket.gethostname(),
+                 os.getenv("ROS_IP", ""), os.getenv("ROS_HOSTNAME", "")}
+        if not host or host not in local:
+            return False
+        with ServerProxy(uri, transport=NodeTransport()) as node:
+            code, _, pid = node.getPid("/warehouse_task")
+        if code != 1 or type(pid) is not int or not board_stack.stack_ctl.proc_alive(pid):
+            return False
+        tag = "ORANGE_STACK_UNIT=" + board_stack.stack_ctl.unit_tag(module)
+        return tag.encode() in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    except (OSError, ValueError, XmlRpcError):
+        return False
+
+
+def verify_idle(attach_base=False, task=None):
+    for name in ("nav", "nav12"):
+        if tmux("has-session", "-t", "=" + name, capture_output=True).returncode == 0:
+            raise ValueError(f"已有终端 {name} 会话，请先收尾")
+    if attach_base:
+        if task is None:
+            raise ValueError("附着底座模式缺少目标任务信息")
+        if board_stack.job_running():
+            raise ValueError("底座操作正在执行，请等待完成后再启动任务")
+        map_dir = MAPS / task["mapId"] if task["mapId"] is not None else None
+        mods = board_stack.collect_modules()
+        board_stack.verify_base_for_task(task["id"], mods, map_dir=map_dir)
+        if _trip_lock_busy():
+            raise ValueError("已有其他导航或附着任务正在运行，请先结束")
+        listing = subprocess.check_output(["rosnode", "list", "-a"], timeout=4, text=True)
+        for line in listing.splitlines():
+            uri, _, name = line.strip().rpartition("\t")
+            name = name.strip()
+            if name in CONFLICT_NODES:
+                owner = CONFLICT_NODE_OWNERS.get(name)
+                if not owner or mods[owner]["state"] != "RUNNING" or not node_owned_by(uri.strip(), owner):
+                    raise ValueError(f"发现非受管的定位或导航节点 {name}，请先结束该链路")
+        return
+    running_managed = board_stack.managed_running_modules()
+    if running_managed:
+        raise ValueError(
+            f"常驻底座正在运行（{', '.join(running_managed)}），请先在底座控制区停止底座，或改用附着底座模式派发"
+        )
     listing = subprocess.check_output(["rosnode", "list"], timeout=4, text=True)
     if CONFLICT_NODES.intersection(listing.splitlines()):
         raise ValueError("已有定位或导航节点，请结束旧链路后重新下发")
     if subprocess.run(["flock", "-n", "/tmp/mid360s_fusion.lock", "true"], timeout=2).returncode:
         raise ValueError("定位链路正在运行，请先收尾")
-    for name in ("nav", "nav12"):
-        if tmux("has-session", "-t", "=" + name, capture_output=True).returncode == 0:
-            raise ValueError(f"已有终端 {name} 会话，请先收尾")
 
 
 def supervise(request_id):
@@ -672,7 +1228,8 @@ def supervise(request_id):
         return
     data = catalog(ROOT, board=True)
     task = task_for(data, value["taskId"], value["mapKey"])
-    require_posctl = task["id"] in vertical_profile.VERTICAL_TASKS
+    attach_base = bool(value.get("attachBase", False))
+    require_posctl = task["id"] in vertical_profile.VERTICAL_TASKS or task["id"] == CONTINUOUS_FOLLOW
     rospy.init_node("warehouse_task", anonymous=True, disable_signals=True)
     flight = FlightStatus(rospy, task)
     while True:
@@ -682,18 +1239,20 @@ def supervise(request_id):
             if value["state"] in TERMINAL:
                 return
             if time.monotonic() >= value["deadline"]:
-                value.update(state="expired", message="等待启动超时，请重新确认")
+                value.update(state="expired", message="等待启动超时，请重新确认", endedAt=time.time())
                 append_log(value.setdefault("logs", []), value["message"], "error")
                 save(value)
+                update_recent(value)
                 return
             reason = start_wait_reason(health, require_posctl)
             if reason and (reason, health["mode"]) != (value["message"], value.get("mode", "")):
                 value.update(message=reason, mode=health["mode"], armed=health["armed"], landed=health["landed"])
                 append_log(value.setdefault("logs", []), reason, "warn")
                 save(value)
+                update_recent(value)
         if reason is None:
             check_map(data, task)
-            verify_idle()
+            verify_idle(attach_base=attach_base, task=task)
             if can_start_on_ground(flight.snapshot(task), require_posctl):
                 break
         time.sleep(.25)
@@ -702,27 +1261,45 @@ def supervise(request_id):
         if value["state"] != "waiting_fcu":
             return
         if time.monotonic() >= value["deadline"]:
-            value.update(state="expired", message="任务已过期，请重新确认")
+            value.update(state="expired", message="任务已过期，请重新确认", endedAt=time.time())
             append_log(value.setdefault("logs", []), value["message"], "error")
             save(value)
+            update_recent(value)
             return
         if not can_start_on_ground(flight.snapshot(task), require_posctl):
             raise ValueError("启动时飞控地面上锁状态已变化")
-        message = "开始定位与录包预检" if task.get("manual") else "开始定位与导航预检"
+        if attach_base:
+            message = "已附着常驻底座，正在执行重定位核验、装参回读与预收"
+        else:
+            message = "开始定位与录包预检" if task.get("manual") else "开始定位与导航预检"
         if task["id"] == MANUAL_FASTLIO:
             message = "保持机体静止，等待 FAST-LIO 初始化"
         value.update(state="preparing", message=message)
         append_log(value.setdefault("logs", []), value["message"], "info")
         pre_logs = list(value["logs"])
         save(value)
+        update_recent(value)
         env = dict(os.environ, WAREHOUSE_TASK_ID=request_id, PYTHONUNBUFFERED="1")
         if task.get("mission"):
             env["WAREHOUSE_MISSION_SHA256"] = task["missionSha256"]
         env.pop("NAV_TEST_IN_TMUX", None)
-        child = subprocess.Popen(script_command(task, value.get("damperDeg"), value.get("vertical")), cwd=SCRIPTS, env=env, stdin=subprocess.DEVNULL,
+        cmd = script_command(
+            task,
+            value.get("damperDeg"),
+            value.get("vertical"),
+            attach_base=attach_base,
+            out_dir=value.get("outDir") or None,
+            follow=value.get("follow"),
+            skip_prewind=bool(value.get("skipPrewind", False)),
+        )
+        child = subprocess.Popen(cmd, cwd=SCRIPTS, env=env, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  text=True, errors="replace", start_new_session=True)
-    progress = Progress(manual_flight=task["id"] == MANUAL_FASTLIO)
+    progress = Progress(
+        manual_flight=task["id"] == MANUAL_FASTLIO,
+        attach_base=attach_base,
+        skip_prewind=bool(value.get("skipPrewind", False)),
+    )
     last_state_note = ("preparing", message)
     if progress.manual_log is not None:
         print(f"[{log_time()}] {message}", flush=True)
@@ -733,7 +1310,7 @@ def supervise(request_id):
     while child.poll() is None:
         health = flight.snapshot(task)
         has_flown = has_flown or bool(health["armed"] and health["landed"] == 2)
-        state, message = progress.stage(task, health, has_flown, value.get("vertical"))
+        state, message = progress.stage(task, health, has_flown, value.get("vertical"), value.get("follow"))
         mode_note = GROUND_MODE_NOTES.get(health.get('postflight_mode'))
         if mode_note and health["ground"]:
             message += " · " + mode_note
@@ -748,6 +1325,9 @@ def supervise(request_id):
                 stopping = False
                 progress.stop_refused = False
             script_logs = list(progress.logs)
+        checks = (progress.build_checks(task["id"], health, value.get("outDir", ""),
+                                        value.get("bagPrefix", ""), bool(value.get("expectCarBag", False)))
+                  if attach_base else None)
         with locked():
             value = get_record(request_id)
             if value.pop("stopRequested", False):
@@ -762,7 +1342,7 @@ def supervise(request_id):
                 else:
                     message = "收尾前飞控状态已变化，等待着地上锁"
             next_state = "stopping" if stopping else state
-            next_message = "正在收尾与写盘" if stopping else message
+            next_message = ("正在退出本趟（底座保持运行）" if attach_base else "正在收尾与写盘") if stopping else message
             if (next_state, next_message) != last_state_note:
                 last_state_note = (next_state, next_message)
                 with progress.lock:
@@ -773,6 +1353,8 @@ def supervise(request_id):
                          mode=health["mode"], armed=health["armed"], landed=health["landed"],
                          safeGround=health["ground"], healthAt=time.monotonic(),
                          logs=(pre_logs + script_logs)[-MAX_LOGS:])
+            if checks is not None:
+                value["checks"] = checks
             if task.get("mission") and mission_state:
                 value["missionState"] = mission_state
             if (task.get("mission") or task["id"] in {"test_indoor4", "test_indoor5", "test_indoor6"}) and scan is not None:
@@ -780,27 +1362,51 @@ def supervise(request_id):
             elif task.get("mission") or task["id"] == "test_indoor6":
                 value.pop("scan", None)
             save(value)
+            update_recent(value)
         time.sleep(.5)
     reader.join(timeout=1)
+    final_health = flight.snapshot(task)
     with locked():
         value = get_record(request_id)
-        cleaned = progress.stopped_cleanly(task, stopping, child.returncode)
-        final_message = "已收尾，记录已写盘" if cleaned else (
-            f"任务脚本退出（{child.returncode}）：" + (progress.note or value["message"]))
-        result = progress.mission_state if task.get("mission") else None
-        if result and result["end"] in {"ABORTED", "INTERRUPTED"}:
-            final_message = (result.get("reason") or result["end"]) + (" · 已收尾" if cleaned else " · 收尾异常")
-            cleaned = False
-        if task["id"] in vertical_profile.VERTICAL_TASKS and (progress.vertical_error or progress.phase != "DONE"):
-            final_message = progress.vertical_error or (
-                "系流test2 未完成" if task["id"] == vertical_profile.TETHER_FOLLOW else "原地起降未完成")
-            cleaned = False
+        cleaned = progress.stopped_cleanly(task, stopping, child.returncode, attach_base=attach_base)
+        user_aborted_attach = (attach_base and stopping and not cleaned
+                               and task["id"] != HANDFLY_WINCH
+                               and child.returncode in (0, 130, 128 + signal.SIGTERM))
+        if attach_base:
+            if cleaned:
+                final_message = ("手飞本趟已结束，底座保持运行" if task["id"] == HANDFLY_WINCH
+                                 else "本趟已完成，底座保持运行，可直接派发下一趟")
+            elif user_aborted_attach:
+                final_message = "已中止本趟任务，底座保持运行"
+            else:
+                final_message = (progress.vertical_error
+                                 or f"本趟任务退出（{child.returncode}）：" + (progress.note or value["message"]))
+                if "底座保持运行" not in final_message:
+                    final_message += "（底座保持运行）"
+        else:
+            final_message = "已收尾，记录已写盘" if cleaned else (
+                f"任务脚本退出（{child.returncode}）：" + (progress.note or value["message"]))
+            result = progress.mission_state if task.get("mission") else None
+            if result and result["end"] in {"ABORTED", "INTERRUPTED"}:
+                final_message = (result.get("reason") or result["end"]) + (" · 已收尾" if cleaned else " · 收尾异常")
+                cleaned = False
+            if task["id"] in vertical_profile.VERTICAL_TASKS and (progress.vertical_error or progress.phase != "DONE"):
+                final_message = progress.vertical_error or (
+                    "系流test2 未完成" if task["id"] == vertical_profile.TETHER_FOLLOW else "原地起降未完成")
+                cleaned = False
+        final_state = "done" if cleaned else ("cancelled" if user_aborted_attach else "failed")
+        if attach_base:
+            value["checks"] = progress.build_checks(
+                task["id"], final_health, value.get("outDir", ""),
+                value.get("bagPrefix", ""), bool(value.get("expectCarBag", False)),
+            )
         with progress.lock:
-            progress.log_message(final_message, "ok" if cleaned else "error")
+            progress.log_message(final_message, "ok" if cleaned else ("warn" if user_aborted_attach else "error"))
             combined = (pre_logs + progress.logs)[-MAX_LOGS:]
-        value.update(state="done" if cleaned else "failed", safeGround=False,
+        value.update(state=final_state, safeGround=False, endedAt=time.time(),
                      message=final_message, logs=combined)
         save(value)
+        update_recent(value)
 
 
 def main():
@@ -815,8 +1421,9 @@ def main():
             value = get_record(data)
             if value and value["state"] not in TERMINAL:
                 append_log(value.setdefault("logs", []), str(error), "error")
-                value.update(state="failed", message=str(error), safeGround=False)
+                value.update(state="failed", message=str(error), safeGround=False, endedAt=time.time())
                 save(value)
+                update_recent(value)
         raise
 
 

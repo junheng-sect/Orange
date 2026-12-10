@@ -93,8 +93,16 @@ warehouse-monitor --sync 20261114_101654_indoor_fly_raw_000001
 ```bash
 npm install --no-save --no-package-lock three@0.180.0 esbuild@0.25.12
 ./node_modules/.bin/esbuild monitor.js --bundle --format=iife --minify --target=es2020 --outfile=web/monitor.js
+./node_modules/.bin/esbuild stack.js --bundle --format=iife --minify --target=es2020 --supported:template-literal=false --outfile=web/stack.js
 ./node_modules/.bin/esbuild map_viewer.js --bundle --format=iife --minify --target=es2020 --supported:template-literal=false --outfile=web/map_viewer.js
 ```
+
+## 底座与任务双栏控制台
+
+在任意页面顶栏点击「底座与任务」，或直接打开 [http://127.0.0.1:8765/stack](http://127.0.0.1:8765/stack)。界面采用「左栏底座控制 + 右栏任务派发」双栏模式：
+
+- **底座控制区**：展示 5 套 Profile 和 8 个受管模块的状态，支持启停及自由停止模块的单独重启。网页不传 `--force`。网页任务已登记或终端任务持有导航锁时拒绝变更；实际启停命令也持有同一导航锁，受保护模块仍执行飞控停机检查。
+- **任务派发区**：对应底座在线、遥测就绪且地图与任务匹配时可附着派发。板端启动前检查冲突节点是否属于受管底座。派发回执丢失时按原 ID 核对，板端未收到的请求会关闭，避免延迟到达后启动。每趟分别显示装参回执、预收、停车复核和录包状态。双包以同序号车包的 SHA-256 校验回执为准，关闭车包时以机包封口为准。任务结束后可在同一底座修改参数并派发下一趟。
 
 ## 预设任务下发
 

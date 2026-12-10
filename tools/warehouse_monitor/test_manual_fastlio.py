@@ -21,6 +21,10 @@ class ManualFastlioTest(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.cache = Path(temp.name)
+        for name, path in (("STATE", "stack"), ("TRIP_LOCK", "trip.lock")):
+            guard = patch.object(board.board_stack, name, self.cache / path)
+            guard.start()
+            self.addCleanup(guard.stop)
         self.data = catalog(board.ROOT, self.cache)
         self.task = task_for(self.data, MANUAL_FASTLIO, "")
 

@@ -57,6 +57,8 @@ class IndoorDispatchTests(unittest.TestCase):
                 with patch.object(board_tasks,'catalog',return_value=catalog), patch.object(board_tasks,'BOOT','fixture'), \
                      patch.object(board_tasks,'get_record',return_value=None), patch.object(board_tasks,'active_record',return_value=None), \
                      patch.object(board_tasks,'session_exists',return_value=False), patch.object(board_tasks,'write'), \
+                     patch.object(board_tasks.board_stack,'STATE',cache/'stack'), \
+                     patch.object(board_tasks.board_stack,'TRIP_LOCK',cache/'trip.lock'), \
                      patch.object(board_tasks,'tmux') as tmux, patch.object(board_tasks,'save') as save:
                     tmux.return_value.returncode=0
                     board_tasks.submit(payload)
