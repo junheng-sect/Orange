@@ -3,6 +3,10 @@
 # --height M     相对车顶升高，默认 0.70 m
 # --distance M   飞机和小车各自沿初始车头前进的距离，默认 1 m
 # --land-vel V   飞机下降速度，默认 0.10 m/s
+# --attach-base  附着到常驻底座（stack_ctl.py）运行：核验重定位、切录包会话、地面装参、串行预收；退出不关底座
+# --out DIR      --attach-base 模式下指定本趟输出目录（默认自动创建时间戳目录）
+# --skip-prewind --attach-base 模式下跳过预收（仅隔离调试使用）
+# --no-recorder-session --attach-base 模式下不调用 /recorder/set_session
 # --no-car-bag   关闭联飞期间随通道 6 启停的 M65 小车本机录包（默认开启）
 # --car-only     仅运行 M65 单车验收
 # --car-bag      与 --car-only 联用时按需开启小车本机录包
@@ -23,16 +27,34 @@ dry=0
 car_only=0
 car_bag=1
 car_only_bag=0
+attach_base=0
+attach_out=""
+skip_prewind=0
+no_recorder_session=0
+attach_map=""
+attach_frames=""
 while (( $# )); do
   case "$1" in
     --height|--distance|--land-vel)
       (( $# >= 2 )) || { echo "$1 缺少数值" >&2; exit 2; }
       flight+=("$1" "$2"); shift 2 ;;
+    --attach-base) attach_base=1; shift ;;
+    --out)
+      (( $# >= 2 )) || { echo "$1 缺少路径" >&2; exit 2; }
+      attach_out="$2"; shift 2 ;;
+    --map)
+      (( $# >= 2 )) || { echo "$1 缺少路径" >&2; exit 2; }
+      attach_map="$2"; shift 2 ;;
+    --frames)
+      (( $# >= 2 )) || { echo "$1 缺少路径" >&2; exit 2; }
+      attach_frames="$2"; shift 2 ;;
+    --skip-prewind) skip_prewind=1; shift ;;
+    --no-recorder-session) no_recorder_session=1; shift ;;
     --no-car-bag) car_bag=0; shift ;;
     --car-bag) car_only_bag=1; shift ;;
     --dry-run) dry=1; shift ;;
     --car-only) car_only=1; shift ;;
-    --help|-h) sed -n '2,9s/^# //p' "$0"; exit 0 ;;
+    --help|-h) sed -n '2,13s/^# //p' "$0"; exit 0 ;;
     *) echo "未知参数 $1" >&2; exit 2 ;;
   esac
 done
@@ -57,6 +79,26 @@ if (( car_only )); then
   car_args=(--distance "$DISTANCE")
   (( car_only_bag )) && car_args+=(--car-bag)
   exec python3 -uB "$entry" car "$DEFAULT_MAP_FRAME" "$HOME/test_data/nav_test/tether_test2_car" "${car_args[@]}"
+fi
+if (( attach_base )); then
+  source "$ROS_SETUP" && source "$WS_SETUP" || exit 1
+  _map="${attach_map:-$DEFAULT_MAP}"
+  _frames="${attach_frames:-$DEFAULT_MAP_FRAME}"
+  OUT="${attach_out:-$HOME/test_data/nav_test/$(date +%Y%m%d_%H%M%S)_$TEST_NAME}"
+  prep_args=(
+    --map "$_map"
+    --reloc-config "$DEFAULT_RELOC_CONFIG"
+    --out "$OUT"
+    --prefix "$TEST_NAME"
+    --height "$HEIGHT"
+    --land-vel "$LAND_VEL"
+  )
+  (( skip_prewind )) && prep_args+=(--skip-prewind)
+  (( no_recorder_session )) && prep_args+=(--no-recorder-session)
+  # The helper acquires the trip lock before opening logs or changing the base,
+  # then execs the flight task. Signals to this entry PID reach either stage.
+  exec python3 -uB "$NT_DIR/tether_base_client.py" attach-run "${prep_args[@]}" \
+    --distance "$DISTANCE" --frames "$_frames"
 fi
 NT_CAR_ENDPOINT=$(python3 -B "$entry" endpoint) || exit 1
 NT_FUSION_COMMAND=(python3 -uB "$entry" fusion "$DEFAULT_MAP_FRAME" --voxel-size "$TETHER_VOXEL_SIZE")

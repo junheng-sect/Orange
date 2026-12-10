@@ -513,7 +513,12 @@ class FullRunner(GlobalRunner):
         expected = p + np.array([0., 0., self.cfg['takeoff_height']])
         check_goal_bounds(np.vstack([expected, targets]), self.cfg,
                           ['预计起飞终点'] + list(names))
-        self.preflight_map(np.vstack([expected, targets]), ['预计起飞终点'] + list(names), p)
+        if getattr(self.a, 'no_planner', False) and not self.route:
+            say('无规划器底座模式（--attach-base）：跳过 /drone_nav/check_trajectory 体素预检，保留边界/限高/绞盘/着地守卫')
+            self.flight['preflight_checks'] = []
+            self.flight['planner_map_check_skipped'] = True
+        else:
+            self.preflight_map(np.vstack([expected, targets]), ['预计起飞终点'] + list(names), p)
         self.record.update(goals_odom=self.goals.tolist(), goal_yaw_odom_deg=np.degrees(self.yaws).tolist(),
                            transform_rotation=r.tolist(), transform_translation=t.tolist(),
                            max_vel=self.cfg['max_vel'], max_acc=self.cfg['max_acc'])
@@ -899,16 +904,28 @@ def run_full(a, runner_cls, test_name, state_cls=None, wait_release=None, releas
     if s.initial_armed:
         raise Stopped('启动时已经解锁，%s 不触发' % test_name)
     cfg = rospy.get_param('/drone_nav/config')
-    for name in ('/drone_nav/prepare', '/drone_nav/check_trajectory',
-                 '/drone_nav/prepare_takeoff', '/drone_nav/takeoff', '/drone_nav/land', '/mavros/set_mode'):
+    no_planner = bool(getattr(a, 'no_planner', False)) and not (
+        runner_cls.route or getattr(runner_cls, 'dynamic_route', False)
+    )
+    required_services = [
+        '/drone_nav/prepare',
+        '/drone_nav/prepare_takeoff',
+        '/drone_nav/takeoff',
+        '/drone_nav/land',
+        '/mavros/set_mode',
+    ]
+    if not no_planner:
+        required_services.insert(1, '/drone_nav/check_trajectory')
+    for name in required_services:
         rospy.wait_for_service(name, timeout=10)
     client = None
     if runner_cls.route or getattr(runner_cls, 'dynamic_route', False):
         client = actionlib.SimpleActionClient('/drone_nav/execute_route', ExecuteRouteAction)
         if not client.wait_for_server(rospy.Duration(10)):
             raise Stopped('10 s没等到 execute_route')
+    check_srv = None if no_planner else rospy.ServiceProxy('/drone_nav/check_trajectory', CheckTrajectory)
     runner = runner_cls(a, cfg, s, buf, rospy.ServiceProxy('/drone_nav/prepare', Trigger),
-                        rospy.ServiceProxy('/drone_nav/check_trajectory', CheckTrajectory), client, fc,
+                        check_srv, client, fc,
                         rospy.ServiceProxy('/drone_nav/prepare_takeoff', Trigger),
                         rospy.ServiceProxy('/drone_nav/takeoff', Trigger),
                         rospy.ServiceProxy('/drone_nav/land', Trigger),
