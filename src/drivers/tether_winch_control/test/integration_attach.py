@@ -12,6 +12,7 @@ import threading
 import unittest
 
 import rosbag
+import rosgraph
 import rospkg
 import rospy
 import rostest
@@ -130,6 +131,15 @@ class AttachTest(unittest.TestCase):
                     self.assertEqual([config[k] for k in ('low_duty', 'mid_duty', 'high_duty', 'fallback_duty')],
                                      [0, 130, 140, 0])
                     wait_for(lambda: bool(list(Path(tmp).rglob('*.bag.active'))), 5)
+                    master = rosgraph.Master('/attach_session_test')
+                    wait_for(
+                        lambda: any(
+                            t == '/tether_winch_control/endpoints' and owners
+                            for t, owners in master.getSystemState()[1]
+                        ),
+                        5,
+                    )
+                    rospy.sleep(0.2)
                     self.map_name = 'changed'
                     wait_for(lambda: self.mode.mode == 'FAULT', 3)
                     rospy.sleep(0.4)

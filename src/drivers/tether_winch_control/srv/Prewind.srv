@@ -1,0 +1,8 @@
+int32 duty
+float64 duration_sec
+float64 settle_sec
+bool check_car_stopped
+---
+bool success
+string message
+int32 writes_sent

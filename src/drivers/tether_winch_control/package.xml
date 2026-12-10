@@ -8,6 +8,7 @@
   <buildtool_depend>catkin</buildtool_depend>
   <build_depend>message_generation</build_depend>
   <depend>geometry_msgs</depend>
+  <depend>mavros_msgs</depend>
   <depend>tf2_msgs</depend>
   <depend>nav_msgs</depend>
   <depend>rospy</depend>
