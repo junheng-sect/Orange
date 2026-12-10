@@ -1,0 +1,10 @@
+float64 distance
+bool capture_start
+bool require_drive_mode
+string stage
+---
+bool success
+string message
+float64[3] start_xyyaw
+float64[3] goal_xyyaw
+string report_json
