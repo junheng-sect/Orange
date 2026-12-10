@@ -30,6 +30,7 @@ offboard_bag_recorder 一致），不 fork rosbag record 进程；bag 名用六�
 
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -49,8 +50,14 @@ from mavros_msgs.msg import EstimatorStatus, ExtendedState, PositionTarget, RCIn
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rc_record_policy import RcRecordSession  # noqa: E402
 from sequence_allocator import SequenceAllocator  # noqa: E402
+try:
+    from recorder_msgs.srv import SetRecorderSession, SetRecorderSessionResponse
+except ImportError:
+    SetRecorderSession = None
+    SetRecorderSessionResponse = None
 
 TICK_PERIOD = 0.2            # 5 Hz 心跳：保证尾巴到期有人关包
+VALID_PREFIX_RE = re.compile(r'^[A-Za-z0-9._-]+$')
 DEFAULT_TOPICS = [
     '/mavros/state',
     '/mavros/extended_state',
@@ -101,6 +108,7 @@ def topic_type_registry():
         '/livox/imu': Imu,
         '/tf': TFMessage,
         '/car/pose': PoseStamped, '/car/status': String,
+        '/car_motion/status': String,
         '/tether_winch_control/endpoints': PoseArray,
         '/drone_reloc/status': String, '/drone_reloc/result': String,
         '/tf_static': TFMessage,
@@ -182,6 +190,7 @@ class RcBagRecorder(object):
         self._bag_directory = os.path.abspath(os.path.expanduser(
             rospy.get_param('~bag_directory', '~/test_data/bags')))
         self._bag_prefix = rospy.get_param('~bag_prefix', 'handheld')
+        self._pending_session = None
         self._status_rate = float(rospy.get_param('~status_rate', 2.0))
 
         self._session = RcRecordSession(
@@ -233,6 +242,16 @@ class RcBagRecorder(object):
         self._status_publisher = rospy.Publisher(
             rospy.get_param('~status_topic', '/rc_record/status'),
             String, queue_size=1)
+        self._session_publisher = rospy.Publisher(
+            rospy.get_param('~session_topic', '/rc_record/session'),
+            String, queue_size=1, latch=True)
+        self._session_service = None
+        if SetRecorderSession is not None:
+            self._session_service = rospy.Service(
+                rospy.get_param('~set_session_service', '/recorder/set_session'),
+                SetRecorderSession, self._on_set_session)
+        else:
+            rospy.logwarn('未找到 recorder_msgs/SetRecorderSession，跳过注册 /recorder/set_session 服务')
 
         publishers = dict(rospy.get_published_topics())
         missing = [t for t, _ in self._topics if t not in publishers]
@@ -261,7 +280,94 @@ class RcBagRecorder(object):
                       ', '.join(t for t, _ in self._topics))
         if self._latched:
             rospy.loginfo('开包时补写当前值的 latch 话题：%s', ', '.join(self._latched))
+        self._publish_session()
         self._publish_status()
+
+    # ------------------------------------------------------------ 会话 ----
+    @staticmethod
+    def _validate_session(bag_dir, bag_prefix):
+        raw_dir = str(bag_dir or '').strip()
+        if not raw_dir or '\x00' in raw_dir:
+            raise ValueError('bag_dir 不能为空')
+        expanded = os.path.expanduser(raw_dir)
+        if not os.path.isabs(expanded):
+            raise ValueError('bag_dir 必须为绝对路径：%s' % raw_dir)
+        clean_dir = os.path.abspath(expanded)
+        prefix = str(bag_prefix or '').strip()
+        if not prefix or prefix in ('.', '..') or not VALID_PREFIX_RE.match(prefix):
+            raise ValueError('bag_prefix 非法：%r' % (bag_prefix,))
+        return clean_dir, prefix
+
+    def _has_active_bag(self):
+        if self._bag is not None:
+            return True
+        try:
+            prefix = self._bag_prefix + '_'
+            for name in os.listdir(self._bag_directory):
+                if name.startswith(prefix) and name.endswith('.bag.active'):
+                    return True
+        except OSError:
+            pass
+        return False
+
+    def _apply_pending_session(self):
+        if self._pending_session is None or self._bag is not None:
+            return False
+        new_dir, new_prefix = self._pending_session
+        self._bag_directory = new_dir
+        self._bag_prefix = new_prefix
+        self._pending_session = None
+        rospy.loginfo('录包会话已生效：dir=%s prefix=%s', self._bag_directory, self._bag_prefix)
+        self._publish_session()
+        return True
+
+    def _session_payload(self):
+        pending_dir, pending_prefix = self._pending_session or ('', '')
+        return dict(
+            bag_dir=self._bag_directory,
+            bag_prefix=self._bag_prefix,
+            pending_bag_dir=pending_dir,
+            pending_bag_prefix=pending_prefix,
+            recording=bool(self._bag is not None),
+            active_bag_path=self._bag_path,
+        )
+
+    def _publish_session(self):
+        self._session_publisher.publish(
+            String(data=json.dumps(self._session_payload(), ensure_ascii=False)))
+
+    def set_session(self, bag_dir, bag_prefix):
+        with self._lock:
+            try:
+                clean_dir, prefix = self._validate_session(bag_dir, bag_prefix)
+            except ValueError as exc:
+                payload = self._session_payload()
+                return False, str(exc), False, payload
+            if self._has_active_bag():
+                self._pending_session = (clean_dir, prefix)
+                self._publish_session()
+                rospy.loginfo('当前有活动录包未封口，延后至下一新包切换会话：dir=%s prefix=%s',
+                              clean_dir, prefix)
+                return (True, '当前存在活动录包，下一新包启用新会话', True, self._session_payload())
+            self._bag_directory = clean_dir
+            self._bag_prefix = prefix
+            self._pending_session = None
+            self._publish_session()
+            self._publish_status()
+            rospy.loginfo('录包会话已立即切换：dir=%s prefix=%s', clean_dir, prefix)
+            return (True, '录包会话已立即切换', False, self._session_payload())
+
+    def _on_set_session(self, request):
+        ok, message, deferred, payload = self.set_session(request.bag_dir, request.bag_prefix)
+        return SetRecorderSessionResponse(
+            success=ok,
+            message=message,
+            deferred=deferred,
+            active_bag_dir=payload['bag_dir'],
+            active_bag_prefix=payload['bag_prefix'],
+            pending_bag_dir=payload['pending_bag_dir'],
+            pending_bag_prefix=payload['pending_bag_prefix'],
+        )
 
     # ------------------------------------------------------------ RC ----
     def _rc_callback(self, message):
@@ -337,6 +443,7 @@ class RcBagRecorder(object):
         self._write_latched()
         self._path_publisher.publish(String(data='OPEN ' + self._bag_path))
         rospy.logwarn('开关已拨到触发位：开始录包 %s', self._bag_path)
+        self._publish_session()
         self._publish_status()
 
     def _close_bag(self):
@@ -355,11 +462,15 @@ class RcBagRecorder(object):
         if close_failed:
             self._session.fail()
             self._path_publisher.publish(String(data='CLOSE_FAILED ' + path))
+            self._apply_pending_session()
+            self._publish_session()
             self._publish_status()
             return
         self._session.bag_closed()
         self._path_publisher.publish(String(data='CLOSED ' + path))
         rospy.logwarn('开关已离开触发位：已收尾 %s', path)
+        if not self._apply_pending_session():
+            self._publish_session()
         self._publish_status()
 
     # ------------------------------------------------------------ 数据 ----
@@ -419,6 +530,12 @@ class RcBagRecorder(object):
     def close(self):
         with self._lock:
             self._close_bag()
+            if self._session_service is not None:
+                try:
+                    self._session_service.shutdown('recorder shutdown')
+                except Exception:
+                    pass
+                self._session_service = None
             rospy.loginfo('RC 触发录包节点退出，本次共生成 %d 个包，目录 %s',
                           self._bag_count, self._bag_directory)
 
