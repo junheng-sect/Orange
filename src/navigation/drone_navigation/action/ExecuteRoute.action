@@ -1,5 +1,7 @@
 string map_id
 geometry_msgs/PoseStamped[] waypoints
+# Use the roof-alignment settling tolerances for a single short waypoint.
+bool roof_alignment
 ---
 bool success
 string reason

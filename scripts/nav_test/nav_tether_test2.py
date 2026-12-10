@@ -365,6 +365,7 @@ class FollowFlight:
                 guard=self.ctx.guard,
                 check_segment=True,
                 max_map_z=MAX_MAP_Z,
+                roof_alignment=True,
             )
         roof_target = lambda: self.target_above(self.car_skill.check())
         self.drone.wait_settled(
