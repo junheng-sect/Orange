@@ -12,7 +12,7 @@
 <body>
 <main>
   <header>
-    <div class="view-heading"><h1>仓库无人机 · 巡检</h1><nav class="view-tabs" aria-label="控制台视图"><a href="/" aria-current="page">巡检监控</a><a href="/tether">系留联合</a><a href="/map-viewer">地图查看</a></nav></div>
+    <div class="view-heading"><h1>仓库无人机 · 巡检</h1><nav class="view-tabs" aria-label="控制台视图"><a href="/" aria-current="page">巡检监控</a><a href="/stack">底座与任务</a><a href="/tether">系留联合</a><a href="/map-viewer">地图查看</a></nav></div>
     <label class="map-select" hidden>显示地图
       <select id="display-map">
         <option value="20261114_101654_indoor_fly_raw_000001">室内图</option>
@@ -133,6 +133,7 @@
         <h2><label for="task-choice">预设任务</label></h2>
         <span id="task-phase" role="status">待命</span>
       </div>
+      <div id="task-base-banner" hidden><span id="task-base-text"></span><a href="/stack">底座控制台 →</a></div>
       <select id="task-choice"><option value="">选择预设任务</option></select>
       <p id="task-empty" class="dim"></p>
       <div id="task-details" hidden>
@@ -151,6 +152,12 @@
         </div>
       </div>
       <p id="task-error" role="alert" hidden></p>
+      <div id="task-checks-bar" hidden aria-label="本趟闭环状态">
+        <span class="mini-check" id="tcheck-configure">装参：—</span>
+        <span class="mini-check" id="tcheck-prewind">预收：—</span>
+        <span class="mini-check" id="tcheck-carstop">停车：—</span>
+        <span class="mini-check" id="tcheck-recording">录包：—</span>
+      </div>
       <div id="task-current" aria-label="任务运行终端">
         <div class="task-term-head">
           <strong id="task-active-label">任务终端</strong>

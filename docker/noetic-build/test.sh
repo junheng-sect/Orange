@@ -33,13 +33,17 @@ done
 check python3 -m unittest discover -s scripts/nav_test/tests -p 'test_nav_*.py'
 check python3 -m unittest discover -s scripts/nav_test/tests -p test_startup_optimizations.py
 check python3 -m unittest discover -s scripts/nav_test/tests -p test_indoor3_3_lock.py
+check python3 -m unittest discover -s scripts/nav_test/tests -p test_stack_ctl.py
+check python3 -m unittest discover -s scripts/nav_test/tests -p test_stage2_tools.py
+check python3 -m unittest discover -s scripts/nav_test/tests -p test_mission_sdk.py
 check bash scripts/nav_test/tests/test_dll_defaults.sh
 check python3 scripts/rc_record/test_rc_record_policy.py
 check python3 -m unittest discover -s scripts/rc_record -p test_recorder_topics.py
+check python3 -m unittest discover -s scripts/rc_record -p test_recorder_session.py
 check python3 scripts/rc_record/test_raw_bag_recorder_e2e.py
 check python3 scripts/nav_test/tests/test_indoor3_4_video.py
 check python3 scripts/nav_test/tests/test_indoor3_4_video.py --dual
-for suite in test_dll_drift.py test_ywl_monitor.py test_board_tasks.py test_mission_presets.py test_scan_records.py; do
+for suite in test_dll_drift.py test_ywl_monitor.py test_board_tasks.py test_board_stack.py test_stack_console.py test_stage4_guards.py test_mission_presets.py test_scan_records.py; do
     check python3 -m unittest discover -s tools/warehouse_monitor -p "$suite"
 done
 check python3 -m unittest discover -s tools/car_web -p 'test_*.py'

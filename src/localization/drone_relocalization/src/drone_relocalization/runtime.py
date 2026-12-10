@@ -121,6 +121,8 @@ class RosNode:
     def publish_status(self,force=False):
         now=time.monotonic();s=self.ctl.status(self.rospy.Time.now().to_sec());key=(s['state'],s['why'],s['valid'],s['confirmations'])
         s['map'] = os.path.basename(os.path.normpath(self.args.map))
+        s['map_path'] = self.args.map
+        s['map_key'] = getattr(self.M, 'key', '')
         if force or key!=self.last_status or now-self.status_time>=1.:
             if self.last_status is not None and self.last_status[2] and not s['valid']:
                 self.pub_result.publish(self.String(json.dumps(dict(schema_version=2,ok=False,confirmed=False,
@@ -175,7 +177,7 @@ class RosNode:
                 self.publish_status(force=True)
                 return
             geom_ok=r.get('ok',False)
-            r.update(stamp=self.rospy.Time.now().to_sec(),map=self.args.map,confirmed=accepted,candidate_ok=geom_ok,ok=accepted)
+            r.update(stamp=self.rospy.Time.now().to_sec(),map=self.args.map,map_key=getattr(self.M,'key',''),confirmed=accepted,candidate_ok=geom_ok,ok=accepted)
             if geom_ok and not accepted:r['why']=self.ctl.why
             self.pub_result.publish(self.String(json.dumps(r,ensure_ascii=False)))
             self.publish_status(force=True)

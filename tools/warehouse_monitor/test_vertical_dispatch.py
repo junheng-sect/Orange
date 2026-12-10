@@ -19,6 +19,10 @@ class VerticalDispatchTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.cache = Path(self.temp.name)
+        for name, path in (("STATE", "stack"), ("TRIP_LOCK", "trip.lock")):
+            guard = patch.object(board_tasks.board_stack, name, self.cache / path)
+            guard.start()
+            self.addCleanup(guard.stop)
         self.data = catalog(board_tasks.ROOT)
         version = self.data['maps'][vertical_profile.MAP]
         self.key = version['key']

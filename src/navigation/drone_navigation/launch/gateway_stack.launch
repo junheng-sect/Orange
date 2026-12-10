@@ -1,0 +1,23 @@
+<launch>
+  <arg name="config" default="$(find drone_navigation)/config/navigation.yaml"/>
+  <arg name="enable_output" default="false"/>
+  <arg name="require_planner" default="false"/>
+  <arg name="allow_planner_motion" default="true"/>
+  <arg name="allow_short_goals" default="false"/>
+  <arg name="odom_timeout" default="0.5"/>
+  <arg name="land_vel" default="0.10"/>
+  <!-- Reset run-specific keys on the resident master before loading this launch's YAML. -->
+  <param name="drone_nav/config/vertical_test_guard" value="false" type="bool"/>
+  <param name="drone_nav/config/vertical_test_land_vel" value="0.10" type="double"/>
+  <param name="drone_nav/config/takeoff_height" value="1.0" type="double"/>
+  <rosparam ns="drone_nav" command="load" file="$(arg config)"/>
+  <param name="drone_nav/config/allow_short_goals" value="$(arg allow_short_goals)" type="bool"/>
+  <param name="drone_nav/config/odom_timeout" value="$(arg odom_timeout)" type="double"/>
+  <node pkg="drone_navigation" type="nav_inputs" name="nav_inputs" output="screen"/>
+  <node pkg="drone_navigation" type="offboard_gateway" name="offboard_gateway" output="screen">
+    <param name="enable_output" value="$(arg enable_output)"/>
+    <param name="require_planner" value="$(arg require_planner)"/>
+    <param name="allow_planner_motion" value="$(arg allow_planner_motion)" type="bool"/>
+    <param name="land_vel" value="$(arg land_vel)"/>
+  </node>
+</launch>

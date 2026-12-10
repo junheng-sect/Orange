@@ -32,7 +32,7 @@ class TopicTests(unittest.TestCase):
             stack.enter_context(patch.object(rospy, 'get_param', side_effect=lambda k, d=None: params.get(k, d)))
             stack.enter_context(patch.object(rospy, 'get_published_topics', return_value=[]))
             subscriber = stack.enter_context(patch.object(rospy, 'Subscriber'))
-            for name in ('Publisher', 'Timer', 'on_shutdown', 'logwarn', 'loginfo'):
+            for name in ('Publisher', 'Service', 'Timer', 'on_shutdown', 'logwarn', 'loginfo'):
                 stack.enter_context(patch.object(rospy, name))
             node = RcBagRecorder()
         return node, [c.args[0] for c in subscriber.call_args_list]

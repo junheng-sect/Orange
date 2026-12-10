@@ -1,6 +1,8 @@
 <launch>
   <arg name="anchor_mode" default="fixed" />
   <arg name="high_duty" default="" />
+  <arg name="auto_enable" default="" />
+  <arg name="passive_only" default="false" />
   <arg name="simulation_values" default="false" />
   <arg name="config" default="$(eval find('tether_winch_control') + '/config/' + ('winch_car.yaml' if arg('anchor_mode') == 'car' else 'winch.yaml'))" />
   <arg name="winch_host" default="$(optenv WINCH_HOST)" />
@@ -10,6 +12,8 @@
   <node pkg="tether_winch_control" type="tether_winch_node" name="tether_winch_control" output="screen" clear_params="true">
     <rosparam command="load" file="$(arg config)" />
     <param name="anchor_mode" value="$(arg anchor_mode)" />
+    <param if="$(eval arg('auto_enable') != '')" name="auto_enable" type="bool" value="$(arg auto_enable)" />
+    <param name="passive_only" value="$(arg passive_only)" type="bool" />
     <param if="$(eval arg('anchor_mode') == 'car')" name="tcp/host" type="str" value="$(arg winch_host)" />
     <param if="$(eval arg('anchor_mode') == 'car')" name="tcp/port" type="int" value="$(arg winch_port)" />
     <param if="$(eval arg('anchor_mode') == 'fixed' and arg('fixed_host') != '')" name="tcp/host" type="str" value="$(arg fixed_host)" />

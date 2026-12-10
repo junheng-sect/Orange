@@ -21,7 +21,7 @@ from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import PoseArray, PoseStamped, TransformStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import PointCloud2
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 from tf2_msgs.msg import TFMessage
 from traj_utils.msg import Bspline
 try:
@@ -129,6 +129,19 @@ class Monitor:
         self.tether_points_at = 0.
         self.car_source = None
         self.bridge_tf = {}
+        self.gateway_status = None
+        self.gateway_at = 0.
+        self.input_status = None
+        self.input_at = 0.
+        self.prior_grid_ready = None
+        self.prior_grid_at = 0.
+        self.car_motion = None
+        self.car_motion_at = 0.
+        self.rc_status = None
+        self.rc_status_at = 0.
+        self.rc_bag_path = ""
+        self.rc_session = None
+        self.rc_session_at = 0.
 
     def subscribe(self):
         topics = [
@@ -153,6 +166,13 @@ class Monitor:
         ]
         topics.append(("/tether_winch_control/endpoints", PoseArray, self.on_endpoints, {}))
         topics.append(("/car/status", String, self.on_car_status, {}))
+        topics.append(("/drone_nav/gateway_status", String, self.on_gateway_status, {}))
+        topics.append(("/drone_nav/input_status", String, self.on_input_status, {}))
+        topics.append(("/drone_nav/prior_grid_ready", Bool, self.on_prior_grid_ready, {}))
+        topics.append(("/car_motion/status", String, self.on_car_motion_status, {}))
+        topics.append(("/rc_record/status", String, self.on_rc_status, {}))
+        topics.append(("/rc_record/bag_path", String, self.on_rc_bag_path, {}))
+        topics.append(("/rc_record/session", String, self.on_rc_session, {}))
         if WinchStatus is not None:
             topics.append(("/tether_winch_control/status", WinchStatus, self.on_winch, {}))
         if PathTrajectory is not None:
@@ -479,6 +499,163 @@ class Monitor:
         except ValueError:
             return
 
+    def on_gateway_status(self, msg):
+        try:
+            value = json.loads(msg.data)
+            if isinstance(value, dict):
+                with self.lock:
+                    self.gateway_status = value
+                    self.gateway_at = time.monotonic()
+        except ValueError:
+            return
+
+    def on_input_status(self, msg):
+        try:
+            value = json.loads(msg.data)
+            if isinstance(value, dict):
+                with self.lock:
+                    self.input_status = value
+                    self.input_at = time.monotonic()
+        except ValueError:
+            return
+
+    def on_prior_grid_ready(self, msg):
+        with self.lock:
+            self.prior_grid_ready = bool(msg.data)
+            self.prior_grid_at = time.monotonic()
+
+    def on_car_motion_status(self, msg):
+        try:
+            value = json.loads(msg.data)
+            if isinstance(value, dict):
+                with self.lock:
+                    self.car_motion = value
+                    self.car_motion_at = time.monotonic()
+        except ValueError:
+            return
+
+    def on_rc_status(self, msg):
+        text = str(msg.data or "").strip()
+        if not text:
+            return
+        parsed = {}
+        for part in text.split():
+            k, sep, v = part.partition("=")
+            if sep:
+                parsed[k] = v
+        if parsed:
+            with self.lock:
+                self.rc_status = parsed
+                self.rc_status_at = time.monotonic()
+
+    def on_rc_bag_path(self, msg):
+        with self.lock:
+            self.rc_bag_path = str(msg.data or "").strip()
+
+    def on_rc_session(self, msg):
+        try:
+            value = json.loads(msg.data)
+            if isinstance(value, dict):
+                with self.lock:
+                    self.rc_session = value
+                    self.rc_session_at = time.monotonic()
+        except ValueError:
+            return
+
+    def _stack_health(self, now, aligned, exec_state):
+        fastlio = self.poses.get("fastlio")
+        fusion_ok = bool(fastlio and now - fastlio[0] <= 1.2)
+        reloc_at, reloc_valid, reloc_state = self.relocation
+        reloc_fresh = now - reloc_at <= 2.5
+        reloc_ok = bool(reloc_fresh and reloc_valid and aligned)
+        car_st = self.car_status if now - self.car_status_at <= 3.0 else None
+        car_bridge_ok = bool(car_st and car_st.get("online") and car_st.get("map_ok") and car_st.get("valid"))
+        rc_st = self.rc_status if now - self.rc_status_at <= 3.0 else None
+        rc_sess = self.rc_session if self.rc_session is not None else {}
+        rc_healthy = None if rc_st is None else (rc_st.get("healthy") == "True")
+        rc_state = rc_st.get("state", "") if rc_st else ""
+        try:
+            rc_bags = int(rc_st.get("bags", "0")) if rc_st else 0
+        except ValueError:
+            rc_bags = 0
+        winch = self.winch if now - self.winch_at <= 1.5 else None
+        winch_ok = bool(winch and winch.get("enabled") and winch.get("inputValid")
+                        and winch.get("mode") in ("LOW", "MID", "HIGH")
+                        and not winch.get("communicationError"))
+        cm = self.car_motion if now - self.car_motion_at <= 2.5 else None
+        cm_state = str(cm.get("state") or "") if cm else ""
+        cm_ok = bool(cm and cm.get("online") and cm.get("map_ok") and cm.get("localized")
+                     and cm_state in ("READY", "IDLE", "STOPPED")
+                     and cm.get("stop_confirmed") is True and not cm.get("error"))
+        gw = self.gateway_status if now - self.gateway_at <= 1.5 else None
+        gw_state = str(gw.get("state") or "") if gw else ""
+        inp = self.input_status if now - self.input_at <= 1.5 else None
+        gw_ok = bool(gw and gw.get("real_output") is True and gw_state in ("READY", "PREPARED", "ALIGNING") and not gw.get("reason")
+                     and gw.get("vertical_aborted") is not True
+                     and inp and inp.get("state") == "READY")
+        prior_ok = self.prior_grid_ready if self.prior_grid_at > 0 else None
+        ego_ok = bool(exec_state and exec_state != "FAULT" and prior_ok is not False)
+        return dict(
+            fusion=dict(ok=fusion_ok, state="READY" if fusion_ok else "WAITING",
+                        detail="里程计新鲜" if fusion_ok else "等待 /fastlio/odom_world"),
+            reloc=dict(ok=reloc_ok, state=reloc_state if reloc_fresh else "WAITING",
+                       mapId=self.map_path.parent.name if self.map_path else None,
+                       confirmed=bool(self.solution is not None),
+                       detail=(f"已对齐 {self.map_path.parent.name}" if reloc_ok and self.map_path
+                               else ("已重定位待对齐" if reloc_fresh and reloc_valid else "等待重定位"))),
+            car_bridge=dict(ok=car_bridge_ok, online=bool(car_st and car_st.get("online")),
+                            mapOk=bool(car_st and car_st.get("map_ok")),
+                            detail=("车机已对齐" if car_bridge_ok
+                                    else (car_st.get("why") if car_st and car_st.get("why") else "等待小车状态"))),
+            recorder=dict(ok=bool(rc_st and rc_healthy is True),
+                          state=rc_state or "WAITING",
+                          healthy=rc_healthy,
+                          rcValid=(rc_st.get("rc_valid") == "True") if rc_st else None,
+                          bags=rc_bags,
+                          bagDir=rc_sess.get("bag_dir", ""),
+                          bagPrefix=rc_sess.get("bag_prefix", ""),
+                          pendingBagDir=rc_sess.get("pending_bag_dir", ""),
+                          activeBagPath=rc_sess.get("active_bag_path", "") or self.rc_bag_path,
+                          detail=(f"{rc_state} · {rc_bags} 包" if rc_st else "等待录包器")),
+            winch=dict(ok=winch_ok,
+                       mode=winch.get("mode", "") if winch else "",
+                       anchorMode=winch.get("anchorMode", "") if winch else "",
+                       enabled=bool(winch and winch.get("enabled")),
+                       inputValid=bool(winch and winch.get("inputValid")),
+                       communicationError=(winch.get("communicationError", "") if winch else ""),
+                       detail=((winch.get("communicationError") or winch.get("reason") or winch.get("mode") or "")
+                               if winch else "等待绞盘")),
+            car_motion=dict(ok=cm_ok,
+                            state=cm_state or "WAITING",
+                            online=bool(cm and cm.get("online")),
+                            stopped=bool(cm and cm.get("stopped")),
+                            stopConfirmed=bool(cm and cm.get("stop_confirmed")),
+                            allowLanding=bool(cm and cm.get("allow_landing")),
+                            driveModeOk=bool(cm and cm.get("drive_mode_ok")),
+                            reason=(cm.get("error") or cm.get("reason") or "") if cm else "",
+                            detail=((cm.get("error") or cm.get("reason") or
+                                     ("停稳已复核 · 允许下降" if cm.get("allow_landing") else cm_state))
+                                    if cm else "等待 car_motion")),
+            drone_gateway=dict(ok=gw_ok,
+                               state=gw_state or "WAITING",
+                               realOutput=bool(gw and gw.get("real_output")),
+                               runSeq=gw.get("run_seq") if gw else None,
+                               height=gw.get("vertical_test_height") if gw else None,
+                               landVel=gw.get("vertical_test_land_vel") if gw else None,
+                               allowPlannerMotion=gw.get("allow_planner_motion") if gw else None,
+                               postflightMode=gw.get("postflight_mode", "") if gw else "",
+                               verticalAborted=bool(gw and gw.get("vertical_aborted")),
+                               reason=gw.get("reason", "") if gw else "",
+                               detail=((gw.get("reason") or
+                                        f"{gw_state} · seq={gw.get('run_seq', 0)}")
+                                       if gw else "等待网关")),
+            ego_planner=dict(ok=ego_ok,
+                             executor=exec_state or "WAITING",
+                             priorGridReady=prior_ok,
+                             detail=(f"执行器 {exec_state}" + (" · 先验栅格就绪" if prior_ok else "")
+                                     if exec_state else "等待 EGO 执行器")),
+        )
+
     def on_legacy_plan(self, msg):
         self.on_plan(msg, False, 0, False)
 
@@ -566,6 +743,7 @@ class Monitor:
                 planId=plan["id"] if plan else 0, pending=plan["pending"] if plan else False,
                 trailId=self.trail[-1][0] if self.trail else 0, trailReset=trail_reset,
                 trail=[item[2] for item in self.trail if item[0] > trail_id],
+                stackHealth=self._stack_health(now, aligned, state),
             )
             if cloud and cloud[0] != cloud_id:
                 result["cloud"] = cloud[2]

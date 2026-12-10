@@ -11,6 +11,7 @@ const labels = {
   ev_interrupted: "外部里程计中断",
   stopping: "正在收尾", done: "已收尾", failed: "任务失败", cancelled: "已取消",
   expired: "任务已过期", delivered: "已送达板端",
+  sending: "正在派发", unconfirmed: "回执未确认（不重发）",
 };
 const stateLevel = {
   done: "ok", action_done: "ok",
@@ -108,6 +109,7 @@ export function createTasks({ rig, focusRoute, redraw }) {
   let requestedTask = new URLSearchParams(location.search).get("task");
   let map = null;
   let status = null;
+  let stackStatus = null;
   let busy = false;
   let confirmation = null;
   let nextId = null;
@@ -258,13 +260,14 @@ export function createTasks({ rig, focusRoute, redraw }) {
     byId("task-details").hidden = !task;
     byId("task-damper-row").hidden = task?.id !== "test_indoor3_5";
     const fields = byId("task-vertical");
-    fields.hidden = !task?.verticalParameters;
+    const paramSpec = task?.verticalParameters || task?.followParameters || null;
+    fields.hidden = !paramSpec;
     if (fields.dataset.task !== (task?.id ?? "")) {
       fields.replaceChildren();
       fields.dataset.task = task?.id ?? "";
     }
     if (!fields.hidden && !fields.childElementCount) {
-      for (const [name, spec] of Object.entries(task.verticalParameters)) {
+      for (const [name, spec] of Object.entries(paramSpec)) {
         const row = document.createElement("div");
         const term = document.createElement("dt");
         const description = document.createElement("dd");
@@ -272,7 +275,7 @@ export function createTasks({ rig, focusRoute, redraw }) {
         const input = document.createElement("input");
         input.id = "vertical-" + name;
         Object.assign(input, {type: "number", min: spec.min, max: spec.max ?? "",
-          step: "any", required: true, value: spec.default});
+          step: spec.integer ? "1" : "any", required: true, value: spec.default});
         label.htmlFor = input.id;
         label.textContent = spec.label + "（" + spec.unit + "）";
         term.append(label);
@@ -369,11 +372,53 @@ export function createTasks({ rig, focusRoute, redraw }) {
     const active = status?.board?.active;
     const current = active ?? request;
     paintScan(active);
+    const sel = selected();
+    const reqProfile = sel?.attachProfile || "";
+    const readyProfiles = status?.online && stackStatus?.online ? stackStatus.readyProfiles || [] : [];
+    const baseReady = readyBase(sel);
+    const anyBase = Object.values(stackStatus?.modules || {}).some(
+      item => item.state === "RUNNING" || item.state === "DEGRADED");
+    const banner = byId("task-base-banner");
+    if (banner) {
+      const showBanner = Boolean(anyBase || readyProfiles.length || sel?.attachOnly);
+      banner.hidden = !showBanner;
+      if (showBanner) {
+        banner.dataset.ready = String(reqProfile ? baseReady : true);
+        byId("task-base-text").textContent = reqProfile
+          ? (baseReady ? `底座 ${reqProfile} 已就绪 · 附着派发` : `需底座 ${reqProfile} 就绪并匹配任务地图`)
+          : "常驻底座运行中，整链任务需先停止底座";
+      }
+    }
+    const checksBar = byId("task-checks-bar");
+    const receipt = status?.board?.request;
+    const activeChecks = active ? active.checks
+      : (request ? (receipt?.id === request.id ? receipt.checks : null)
+        : status?.board?.recent?.[0]?.checks);
+    if (checksBar) {
+      checksBar.hidden = !activeChecks;
+      if (activeChecks) {
+        const mapBadge = { ok: "通过", live: "进行中", recording: "录包中", pairing: "待配对", warn: "注意", bad: "异常", pending: "待命", na: "—" };
+        for (const [elId, key, title] of [
+          ["tcheck-configure", "configureRun", "装参"],
+          ["tcheck-prewind", "prewind", "预收"],
+          ["tcheck-carstop", "carStop", "停车"],
+          ["tcheck-recording", "recording", "录包"],
+        ]) {
+          const item = activeChecks[key] || {};
+          const el = byId(elId);
+          el.dataset.state = item.state || "pending";
+          el.title = item.detail || "";
+          el.textContent = `${title}：${mapBadge[item.state] || item.state || "—"}`;
+        }
+      }
+    }
+    const blockedBase = (sel?.attachOnly || anyBase)
+      && (!baseReady || !stackStatus?.canOperate);
     const outstanding = Boolean(active || (request && !terminal.has(request.state)));
-    byId("task-confirm").disabled = busy || !status?.enabled || !selected()
-      || !matchesMap(selected()) || outstanding;
+    byId("task-confirm").disabled = busy || !status?.enabled || !sel
+      || !matchesMap(sel) || outstanding || blockedBase;
     byId("task-confirm").textContent = status?.enabled === false
-      ? "离线预览" : "确认任务，等待上电";
+      ? "离线预览" : blockedBase ? "请检查底座状态" : (baseReady ? "附着底座，立即派发" : "确认任务，等待上电");
 
     const phaseEl = byId("task-phase");
     const labelEl = byId("task-active-label");
@@ -444,6 +489,11 @@ export function createTasks({ rig, focusRoute, redraw }) {
       const response = await fetch("/task");
       if (!response.ok) throw Error("读取任务状态失败");
       const snapshot = await response.json();
+      try {
+        const sRes = await fetch("/api/stack");
+        const next = sRes.ok ? await sRes.json() : null;
+        if (serial === requestSerial) stackStatus = next;
+      } catch { if (serial === requestSerial) stackStatus = null; }
       if (serial === requestSerial) accept(snapshot);
     } catch (error) {
       if (serial === requestSerial) {
@@ -486,6 +536,14 @@ export function createTasks({ rig, focusRoute, redraw }) {
                       value => value.toString(16).padStart(2, "0")).join("");
   }
 
+  function readyBase(task) {
+    const profile = task?.attachProfile;
+    const baseMap = stackStatus?.profileStates?.[profile]?.mapId;
+    return Boolean(status?.online && stackStatus?.online && profile
+      && stackStatus.readyProfiles?.includes(profile)
+      && (!task.mapId || !baseMap || baseMap === task.mapId));
+  }
+
   function payload(task, confirmAuto) {
     nextId ??= randomId();
     const body = { id: nextId, taskId: task.id, mapKey: task.mapId === null ? "" : map.key, confirmAuto };
@@ -498,6 +556,17 @@ export function createTasks({ rig, focusRoute, redraw }) {
         if (!field.reportValidity()) return null;
         body.vertical[name] = field.valueAsNumber;
       }
+    }
+    if (task.followParameters) {
+      body.follow = {};
+      for (const [name, spec] of Object.entries(task.followParameters)) {
+        const field = byId("vertical-" + name);
+        if (!field.reportValidity()) return null;
+        body.follow[name] = spec.integer ? Math.trunc(field.valueAsNumber) : field.valueAsNumber;
+      }
+    }
+    if (readyBase(task)) {
+      body.attachBase = true;
     }
     return body;
   }
@@ -537,12 +606,14 @@ export function createTasks({ rig, focusRoute, redraw }) {
       confirmation = body;
       byId("task-delay").textContent = String(body.vertical?.delay ?? task.delay ?? 3);
       const summary = byId("task-vertical-confirm");
-      summary.hidden = !body.vertical;
+      summary.hidden = !body.vertical && !body.follow;
       if (body.vertical) {
         const prewind = task.id === "tether_test1" ? "保持小车静止，飞控上锁时绞盘会先预收。" : "";
         const distance = body.vertical.distance ?? 1;
         const follow = task.id === "tether_test2" ? `上锁预收，飞机先飞 ${distance} m，停稳后小车跟进 ${distance} m。确认停车并对准车顶后下降。` : "";
         summary.textContent = `${follow}${prewind}起飞高度 ${body.vertical.height} m，停稳后悬停 ${body.vertical.hover ?? task.hover} s，以 ${body.vertical.land_vel} m/s 降至近地下压阶段。`;
+      } else if (body.follow) {
+        summary.textContent = `附着底座连续跟随：起飞 ${body.follow.height} m，${body.follow.steps} 段 × ${body.follow.step_distance} m，悬停 ${body.follow.hover} s，降速 ${body.follow.land_vel} m/s。`;
       }
       dialog.returnValue = "cancel";
       dialog.showModal();
@@ -552,7 +623,8 @@ export function createTasks({ rig, focusRoute, redraw }) {
   });
   dialog.addEventListener("close", () => {
     if (dialog.returnValue === "confirm" && confirmation && confirmation.mapKey === map?.key
-        && confirmation.taskId === selected()?.id) {
+        && confirmation.taskId === selected()?.id && !byId("task-confirm").disabled
+        && Boolean(confirmation.attachBase) === readyBase(selected())) {
       void action("submit", confirmation);
     }
     confirmation = null;

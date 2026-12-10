@@ -27,6 +27,7 @@ from viewer_walls import pack_display, viewer_payload
 from inspection import Conflict, Inspection
 from tether_config import TetherConfig, csp_connect_sources
 from manual_control import ACTIONS as WINCH_ACTIONS
+from stack_dispatch import StackManager, offline_snapshot
 from task_dispatch import Dispatch, TaskConflict, catalog
 
 
@@ -41,6 +42,9 @@ SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
 HTTP = build_opener(ProxyHandler({}))
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/stack": ("stack.html", "text/html; charset=utf-8"),
+    "/stack.js": ("stack.js", "text/javascript; charset=utf-8"),
+    "/stack.css": ("stack.css", "text/css; charset=utf-8"),
     "/map-viewer": ("map_viewer.html", "text/html; charset=utf-8"),
     "/map-viewer.js": ("map_viewer.js", "text/javascript; charset=utf-8"),
     "/map-viewer.css": ("map_viewer.css", "text/css; charset=utf-8"),
@@ -160,10 +164,42 @@ class Telemetry:
             self.worker.join()
 
 
-def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=None, camera=None, scans=None, tether=None):
+def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=None, camera=None, scans=None, tether=None, stack=None):
     tether = tether or TetherConfig(cache, temporary_path)
     inspection = Inspection(cache, RVIZ_MAPS, MAP_KEY, fingerprint, temporary_path)
     tasks = dispatch.data if dispatch else catalog(ROOT, cache)
+    health_lock = Lock()
+    cached_health = {"at": 0.0, "data": None}
+
+    def record_stack_health(payload_bytes):
+        try:
+            doc = json.loads(payload_bytes)
+            sh = doc.get("stackHealth") if isinstance(doc, dict) else None
+            if isinstance(sh, dict):
+                with health_lock:
+                    cached_health["at"] = time.monotonic()
+                    cached_health["data"] = sh
+        except (ValueError, TypeError):
+            pass
+
+    def latest_stack_health():
+        now = time.monotonic()
+        with health_lock:
+            if cached_health["data"] is not None and now - cached_health["at"] <= 1.2:
+                return cached_health["data"]
+        if upstream is not None:
+            if telemetry is not None:
+                telemetry.watch()
+            try:
+                with HTTP.open(upstream + "/telemetry?epoch=stack", timeout=.45) as resp:
+                    record_stack_health(resp.read())
+            except (TimeoutError, URLError, HTTPException, OSError):
+                pass
+        with health_lock:
+            return cached_health["data"] if time.monotonic() - cached_health["at"] <= 3.0 else None
+
+    if stack is not None and stack.health_provider is None:
+        stack.health_provider = latest_stack_health
 
     class Handler(BaseHTTPRequestHandler):
         def reply(self, payload, kind, code=200):
@@ -256,6 +292,14 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
                     self.json_reply(tasks)
                 elif request.path == "/task":
                     self.json_reply(dispatch.snapshot() if dispatch else {"enabled": False})
+                elif request.path == "/api/stack":
+                    if self.headers.get("Sec-Fetch-Site") not in (None, "none", "same-origin"):
+                        self.send_error(403)
+                        return
+                    if stack is None:
+                        self.json_reply(offline_snapshot())
+                    else:
+                        self.json_reply(stack.snapshot())
                 elif request.path == "/inspection":
                     key = parse_qs(request.query).get("key", [""])[0]
                     self.json_reply(inspection.read(key))
@@ -282,6 +326,7 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
                         telemetry.watch()
                     with HTTP.open(upstream + "/telemetry?" + request.query, timeout=.8) as response:
                         payload = response.read()
+                    record_stack_health(payload)
                     self.reply(payload, "application/json")
                 else:
                     self.send_error(404)
@@ -364,6 +409,34 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
                     return
                 self.json_reply(camera.watch(client, mode))
                 return
+            is_stack = self.path in {"/api/stack/up", "/api/stack/down", "/api/stack/restart"}
+            if is_stack:
+                if origin != "http://" + host or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
+                    self.send_error(403)
+                    return
+                if stack is None:
+                    self.json_reply({"error": "离线模式仅供查看底座"}, 403)
+                    return
+                try:
+                    size = int(self.headers.get("Content-Length", 0))
+                    if self.headers.get_content_type() != "application/json" or not 0 < size <= 8192:
+                        raise ValueError("需要 JSON 请求体")
+                    body = json.loads(self.rfile.read(size))
+                    action = self.path.rsplit("/", 1)[1]
+                    if action == "up":
+                        snap = stack.up(body)
+                    elif action == "down":
+                        snap = stack.down(body)
+                    else:
+                        snap = stack.restart(body)
+                    self.json_reply(snap, 202)
+                except TaskConflict as error:
+                    self.json_reply({"error": str(error)}, 409)
+                except (ValueError, KeyError, TypeError) as error:
+                    self.json_reply({"error": str(error)}, 400)
+                except (OSError, subprocess.SubprocessError) as error:
+                    self.json_reply({"error": str(error)}, 503)
+                return
             is_task = self.path in {"/task/submit", "/task/cancel", "/task/stop"}
             if is_task and origin != "http://" + host:
                 self.send_error(403)
@@ -383,7 +456,7 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
                 if is_task:
                     verb = self.path.rsplit("/", 1)[1]
                     if verb == "submit":
-                        dispatch.submit(body)
+                        dispatch.submit(body, stack_snapshot=stack.snapshot if stack else None)
                     else:
                         dispatch.control(body, verb)
                     self.json_reply(dispatch.snapshot(), 202)
@@ -486,6 +559,7 @@ def main():
     upstream = None if args.offline else f"http://127.0.0.1:{args.tunnel_port}"
     telemetry = None if args.offline else Telemetry(args.host, args.tunnel_port, args.board_port, stopped, args.board_status, remote_root)
     dispatch = None if args.offline else Dispatch(catalog(ROOT, args.cache), args.cache, args.host, SSH, stopped, remote_root)
+    stack = None if args.offline else StackManager(args.host, SSH, stopped, remote_root)
     camera = None if args.offline else Camera(SSH, args.host, stopped, remote_root)
     scans = None if args.offline else ScanConnection(SSH, args.host)
     try:
@@ -494,9 +568,11 @@ def main():
     except (ValueError, OSError, SyntaxError) as exc:
         parser.error(str(exc))
     with (closing(scans) if scans else nullcontext()), serve(
-        args.port, args.cache, upstream, telemetry, args.board_status, dispatch, camera, scans, tether
+        args.port, args.cache, upstream, telemetry, args.board_status, dispatch, camera, scans, tether, stack=stack
     ) as http:
-        with (telemetry.running() if telemetry else nullcontext()), (dispatch.running() if dispatch else nullcontext()):
+        with (telemetry.running() if telemetry else nullcontext()), (
+            dispatch.running() if dispatch else nullcontext()
+        ), (stack.running() if stack else nullcontext()):
             http.timeout = .35
             print(f"仓库无人机监看 http://127.0.0.1:{args.port}/", flush=True)
             while not stopped.is_set():

@@ -688,14 +688,17 @@ def _master_online():
 
 
 class CarBagWatcher:
-    """Follow /rc_record/bag_path and /rc_record/status so M65 recording mirrors CH6."""
+    """Follow /rc_record/bag_path, /rc_record/status and optional /rc_record/session."""
 
-    def __init__(self, endpoint, bag_dir, prefix, state_dir=None, recorder_factory=None,
-                 log_fn=None, duration_s=DEFAULT_DURATION_S):
+    def __init__(self, endpoint, bag_dir=None, prefix=None, state_dir=None, recorder_factory=None,
+                 log_fn=None, duration_s=DEFAULT_DURATION_S, dynamic_session=False):
         self.endpoint = endpoint
-        self.bag_dir = Path(bag_dir).resolve()
+        self.dynamic_session = bool(dynamic_session)
+        self.bag_dir = Path(bag_dir).resolve() if bag_dir else None
         self.prefix = prefix
-        self.state_dir = Path(state_dir).resolve() if state_dir else self.bag_dir
+        self.pattern = self._compile_pattern(prefix) if prefix else None
+        self.pending_session = None
+        self.state_dir = Path(state_dir).resolve() if state_dir else (self.bag_dir or Path('/tmp'))
         self.duration_s = int(duration_s)
         self.recorder_factory = recorder_factory or (
             lambda bag_name: CarBagRecorder(self.endpoint, bag_name=bag_name, duration_s=self.duration_s)
@@ -703,7 +706,6 @@ class CarBagWatcher:
         self._log_fn = log_fn or (
             lambda msg: print('[%s] [car_bag] %s' % (time.strftime('%H:%M:%S'), msg), flush=True)
         )
-        self.pattern = re.compile(re.escape(prefix) + r'_(\d{6,})\.bag\Z')
         self.events = queue.Queue()
         self.stop_event = threading.Event()
         self.active = None
@@ -712,6 +714,43 @@ class CarBagWatcher:
         self.errors = []
         self.finished = False
 
+    @staticmethod
+    def _compile_pattern(prefix):
+        return re.compile(re.escape(prefix) + r'_(\d{6,})\.bag\Z')
+
+    def _set_session_now(self, bag_dir, prefix):
+        new_dir = Path(bag_dir).resolve()
+        if new_dir == self.bag_dir and prefix == self.prefix:
+            return
+        self.bag_dir = new_dir
+        self.prefix = prefix
+        self.pattern = self._compile_pattern(prefix)
+        self.log('CH6 小车录包会话已切换：dir=%s prefix=%s' % (self.bag_dir, self.prefix))
+
+    def _apply_pending_session(self):
+        if self.active is not None or self.pending_session is None:
+            return
+        bag_dir, prefix = self.pending_session
+        self.pending_session = None
+        self._set_session_now(bag_dir, prefix)
+
+    def on_session(self, text):
+        if not self.dynamic_session:
+            return
+        try:
+            data = json.loads(str(text or ''))
+        except (ValueError, TypeError):
+            return
+        bag_dir = str(data.get('bag_dir') or '').strip()
+        prefix = str(data.get('bag_prefix') or '').strip()
+        if not bag_dir or not prefix:
+            return
+        if self.active is None:
+            self.pending_session = None
+            self._set_session_now(bag_dir, prefix)
+        elif Path(bag_dir).resolve() != self.active['bag_dir'] or prefix != self.active['prefix']:
+            self.pending_session = (bag_dir, prefix)
+
     def log(self, message):
         self._log_fn(message)
 
@@ -719,36 +758,66 @@ class CarBagWatcher:
         self.errors.append(message)
         self._log_fn('[WARN] ' + message)
 
-    def pair_names(self, source):
+    @staticmethod
+    def _match_session(source, bag_dir, pattern):
+        if not source or bag_dir is None or pattern is None:
+            return None
         path = Path(source)
-        match = self.pattern.fullmatch(path.name)
-        if not match or path.parent.resolve() != self.bag_dir:
+        match = pattern.fullmatch(path.name)
+        if not match or path.parent.resolve() != bag_dir:
             return None
         seq = match.group(1)
-        return f'car_m65_{seq}.bag', f'car_m65_{seq}_meta.json', seq
+        return f'car_m65_{seq}.bag', f'car_m65_{seq}_meta.json', seq, bag_dir
+
+    def pair_names(self, source):
+        matched = self._match_session(source, self.bag_dir, self.pattern)
+        if matched is not None:
+            return matched[:3]
+        return None
+
+    def _resolve_open_session(self, source):
+        matched = self._match_session(source, self.bag_dir, self.pattern)
+        if matched is not None:
+            return matched[0], matched[1], matched[2], self.bag_dir, self.prefix
+        if self.dynamic_session and self.pending_session is not None:
+            p_dir = Path(self.pending_session[0]).resolve()
+            p_prefix = self.pending_session[1]
+            matched = self._match_session(source, p_dir, self._compile_pattern(p_prefix))
+            if matched is not None:
+                return matched[0], matched[1], matched[2], p_dir, p_prefix
+        return None
 
     def _open(self, source):
-        paired = self.pair_names(source)
-        if paired is None or source in self.seen:
+        resolved = self._resolve_open_session(source)
+        if resolved is None or source in self.seen:
             return
         self.seen.add(source)
         if self.active is not None:
             self._close_active()
-        bag_name, meta_name, seq = paired
-        final_path = self.bag_dir / bag_name
+        bag_name, meta_name, seq, target_dir, target_prefix = resolved
+        if self.dynamic_session and (target_dir != self.bag_dir or target_prefix != self.prefix):
+            self.pending_session = None
+            self._set_session_now(target_dir, target_prefix)
+        final_path = target_dir / bag_name
         if final_path.exists():
             self.error('拒绝覆盖已有小车包：%s' % final_path)
             return
-        state_path = self.state_dir / f'.car_bag_{seq}.state.json'
+        state_dir = self.state_dir if self.state_dir is not None else target_dir
+        state_dir.mkdir(parents=True, exist_ok=True)
+        state_tag = hashlib.sha1(str(target_dir).encode('utf-8')).hexdigest()[:8] if self.dynamic_session else ''
+        state_file = f'.car_bag_{state_tag}_{seq}.state.json' if state_tag else f'.car_bag_{seq}.state.json'
+        state_path = state_dir / state_file
         rec = self.recorder_factory(bag_name)
         try:
-            state = rec.start(state_path, out_dir=self.bag_dir)
+            state = rec.start(state_path, out_dir=target_dir)
         except Exception as exc:
             state_path.unlink(missing_ok=True)
             self.error('CH6 开触发小车录包失败（%s）：%s' % (bag_name, exc))
             return
         self.active = {
             'source': source,
+            'bag_dir': target_dir,
+            'prefix': target_prefix,
             'bag_name': bag_name,
             'meta_name': meta_name,
             'seq': seq,
@@ -757,8 +826,8 @@ class CarBagWatcher:
             'status_count': None,
         }
         self.log(
-            'CH6 开：小车本机录包已启动 %s（M65 %s，pid %d，时钟差 %+.2f s）'
-            % (bag_name, state['car_host'], state['pid'], state['start_clock_offset_s'])
+            'CH6 开：小车本机录包已启动 %s（目录 %s，M65 %s，pid %d，时钟差 %+.2f s）'
+            % (bag_name, target_dir, state['car_host'], state['pid'], state['start_clock_offset_s'])
         )
 
     def _close_active(self):
@@ -767,7 +836,7 @@ class CarBagWatcher:
         sess = self.active
         self.active = None
         try:
-            meta = sess['recorder'].stop(sess['state_path'], out_dir=self.bag_dir, meta_name=sess['meta_name'])
+            meta = sess['recorder'].stop(sess['state_path'], out_dir=sess['bag_dir'], meta_name=sess['meta_name'])
             size_mb = meta['size_bytes'] / (1024 * 1024)
             clean_note = '已清理车端临时包' if meta['remote_cleaned'] else '车端临时包未清理'
             self.completed.append(meta)
@@ -777,17 +846,21 @@ class CarBagWatcher:
             )
         except Exception as exc:
             self.error('CH6 关收尾小车录包失败（%s）：%s' % (sess['bag_name'], exc))
+        finally:
+            self._apply_pending_session()
 
     def on_path(self, text):
         action, _, source = str(text or '').partition(' ')
-        if self.pair_names(source) is None:
-            return
         if action == 'OPEN':
+            if self._resolve_open_session(source) is None:
+                return
             self._open(source)
         elif action in ('CLOSED', 'CLOSE_FAILED'):
             if self.active is not None and self.active['source'] == source:
                 self._close_active()
-            self.seen.add(source)
+                self.seen.add(source)
+            elif self.pair_names(source) is not None:
+                self.seen.add(source)
 
     def on_status(self, text):
         match = re.fullmatch(
@@ -815,7 +888,9 @@ class CarBagWatcher:
                 kind, text = self.events.get_nowait()
             except queue.Empty:
                 break
-            if kind == 'path':
+            if kind == 'session':
+                self.on_session(text)
+            elif kind == 'path':
                 self.on_path(text)
             else:
                 self.on_status(text)
@@ -829,8 +904,12 @@ class CarBagWatcher:
         self.log('CH6 小车录包监听已退出（完成 %d 段，%d 条告警）' % (len(self.completed), len(self.errors)))
 
 
-def watch_ch6(endpoint, bag_dir, prefix, state_dir=None, ready_file=None, duration_s=DEFAULT_DURATION_S):
-    watcher = CarBagWatcher(endpoint, bag_dir, prefix, state_dir=state_dir, duration_s=duration_s)
+def watch_ch6(endpoint, bag_dir=None, prefix=None, state_dir=None, ready_file=None,
+              duration_s=DEFAULT_DURATION_S, dynamic_session=False):
+    watcher = CarBagWatcher(
+        endpoint, bag_dir, prefix, state_dir=state_dir, duration_s=duration_s,
+        dynamic_session=dynamic_session,
+    )
     signal.signal(signal.SIGINT, lambda *_: watcher.stop_event.set())
     signal.signal(signal.SIGTERM, lambda *_: watcher.stop_event.set())
     signal.signal(signal.SIGHUP, lambda *_: watcher.stop_event.set())
@@ -850,6 +929,13 @@ def watch_ch6(endpoint, bag_dir, prefix, state_dir=None, ready_file=None, durati
         import rospy
         from std_msgs.msg import String
         rospy.init_node('car_bag_ch6_watcher', anonymous=True, disable_signals=True)
+        session_sub = None
+        if dynamic_session:
+            session_sub = rospy.Subscriber(
+                '/rc_record/session', String,
+                lambda msg: watcher.events.put(('session', msg.data)),
+                queue_size=20, tcp_nodelay=True,
+            )
         path_sub = rospy.Subscriber(
             '/rc_record/bag_path', String,
             lambda msg: watcher.events.put(('path', msg.data)),
@@ -862,10 +948,15 @@ def watch_ch6(endpoint, bag_dir, prefix, state_dir=None, ready_file=None, durati
         )
         if ready_file:
             Path(ready_file).write_text('ready\n', encoding='utf-8')
-        watcher.log('CH6 小车本机录包待命（目标 %s，配对 %s_NNNNNN.bag -> car_m65_NNNNNN.bag）' % (endpoint, prefix))
+        if dynamic_session:
+            watcher.log('CH6 小车本机录包待命（目标 %s，跟随 /rc_record/session 动态切换会话）' % endpoint)
+        else:
+            watcher.log('CH6 小车本机录包待命（目标 %s，配对 %s_NNNNNN.bag -> car_m65_NNNNNN.bag）' % (endpoint, prefix))
         while not watcher.stop_event.is_set() and not rospy.is_shutdown():
             watcher.drain()
             watcher.stop_event.wait(0.1)
+        if session_sub is not None:
+            session_sub.unregister()
         path_sub.unregister()
         status_sub.unregister()
     except Exception as exc:
@@ -908,8 +999,9 @@ def main(argv=None):
 
     p_watch = sub.add_parser('watch', help='监听板端 Channel 6 录包事件，同步启停并回传 M65 小车录包')
     p_watch.add_argument('--car', default=None, help='小车 rosbridge 地址 host[:port]')
-    p_watch.add_argument('--bag-dir', required=True, type=Path, help='板端本次任务目录（OUT）')
-    p_watch.add_argument('--prefix', required=True, help='板端 bag 前缀（如 tether_test2）')
+    p_watch.add_argument('--bag-dir', type=Path, default=None, help='板端本次任务目录（静态模式必填）')
+    p_watch.add_argument('--prefix', default=None, help='板端 bag 前缀（静态模式必填）')
+    p_watch.add_argument('--dynamic-session', action='store_true', help='跟随 /rc_record/session 动态切换录包目录与前缀')
     p_watch.add_argument('--state-dir', type=Path, default=None, help='临时状态文件目录（默认 RUN_DIR 或 bag-dir）')
     p_watch.add_argument('--ready-file', type=Path, default=None, help='就绪后创建的哨兵文件')
     p_watch.add_argument('--duration', type=int, default=DEFAULT_DURATION_S)
@@ -917,6 +1009,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.cmd == 'watch':
+            if not args.dynamic_session and (args.bag_dir is None or not args.prefix):
+                parser.error('watch 非 --dynamic-session 模式必须同时提供 --bag-dir 和 --prefix')
             endpoint = _resolve_endpoint(args.car)
             return watch_ch6(
                 endpoint,
@@ -925,6 +1019,7 @@ def main(argv=None):
                 state_dir=args.state_dir,
                 ready_file=args.ready_file,
                 duration_s=args.duration,
+                dynamic_session=args.dynamic_session,
             )
         if args.cmd == 'start':
             endpoint = _resolve_endpoint(args.car)

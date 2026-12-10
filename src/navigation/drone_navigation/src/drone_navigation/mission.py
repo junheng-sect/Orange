@@ -168,7 +168,10 @@ class Mission:
             # only exception is a stationary turn at an already settled anchor.
             if not fresh(self.odom,self.odom_at,odom_timeout(self.c)):self.abort('odometry stale before waypoint');return
             p=xyz(goal.pose.position);distance=np.linalg.norm(xyz(self.odom.pose.pose.position)-p)
-            guarded_arrival = self.c.get('allow_short_goals', False)
+            try:
+                guarded_arrival = bool(rospy.get_param('/drone_nav/config/allow_short_goals', self.c.get('allow_short_goals', False)))
+            except Exception:
+                guarded_arrival = bool(self.c.get('allow_short_goals', False))
             short_goal = guarded_arrival and distance < .2
             if short_goal and np.linalg.norm(xyz(self.odom.twist.twist.linear)) > .05:
                 self.abort('short goal requires a settled start at <=0.05 m/s');return

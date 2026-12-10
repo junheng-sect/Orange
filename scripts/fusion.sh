@@ -19,6 +19,7 @@
 #   --timing-dir PATH   诊断 CSV 着地关包或正常退出时归档到 PATH（运行中暂存在 tmpfs）
 #   --bag-dir PATH      包输出目录（默认 ~/test_data/bags）
 #   --allow-unsynced-clock  不等对时，直接按板端本地时间启动（没外网时用）
+#   --no-mavros         无飞控调试模式（send_to_mavros:=false，不要求 MAVROS 在线，不给飞控校时）
 #   --ev-mode MODE      外部定位送飞控的方式：pose（默认，只发位姿）/ odom（位姿 + 速度，要 MAVROS 用 MAVLink2）
 #   --voxel-size M      FAST-LIO 扫描和地图共用的体素边长（米，0.2 或 0.5，默认 0.2）
 #   -h|--help           帮助
@@ -91,6 +92,7 @@ FC_TIME_TIMEOUT=20    # 飞控校时脚本的总时限（秒），正常 5~10 s
 
 DO_RECORD=1
 ALLOW_UNSYNCED_CLOCK=0
+SEND_TO_MAVROS=true
 DO_WINCH=0
 WINCH_HIGH_DUTY=""
 WINCH_ANCHOR=fixed
@@ -119,6 +121,7 @@ while [ $# -gt 0 ]; do
       [ -n "${2:-}" ] && [[ "$2" != --* ]] || { echo "--timing-dir 后面缺目录" >&2; exit 2; }
       TIMING_DIR="$2"; shift ;;
     --allow-unsynced-clock) ALLOW_UNSYNCED_CLOCK=1 ;;
+    --no-mavros) SEND_TO_MAVROS=false ;;
     --ev-mode) EV_MODE="${2:-}"; shift ;;
     --voxel-size)
       [[ ${2:-} =~ ^0\.[25]0*$ ]] || { echo "--voxel-size 需要 0.2 或 0.5（米）" >&2; exit 2; }
@@ -204,7 +207,11 @@ on_exit() {
 }
 trap on_exit EXIT
 
-EXPECT_NODES="/mavros /livox_lidar_publisher2 /laserMapping /gravity_bridge"
+if [ "$SEND_TO_MAVROS" = "true" ]; then
+  EXPECT_NODES="/mavros /livox_lidar_publisher2 /laserMapping /gravity_bridge"
+else
+  EXPECT_NODES="/livox_lidar_publisher2 /laserMapping /gravity_bridge"
+fi
 [ "$DO_WINCH" -eq 1 ] && EXPECT_NODES="$EXPECT_NODES /tether_winch_control"
 
 # pgrep -f 会匹配到「命令行里恰好含关键词」的祖先进程（例如通过 ssh/bash -c 调用本
@@ -435,7 +442,13 @@ verify_clean() {
   fi
 
   # roscore / MAVROS 本来就该常驻，只报一下它们还在
-  if unit_active "$RESIDENT_ROSCORE_UNIT" && [ -n "$(mavros_pid)" ]; then
+  if [ "$SEND_TO_MAVROS" != "true" ]; then
+    if unit_active "$RESIDENT_ROSCORE_UNIT"; then
+      ok "常驻 roscore 照常运行（调试模式 --no-mavros 未检查 MAVROS）"
+    else
+      warn "常驻 roscore 不在运行：systemctl status $RESIDENT_ROSCORE_UNIT"
+    fi
+  elif unit_active "$RESIDENT_ROSCORE_UNIT" && [ -n "$(mavros_pid)" ]; then
     ok "常驻 roscore / MAVROS 照常运行"
   else
     warn "常驻服务有不在的：systemctl status $RESIDENT_ROSCORE_UNIT $RESIDENT_MAVROS_UNIT"
@@ -485,18 +498,28 @@ for c in roslaunch rosnode rostopic rosservice rospack flock; do
   command -v "$c" >/dev/null 2>&1 || { err "缺少工具 $c"; exit 1; }
 done
 probe_args=(--ev-mode "$EV_MODE" --roscore-unit "$RESIDENT_ROSCORE_UNIT" --mavros-unit "$RESIDENT_MAVROS_UNIT" --mavros-pid "$(mavros_pid)")
+if [ "$SEND_TO_MAVROS" != "true" ]; then probe_args+=(--no-mavros); fi
 if [[ -n ${NT_FUSION_RECEIPT:-} ]]; then probe_args+=(--receipt "$NT_FUSION_RECEIPT"); fi
 if unit_active "$RESIDENT_ROSCORE_UNIT"; then probe_args+=(--roscore-active); fi
 if (( DO_WINCH )); then probe_args+=(--winch); fi
 if [[ -n $WINCH_HIGH_DUTY ]]; then probe_args+=(--winch-high-duty "$WINCH_HIGH_DUTY"); fi
-read -ra check_nodes <<< "$EXPECT_NODES /rc_bag_recorder"
+read -ra check_nodes <<< "$EXPECT_NODES"
+if [ "$DO_RECORD" -eq 1 ]; then
+  check_nodes+=(/rc_bag_recorder)
+fi
 if ! python3 -B "$DIR/nav_test/preflight_probe.py" fusion "${probe_args[@]}" "${check_nodes[@]}" 2>&1 | tee -a "$LOGFILE"; then exit 1; fi
 
 stale=""
-for pat in '(^|[ /])fusion(_core|_aux)?\.launc[h]([[:space:]]|$)' "livox_ros_driver2_nod[e]" \
-           "fastlio_mappin[g]" "gravity_bridge_nod[e]" "bag_recorder_node.p[y]" "core_watch.p[y]"; do
+for pat in '(^|[ /])fusion(_core)?\.launc[h]([[:space:]]|$)' "livox_ros_driver2_nod[e]" \
+           "fastlio_mappin[g]" "gravity_bridge_nod[e]" "core_watch.p[y]"; do
   alive "$pat" && stale="$stale ${pat//[\[\]]/}"
 done
+if [ "$DO_RECORD" -eq 1 ] || [ "$DO_WINCH" -eq 1 ]; then
+  alive '(^|[ /])fusion_aux\.launc[h]([[:space:]]|$)' && stale="$stale fusion_aux.launch"
+fi
+if [ "$DO_RECORD" -eq 1 ] && alive "bag_recorder_node.p[y]"; then
+  stale="$stale bag_recorder_node.py"
+fi
 if [ "$DO_WINCH" -eq 1 ] && alive "tether_winch_nod[e]"; then
   stale="$stale tether_winch_node"
 fi
@@ -572,6 +595,10 @@ RUN_START_TS="$(date +%s)"
 # 文件名/日期，不影响融合，所以任何情况都只告警、不拦启动。板端没对上（--allow-unsynced-clock 放行）
 # 时不写，免得把错误时间带给飞控。
 start_fc_time_async() {
+  if [ "$SEND_TO_MAVROS" != "true" ]; then
+    log "调试模式（--no-mavros）：跳过飞控 RTC 校时"
+    return 0
+  fi
   hr; log "飞控校时：经 MAVROS 本地口把板端时间写进飞控 RTC"
   if [ "$CLOCK_SYNCED" -ne 1 ]; then
     warn "板端时间没对上，跳过飞控校时（本次 ulog 文件名时间可能不准）"
@@ -633,7 +660,9 @@ else
   WINCH_ARG=false
   log "绕线器：关闭（默认，--winch 可开启），不由 fusion 发送 DUTY"
 fi
-if [ "$EV_MODE" = "odom" ]; then
+if [ "$SEND_TO_MAVROS" != "true" ]; then
+  warn "已指定 --no-mavros：无飞控调试模式，重力桥仅输出 /fastlio/odom_world，不向飞控发送外部定位"
+elif [ "$EV_MODE" = "odom" ]; then
   log "外部定位：odom 方式，位姿 + 速度送 /mavros/odometry/out（飞控 EKF2_EV_CTRL 带 bit2 才融合速度）"
 else
   log "外部定位：pose 方式，只送位姿到 /mavros/vision_pose/pose_cov"
@@ -687,7 +716,7 @@ else
   warn "数据连续性监控没起来（核心照常运行）"
 fi
 
-spawn "$CORE_PIDFILE" tee roslaunch --screen --required "$CORE_LAUNCH" send_to_mavros:=true \
+spawn "$CORE_PIDFILE" tee roslaunch --screen --required "$CORE_LAUNCH" send_to_mavros:="$SEND_TO_MAVROS" \
   ev_mode:="$EV_MODE" frame_timing:="$FRAME_TIMING" voxel_size:="$VOXEL_SIZE" || start_fail "核心 roslaunch 没能在 12 s 内起来"
 CORE_SETSID_PID="$SPAWN_PID"
 log "核心 roslaunch pid=$(proc_pid_now "$CORE_PIDFILE")（雷达驱动 / FAST-LIO / 重力桥，任一退出整组停）"
@@ -748,13 +777,13 @@ elif [ "$NODES_RC" -eq 0 ]; then
       _ready=1; break
     fi
     core_alive || break
-    check_mavros
+    if [ "$SEND_TO_MAVROS" = "true" ]; then check_mavros; fi
     _t=$((_t + READY_POLL))
   done
   if [ "$_ready" -eq 1 ]; then
     ok "桥接已输出里程计（从启动到首帧共 $((SECONDS - T0)) s）"
     # odom 方式要位姿和速度配上才送飞控：FAST-LIO 没发 /fastlio/velocity 时这里收不到
-    if [ "$EV_MODE" = "odom" ]; then
+    if [ "$SEND_TO_MAVROS" = "true" ] && [ "$EV_MODE" = "odom" ]; then
       if timeout 5 rostopic echo -n1 /fastlio/vision_odom >/dev/null 2>&1; then
         ok "odom 方式：位姿 + 速度已在送 /mavros/odometry/out"
       else
@@ -806,7 +835,7 @@ TIP
     reap_fc_time
     sleep 2
     HB=$((HB + 2))
-    check_mavros
+    if [ "$SEND_TO_MAVROS" = "true" ]; then check_mavros; fi
     # 绕线器不 respawn（见 fusion_aux.launch）：退出后立即告警一次
     if [ "$DO_WINCH" -eq 1 ] && [ "$WINCH_GONE" -eq 0 ] && ! alive "tether_winch_nod[e]"; then
       WINCH_GONE=1
@@ -814,12 +843,16 @@ TIP
     fi
     if [ "$HB" -ge 30 ]; then
       HB=0
-      _armed="$(timeout 5 rostopic echo -n1 /mavros/state 2>/dev/null | sed -n 's/^armed: //p' | head -1)"
+      _armed="disabled"
+      if [ "$SEND_TO_MAVROS" = "true" ]; then
+        _armed="$(timeout 5 rostopic echo -n1 /mavros/state 2>/dev/null | sed -n 's/^armed: //p' | head -1)"
+      fi
       _rec="录包关闭"
       if [ "$DO_RECORD" -eq 1 ]; then
         _rec="$(timeout 5 rostopic echo -n1 /rc_record/status 2>/dev/null | sed -n 's/^data: "\(state=[^ ]*\).*/\1/p')"
       fi
-      if [ -z "$MAVROS_SEEN" ]; then _mav="mavros=down"
+      if [ "$SEND_TO_MAVROS" != "true" ]; then _mav="mavros=disabled"
+      elif [ -z "$MAVROS_SEEN" ]; then _mav="mavros=down"
       elif [ "$MAVROS_SEEN" != "$MAVROS_PID0" ]; then _mav="mavros=重启过"
       else _mav="mavros=up"; fi
       _aux=""

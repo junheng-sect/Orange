@@ -8,16 +8,24 @@ import time
 
 import rospy
 from geometry_msgs.msg import Pose, PoseArray, PoseStamped
+from mavros_msgs.msg import ExtendedState, State as MavrosState
 from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
 from nav_msgs.msg import Odometry
 from std_srvs.srv import SetBool, SetBoolResponse
 from tether_winch_control.msg import WinchStatus
+from tether_winch_control.srv import Prewind, PrewindResponse
 
 from .car_controller import CarConfig, CarController
-from .controller import Config, Controller, finite_number
-from .transport import make_transport
+from .controller import Config, Controller, finite_number, validate_duty
+from .transport import AuthorityLostError, make_transport
 from .ownership import Authority
+
+PREWIND_DEFAULT_DUTY = 220
+PREWIND_DEFAULT_DURATION_S = 2.5
+PREWIND_DEFAULT_SETTLE_S = 0.5
+PREWIND_RESEND_S = 0.8
+PREWIND_POLL_S = 0.05
 
 
 class WinchNode:
@@ -31,10 +39,23 @@ class WinchNode:
         auto_enable = rospy.get_param('~auto_enable', True)
         if not isinstance(auto_enable, bool):
             raise ValueError('auto_enable must be a boolean')
+        self.passive_only = rospy.get_param('~passive_only', False)
+        if not isinstance(self.passive_only, bool) or (self.passive_only and
+                (auto_enable or self.controller.config.fallback_duty != 0)):
+            raise ValueError('passive_only must be boolean; passive operation requires auto_enable=false and zero fallback')
         # One startup attempt, retried until inputs and TCP are ready. Once enabled
         # (or explicitly disabled), runtime faults must never re-arm automatically.
         self.auto_enable_pending = auto_enable
         self.lock = threading.RLock()
+        self._prewind_lock = threading.Lock()
+        self._prewind_active = False
+        self._prewind_reason = ''
+        self._fcu_state = None
+        self._fcu_state_at = 0.0
+        self._fcu_ext = None
+        self._fcu_ext_at = 0.0
+        self._car_motion_status = None
+        self._car_motion_at = 0.0
         self.stop_event = threading.Event()
         self.authority = authority
         self.manual = bool(self.authority and self.authority.read()['mode'] != 'auto')
@@ -62,7 +83,13 @@ class WinchNode:
             self.subscriber = rospy.Subscriber(
                 rospy.get_param('~odom_topic', '/fastlio/odom_world'),
                 Odometry, self.on_odometry, queue_size=1, tcp_nodelay=True)
+        self._aux_subs = [
+            rospy.Subscriber('/mavros/state', MavrosState, self._on_fcu_state, queue_size=1, tcp_nodelay=True),
+            rospy.Subscriber('/mavros/extended_state', ExtendedState, self._on_fcu_ext, queue_size=1, tcp_nodelay=True),
+            rospy.Subscriber('/car_motion/status', String, self._on_car_motion_status, queue_size=4, tcp_nodelay=True),
+        ]
         self.service = rospy.Service('~set_enabled', SetBool, self.on_enabled)
+        self.prewind_service = rospy.Service('~prewind', Prewind, self.on_prewind)
         self.thread = threading.Thread(target=self.watchdog, name='winch-watchdog', daemon=True)
         rospy.on_shutdown(self.shutdown)
         self.transport.start()
@@ -71,8 +98,163 @@ class WinchNode:
                       'no hardware feedback.', self.transport.name, auto_enable,
                       self.controller.config.fallback_duty)
 
+    def _on_fcu_state(self, message):
+        with self.lock:
+            self._fcu_state = message
+            self._fcu_state_at = time.monotonic()
+
+    def _on_fcu_ext(self, message):
+        with self.lock:
+            self._fcu_ext = message
+            self._fcu_ext_at = time.monotonic()
+
+    def _on_car_motion_status(self, message):
+        try:
+            data = json.loads(message.data)
+        except (ValueError, TypeError):
+            data = None
+        with self.lock:
+            self._car_motion_status = data
+            self._car_motion_at = time.monotonic()
+
+    def _check_prewind_guards(self, check_car_stopped, epoch):
+        now = time.monotonic()
+        if self.stop_event.is_set() or rospy.is_shutdown():
+            raise RuntimeError('绞盘节点正在退出')
+        if self.authority is not None:
+            auth = self.authority.read()
+            if auth['mode'] != 'auto' or auth.get('handoffs', 0) != epoch:
+                raise AuthorityLostError('绞盘已被桌面手动接管')
+        if self._fcu_state is None or now - self._fcu_state_at > 2.0:
+            raise RuntimeError('缺少新鲜的 /mavros/state，拒绝预收')
+        if not self._fcu_state.connected:
+            raise RuntimeError('飞控未连接，拒绝预收')
+        if self._fcu_state.armed:
+            raise RuntimeError('飞控已解锁，禁止预收')
+        if self._fcu_ext is None or now - self._fcu_ext_at > 1.5:
+            raise RuntimeError('缺少新鲜的 /mavros/extended_state，拒绝预收')
+        if self._fcu_ext.landed_state != ExtendedState.LANDED_STATE_ON_GROUND:
+            raise RuntimeError('飞控未确认着地，禁止预收')
+        if check_car_stopped:
+            if not isinstance(self._car_motion_status, dict) or now - self._car_motion_at > 1.0:
+                raise RuntimeError('缺少新鲜的 /car_motion/status，拒绝预收')
+            car = self._car_motion_status
+            if not car.get('online'):
+                raise RuntimeError('小车未在线，拒绝预收')
+            if car.get('state') == 'STOP_UNCONFIRMED' or not car.get('allow_landing', False):
+                raise RuntimeError('小车停车未确认，禁止预收')
+            if not car.get('drive_mode_ok'):
+                raise RuntimeError('M65 电机锁未关闭或状态异常，拒绝预收')
+            if not car.get('stopped'):
+                raise RuntimeError('M65 小车未满足连续停稳条件，拒绝预收')
+
+    def on_prewind(self, request):
+        if self.passive_only:
+            return PrewindResponse(success=False, message='被动调试绞盘禁止预收', writes_sent=0)
+        if not self._prewind_lock.acquire(blocking=False):
+            return PrewindResponse(success=False, message='已有预收正在执行', writes_sent=0)
+        writes = 0
+        was_enabled = False
+        authority_lost = False
+        paused = False
+        zero_sent = False
+        try:
+            duty = int(request.duty) if request.duty else PREWIND_DEFAULT_DUTY
+            validate_duty(duty, 'prewind.duty')
+            if duty <= 0:
+                raise ValueError('prewind duty 必须大于 0')
+            duration = float(request.duration_sec) if request.duration_sec else PREWIND_DEFAULT_DURATION_S
+            if not (0.0 < duration <= 10.0):
+                raise ValueError('prewind duration_sec 必须在 (0, 10] 秒内')
+            settle = float(request.settle_sec) if request.settle_sec > 0 else (
+                PREWIND_DEFAULT_SETTLE_S if request.settle_sec == 0 else -1.0)
+            if not (0.0 <= settle <= 5.0):
+                raise ValueError('prewind settle_sec 必须在 [0, 5] 秒内')
+            check_car = self.moving or bool(request.check_car_stopped)
+
+            with self.lock:
+                epoch = self.authority.read().get('handoffs', 0) if self.authority is not None else 0
+                self._check_prewind_guards(check_car, epoch)
+                cur = self.controller.status()
+                if cur.mode == 'FAULT':
+                    raise RuntimeError('绞盘处于 FAULT 锁存状态，禁止预收：' + cur.reason)
+                if cur.mode in ('MID', 'HIGH'):
+                    raise RuntimeError('绞盘正在自动收线，禁止预收')
+                was_enabled = bool(cur.enabled)
+                if was_enabled:
+                    self.controller.disable()
+                self._prewind_active = True
+                self._prewind_reason = 'prewind active (DUTY=%d)' % duty
+                self.publish_status()
+
+            self.transport.pause_auto()
+            paused = True
+
+            end_at = time.monotonic() + duration
+            next_send = 0.0
+            while True:
+                now = time.monotonic()
+                with self.lock:
+                    self._check_prewind_guards(check_car, epoch)
+                if now >= end_at:
+                    break
+                if now >= next_send:
+                    self.transport.send_prewind_duty(duty, self.authority, epoch)
+                    writes += 1
+                    next_send = now + PREWIND_RESEND_S
+                remaining = min(PREWIND_POLL_S, end_at - time.monotonic())
+                if remaining > 0:
+                    time.sleep(remaining)
+
+            with self.lock:
+                self._check_prewind_guards(check_car, epoch)
+            self.transport.send_prewind_duty(self.controller.config.fallback_duty, self.authority, epoch)
+            writes += 1
+            zero_sent = True
+
+            settle_end = time.monotonic() + settle
+            while time.monotonic() < settle_end:
+                with self.lock:
+                    self._check_prewind_guards(check_car, epoch)
+                remaining = min(PREWIND_POLL_S, settle_end - time.monotonic())
+                if remaining > 0:
+                    time.sleep(remaining)
+
+            return PrewindResponse(
+                success=True,
+                message='预收完成（DUTY=%d，持续 %.2fs，已回零并静置 %.2fs）' % (duty, duration, settle),
+                writes_sent=writes,
+            )
+        except AuthorityLostError as exc:
+            authority_lost = True
+            return PrewindResponse(success=False, message=str(exc), writes_sent=writes)
+        except (ValueError, RuntimeError, OSError) as exc:
+            return PrewindResponse(success=False, message=str(exc), writes_sent=writes)
+        finally:
+            if paused and not authority_lost and not zero_sent:
+                try:
+                    cur_auth = self.authority.read() if self.authority is not None else None
+                    if cur_auth is None or cur_auth['mode'] == 'auto':
+                        self.transport.send_prewind_duty(
+                            self.controller.config.fallback_duty, self.authority,
+                            cur_auth.get('handoffs', 0) if cur_auth is not None else None)
+                except (AuthorityLostError, OSError):
+                    pass
+            with self.lock:
+                self._prewind_active = False
+                self._prewind_reason = ''
+                if paused:
+                    self.transport.resume_auto()
+                if was_enabled and not authority_lost and not self.manual and not self.stop_event.is_set():
+                    if self.transport.prepare_enable():
+                        self.controller.enable(time.monotonic(), rospy.get_time())
+                if not self.stop_event.is_set():
+                    self.transport.update(self.controller.status(), time.monotonic())
+                    self.publish_status()
+            self._prewind_lock.release()
+
     def try_startup_enable(self, now, source_now):
-        if self.manual or not self.auto_enable_pending or not self.controller.status().input_valid:
+        if self.manual or self._prewind_active or not self.auto_enable_pending or not self.controller.status().input_valid:
             return
         if not self.transport.prepare_enable():
             if self.moving and self.controller.mode == 'DISABLED':
@@ -149,9 +331,13 @@ class WinchNode:
             self.transport.update(status, now)
 
     def on_enabled(self, request):
+        if self.passive_only and request.data:
+            return SetBoolResponse(success=False, message='被动调试绞盘禁止使能')
         with self.lock:
             if self.stop_event.is_set():
                 return SetBoolResponse(success=False, message='node is shutting down')
+            if self._prewind_active:
+                return SetBoolResponse(success=False, message='绞盘正在执行预收')
             now, source_now = time.monotonic(), rospy.get_time()
             if self.authority and self.authority.read()['mode'] != 'auto':
                 return SetBoolResponse(success=False, message='绞盘已交给手动控制')
@@ -184,6 +370,11 @@ class WinchNode:
         message.target_duty = state.target_duty if message.command_valid else math.nan
         if self.manual:
             message.mode, message.reason = 'MANUAL', '绞盘已手动接管，请飞手接管'
+            message.enabled = message.command_valid = False
+            message.target_duty = math.nan
+        elif self._prewind_active:
+            message.mode = 'PREWIND'
+            message.reason = self._prewind_reason or 'prewind in progress'
             message.enabled = message.command_valid = False
             message.target_duty = math.nan
         message.transport = self.transport.name
@@ -219,6 +410,8 @@ class WinchNode:
                     raise ValueError('恢复请求已过期')
                 if current.get('endpoint') and tuple(current['endpoint']) != self.transport.address:
                     raise ValueError('自动节点与手动绞盘地址不同')
+                if self.passive_only:
+                    raise ValueError('被动调试绞盘禁止恢复自动收线')
                 if not self.controller.status().input_valid:
                     raise ValueError('定位或锚点输入未就绪：' + self.controller.status().reason)
                 self.transport.restore_zero()

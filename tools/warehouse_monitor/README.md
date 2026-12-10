@@ -93,8 +93,16 @@ warehouse-monitor --sync 20261114_101654_indoor_fly_raw_000001
 ```bash
 npm install --no-save --no-package-lock three@0.180.0 esbuild@0.25.12
 ./node_modules/.bin/esbuild monitor.js --bundle --format=iife --minify --target=es2020 --outfile=web/monitor.js
+./node_modules/.bin/esbuild stack.js --bundle --format=iife --minify --target=es2020 --supported:template-literal=false --outfile=web/stack.js
 ./node_modules/.bin/esbuild map_viewer.js --bundle --format=iife --minify --target=es2020 --supported:template-literal=false --outfile=web/map_viewer.js
 ```
+
+## 底座与任务双栏控制台
+
+在任意页面顶栏点击「底座与任务」，或直接打开 [http://127.0.0.1:8765/stack](http://127.0.0.1:8765/stack)。界面采用「左栏底座控制 + 右栏任务派发」双栏模式：
+
+- **底座控制区**：展示 5 套 Profile 和 8 个受管模块的状态，支持启停及自由停止模块的单独重启。网页不传 `--force`。网页任务已登记或终端任务持有导航锁时拒绝变更；实际启停命令也持有同一导航锁，受保护模块仍执行飞控停机检查。
+- **任务派发区**：对应底座在线、遥测就绪且地图与任务匹配时可附着派发。板端启动前检查冲突节点是否属于受管底座。派发回执丢失时按原 ID 核对，板端未收到的请求会关闭，避免延迟到达后启动。每趟分别显示装参回执、预收、停车复核和录包状态。双包以同序号车包的 SHA-256 校验回执为准，关闭车包时以机包封口为准。任务结束后可在同一底座修改参数并派发下一趟。
 
 ## 预设任务下发
 
@@ -163,7 +171,7 @@ python3 "$ORANGE_ROOT"/tools/warehouse_monitor/export_dll_drift.py "$bag" "${bag
 
 ### 系流 test2 · 飞机先飞，小车跟进
 
-在系留联合页点击「系留 test2」，或在巡检页的室内飞扫图下选择预设任务「系流test2」。填写相对车顶起飞高度（默认 0.70 m）和车机共用前进距离（默认 1 m，最小 0.20 m）。确认框会显示本趟高度、距离和降落速度。
+在巡检监控页的室内飞扫图下选择预设任务「系流test2」。填写相对车顶起飞高度（默认 0.70 m）和车机共用前进距离（默认 1 m，最小 0.20 m）。确认框会显示本趟高度、距离和降落速度。
 
 初始车机同向，小车静止，飞机放在车顶预定落脚位置。飞控上锁时绞盘预收，板端检查起飞包络，并向 M65 查询一次路径和净空。地面路线不合格时结束本轮，飞机保持上锁。网页提示预检通过后，拨通道 6 开包，在 POSCTL 人工解锁。飞机升至所填高度，停稳后悬停 3 s，再沿初始车头方向前飞。到点停稳后，板端重新查询路线和净空，通过后才给小车发一个导航目标。
 

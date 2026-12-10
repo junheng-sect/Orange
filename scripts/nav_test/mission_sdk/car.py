@@ -1,0 +1,393 @@
+"""L3 CarSkill & CarMotionClient: resident car_motion orchestration, heartbeat lease and roof geometry."""
+import json
+import math
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import numpy as np
+import rospy
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
+
+_NT_DIR = str(Path(__file__).resolve().parents[1])
+if _NT_DIR not in sys.path:
+    sys.path.insert(0, _NT_DIR)
+
+from drone_navigation.core import heading  # noqa: E402
+from tether_m65 import TripError, rotate, wrap  # noqa: E402
+from vertical_profile import MAP  # noqa: E402
+
+from .runtime import MissionAbort  # noqa: E402
+
+CAR_STATUS_MAX_AGE = 1.0
+HEARTBEAT_PERIOD_S = 0.2
+DEFAULT_HEARTBEAT_TIMEOUT_S = 0.8
+
+
+class CarMotionClient:
+    """L3 ROS client talking to resident /car_motion/{plan_check,go_to,stop,status,heartbeat}."""
+
+    def __init__(self, heartbeat_timeout_s=DEFAULT_HEARTBEAT_TIMEOUT_S, *, task_id='tether_test2',
+                 expected_map_id=None):
+        import actionlib
+        from car_motion.msg import GoToAction, GoToGoal
+        from car_motion.srv import PlanCheck
+
+        self._GoToGoal = GoToGoal
+        self.task_id = str(task_id or 'mission')
+        self.heartbeat_timeout_s = float(heartbeat_timeout_s)
+        self.expected_map_id = None if expected_map_id is None else str(expected_map_id)
+        if self.expected_map_id is not None:
+            msg = rospy.wait_for_message('/car_motion/status', String, timeout=5.0)
+            self._check_map_id(json.loads(msg.data))
+        self.lease_id = '%s-%s' % (self.task_id, uuid.uuid4().hex[:12])
+        self.lock = threading.RLock()
+        self.status = None
+        self.status_at = 0.0
+        self.start = None
+        self.goal = None
+        self.sent = False
+        self.arrived = False
+        self.parked = None
+        self.report = {}
+        self._last_distance = 1.0
+        self._stop_hb = threading.Event()
+        self._hb_enabled = False
+
+        self._hb_pub = rospy.Publisher('/car_motion/heartbeat', String, queue_size=4)
+        self._status_sub = rospy.Subscriber(
+            '/car_motion/status', String, self._on_status, queue_size=5, tcp_nodelay=True
+        )
+        rospy.wait_for_service('/car_motion/plan_check', timeout=10.0)
+        rospy.wait_for_service('/car_motion/stop', timeout=10.0)
+        self._plan_srv = rospy.ServiceProxy('/car_motion/plan_check', PlanCheck)
+        self._stop_srv = rospy.ServiceProxy('/car_motion/stop', Trigger)
+        self._action = actionlib.SimpleActionClient('/car_motion/go_to', GoToAction)
+        if not self._action.wait_for_server(rospy.Duration(10.0)):
+            raise TripError('等待 /car_motion/go_to Action Server 超时')
+
+        self._hb_thread = threading.Thread(target=self._heartbeat_loop, name='car-motion-hb', daemon=True)
+        self._hb_thread.start()
+
+    def _on_status(self, msg):
+        try:
+            data = json.loads(msg.data)
+        except ValueError:
+            return
+        with self.lock:
+            self.status = data
+            self.status_at = time.monotonic()
+
+    def _heartbeat_loop(self):
+        while not self._stop_hb.wait(HEARTBEAT_PERIOD_S):
+            if rospy.is_shutdown():
+                return
+            with self.lock:
+                active = self._hb_enabled
+            if active:
+                payload = json.dumps(dict(
+                    lease_id=self.lease_id,
+                    task_id=self.task_id,
+                    stamp=time.time(),
+                ))
+                try:
+                    self._hb_pub.publish(String(data=payload))
+                except rospy.ROSException:
+                    return
+
+    def _fresh_status(self):
+        with self.lock:
+            if self.status is None or time.monotonic() - self.status_at > CAR_STATUS_MAX_AGE:
+                raise TripError('car_motion 状态缺失或过期')
+            return dict(self.status)
+
+    def _check_map_id(self, st):
+        if self.expected_map_id is not None and str(st.get('map_id', '')) != self.expected_map_id:
+            raise TripError('M65 地图 ID %s 与本趟标定 ID %s 不符' % (st.get('map_id'), self.expected_map_id))
+
+    def landing_allowed(self):
+        st = self._fresh_status()
+        if st.get('error'):
+            raise TripError('M65 故障，禁止自动下降：%s' % st['error'])
+        if st.get('state') == 'STOP_UNCONFIRMED' or st.get('allow_landing') is not True:
+            raise TripError('小车停车未确认（state=%s），禁止自动下降' % st.get('state'))
+        self._check_map_id(st)
+        return True
+
+    def stopped(self):
+        st = self._fresh_status()
+        return bool(st.get('stopped')) and st.get('state') != 'STOP_UNCONFIRMED'
+
+    def check(self):
+        st = self._fresh_status()
+        if st.get('state') == 'STOP_UNCONFIRMED':
+            raise TripError('小车停车未确认（STOP_UNCONFIRMED），禁止继续任务与自动下降')
+        if st.get('error'):
+            raise TripError('M65 故障：%s' % st['error'])
+        if not st.get('online'):
+            raise TripError('car_motion 与 M65 连接中断：%s' % st.get('reason', ''))
+        if not st.get('map_ok'):
+            raise TripError('M65 地图未就绪或 ID 不符：%s' % st.get('reason', ''))
+        self._check_map_id(st)
+        if not st.get('localized'):
+            raise TripError('M65 定位未就绪')
+        pose = st.get('pose_xyyaw')
+        if not pose or len(pose) != 3:
+            raise TripError('M65 位姿缺失或过期')
+        return np.array(pose, dtype=float)
+
+    def require_drive_mode(self):
+        st = self._fresh_status()
+        if not st.get('drive_mode_ok'):
+            raise TripError('预检不通过：M65 电机锁未关闭或状态异常')
+
+    def capture(self, distance):
+        self._last_distance = float(distance)
+        self.require_drive_mode()
+        pose = self.check()
+        if not self.stopped():
+            raise TripError('起始车姿及 /raw_odom 尚未连续停稳 2 s')
+        self.start = pose.copy()
+        return pose.copy()
+
+    def checked_plan(self, guard, *, preflight, distance=None, capture_start=True):
+        guard()
+        dist = float(self._last_distance if distance is None else distance)
+        self._last_distance = dist
+        resp = self._plan_srv(
+            distance=dist,
+            capture_start=bool(capture_start),
+            require_drive_mode=True,
+            stage='preflight' if preflight else 'navigation',
+        )
+        if not resp.success:
+            raise TripError(resp.message or 'car_motion 路径或净空校验失败')
+        self.start = np.array(resp.start_xyyaw, dtype=float)
+        self.goal = np.array(resp.goal_xyyaw, dtype=float)
+        try:
+            self.report.update(json.loads(resp.report_json))
+        except ValueError:
+            pass
+        return self.start
+
+    def navigate(self, guard, *, distance=None):
+        dist = float(self._last_distance if distance is None else distance)
+        self._last_distance = dist
+        guard()
+        with self.lock:
+            self._hb_enabled = True
+            self.sent = True
+            self.arrived = False
+            self.parked = None
+        # Send one immediate heartbeat before dispatching the goal.
+        self._hb_pub.publish(String(data=json.dumps(dict(
+            lease_id=self.lease_id, task_id=self.task_id, stamp=time.time(),
+        ))))
+        goal = self._GoToGoal(
+            distance=dist,
+            heartbeat_timeout_s=self.heartbeat_timeout_s,
+            lease_id=self.lease_id,
+        )
+        self._action.send_goal(goal)
+        try:
+            while not rospy.is_shutdown():
+                guard()
+                if self._action.wait_for_result(rospy.Duration(0.05)):
+                    break
+            result = self._action.get_result()
+            if result is None:
+                raise TripError('car_motion go_to 未返回结果')
+            try:
+                self.report.update(json.loads(result.report_json))
+            except ValueError:
+                pass
+            if not result.success:
+                raise TripError(result.message or ('car_motion 导航失败（%s）' % result.state))
+            self.arrived = True
+            self.parked = np.array(result.parked_xyyaw, dtype=float)
+            # Wait briefly for /car_motion/status topic to catch up with the Action result.
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline:
+                st = self._fresh_status()
+                if st.get('state') == 'STOP_UNCONFIRMED':
+                    break
+                if st.get('allow_landing') is True:
+                    break
+                time.sleep(0.02)
+            self.landing_allowed()
+            return self.parked.copy()
+        except BaseException:
+            try:
+                self._action.cancel_goal()
+            except Exception:
+                pass
+            raise
+        finally:
+            with self.lock:
+                self._hb_enabled = False
+
+    def stop_and_verify(self):
+        with self.lock:
+            self._hb_enabled = False
+        try:
+            self._action.cancel_all_goals()
+        except Exception:
+            pass
+        try:
+            resp = self._stop_srv()
+            return resp.message or ('已发 /navi_stop，已复核停车' if resp.success else '停车未确认，请现场急停并复核')
+        except Exception as exc:
+            return '停车未确认，调用 /car_motion/stop 失败：%s' % exc
+
+    def close(self):
+        with self.lock:
+            self._hb_enabled = False
+        self._stop_hb.set()
+        try:
+            self._status_sub.unregister()
+        except Exception:
+            pass
+        if self._hb_thread.is_alive():
+            self._hb_thread.join(timeout=1.0)
+
+
+def compute_target_above_car(car_from_odom, roof_offset_car_xy, home_z, height, car_xyyaw):
+    """Reconstruct drone_odom hover point directly above the car roof, accounting for map tilt."""
+    xy = rotate(roof_offset_car_xy, car_xyyaw[2]) + car_xyyaw[:2]
+    tf = car_from_odom
+    ground_xy = np.linalg.solve(tf[:2, :2], xy - tf[:2, 3] - tf[:2, 2] * home_z)
+    return np.r_[ground_xy, home_z + height]
+
+
+class CarSkill:
+    """Composable L3 skill wrapping car_motion (or legacy CarTrip) plus car/drone roof geometry."""
+
+    def __init__(self, backend, site):
+        self.backend = backend
+        self.site = site or {}
+        self.car_from_odom = None
+        self.roof_offset = None
+
+    @classmethod
+    def from_base(cls, frames_path, *, heartbeat_timeout_s=DEFAULT_HEARTBEAT_TIMEOUT_S,
+                  task_id='mission', map_name=MAP):
+        from car_bridge import calib
+        site = calib.load(frames_path)
+        if map_name and (site.get('drone_map') != map_name or site.get('map_car') is None):
+            raise ValueError('车机地图标定不匹配')
+        client = CarMotionClient(heartbeat_timeout_s=heartbeat_timeout_s, task_id=task_id,
+                                 expected_map_id=site['car_map_id'])
+        return cls(client, site)
+
+    @classmethod
+    def from_legacy(cls, frames_path, *, open_fn=None):
+        if open_fn is None:
+            from tether_test2_entry import open_trip
+            open_fn = open_trip
+        backend, site = open_fn(frames_path)
+        return cls(backend, site)
+
+    @property
+    def report(self):
+        return self.backend.report
+
+    @property
+    def sent(self):
+        return bool(getattr(self.backend, 'sent', False))
+
+    @property
+    def arrived(self):
+        return bool(getattr(self.backend, 'arrived', False))
+
+    @property
+    def parked(self):
+        return getattr(self.backend, 'parked', None)
+
+    def problem(self, *, require_stopped_before_start=True):
+        try:
+            with self.backend.lock:
+                self.backend.check()
+                if require_stopped_before_start and self.backend.start is None and not self.backend.stopped():
+                    return '等待 M65 连续静止 2 s'
+        except TripError as error:
+            return str(error)
+        return ''
+
+    def check(self):
+        try:
+            return self.backend.check()
+        except TripError as error:
+            raise MissionAbort(str(error)) from error
+
+    def require_drive_mode(self):
+        try:
+            self.backend.require_drive_mode()
+        except TripError as error:
+            raise MissionAbort(str(error)) from error
+
+    def capture(self, distance):
+        try:
+            return self.backend.capture(distance)
+        except TripError as error:
+            raise MissionAbort(str(error)) from error
+
+    def plan_check(self, guard, *, preflight=True, distance=None):
+        try:
+            if distance is not None and isinstance(self.backend, CarMotionClient):
+                return self.backend.checked_plan(guard, preflight=preflight, distance=distance)
+            return self.backend.checked_plan(guard, preflight=preflight)
+        except TripError as error:
+            raise MissionAbort(str(error)) from error
+
+    def go_to(self, guard, *, distance=None):
+        try:
+            if distance is not None and isinstance(self.backend, CarMotionClient):
+                return self.backend.navigate(guard, distance=distance)
+            return self.backend.navigate(guard)
+        except TripError as error:
+            raise MissionAbort(str(error)) from error
+
+    def landing_allowed(self):
+        if hasattr(self.backend, 'landing_allowed'):
+            try:
+                return self.backend.landing_allowed()
+            except TripError as error:
+                raise MissionAbort(str(error)) from error
+        return True
+
+    def stop_and_verify(self):
+        return self.backend.stop_and_verify()
+
+    def bind_drone_frame(self, reference_rt):
+        r, t = reference_rt
+        drone_from_odom = np.eye(4)
+        drone_from_odom[:3, :3], drone_from_odom[:3, 3] = r, t
+        self.car_from_odom = self.site['car_drone'] @ drone_from_odom
+        return self.car_from_odom
+
+    def capture_roof_offset(self, home_odom, home_yaw_odom, car_xyyaw, *, max_yaw_diff_deg=5.0):
+        if self.car_from_odom is None:
+            raise MissionAbort('尚未绑定车机坐标系')
+        body = self.car_from_odom @ np.r_[home_odom, 1.0]
+        car_yaw = heading(self.car_from_odom[:3, :3], home_yaw_odom)
+        if abs(wrap(car_yaw - car_xyyaw[2])) > math.radians(max_yaw_diff_deg):
+            raise MissionAbort('车机起飞航向不一致（超过 %g°）' % max_yaw_diff_deg)
+        self.roof_offset = rotate(body[:2] - car_xyyaw[:2], -car_xyyaw[2])
+        return self.roof_offset.copy()
+
+    def forward_goal_odom(self, base_odom, car_xyyaw, distance, height_offset):
+        if self.car_from_odom is None:
+            raise MissionAbort('尚未绑定车机坐标系')
+        forward_yaw = heading(self.car_from_odom[:3, :3].T, car_xyyaw[2])
+        forward_xy = rotate([float(distance), 0.0], forward_yaw)
+        return np.asarray(base_odom, dtype=float) + np.r_[forward_xy, float(height_offset)]
+
+    def target_above(self, car_xyyaw, home_z, height, *, roof_offset=None):
+        offset = self.roof_offset if roof_offset is None else roof_offset
+        return compute_target_above_car(self.car_from_odom, offset, home_z, height, car_xyyaw)
+
+    def close(self):
+        self.backend.close()

@@ -7,6 +7,7 @@ from std_srvs.srv import Trigger,TriggerResponse
 from mavros_msgs.msg import PositionTarget,State,EstimatorStatus,ExtendedState
 from mavros_msgs.srv import CommandBool, SetMode
 from drone_navigation.msg import NavigationCommand
+from drone_navigation.srv import ConfigureRun, ConfigureRunResponse
 from .core import Alignment,brake,deployment,yaw,heading,rz,competing_publishers,climb_profile,descend_profile
 from .ros_common import *
 
@@ -66,12 +67,13 @@ class FastPressCandidate:
 class Gateway:
     def __init__(self):
         self.c=config();self.real=bool(rospy.get_param('~enable_output',False))
+        self.require_planner=bool(rospy.get_param('~require_planner',True))
+        self.allow_planner_motion = rospy.get_param('~allow_planner_motion', True) is True
+        self.rejected_planner_goals = 0
         if self.real:
             deployment(self.c)
-            radius=rospy.get_param('/drone_0_ego_planner_node/grid_map/nav_radius')
-            height=rospy.get_param('/drone_0_ego_planner_node/grid_map/nav_half_height')
-            if not math.isfinite(radius) or not math.isfinite(height) or radius<max(self.c['body_half_extent'][:2])+self.c['clearance'] or height<self.c['body_half_extent'][2]+self.c['clearance']:
-                raise ValueError('planner inflation smaller than measured body+clearance')
+            if self.require_planner:
+                self.check_planner_inflation()
         self.lock=threading.RLock();self.alignment=Alignment();self.odom=None;self.px=None;self.px_at=0.;self.state=None;self.state_at=0.;self.est=None;self.est_at=0.;self.cmd=None;self.cmd_at=0.;self.goal_stamp=None;self.expected_gen=None;self.input_ok=False;self.input_at=0.;self.fault='';self.prepared=False;self.running=False;self.was_offboard=False;self.prepared_at=0.;self.owners_ok=False;self.owners_at=0.;self.hold_p=None;self.hold_v=np.zeros(3);self.hold_yaw=0.;self.last_clock=None;self.clock_at=time.monotonic();self.terminal=None;self.arrived_at=-math.inf
         # PX4 samples are only taken in pairs with LIO odometry, so their age follows the LIO limit too.
         self.odom_age=odom_timeout(self.c)
@@ -126,8 +128,10 @@ class Gateway:
                                 if self.vertical_test else {})
         self.vertical_guard_at = -math.inf
         self.vertical_aborted = False
-        if self.vertical_test:
-            rospy.Subscriber('/drone_nav/vertical_test_permit', Bool, self.vertical_permit, queue_size=1)
+        self.run_seq = 0
+        self.planner_inflation_error = ''
+        rospy.Subscriber('/drone_nav/vertical_test_permit', Bool, self.vertical_permit, queue_size=1)
+        rospy.Service('/drone_nav/configure_run', ConfigureRun, self.configure_run)
         rospy.Service('/drone_nav/prepare',Trigger,self.prepare)
         rospy.Service('/drone_nav/prepare_takeoff',Trigger,self.prepare_takeoff)
         rospy.Service('/drone_nav/takeoff',Trigger,self.takeoff)
@@ -136,6 +140,18 @@ class Gateway:
         if self.posctl_service is not None:
             # Separate from the setpoint loop. A slow MAVROS service cannot stall flight control.
             loop(self.restore_ground_mode, 10)
+
+    def check_planner_inflation(self):
+        try:
+            radius = rospy.get_param('/drone_0_ego_planner_node/grid_map/nav_radius')
+            height = rospy.get_param('/drone_0_ego_planner_node/grid_map/nav_half_height')
+        except KeyError as exc:
+            raise ValueError('planner inflation parameters unavailable: %s' % exc)
+        if (type(radius) not in (int, float) or type(height) not in (int, float)
+                or not math.isfinite(radius) or not math.isfinite(height)
+                or radius < max(self.c['body_half_extent'][:2]) + self.c['clearance']
+                or height < self.c['body_half_extent'][2] + self.c['clearance']):
+            raise ValueError('planner inflation smaller than measured body+clearance')
     def ownership(self):
         try:
             pubs,_,_=rosgraph.Master(rospy.get_name()).getSystemState()
@@ -243,16 +259,34 @@ class Gateway:
         self.hold_p,self.hold_v,self.hold_yaw=self.terminal[0].copy(),np.zeros(3),self.terminal[1];self.terminal=None
     def on_path(self, path):
         goal = path_endpoint(path)
-        with self.lock:
-            if goal is not None and goal.header.stamp > self.last_path_cancel:
-                self.on_goal(goal)
+        if goal is not None:
+            self.on_goal(goal)
 
     def on_goal(self,m):
+        if not self.allow_planner_motion:
+            with self.lock:
+                self.rejected_planner_goals += 1
+            return
+        if self.real and not self.require_planner:
+            try:
+                self.check_planner_inflation()
+            except Exception as exc:
+                with self.lock:
+                    self.planner_inflation_error = str(exc)
+                self.cancel.publish(Empty())
+                return
         with self.lock:
+            # Inflation lookup may block. Commit the path only if no cancel
+            # superseded it while the lock was released.
+            if m.header.seq >= PATH_GENERATION and m.header.stamp <= self.last_path_cancel:
+                return
+            self.planner_inflation_error = ''
             if (self.prepared and not self.fault and self.land_state not in LAND_ACTIVE and
                     (self.goal_stamp is None or m.header.stamp > self.goal_stamp)):
                 self.goal_stamp=m.header.stamp;self.expected_gen=m.header.seq
     def on_cmd(self,m):
+        if not self.allow_planner_motion:
+            return
         with self.lock:
             if self.prepared and not self.fault and self.land is None and self.land_state not in LAND_ACTIVE and self.goal_stamp is not None and m.generation==self.expected_gen and m.header.stamp>=self.goal_stamp and m.header.frame_id=='drone_odom' and fresh(m,time.monotonic()):
                 if not np.isfinite(xyz(m.position)).all() or not np.isfinite(xyz(m.velocity)).all() or not np.isfinite(xyz(m.acceleration)).all() or not math.isfinite(m.yaw) or np.linalg.norm(xyz(m.velocity))>self.c['max_vel']*1.001 or np.linalg.norm(xyz(m.acceleration))>self.c['max_acc']*1.001:
@@ -295,10 +329,122 @@ class Gateway:
 
     def vertical_permit(self, message):
         with self.lock:
+            if not self.vertical_test:
+                return
             if message.data:
                 self.vertical_guard_at = time.monotonic()
             else:
                 self.abort_vertical()
+
+    def _configure_reply(self, ok, message):
+        return ConfigureRunResponse(
+            success=ok,
+            message=message,
+            run_seq=self.run_seq,
+            takeoff_height=float(self.takeoff_h),
+            vertical_test_land_vel=float(self.land_v),
+            vertical_test_guard=bool(self.vertical_test),
+            allow_short_goals=bool(self.c.get('allow_short_goals', False)),
+            vertical_aborted=bool(self.vertical_aborted),
+        )
+
+    def configure_run(self, req):
+        sync_params = None
+        with self.lock:
+            wall = time.monotonic()
+            if self.state is None or wall - self.state_at > 2.:
+                return self._configure_reply(False, 'fresh /mavros/state required before configure_run')
+            if not self.state.connected:
+                return self._configure_reply(False, 'FCU must be connected before configure_run')
+            if self.state.armed or self.was_offboard or self.state.mode == 'OFFBOARD':
+                return self._configure_reply(False, 'vehicle must be disarmed outside OFFBOARD before configure_run')
+            if not self.on_ground():
+                return self._configure_reply(False, 'fresh PX4 ON_GROUND confirmation required before configure_run')
+            if (self.running or self.climb is not None or self.land is not None
+                    or self.land_state in LAND_ACTIVE
+                    or self.postflight_mode in ('airborne', 'wait_ground', 'requested')):
+                return self._configure_reply(False, 'previous run still active; wait until ground settlement completes')
+
+            new_h = float(req.takeoff_height)
+            new_vt = bool(req.vertical_test_guard)
+            new_lv = float(req.vertical_test_land_vel)
+            new_short = bool(req.allow_short_goals)
+            if not math.isfinite(new_h) or not .3 <= new_h <= 2.5:
+                return self._configure_reply(False, 'takeoff_height must be in [0.3, 2.5] m')
+            if not math.isfinite(new_lv):
+                return self._configure_reply(False, 'vertical_test_land_vel must be finite')
+            if new_vt:
+                if not .10 <= new_lv <= .20:
+                    return self._configure_reply(False, 'vertical_test_land_vel must be in [0.10, 0.20] m/s')
+            else:
+                if not 0. < new_lv <= .5:
+                    return self._configure_reply(False, 'land_vel must be in (0, 0.5] m/s')
+            req_map = str(req.map_id or '').strip()
+            if req_map and self.c.get('map_id') and req_map != self.c['map_id']:
+                return self._configure_reply(False, 'map_id mismatch: gateway has %s, requested %s' % (self.c['map_id'], req_map))
+
+            # Atomically clear previous run state and apply new run parameters.
+            self.fault = ''
+            self.prepared = False
+            self.ready = False
+            self.running = False
+            self.cmd = None
+            self.goal_stamp = None
+            self.expected_gen = None
+            self.terminal = None
+            self.takeoff_transition = None
+            self.takeoff_mode = False
+            self.climb = None
+            self.climb_end = None
+            self.takeoff_state = ''
+            self.ground_z = None
+            self.land = None
+            self.land_state = ''
+            self.land_target_z = None
+            self.land_limit_z = None
+            self.land_limit_at = None
+            self.land_limit_reached = False
+            self.land_candidate_at = None
+            self.land_press_at = None
+            self.land_touch_at = None
+            self.land_velocity_only = False
+            self.fast_press = None
+            self.land_press_source = None
+            self.land_disarm_at = None
+            self.land_disarm_pending = False
+            self.land_disarm_count = 0
+            self.land_disarm_result = ''
+            self.land_session += 1
+            self.postflight_mode = ''
+            self.planner_inflation_error = ''
+
+            if req.reset_aborted:
+                self.vertical_aborted = False
+                self.vertical_guard_at = -math.inf
+
+            self.takeoff_h = new_h
+            self.land_v = new_lv
+            self.vertical_test = new_vt
+            self.land_candidate_max_vz = .25 if self.vertical_test else .20
+            self.land_press_v = VERTICAL_TEST_LAND_PRESS_V if self.vertical_test else LAND_PRESS_V
+            self.vertical_status = (dict(vertical_test_height=self.takeoff_h, vertical_test_land_vel=self.land_v)
+                                    if self.vertical_test else {})
+            self.c['takeoff_height'] = self.takeoff_h
+            self.c['vertical_test_guard'] = self.vertical_test
+            self.c['vertical_test_land_vel'] = self.land_v
+            self.c['allow_short_goals'] = new_short
+            self.run_seq += 1
+            sync_params = (self.takeoff_h, self.vertical_test, self.land_v, new_short)
+            reply = self._configure_reply(True, 'configured run_seq=%d' % self.run_seq)
+        if sync_params is not None:
+            try:
+                rospy.set_param('/drone_nav/config/takeoff_height', sync_params[0])
+                rospy.set_param('/drone_nav/config/vertical_test_guard', sync_params[1])
+                rospy.set_param('/drone_nav/config/vertical_test_land_vel', sync_params[2])
+                rospy.set_param('/drone_nav/config/allow_short_goals', sync_params[3])
+            except Exception:
+                pass
+        return reply
 
     def prepare(self,_):
         with self.lock:
@@ -478,7 +624,11 @@ class Gateway:
             if self.land is not None and not ready:self.land=None;self.land_state='STOPPED' # never resume a descent clock that kept running
             status(self.stat,'READY' if ready else ('FAULT' if self.fault else 'PREPARED' if self.prepared else 'ALIGNING'),reason=self.fault,real_output=self.real,takeoff=self.takeoff_state,land=self.land_state,postflight_mode=self.postflight_mode,
                    land_target_z=self.land_target_z,land_ground_z=self.ground_z,land_limit_z=self.land_limit_z,land_limit_reached=self.land_limit_reached,land_press_source=self.land_press_source,
-                   land_z_velocity_only=self.land_velocity_only,land_command_vz=float(self.hold_v[2]),land_disarm_requests=self.land_disarm_count,land_disarm_result=self.land_disarm_result, **self.vertical_status)
+                   land_z_velocity_only=self.land_velocity_only,land_command_vz=float(self.hold_v[2]),land_disarm_requests=self.land_disarm_count,land_disarm_result=self.land_disarm_result,
+                   run_seq=self.run_seq,vertical_test_guard=self.vertical_test,vertical_aborted=self.vertical_aborted,
+                   allow_planner_motion=self.allow_planner_motion,rejected_planner_goals=self.rejected_planner_goals,
+                   allow_short_goals=bool(self.c.get('allow_short_goals',False)),planner_inflation_error=self.planner_inflation_error,
+                   **self.vertical_status)
             if not self.prepared or not pxok or self.hold_p is None:return
             if self.real and (self.state is None or wall-self.state_at>2. or not self.state.connected):return
             acc=None

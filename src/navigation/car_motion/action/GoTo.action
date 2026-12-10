@@ -1,0 +1,14 @@
+float64 distance
+float64 heartbeat_timeout_s
+string lease_id
+---
+bool success
+string state
+string message
+float64[3] parked_xyyaw
+string report_json
+---
+string state
+float64[3] current_xyyaw
+float64 speed_mps
+string message

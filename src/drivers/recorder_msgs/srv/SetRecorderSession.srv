@@ -1,0 +1,10 @@
+string bag_dir
+string bag_prefix
+---
+bool success
+string message
+bool deferred
+string active_bag_dir
+string active_bag_prefix
+string pending_bag_dir
+string pending_bag_prefix

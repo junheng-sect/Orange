@@ -215,7 +215,9 @@ def fusion(a):
     report('[ OK ] 常驻 roscore 可达（master 走 127.0.0.1:11311）')
     if param(master, '/use_sim_time') in (True, 'true'):
         raise ValueError('常驻 master 上 /use_sim_time=true（多半是回放留下的）：rosparam set /use_sim_time false 后再启动')
-    if not a.mavros_pid:
+    if getattr(a, 'no_mavros', False):
+        report('[ OK ] 调试模式（--no-mavros）：不检查常驻 MAVROS，不向飞控发送外部定位')
+    elif not a.mavros_pid:
         report('[WARN] 常驻 MAVROS 不在运行（systemctl status %s）：核心照常起，飞控收不到外部定位' % a.mavros_unit)
     else:
         if recent_fcu(a.receipt, master, a.ev_mode) or fcu_connected():
@@ -307,6 +309,7 @@ def main():
     f.add_argument('--mavros-unit', required=True)
     f.add_argument('--mavros-pid', required=True)
     f.add_argument('--roscore-active', action='store_true')
+    f.add_argument('--no-mavros', action='store_true')
     f.add_argument('--receipt', type=Path)
     f.add_argument('--winch', action='store_true')
     f.add_argument('--winch-high-duty', type=int)

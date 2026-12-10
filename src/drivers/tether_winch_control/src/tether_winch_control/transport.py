@@ -9,6 +9,10 @@ import time
 from .controller import finite_number, validate_duty
 
 
+class AuthorityLostError(RuntimeError):
+    """Raised when desktop manual control took authority during board output."""
+
+
 @dataclass(frozen=True)
 class MockCommand:
     monotonic_time: float
@@ -24,11 +28,35 @@ class MockTransport:
         self.fallback_duty = validate_duty(fallback_duty)
         self.commands = deque(maxlen=1000)
         self.last_command = None
+        self.paused = False
 
     def start(self):
         pass
 
+    def pause_auto(self):
+        self.paused = True
+
+    def resume_auto(self):
+        self.paused = False
+
+    def send_prewind_duty(self, duty, authority=None, epoch=None):
+        duty = validate_duty(duty)
+        if authority is not None:
+            with authority.locked() as state:
+                if state['mode'] != 'auto' or (epoch is not None and state.get('handoffs', 0) != epoch):
+                    raise AuthorityLostError('绞盘已被桌面手动接管')
+                command = MockCommand(time.monotonic(), 'PREWIND', duty)
+                self.commands.append(command)
+                self.last_command = command
+                return True
+        command = MockCommand(time.monotonic(), 'PREWIND', duty)
+        self.commands.append(command)
+        self.last_command = command
+        return True
+
     def update(self, status, now):
+        if self.paused:
+            return
         duty = status.target_duty if status.enabled else self.fallback_duty
         command = MockCommand(finite_number(now, 'time'), status.mode, validate_duty(duty))
         self.commands.append(command)
@@ -65,7 +93,9 @@ class TcpTransport:
         self.address = (host, port)
         self.authority = authority
         self.on_error = on_error
+        self.io_lock = threading.Lock()
         self.cv = threading.Condition()
+        self.paused = False
         self.target = self.fallback_duty
         self.generation = 0
         self.final_written = False
@@ -87,7 +117,7 @@ class TcpTransport:
     def update(self, status, now):
         duty = validate_duty(status.target_duty if status.enabled else self.fallback_duty)
         with self.cv:
-            if self.stopping:
+            if self.stopping or self.paused:
                 return
             if self.fault_latched:
                 duty = self.fallback_duty
@@ -95,6 +125,33 @@ class TcpTransport:
                 self.target = duty
                 self.generation += 1
                 self.cv.notify_all()
+
+    def pause_auto(self):
+        with self.cv:
+            self.paused = True
+            self.generation += 1
+            self.cv.notify_all()
+        # Drain any in-flight automatic socket write before prewind takes over.
+        with self.io_lock:
+            pass
+
+    def resume_auto(self):
+        with self.cv:
+            self.paused = False
+            self.target = self.fallback_duty
+            self.generation += 1
+            self.cv.notify_all()
+
+    def send_prewind_duty(self, duty, authority=None, epoch=None):
+        duty = validate_duty(duty)
+        auth = authority if authority is not None else self.authority
+        with self.io_lock:
+            if auth is None:
+                return self._write(duty)
+            with auth.locked() as state:
+                if state['mode'] != 'auto' or (epoch is not None and state.get('handoffs', 0) != epoch):
+                    raise AuthorityLostError('绞盘已被桌面手动接管')
+                return self._write(duty)
 
     def prepare_enable(self):
         with self.cv:
@@ -111,16 +168,18 @@ class TcpTransport:
                         communication_error=self.communication_error)
 
     def _send(self, duty, generation=None):
-        if self.authority is None:
-            return self._write(duty, generation)
-        with self.authority.locked() as state:
-            if state['mode'] != 'auto':
-                return False
-            return self._write(duty, generation)
+        with self.io_lock:
+            if self.authority is None:
+                return self._write(duty, generation)
+            with self.authority.locked() as state:
+                if state['mode'] != 'auto':
+                    return False
+                return self._write(duty, generation)
 
     def restore_zero(self):
         # Called only while the node holds exclusive board ownership.
-        self._write(self.fallback_duty)
+        with self.io_lock:
+            self._write(self.fallback_duty)
         with self.cv:
             self.target = self.fallback_duty
             self.generation += 1
@@ -166,6 +225,9 @@ class TcpTransport:
         while True:
             with self.cv:
                 while not self.stopping:
+                    if self.paused:
+                        self.cv.wait()
+                        continue
                     remaining = deadline - time.monotonic()
                     if self.generation != sent_generation or remaining <= 0:
                         break

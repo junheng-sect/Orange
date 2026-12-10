@@ -1,0 +1,270 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { chromium } = require('playwright');
+
+test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重启 ego_planner/reloc、多趟不同参数派发与四项闭环状态', async t => {
+  const data = JSON.parse(execFileSync('python3', ['-B', '-c',
+    'import json, board_tasks as b; print(json.dumps(b.catalog(b.ROOT)))'], { cwd: __dirname }));
+  const profiles = JSON.parse(execFileSync('python3', ['-B', '-c',
+    'import json, board_stack as s; print(json.dumps(s.profile_catalog()))'], { cwd: __dirname }));
+
+  const browser = await chromium.launch({ channel: 'chrome', chromiumSandbox: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
+  const pageErrors = [];
+  page.on('pageerror', err => pageErrors.push(err.message));
+
+  const MODULE_ORDER = ['fusion', 'reloc', 'car_bridge', 'recorder', 'winch', 'car_motion', 'drone_gateway', 'ego_planner'];
+  const MODULE_LABELS = {
+    fusion: '定位融合', reloc: '重定位', car_bridge: '小车坐标桥', recorder: '同步录包',
+    winch: '系留绞盘', car_motion: 'M65 运动控制', drone_gateway: '飞行网关', ego_planner: 'EGO 规划执行',
+  };
+  const RESTARTABLE = new Set(['ego_planner', 'reloc', 'car_bridge', 'car_motion', 'recorder']);
+  const QUICK = new Set(['ego_planner', 'reloc']);
+  const GUARDED = new Set(['fusion', 'drone_gateway', 'winch']);
+
+  let baseRunning = false;
+  let online = true;
+  let stackJob = null;
+  let activeTask = null;
+  const recentTrips = [];
+  const stackCalls = [];
+  const taskSubmits = [];
+  let releaseSecondTrip;
+  const secondTripResponse = new Promise(resolve => { releaseSecondTrip = resolve; });
+
+  function buildStackSnapshot() {
+    const modules = {};
+    for (const mod of MODULE_ORDER) {
+      modules[mod] = {
+        name: mod,
+        label: MODULE_LABELS[mod],
+        running: baseRunning,
+        state: baseRunning ? 'RUNNING' : 'STOPPED',
+        pids: baseRunning ? [2000 + MODULE_ORDER.indexOf(mod)] : [],
+        lamp: baseRunning ? 'ready' : 'stopped',
+        lampText: baseRunning ? (mod === 'car_motion' ? '停稳就绪' : '已就绪') : '已停止',
+        detail: baseRunning ? (mod === 'drone_gateway' ? 'PREPARED · seq=2' : '运行就绪') : '未启动',
+        restartable: RESTARTABLE.has(mod),
+        quickRestart: QUICK.has(mod),
+        fcuGuarded: GUARDED.has(mod),
+      };
+    }
+    const profileStates = {};
+    for (const p of profiles) {
+      profileStates[p.id] = {
+        state: baseRunning && p.id === 'tether_test2_base' ? 'ready' : 'stopped',
+        runningCount: baseRunning && p.id === 'tether_test2_base' ? p.modules.length : 0,
+        totalCount: p.modules.length,
+        detail: baseRunning && p.id === 'tether_test2_base' ? `全部 ${p.modules.length} 个模块运行中` : '未启动',
+      };
+    }
+    return {
+      enabled: true,
+      online,
+      boot: 'test-boot',
+      profiles,
+      profileStates,
+      readyProfiles: baseRunning ? ['tether_test2_base'] : [],
+      modules,
+      job: stackJob,
+      hasActiveTask: Boolean(activeTask),
+      canOperate: !activeTask && stackJob?.state !== 'running',
+      error: '',
+    };
+  }
+
+  function buildTaskSnapshot() {
+    return {
+      enabled: true,
+      online: true,
+      request: null,
+      board: {
+        boot: 'test-boot',
+        active: activeTask,
+        request: recentTrips[0] || null,
+        recent: recentTrips,
+      },
+      logs: recentTrips[0]?.logs || [],
+    };
+  }
+
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    switch (url.pathname) {
+      case '/stack': return route.fulfill({ path: path.join(__dirname, 'web/stack.html') });
+      case '/stack.js': return route.fulfill({ path: path.join(__dirname, 'web/stack.js') });
+      case '/stack.css': return route.fulfill({ path: path.join(__dirname, 'web/stack.css') });
+      case '/monitor.css': return route.fulfill({ path: path.join(__dirname, 'web/monitor.css') });
+      case '/tasks': return route.fulfill({ json: data });
+      case '/api/stack': return route.fulfill({ json: buildStackSnapshot() });
+      case '/task': return route.fulfill({ json: buildTaskSnapshot() });
+      case '/drone-status': return route.fulfill({ json: { connected: true, mode: 'POSCTL', armed: false, battery: { voltage: 23.4, percent: 88 }, checks: [] } });
+      case '/api/stack/up': {
+        const body = route.request().postDataJSON();
+        stackCalls.push({ action: 'up', body });
+        baseRunning = true;
+        stackJob = {
+          action: 'up', target: body.profile, state: 'done',
+          message: `底座 ${body.profile} 已就绪`,
+          logs: [{ time: '14:00:01', text: `[ UP  ] ${body.profile} 已启动`, level: 'ok' }],
+        };
+        return route.fulfill({ status: 202, json: buildStackSnapshot() });
+      }
+      case '/api/stack/restart': {
+        const body = route.request().postDataJSON();
+        stackCalls.push({ action: 'restart', body });
+        stackJob = {
+          action: 'restart', target: body.module, state: 'done',
+          message: `模块 ${body.module} 重启完成并已就绪`,
+          logs: [{ time: '14:00:05', text: `[READY] ${body.module}`, level: 'ok' }],
+        };
+        return route.fulfill({ status: 202, json: buildStackSnapshot() });
+      }
+      case '/api/stack/down': {
+        const body = route.request().postDataJSON();
+        stackCalls.push({ action: 'down', body });
+        stackJob = {
+          action: 'down', target: body.target, state: 'blocked',
+          message: '安全守卫拦截：飞控已解锁（mode=OFFBOARD），禁止停止 drone_gateway',
+          logs: [{ time: '14:05:00', text: '[BLOCK] 飞控已解锁，禁止停止 drone_gateway', level: 'error' }],
+        };
+        return route.fulfill({ status: 202, json: buildStackSnapshot() });
+      }
+      case '/task/submit': {
+        const body = route.request().postDataJSON();
+        taskSubmits.push(body);
+        const seq = recentTrips.length + 1;
+        if (seq === 2) await secondTripResponse;
+        const params = body.vertical || body.follow || {};
+        const rec = {
+          id: body.id,
+          seq,
+          taskId: body.taskId,
+          attachBase: body.attachBase,
+          params,
+          state: 'done',
+          message: '本趟已完成，底座保持运行，可直接派发下一趟',
+          checks: {
+            configureRun: {
+              state: 'ok', runSeq: seq, height: params.height, landVel: params.land_vel,
+              detail: `run_seq=#${seq} · 高度 ${params.height.toFixed(2)} m · 降速 ${params.land_vel.toFixed(2)} m/s`,
+            },
+            prewind: { state: 'ok', writes: 24 + seq, detail: `串行预收通过（writes=${24 + seq}）` },
+            carStop: seq === 2
+              ? { state: 'bad', carState: 'STOP_UNCONFIRMED', stopConfirmed: false, allowLanding: false, detail: '停车未确认，禁止自动下降' }
+              : { state: 'ok', carState: 'STOPPED', stopConfirmed: true, allowLanding: true, detail: '已停稳复核 · 允许下降' },
+            recording: {
+              state: 'ok', sessionSwitched: true, deferred: false, paired: true, sha256Ok: true,
+              droneBag: `${body.taskId}_00000${seq}.bag`,
+              carBag: `car_m65_00000${seq}.bag`,
+              detail: `双包已配对：${body.taskId}_00000${seq}.bag ↔ car_m65_00000${seq}.bag（SHA-256 ✓）`,
+            },
+          },
+          logs: [
+            { time: '14:01:01', text: `[ OK ] 网关地面装参与回读通过（run_seq=${seq}）`, level: 'ok' },
+            { time: '14:01:04', text: `[ OK ] 绞盘串行预收通过（writes=${24 + seq}）`, level: 'ok' },
+            { time: '14:02:10', text: '本趟已完成，底座保持运行，可直接派发下一趟', level: 'ok' },
+          ],
+        };
+        recentTrips.unshift(rec);
+        activeTask = null;
+        return route.fulfill({ status: 202, json: buildTaskSnapshot() });
+      }
+      default: return route.fulfill({ status: 404 });
+    }
+  });
+
+  await page.goto('http://localhost/stack');
+  await page.locator('#module-grid .module-card').first().waitFor();
+  assert.equal(await page.locator('#module-grid .module-card').count(), 8);
+  // Before base up: dispatch button is disabled
+  assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
+
+  // 1. Start tether_test2_base Profile
+  await Promise.all([
+    page.waitForResponse('**/api/stack/up'),
+    page.locator('#btn-profile-up').click(),
+  ]);
+  assert.equal(stackCalls[0].action, 'up');
+  assert.equal(stackCalls[0].body.profile, 'tether_test2_base');
+  assert.equal(await page.locator('#module-grid .module-card[data-lamp="ready"]').count(), 8);
+  assert.equal(await page.locator('#base-gate').getAttribute('data-ready'), 'true');
+  assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), false);
+
+  // 2. Restart ego_planner & reloc individually
+  await Promise.all([
+    page.waitForResponse('**/api/stack/restart'),
+    page.locator('#btn-restart-ego').click(),
+  ]);
+  await Promise.all([
+    page.waitForResponse('**/api/stack/restart'),
+    page.locator('#btn-restart-reloc').click(),
+  ]);
+  assert.deepEqual(stackCalls.slice(1, 3).map(c => c.body.module), ['ego_planner', 'reloc']);
+
+  // 3. Dispatch Trip #1: tether_test2 (H=0.70, D=1.0, V=0.10)
+  await page.locator('#btn-mission-dispatch').click();
+  await Promise.all([
+    page.waitForResponse('**/task/submit'),
+    page.locator('#mission-auto-dialog button[value="confirm"]').click(),
+  ]);
+  assert.equal(taskSubmits.length, 1);
+  assert.equal(taskSubmits[0].attachBase, true);
+  assert.deepEqual(taskSubmits[0].vertical, { height: 0.7, distance: 1, land_vel: 0.1 });
+  assert.equal(await page.locator('#check-configure').getAttribute('data-state'), 'ok');
+  assert.equal(await page.locator('#check-prewind').getAttribute('data-state'), 'ok');
+  assert.equal(await page.locator('#check-carstop').getAttribute('data-state'), 'ok');
+  assert.equal(await page.locator('#check-recording').getAttribute('data-state'), 'ok');
+  assert.match(await page.locator('#check-recording .check-detail').innerText(), /双包已配对.*SHA-256/);
+
+  if (process.env.STACK_SCREENSHOT) {
+    await page.screenshot({ path: process.env.STACK_SCREENSHOT, fullPage: true });
+  }
+
+  // 4. Consecutively dispatch Trip #2 with different parameters (continuous_follow)
+  await page.locator('#mission-choice').selectOption('continuous_follow');
+  await page.locator('#mparam-height').fill('0.85');
+  await page.locator('#mparam-step_distance').fill('0.55');
+  await page.locator('#mparam-steps').fill('3');
+  await page.locator('#mparam-land_vel').fill('0.15');
+  await page.locator('#btn-mission-dispatch').click();
+  const secondResponse = page.waitForResponse('**/task/submit');
+  try {
+    await Promise.all([
+      page.waitForRequest('**/task/submit'),
+      page.locator('#mission-auto-dialog button[value="confirm"]').click(),
+    ]);
+    assert.equal(await page.locator('#check-carstop').getAttribute('data-state'), 'pending');
+    assert.equal(await page.locator('#check-recording').getAttribute('data-state'), 'pending');
+  } finally {
+    releaseSecondTrip();
+  }
+  await secondResponse;
+  await page.waitForSelector('#check-carstop[data-state="bad"]');
+  assert.equal(taskSubmits.length, 2);
+  assert.equal(taskSubmits[1].taskId, 'continuous_follow');
+  assert.equal(taskSubmits[1].attachBase, true);
+  assert.equal(taskSubmits[1].follow.steps, 3);
+  assert.equal(await page.locator('#check-carstop').getAttribute('data-state'), 'bad');
+  assert.match(await page.locator('#check-carstop .check-detail').innerText(), /停车未确认/);
+  assert.equal(await page.locator('#trip-history-body tr').count(), 2);
+
+  // 5. Stop guard block banner renders clearly
+  await Promise.all([
+    page.waitForResponse('**/api/stack/down'),
+    page.locator('#btn-profile-down').click(),
+  ]);
+  assert.equal(await page.locator('#stack-alert').isVisible(), true);
+  assert.match(await page.locator('#stack-alert').innerText(), /安全守卫拦截/);
+  // A cached ready profile is not an authorization to dispatch after SSH drops.
+  await page.locator('#btn-mission-dispatch').click();
+  online = false;
+  await page.waitForFunction(() => document.getElementById('btn-mission-dispatch').disabled);
+  await page.locator('#mission-auto-dialog button[value="confirm"]').click();
+  assert.equal(taskSubmits.length, 2);
+  assert.deepEqual(pageErrors, []);
+});
