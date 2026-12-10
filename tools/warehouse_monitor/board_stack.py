@@ -29,7 +29,8 @@ ENV = (
     f"source {shlex.quote(str(WORKSPACE / 'devel/setup.bash'))} && "
     f"source {shlex.quote(str(SCRIPTS / 'ros_net.sh'))}"
 )
-ATTACH_PROFILE = {"tether_test2": "tether_test2_base", "continuous_follow": "tether_test2_base",
+ATTACH_PROFILE = {"tether_test2": "tether_test2_base", "tether_test3": "tether_test2_base",
+                  "continuous_follow": "tether_test2_base",
                   "tether_test1": "tether_fixed_base", "handfly_winch": "handfly_winch_base"}
 
 

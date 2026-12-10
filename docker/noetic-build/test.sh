@@ -30,6 +30,7 @@ check python3 src/localization/ywl_localization/test/test_init_adapter.py
 for suite in land takeoff; do
     check python3 -m unittest discover -s src/navigation/drone_navigation/test -p "test_$suite.py"
 done
+# Includes the mock flight scenarios in test_nav_tether_test3.py.
 check python3 -m unittest discover -s scripts/nav_test/tests -p 'test_nav_*.py'
 check python3 -m unittest discover -s scripts/nav_test/tests -p test_startup_optimizations.py
 check python3 -m unittest discover -s scripts/nav_test/tests -p test_indoor3_3_lock.py

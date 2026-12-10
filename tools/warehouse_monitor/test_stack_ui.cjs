@@ -253,7 +253,31 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   assert.match(await page.locator('#check-carstop .check-detail').innerText(), /停车未确认/);
   assert.equal(await page.locator('#trip-history-body tr').count(), 2);
 
-  // 5. Stop guard block banner renders clearly
+  const firstChoices = await page.locator('#mission-choice option').evaluateAll(options =>
+    options.slice(0, 2).map(option => option.value));
+  assert.deepEqual(firstChoices, ['tether_test2', 'tether_test3']);
+  await page.locator('#mission-choice').selectOption('tether_test3');
+  assert.equal(await page.locator('#mparam-low_z').inputValue(), '0.95');
+  assert.equal(await page.locator('#mparam-hold').inputValue(), '3');
+  await page.locator('#mparam-height').fill('0.55');
+  await page.locator('#mparam-low_z').fill('0.90');
+  await page.locator('#mparam-hold').fill('2.5');
+  await page.locator('#mparam-land_vel').fill('0.12');
+  await page.locator('#btn-mission-dispatch').click();
+  await Promise.all([
+    page.waitForResponse('**/task/submit'),
+    page.locator('#mission-auto-dialog button[value="confirm"]').click(),
+  ]);
+  await page.waitForSelector('#trip-history-body tr:nth-child(3)');
+  assert.equal(taskSubmits[2].taskId, 'tether_test3');
+  assert.equal(taskSubmits[2].attachBase, true);
+  assert.deepEqual(taskSubmits[2].vertical, { height: 0.55, low_z: 0.9, hold: 2.5, land_vel: 0.12 });
+  assert.match(await page.locator('#trip-history-body tr').first().innerText(), /底Z=0.9m.*点停=2.5s/);
+  for (const card of ['configure', 'prewind', 'carstop', 'recording']) {
+    assert.equal(await page.locator('#check-' + card).getAttribute('data-state'), 'ok');
+  }
+
+  // Stop guard block banner renders clearly
   await Promise.all([
     page.waitForResponse('**/api/stack/down'),
     page.locator('#btn-profile-down').click(),
@@ -265,6 +289,6 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   online = false;
   await page.waitForFunction(() => document.getElementById('btn-mission-dispatch').disabled);
   await page.locator('#mission-auto-dialog button[value="confirm"]').click();
-  assert.equal(taskSubmits.length, 2);
+  assert.equal(taskSubmits.length, 3);
   assert.deepEqual(pageErrors, []);
 });

@@ -268,6 +268,42 @@ class BoardStackTests(unittest.TestCase):
         self.assertEqual(merged["car_motion"]["lamp"], "error")
         self.assertEqual(merged["ego_planner"]["lamp"], "ready")
 
+    def test_tether_test3_catalog_command_and_progress(self):
+        task_id = vertical_profile.TETHER_FOUR_POINT
+        task = task_for(self.data, task_id, self.data["maps"][vertical_profile.MAP]["key"])
+        self.assertTrue(task["attachOnly"])
+        self.assertEqual(task["attachProfile"], "tether_test2_base")
+        self.assertEqual([p[2] for p in task["points"]], [.95, 1.23, 1.23, .95])
+        with patch.object(board_stack.stack_ctl, "collect_status",
+                          return_value=_fake_running_modules("tether_test2_base")):
+            self.assertEqual(board_stack.verify_base_for_task(task_id), "tether_test2_base")
+        params = dict(height=.55, low_z=.90, hold=2.5, land_vel=.12)
+        self.assertEqual(board_tasks.script_command(task, vertical=params, attach_base=True, out_dir=self.root),
+                         [str(board_tasks.SCRIPTS / "nav_tether_test3.sh"), "--attach-base", "--out", str(self.root),
+                          "--height", "0.55", "--low-z", "0.9", "--hold", "2.5", "--land-vel", "0.12"])
+
+        progress = board_tasks.Progress(attach_base=True)
+        progress.collect([
+            f"[ OK ] 录包会话切换成功（立即生效）：{self.root} / tether_test3",
+            "[ OK ] 网关地面装参与回读通过（run_seq=2, height=0.55m, land_vel=0.12m/s）",
+            "[ OK ] 绞盘串行预收通过：已通过（writes=24）",
+            board_tasks.CAR_LANDING_OK,
+            "tether_test3 阶段：LANDING",
+        ])
+        for name in ("tether_test3_000001.bag", "car_m65_000001.bag"):
+            (self.root / name).write_bytes(b"bag")
+        (self.root / "car_m65_000001_meta.json").write_text(json.dumps(dict(pulled=True, sha256="a" * 64)))
+        checks = progress.build_checks(task_id, {}, str(self.root), task_id, True)
+        self.assertEqual({name: item["state"] for name, item in checks.items()},
+                         dict(configureRun="ok", prewind="ok", carStop="ok", recording="ok"))
+        self.assertTrue(checks["recording"]["paired"])
+        self.assertEqual(progress.stage(task, {}, True, vertical=params), ("running", "车顶慢降，等待着地上锁"))
+        for prefix in ("tether_test3 终止：", "tether_test3 地面终止：", "系流test3 中止："):
+            with self.subTest(prefix=prefix):
+                failure = board_tasks.Progress(attach_base=True)
+                failure.collect([prefix + "测试故障"])
+                self.assertEqual(failure.vertical_error, "测试故障")
+
 
 if __name__ == "__main__":
     unittest.main()

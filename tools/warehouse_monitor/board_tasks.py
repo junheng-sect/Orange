@@ -71,9 +71,10 @@ PREWIND_OK_RE = re.compile(r"绞盘串行预收通过：(.+?)（writes=(\d+)）"
 CAR_LANDING_OK = "[ OK ] 本趟小车已复核停车，允许车顶下降"
 BAG_SEQ_RE = re.compile(r"_(\d{6,})\.bag\Z")
 BAG_ACTIVE_RE = re.compile(r"_(\d{6,})\.bag\.active\Z")
-CAR_FOLLOW_TASKS = {vertical_profile.TETHER_FOLLOW, CONTINUOUS_FOLLOW}
+CAR_FOLLOW_TASKS = {vertical_profile.TETHER_FOLLOW, vertical_profile.TETHER_FOUR_POINT, CONTINUOUS_FOLLOW}
 ATTACH_BAG_PREFIX = {
     vertical_profile.TETHER_FOLLOW: "tether_test2",
+    vertical_profile.TETHER_FOUR_POINT: "tether_test3",
     vertical_profile.TETHER_TASK: "test_indoor_takeoff_land",
     CONTINUOUS_FOLLOW: "continuous_follow",
     HANDFLY_WINCH: "tether_fixed",
@@ -553,6 +554,10 @@ def script_command(task, damper_deg=None, vertical=None, attach_base=False, out_
             command = [str(SCRIPTS / "nav_tether_test2.sh")]
             if attach_base:
                 command.append("--attach-base")
+        elif task["id"] == vertical_profile.TETHER_FOUR_POINT:
+            if not attach_base:
+                raise ValueError("系流test3 仅支持附着常驻底座运行")
+            command = [str(SCRIPTS / "nav_tether_test3.sh"), "--attach-base"]
         elif task["id"] == vertical_profile.TETHER_TASK:
             if attach_base:
                 command.append("--attach-base")
@@ -854,6 +859,11 @@ class Progress:
                     self.vertical_error = line.split("continuous_follow 终止：", 1)[1]
                 if "continuous_follow 地面终止：" in line and not self.vertical_error:
                     self.vertical_error = line.split("continuous_follow 地面终止：", 1)[1]
+                if not self.vertical_error:
+                    for mark in ("tether_test3 终止：", "tether_test3 地面终止：", "系流test3 中止："):
+                        if mark in line:
+                            self.vertical_error = line.split(mark, 1)[1]
+                            break
                 if "停车未确认" in line:
                     self.car_stop_unconfirmed = True
                     self.car_landing_confirmed = False
@@ -1098,7 +1108,7 @@ class Progress:
                 if task["id"] in vertical_profile.VERTICAL_TASKS or task["id"] == CONTINUOUS_FOLLOW:
                     params = follow if task["id"] == CONTINUOUS_FOLLOW else (vertical or {})
                     if self.vertical_error:
-                        if task["id"] in (vertical_profile.TETHER_TASK, vertical_profile.TETHER_FOLLOW, CONTINUOUS_FOLLOW) and has_flown and not health["ground"]:
+                        if (task["id"] in CAR_FOLLOW_TASKS or task["id"] == vertical_profile.TETHER_TASK) and has_flown and not health["ground"]:
                             return "action_done", self.vertical_error + "。请飞手接管"
                         return "action_done", self.vertical_error
                     if task["id"] == vertical_profile.TETHER_TASK and phase == "WAIT_ARM" and not self.fixed_winch_ready:
@@ -1109,7 +1119,7 @@ class Progress:
                               "TAKEOFF": f"原地起飞 {params['height']:g} m",
                               "HOVER": f"原地悬停 {params.get('hover', task.get('hover', 3)):g} s",
                               "LAND_REQUEST": "准备原地慢降", "LANDING": "原地慢降，等待着地上锁"}
-                    if task["id"] in (vertical_profile.TETHER_FOLLOW, CONTINUOUS_FOLLOW):
+                    if task["id"] in CAR_FOLLOW_TASKS:
                         labels.update(ROUTE=note, LAND_REQUEST="车顶对准，准备下降", LANDING="车顶慢降，等待着地上锁")
                     if phase in labels:
                         return "running", labels[phase]

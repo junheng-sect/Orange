@@ -270,6 +270,7 @@ class CarSkill:
         self.site = site or {}
         self.car_from_odom = None
         self.roof_offset = None
+        self.roof_yaw_offset = None
 
     @classmethod
     def from_base(cls, frames_path, *, heartbeat_timeout_s=DEFAULT_HEARTBEAT_TIMEOUT_S,
@@ -319,6 +320,12 @@ class CarSkill:
     def check(self):
         try:
             return self.backend.check()
+        except TripError as error:
+            raise MissionAbort(str(error)) from error
+
+    def stopped(self):
+        try:
+            return self.backend.stopped()
         except TripError as error:
             raise MissionAbort(str(error)) from error
 
@@ -373,8 +380,10 @@ class CarSkill:
             raise MissionAbort('尚未绑定车机坐标系')
         body = self.car_from_odom @ np.r_[home_odom, 1.0]
         car_yaw = heading(self.car_from_odom[:3, :3], home_yaw_odom)
-        if abs(wrap(car_yaw - car_xyyaw[2])) > math.radians(max_yaw_diff_deg):
+        yaw_offset = wrap(car_yaw - car_xyyaw[2])
+        if max_yaw_diff_deg is not None and abs(yaw_offset) > math.radians(max_yaw_diff_deg):
             raise MissionAbort('车机起飞航向不一致（超过 %g°）' % max_yaw_diff_deg)
+        self.roof_yaw_offset = yaw_offset
         self.roof_offset = rotate(body[:2] - car_xyyaw[:2], -car_xyyaw[2])
         return self.roof_offset.copy()
 

@@ -23,8 +23,9 @@ MAX_LOGS = 250
 MANUAL_FASTLIO = "manual_fastlio"
 HANDFLY_WINCH = "handfly_winch"
 CONTINUOUS_FOLLOW = "continuous_follow"
-ATTACH_TASKS = (vertical_profile.TETHER_FOLLOW, vertical_profile.TETHER_TASK, CONTINUOUS_FOLLOW, HANDFLY_WINCH)
-ATTACH_ONLY_TASKS = (CONTINUOUS_FOLLOW, HANDFLY_WINCH)
+ATTACH_TASKS = (vertical_profile.TETHER_FOLLOW, vertical_profile.TETHER_FOUR_POINT,
+                vertical_profile.TETHER_TASK, CONTINUOUS_FOLLOW, HANDFLY_WINCH)
+ATTACH_ONLY_TASKS = (vertical_profile.TETHER_FOUR_POINT, CONTINUOUS_FOLLOW, HANDFLY_WINCH)
 CONTINUOUS_FOLLOW_PARAMETERS = {
     'height': dict(vertical_profile.FOLLOW_PARAMETERS['height']),
     'step_distance': dict(default=.60, min=.20, label='单段前进距离', unit='m'),
@@ -55,6 +56,8 @@ class TaskConflict(ValueError):
 
 def catalog(root, cache=None, board=False):
     from mission_presets import extend
+    from nav_tether_test3 import load_tether_four_point_route
+
     data = extend(json.loads((root / "tasks.json").read_text()), root, cache, board)
     data['tasks'].append(dict(id=vertical_profile.TASK, label='起降测试', title='室内原地起降测试',
                               mapId=vertical_profile.MAP, automatic=True, fixed=False, points=[], stops=[],
@@ -74,6 +77,17 @@ def catalog(root, cache=None, board=False):
                               verticalParameters=vertical_profile.FOLLOW_PARAMETERS, hover=3., delay=3.,
                               route='车顶起飞并悬停 3 s，飞机沿初始车头方向前飞，到点停稳后 M65 跟进相同距离',
                               finish='小车停车，对准原车顶落点至 5 cm 内连续 1 s 后慢降上锁'))
+    specs = vertical_profile.FOUR_POINT_PARAMETERS
+    shelf = load_tether_four_point_route(specs['low_z']['default'])
+    data['tasks'].append(dict(id=vertical_profile.TETHER_FOUR_POINT, label='系流test3', title='车不动四点系留巡检',
+                              mapId=vertical_profile.MAP, automatic=True, fixed=False,
+                              points=[list(xyz) for _, xyz in shelf],
+                              stops=[dict(index=i, name=name, seconds=specs['hold']['default'])
+                                     for i, (name, _) in enumerate(shelf)],
+                              attachProfile='tether_test2_base', attachOnly=True,
+                              verticalParameters=specs, hover=3., delay=3.,
+                              route='小车保持静止，飞机从车顶起飞，依次悬停于左下、左上、右上、右下',
+                              finish='以下排高度返回车顶并回正航向，对准至 5 cm 内连续 1 s 后慢降上锁'))
     data['tasks'].append(dict(id=CONTINUOUS_FOLLOW, label='连续跟随', title='多段车机连续跟随',
                               mapId=vertical_profile.MAP, automatic=True, fixed=False, points=[], stops=[],
                               attachProfile='tether_test2_base', attachOnly=True,
