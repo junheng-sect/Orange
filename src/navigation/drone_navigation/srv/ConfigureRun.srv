@@ -1,0 +1,15 @@
+float64 takeoff_height
+float64 vertical_test_land_vel
+bool vertical_test_guard
+bool allow_short_goals
+bool reset_aborted
+string map_id
+---
+bool success
+string message
+uint32 run_seq
+float64 takeoff_height
+float64 vertical_test_land_vel
+bool vertical_test_guard
+bool allow_short_goals
+bool vertical_aborted

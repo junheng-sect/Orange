@@ -43,8 +43,8 @@ def file_stamp(folder):
     return ':'.join(str(value) for st in stats for value in (st.st_mtime_ns, st.st_size))
 
 
-def verify(folder):
-    path = folder / 'prior_grid.bin'
+def verify(folder, path=None):
+    path = folder / 'prior_grid.bin' if path is None else path
     with path.open('rb') as stream:
         header = stream.readline(MAX_HEADER + 1)
         if len(header) > MAX_HEADER or not header.endswith(b'\n'):
