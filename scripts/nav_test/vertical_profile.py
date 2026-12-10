@@ -5,7 +5,8 @@ import sys
 TASK = 'test_indoor_takeoff_land'
 TETHER_TASK = 'tether_test1'
 TETHER_FOLLOW = 'tether_test2'
-VERTICAL_TASKS = (TASK, TETHER_TASK, TETHER_FOLLOW)
+TETHER_FOUR_POINT = 'tether_test3'
+VERTICAL_TASKS = (TASK, TETHER_TASK, TETHER_FOLLOW, TETHER_FOUR_POINT)
 MAP = '20261114_101654_indoor_fly_raw_000001'
 MAX_MAP_Z = 1.70
 PARAMETERS = {
@@ -21,16 +22,23 @@ FOLLOW_PARAMETERS = {
     'distance': dict(default=1., min=.20, label='车机共用前进距离', unit='m'),
     'land_vel': TETHER_PARAMETERS['land_vel'],
 }
+FOUR_POINT_PARAMETERS = {
+    'height': dict(PARAMETERS['height'], max=1., label='相对车顶起飞高度'),
+    'low_z': dict(default=.95, min=.75, max=1.20, label='左下/右下地图高度', unit='m'),
+    'hold': dict(default=3., min=0., max=15., label='单点悬停时长', unit='s'),
+    'land_vel': TETHER_PARAMETERS['land_vel'],
+}
 
 
 def validate_web(task, values):
     if task == TETHER_FOLLOW and isinstance(values, dict):
         # Older requests and board receipts used a fixed one-metre route.
         values = {'distance': FOLLOW_PARAMETERS['distance']['default'], **values}
-    if task in (TETHER_TASK, TETHER_FOLLOW):
-        specs = FOLLOW_PARAMETERS if task == TETHER_FOLLOW else TETHER_PARAMETERS
+    if task in (TETHER_TASK, TETHER_FOLLOW, TETHER_FOUR_POINT):
+        specs = {TETHER_TASK: TETHER_PARAMETERS, TETHER_FOLLOW: FOLLOW_PARAMETERS,
+                 TETHER_FOUR_POINT: FOUR_POINT_PARAMETERS}[task]
         if not isinstance(values, dict) or values.keys() != specs.keys():
-            label = '系流test2' if task == TETHER_FOLLOW else '系流test1'
+            label = task.replace('tether_', '系流')
             raise ValueError(label + ' 需要' + '、'.join(spec['label'] for spec in specs.values()))
         return {key: validate_value(key, values[key], specs) for key in specs}
     return validate(values)

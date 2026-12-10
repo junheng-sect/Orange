@@ -618,7 +618,7 @@ class DroneSkill:
         return values[0] if values else None
 
     def check_ground_map(self, targets, names, start_odom, *, guard, ground_check=None,
-                         skip_if_no_planner=True):
+                         skip_if_no_planner=True, defer_unknown_targets=True):
         if not self.use_planner and skip_if_no_planner:
             self._say('无规划器底座模式（--attach-base）：跳过 /drone_nav/check_trajectory 体素预检，保留边界/限高/绞盘/着地守卫')
             if self.journal.flight is not None:
@@ -647,7 +647,7 @@ class DroneSkill:
                     reply = self.service_call('check_trajectory', self._check_srv, path_of([target]), guard=guard)
                     reason = getattr(reply, 'reason', 'clear' if reply.valid else 'unknown/occupied')
                     unknown = reason.startswith(('unknown footprint', 'unknown path center'))
-                    deferred = index > 0 and not reply.valid and unknown
+                    deferred = defer_unknown_targets and index > 0 and not reply.valid and unknown
                     if self.journal.flight is not None:
                         self.journal.flight.setdefault('preflight_checks', []).append(dict(
                             attempt=attempt,
@@ -804,10 +804,9 @@ class DroneSkill:
             while True:
                 guard(stopped=stopped, preparing=preparing)
                 now = self._clock.monotonic()
-                elapsed = now - start
-                if elapsed >= seconds - 1e-9 or now >= end:
-                    return elapsed
-                self._clock.sleep(min(0.05, max(1e-6, end - now)))
+                if now >= end:
+                    return now - start
+                self._clock.sleep(min(0.05, end - now))
         finally:
             self.holding = False
 

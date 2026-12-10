@@ -196,6 +196,30 @@ class StackConsoleHttpTests(unittest.TestCase):
             code, _ = post("/task/submit", bad_hf)
             self.assertEqual(code, 400)
 
+            with board_tasks.locked():
+                rec2 = board_tasks.get_record(trip2["id"])
+                rec2["state"] = "done"
+                board_tasks.save(rec2)
+                board_tasks.update_recent(rec2)
+            dispatch.tick()
+            trip3 = dict(id="4" * 32, taskId=vertical_profile.TETHER_FOUR_POINT, mapKey=self.map_key,
+                         confirmAuto=True, attachBase=True,
+                         vertical=dict(height=.55, low_z=.90, hold=2.5, land_vel=.12))
+            code, _ = post("/task/submit", dict(trip3, attachBase=False))
+            self.assertEqual(code, 400)
+            code, _ = post("/task/submit", dict(trip3, vertical=dict(trip3["vertical"], low_z=1.21)))
+            self.assertEqual(code, 400)
+            code, _ = post("/task/submit", trip3)
+            self.assertEqual(code, 202)
+            dispatch.tick()
+            with opener.open(base + "/task", timeout=3) as resp:
+                rec3 = json.load(resp)["board"]["recent"][0]
+            self.assertEqual(rec3["taskId"], vertical_profile.TETHER_FOUR_POINT)
+            self.assertEqual(rec3["params"], trip3["vertical"])
+            self.assertEqual(rec3["bagPrefix"], "tether_test3")
+            self.assertTrue(rec3["expectCarBag"])
+            self.assertEqual(set(rec3["checks"]), {"configureRun", "prewind", "carStop", "recording"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,7 @@ import { startDroneStatus } from "./drone-status.js";
 
 const byId = id => document.getElementById(id);
 const TERMINAL = new Set(["done", "failed", "cancelled", "expired"]);
-const ATTACH_TASK_ORDER = ["tether_test2", "tether_test1", "continuous_follow", "handfly_winch"];
+const ATTACH_TASK_ORDER = ["tether_test2", "tether_test3", "tether_test1", "continuous_follow", "handfly_winch"];
 const MODULE_ORDER = [
   "fusion", "reloc", "car_bridge", "recorder",
   "winch", "car_motion", "drone_gateway", "ego_planner",
@@ -125,6 +125,8 @@ function formatParamsSummary(params) {
   if (params.step_distance != null) parts.push(`步距=${params.step_distance}m`);
   if (params.steps != null) parts.push(`${params.steps}段`);
   if (params.hover != null) parts.push(`悬停=${params.hover}s`);
+  if (params.low_z != null) parts.push(`底Z=${params.low_z}m`);
+  if (params.hold != null) parts.push(`点停=${params.hold}s`);
   if (params.land_vel != null) parts.push(`V=${params.land_vel}`);
   if (params.skipPrewind) parts.push("跳过预收");
   return parts.join(" · ") || "默认参数";
