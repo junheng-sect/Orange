@@ -4,7 +4,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { chromium } = require('playwright');
 
-test('从系留页打开 test2，核对车机共用距离，并切换起降预设', async t => {
+test('系留联合使用统一顶栏，巡检页可按链接打开 test2 并切换起降预设', async t => {
   const data = JSON.parse(execFileSync('python3', ['-B', '-c',
     'import json, board_tasks as b; print(json.dumps(b.catalog(b.ROOT)))'], { cwd: __dirname }));
   const tether = data.tasks.find(task => task.id === 'tether_test1');
@@ -35,8 +35,13 @@ test('从系留页打开 test2，核对车机共用距离，并切换起降预�
       default: return route.fulfill({ status: 404 });
     }
   });
-  await page.goto('http://localhost/tether');
-  await page.getByRole('link', { name: '系留 test2' }).click();
+  await page.goto('http://localhost/');
+  const tabs = page.getByRole('navigation', { name: '控制台视图' });
+  const tabLabels = await tabs.getByRole('link').allTextContents();
+  await tabs.getByRole('link', { name: '系留联合' }).click();
+  assert.deepEqual(await tabs.getByRole('link').allTextContents(), tabLabels);
+  assert.equal(await tabs.locator('[aria-current="page"]').textContent(), '系留联合');
+  await page.goto('http://localhost/?task=tether_test2#task-panel');
   const choice = page.locator('#task-choice');
   const values = () => page.locator('#task-vertical input').evaluateAll(inputs =>
     Object.fromEntries(inputs.map(input => [input.id, input.valueAsNumber])));
