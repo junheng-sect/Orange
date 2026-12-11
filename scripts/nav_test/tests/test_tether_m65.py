@@ -112,6 +112,19 @@ class CarTests(unittest.TestCase):
         self.addCleanup(ctx.stop)
         return ctx.start()
 
+    def test_raw_odom_parking_limits(self):
+        for v, w, still in ((0., .039, True), (.01, -.05, True), (0., .05, True),
+                            (0., .0501, False), (0., -.058, False), (.0101, 0., False)):
+            with self.subTest(v=v, w=w):
+                vendor, trip = self.open()
+                vendor.clock.t += .02
+                now = vendor.clock.t
+                stamp = dict(secs=int(now), nsecs=round((now-int(now))*1e9))
+                trip.observe(m.ODOM, dict(header=dict(stamp=stamp),
+                                         twist=dict(twist=dict(linear=dict(x=v, y=0.), angular=dict(z=w)))), now)
+                self.assertEqual(trip.stopped(), still)
+                self.assertEqual(bool(trip.error), not still)
+
     def test_motor_lock_requires_fresh_known_drive_state(self):
         vendor, trip = self.open(capture=False)
         now = vendor.clock.t

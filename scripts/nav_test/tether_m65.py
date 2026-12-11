@@ -273,7 +273,7 @@ class CarTrip:
             tw = m['twist']['twist']
             v, w = math.hypot(tw['linear']['x'], tw['linear']['y']), abs(tw['angular']['z'])
             require(math.isfinite(v+w), '车端里程计数值无效')
-            still = v <= .01 and w <= .03
+            still = v <= .01 and w <= .05
             self.quiet = (now if self.quiet is None else self.quiet) if still else None
             self.last_odom = now
             if self.start is not None and (not self.sent or self.parked is not None) and not still:

@@ -35,6 +35,7 @@ rc_bag_recorder:
     - /fastlio/degeneracy                    # 逐帧几何诊断，无需录制原始点云
     - /car/pose
     - /car/status
+    - /car_motion/status                      # M65 停车、降落许可、导航状态与故障
     - /drone_reloc/pose
     - /tether_winch_control/endpoints
     - /tether_winch_control/status

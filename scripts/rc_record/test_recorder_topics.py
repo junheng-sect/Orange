@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 import yaml
 import rospy
+from std_msgs.msg import String
 from geometry_msgs.msg import PoseArray, TransformStamped, Vector3Stamped
 from tf2_msgs.msg import TFMessage
 from sensor_msgs.msg import PointCloud2
@@ -62,6 +63,20 @@ class TopicTests(unittest.TestCase):
             _, subscribed = self.recorder(topics=DEFAULT_TOPICS)
         self.assertNotIn('/fastlio/degeneracy', subscribed)
         self.assertIn('/Odometry', subscribed)
+
+    def test_car_motion_status_is_recorded_once_in_both_topic_lists(self):
+        topic = '/car_motion/status'
+        cfg = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']
+        self.assertIs(topic_type_registry()[topic], String)
+        for topics in (DEFAULT_TOPICS, cfg['topics']):
+            node, subscribed = self.recorder(topics=topics)
+            self.assertEqual(subscribed.count(topic), 1)
+            node._bag = Mock()
+            node._session.bag_opened()
+            msg = String(data='{"stopped":false,"allow_landing":false}')
+            with patch.object(rospy.Time, 'now', return_value=rospy.Time(10)):
+                node._data_callback(msg, topic)
+            node._bag.write.assert_called_once_with(topic, msg, t=rospy.Time(10))
 
     def test_tether_topics_and_static_edges_at_bag_open(self):
         cfg = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']
