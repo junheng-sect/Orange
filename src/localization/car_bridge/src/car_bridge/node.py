@@ -11,6 +11,7 @@ A car map id other than the calibrated one (or no car map registered for the sit
 import argparse
 import importlib.util
 import json
+import math
 import os
 import threading
 import time
@@ -20,6 +21,7 @@ from .clock import ClockMonitor, ros_seconds
 CAR_STALE_S=1.  # telemetry link timeout
 MAX_POSE_AGE_S = 0.5
 TOPICS=(('/tracked_pose',0),('/current_floormap',0),('/location_status',0),('/androidmsg_locationstatus',0),('/local_global_score',1000))
+RAW_ODOM = '/raw_odom'
 
 
 def location_ok(loc,android_loc=None):
@@ -36,10 +38,11 @@ class Bridge(threading.Thread):
     """Latest message per topic from the car rosbridge; subscribe only, reconnect every 2 s.
     on_message(topic, msg, monotonic_receive_time) runs in this thread."""
 
-    def __init__(self,url,on_message=None,board_now=None):
+    def __init__(self,url,on_message=None,board_now=None,topics=TOPICS):
         super().__init__(daemon=True);self.url=url;self.on_message=on_message;self.lock=threading.Lock();self.latest={}
         self.stop=threading.Event();self.ws=None;self.last_error=None
         self.board_now = board_now
+        self.topics = topics
         self.receive_wall = None
         self.clock = None
 
@@ -60,7 +63,7 @@ class Bridge(threading.Thread):
                 if self.board_now:
                     self.clock = ClockMonitor(self.url, self.board_now)
                     self.clock.start()
-                for topic,ms in TOPICS:ws.send(json.dumps(dict(op='subscribe',topic=topic,throttle_rate=ms,queue_length=1)))
+                for topic,ms in self.topics:ws.send(json.dumps(dict(op='subscribe',topic=topic,throttle_rate=ms,queue_length=1)))
                 last=time.monotonic()
                 while not self.stop.is_set() and time.monotonic()-last<5:
                     try:
@@ -112,11 +115,14 @@ class CarBridgeNode:
     def __init__(self,F,drone_map,url):
         import rospy,tf2_ros
         from std_msgs.msg import String
-        from geometry_msgs.msg import PoseStamped,TransformStamped
+        from geometry_msgs.msg import PoseStamped,TransformStamped,TwistStamped
         self.rospy=rospy;self.String=String;self.Pose=PoseStamped;self.Transform=TransformStamped;self.F=F
         self.signature=calib.signature(F)
         self.static=tf2_ros.StaticTransformBroadcaster();self.dynamic=tf2_ros.TransformBroadcaster()
         self.pub_pose=rospy.Publisher('/car/pose',PoseStamped,queue_size=5)
+        self.pub_twist=rospy.Publisher('/car/twist',TwistStamped,queue_size=10)
+        self.Twist = TwistStamped
+        self.twist_source = self.twist_stamp = None
         self.pub_status=rospy.Publisher('/car/status',String,queue_size=1,latch=True)
         static=[] if F['map_car'] is None else [self.tf('map','car_map',F['map_car'],rospy.Time.now())]
         if F['map_car'] is None:rospy.logwarn('car_bridge: 本场地还没有配准车图，不发 map->car_map 和车位姿')
@@ -132,7 +138,7 @@ class CarBridgeNode:
         self.received_age = None
         self.accepted_generation = None
         self.timing_reason = 'clock acquiring'
-        self.bridge=Bridge(url,self.on_message,rospy.get_time)
+        self.bridge=Bridge(url,self.on_message,rospy.get_time,TOPICS + ((RAW_ODOM, 0),))
         if importlib.util.find_spec('websocket') is None:rospy.logerr('car_bridge: 缺 websocket-client（pip3 install --user websocket-client），连不了车')
         else:self.bridge.start()
         rospy.on_shutdown(self.bridge.stop.set)
@@ -150,8 +156,16 @@ class CarBridgeNode:
         with self.timing_lock:
             if topic == 'disconnect':
                 self.source_stamp = self.accepted_generation = self.received_age = None
+                self.twist_source = None
                 self.timing_reason = 'car offline'
             pose, why = car_state(self.bridge, self.F)
+            if topic == RAW_ODOM:
+                if pose is not None:
+                    try:
+                        self.publish_twist(msg)
+                    except (KeyError, TypeError, ValueError) as exc:
+                        self.rospy.logwarn_throttle(5., 'car_bridge /raw_odom: %s', exc)
+                return
             if topic == '/tracked_pose':
                 self.accepted_generation = None
                 self.received_age = None
@@ -197,6 +211,36 @@ class CarBridgeNode:
         self.pub_pose.publish(ps)
         self.published_stamp = corrected
         self.accepted_generation = generation
+
+    def publish_twist(self, msg):
+        if msg['child_frame_id'].strip('/') != 'base_footprint':
+            raise ValueError('unexpected odometry twist frame')
+        source = ros_seconds(msg['header']['stamp'])
+        clock = self.bridge.clock
+        previous, self.twist_source = self.twist_source, source
+        if previous is not None and source < previous:
+            if clock:
+                clock.invalidate('raw odometry time went backwards')
+            self.publish_status()
+            return
+        sample, generation, _ = clock.snapshot() if clock else (None, None, '')
+        if source == previous or sample is None or generation != self.accepted_generation:
+            return
+        corrected = source + sample['offset_s']
+        if not 0. <= self.bridge.receive_wall - corrected <= MAX_POSE_AGE_S:
+            return
+        if self.twist_stamp is not None and corrected <= self.twist_stamp:
+            return
+        twist = msg['twist']['twist']
+        values = [float(twist[group][axis]) for group in ('linear', 'angular') for axis in 'xyz']
+        if not all(math.isfinite(value) for value in values):
+            raise ValueError('nonfinite odometry twist')
+        m = self.Twist()
+        m.header.frame_id, m.header.stamp = 'car_base', self.rospy.Time.from_sec(corrected)
+        m.twist.linear.x, m.twist.linear.y, m.twist.linear.z = values[:3]
+        m.twist.angular.x, m.twist.angular.y, m.twist.angular.z = values[3:]
+        self.pub_twist.publish(m)
+        self.twist_stamp = corrected
 
     def publish_status(self,_event=None):
         with self.timing_lock:

@@ -70,12 +70,13 @@ def trip_directory(requested, task_name):
     return tempfile.mkdtemp(prefix=time.strftime('%Y%m%d_%H%M%S_') + task_name + '_', dir=str(root))
 
 
-def run_example(args, task_name, mission_cls, *, prepare_mission=None, **mission_options):
+def run_example(args, task_name, mission_cls, *, prepare_mission=None, prepared_motion=False, **mission_options):
     """Only real runs enter here; keep the trip lock until all mission resources close."""
     try:
         with trip_lock(), mission_signals(), ExitStack() as setup:
             rospy.init_node(task_name, anonymous=True, disable_signals=True)
-            car = CarSkill.from_base(args.frames, task_id=task_name, map_name=MAP)
+            car = CarSkill.from_base(args.frames, task_id=task_name, map_name=MAP,
+                                     prepared_motion=prepared_motion)
             setup.callback(car.close)
             out = trip_directory(args.out, task_name)
             journal = FlightJournal()

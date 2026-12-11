@@ -9,7 +9,7 @@ import unittest
 import numpy as np
 
 from car_motion.m65_core import (
-    ANDROID_LOC, DRIVER, FLOOR, GOAL, GRID, LOC, NAV, ODOM, PLAN, POSE, SCAN, STOP,
+    ANDROID_LOC, CUSTOM_PATH, DRIVER, FLOOR, GOAL, GRID, LOC, NAV, ODOM, PLAN, POSE, SCAN, STOP,
     M65Link, MotionError,
 )
 
@@ -53,6 +53,7 @@ class _MockM65Server:
         self.lock = threading.Lock()
         self.sockets = []
         self.goal_count = 0
+        self.paths = []
         self.stop_count = 0
         self.advertised_per_conn = []
         self.drop_next = False
@@ -114,14 +115,19 @@ class _MockM65Server:
                               orientation=dict(x=0.0, y=0.0, z=0.0, w=1.0)),
                 ))
             sock.inbox.put(json.dumps(dict(op='service_response', id=frame['id'], result=True, values=dict(path=pts))))
-        elif op == 'publish' and frame.get('topic') == GOAL:
+        elif op == 'publish' and frame.get('topic') in (GOAL, CUSTOM_PATH):
             with self.lock:
-                self.goal_count += 1
-                pos = frame['msg']['pose']['position']
+                topic, msg = frame['topic'], frame['msg']
+                if topic == GOAL:
+                    self.goal_count += 1
+                    pos = msg['pose']['position']
+                else:
+                    self.paths.append(msg['poseEntrys'])
+                    pos = msg['poseEntrys'][-1]['position']
                 self.moving_goal = (pos['x'], pos['y'])
                 self.nav_status = 1
                 self.v = 0.25
-                sock.inbox.put(json.dumps(dict(op='publish', topic=GOAL, msg=frame['msg'])))
+                sock.inbox.put(json.dumps(dict(op='publish', topic=topic, msg=msg)))
                 sock.inbox.put(json.dumps(dict(op='publish', topic=NAV, msg=dict(status=1, x=self.x, y=self.y, z=0.0))))
         elif op == 'publish' and frame.get('topic') == STOP:
             with self.lock:
@@ -227,6 +233,20 @@ class CarMotionCoreTests(unittest.TestCase):
         p2 = self.link.navigate(0.5, lambda: None)
         self.assertAlmostEqual(p2[0], 2.1, places=2)
         self.assertEqual(self.server.goal_count, 2)
+
+    def test_two_prepared_modes_use_only_their_own_topics(self):
+        for mode in ('path', 'goal'):
+            points = self.link.prepare_route(mode, 1., lambda: None)
+            self.assertTrue(self.link.snapshot()['stopped'])
+            parked = self.link.navigate(1., lambda: None, prepared=(mode, points))
+            np.testing.assert_allclose(parked[:2], [2. if mode == 'path' else 3., 1.])
+            self.assertEqual(len(self.server.paths), 1)
+            self.assertEqual(self.server.goal_count, int(mode == 'goal'))
+        path = self.server.paths[0]
+        self.assertEqual(len(path), 31)
+        self.assertEqual({p['point_line_speed'] for p in path}, {.15})
+        self.assertEqual({p['point_angular_speed'] for p in path}, {.40})
+        np.testing.assert_allclose([p['position']['x'] for p in path], np.linspace(1., 2., 31))
 
     def test_heartbeat_abort_stops_and_disconnect_reconnect_never_replays_goal(self):
         started_moving = threading.Event()

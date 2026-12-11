@@ -10,6 +10,19 @@
 
 `tether_test2`、`tether_test3` 和 `tether_test4` 在 `prepare` 清除返航结束状态后调用 `/drone_nav/anchor_hold`，以实时车姿和本趟起飞时记录的 `roof_offset` 计算慢降水平靶心。网关核对本趟编号、静止悬停状态、定位和坐标边界，并将水平及航向修正分别限制在 60 mm 和 8° 内，保持原 Z 设定值。任务在锚定后检查连续 1 s 停稳，再沿该水平靶心慢降。`tether_test4` 每次重试回位后也执行这一步，锚定被拒时本趟中止。
 
+### 系留 test5 车机同步前进
+
+`test5` 附着 `tether_test2_base`，车顶起飞 0.70 m 后悬停 3 s。默认 `path` 模式通过 `/custom_path` 一次下发 31 个点组成的 1 m 直线，线速度字段为 0.15 m/s。`goal` 模式给 M65 一次 1 m 前方目标点，使用厂家导航速度。网页 `/stack?task=tether_test5` 可选择这两种模式。
+
+```bash
+./scripts/nav_tether_test5.sh --dry-run --car-mode path
+./scripts/nav_tether_test5.sh --dry-run --car-mode goal
+```
+
+现场在底座就绪后移除 `--dry-run` 运行。车停止在起点且飞机已有经净空检查的随动输出后才发车。巡航时网关接收基于 `/car/pose` 和 `/car/twist` 的位置与速度参考，按飞控位置反馈对准车顶。巡航 XY 误差写入本趟 `flight_*.json`。车辆或空中走廊受阻、净空检查失效、定位超时或其他运行守卫触发时请求车停、飞机刹停。现场确认线缆扫掠区域。
+
+M65 到 B 并连续停稳 2 s 后，飞机对准实际停车车顶。锚定后连续 1 s 保持水平误差 ≤5 cm 和速度 ≤0.10 m/s，再以 0.10 m/s 请求慢降。中止后由飞手接管。
+
 飞行记录中的 `landing_anchor` 保存每次成功锚定的 `drone_odom` XY、航向和应用偏差，`landing_attempts` 保存每次下降及偏差、暂停、回位信息。`/drone_nav/gateway_status` 回显 `hold_anchored` 和 `hold_anchor_offset_m`。使用新版需先构建 `drone_navigation` 生成 `PauseLanding` 和 `AnchorHold` 服务，再启动新版底座。
 
 ## test indoor 1：室内前进 1 m

@@ -15,6 +15,7 @@ catkin_python_setup()
 add_service_files(
   FILES
   PlanCheck.srv
+  PrepareMotion.srv
 )
 
 add_action_files(

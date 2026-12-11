@@ -119,6 +119,14 @@
           <div><dt>结束</dt><dd id="mission-finish">—</dd></div>
         </dl>
         <div id="mission-params" class="param-grid" aria-label="本趟任务参数"></div>
+        <div id="mission-car-opts" class="opt-grid" hidden>
+          <label for="opt-car-mode">M65 导航方式
+            <select id="opt-car-mode">
+              <option value="path">直线路径 · 0.15 m/s</option>
+              <option value="goal">单点导航 · 厂家自动速度</option>
+            </select>
+          </label>
+        </div>
         <div id="mission-scan-opts" class="opt-grid" hidden>
           <label for="opt-scan-save-frames">扫码存图
             <select id="opt-scan-save-frames">

@@ -1,0 +1,9 @@
+string mode
+float64 distance
+string lease_id
+---
+bool success
+string message
+float64[3] start_xyyaw
+float64[3] goal_xyyaw
+string report_json

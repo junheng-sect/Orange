@@ -2,7 +2,7 @@ import { startDroneStatus } from "./drone-status.js";
 
 const byId = id => document.getElementById(id);
 const TERMINAL = new Set(["done", "failed", "cancelled", "expired"]);
-const ATTACH_TASK_ORDER = ["tether_test4", "tether_test3", "tether_test2", "tether_test1", "continuous_follow", "handfly_winch"];
+const ATTACH_TASK_ORDER = ["tether_test4", "tether_test5", "tether_test3", "tether_test2", "tether_test1", "continuous_follow", "handfly_winch"];
 const MODULE_ORDER = [
   "fusion", "reloc", "car_bridge", "recorder",
   "winch", "car_motion", "drone_gateway", "ego_planner", "camera_scan",
@@ -129,6 +129,7 @@ function formatParamsSummary(params) {
   if (params.hold != null) parts.push(`点停=${params.hold}s`);
   if (params.land_vel != null) parts.push(`V=${params.land_vel}`);
   if (params.scanSaveFrames != null) parts.push(`存图=${params.scanSaveFrames}`);
+  if (params.carMode != null) parts.push(params.carMode === "path" ? "直线路径 0.15 m/s" : "单点导航 厂家自动速度");
   if (params.skipPrewind) parts.push("跳过预收");
   return parts.join(" · ") || "默认参数";
 }
@@ -333,9 +334,11 @@ function renderMissionForm() {
   const specs = task?.verticalParameters || task?.followParameters || null;
   byId("mission-handfly-opts").hidden = task?.id !== "handfly_winch";
   byId("mission-scan-opts").hidden = !task?.scanSaveFramesOptions;
+  byId("mission-car-opts").hidden = !task?.carModes;
   if (paramsEl.dataset.task !== (task?.id || "")) {
     paramsEl.replaceChildren();
     paramsEl.dataset.task = task?.id || "";
+    if (task?.carModes) byId("opt-car-mode").value = task.carModes[0];
     if (task?.scanSaveFramesOptions) {
       byId("opt-scan-save-frames").value = task.scanSaveFramesDefault;
     }
@@ -619,6 +622,11 @@ function buildMissionPayload(task) {
     if (!task.scanSaveFramesOptions.includes(mode)) return null;
     body.scanSaveFrames = mode;
   }
+  if (task.carModes) {
+    const mode = byId("opt-car-mode").value;
+    if (!task.carModes.includes(mode)) return null;
+    body.carMode = mode;
+  }
   return body;
 }
 
@@ -727,6 +735,7 @@ byId("mission-choice").addEventListener("change", () => {
 byId("mission-params").addEventListener("input", () => { nextRequestId = null; });
 byId("opt-skip-prewind").addEventListener("change", () => { nextRequestId = null; });
 byId("opt-scan-save-frames").addEventListener("change", () => { nextRequestId = null; });
+byId("opt-car-mode").addEventListener("change", () => { nextRequestId = null; });
 
 const autoDialog = byId("mission-auto-dialog");
 byId("btn-mission-dispatch").addEventListener("click", () => {
@@ -738,7 +747,8 @@ byId("btn-mission-dispatch").addEventListener("click", () => {
     pendingConfirm = body;
     byId("mission-confirm-summary").textContent =
       `${task.label}（${task.title}）· ${formatParamsSummary({
-        ...body.vertical, ...body.follow, scanSaveFrames: body.scanSaveFrames,
+        ...task.fixedParameters, ...body.vertical, ...body.follow, scanSaveFrames: body.scanSaveFrames,
+        carMode: body.carMode,
       })}`;
     autoDialog.returnValue = "cancel";
     autoDialog.showModal();

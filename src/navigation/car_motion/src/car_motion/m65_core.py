@@ -11,6 +11,9 @@ from car_bridge.node import location_ok
 
 POSE, ODOM, NAV = '/tracked_pose', '/raw_odom', '/navigation_status'
 GOAL, STOP, PLAN = '/move_base_simple/goal', '/navi_stop', '/get_plan_movebase'
+CUSTOM_PATH = '/custom_path'
+PATH_SPEED_MPS = 0.15
+PATH_YAW_RADPS = 0.40
 SCAN, GRID, FLOOR = '/scan', '/map', '/current_floormap'
 LOC, ANDROID_LOC = '/location_status', '/androidmsg_locationstatus'
 TASK = '/androidmsg_navigationstatus'
@@ -58,6 +61,40 @@ def pose_msg(p):
             orientation=dict(x=0.0, y=0.0, z=math.sin(p[2] / 2.0), w=math.cos(p[2] / 2.0)),
         ),
     )
+
+
+def straight_path(start, goal):
+    return np.linspace(start[:2], goal[:2], 31)
+
+
+def custom_path_msg(points, yaw):
+    orientation = pose_msg((0., 0., yaw))['pose']['orientation']
+    return dict(poseEntrys=[
+        dict(position=dict(x=float(x), y=float(y), z=0.), orientation=orientation,
+             point_id='', session_id='', point_name='',
+             point_line_speed=PATH_SPEED_MPS, point_angular_speed=PATH_YAW_RADPS)
+        for x, y in points
+    ])
+
+
+def same_path(expected, actual):
+    fields = (('position', 'xyz'), ('orientation', 'xyzw'))
+    a, b = expected['poseEntrys'], actual.get('poseEntrys', [])
+    if len(a) != len(b):
+        return False
+    try:
+        for one, two in zip(a, b):
+            for group, axes in fields:
+                if any(not math.isclose(one[group][axis], two[group][axis], abs_tol=1e-7) for axis in axes):
+                    return False
+            if any(not math.isclose(one[key], two[key], abs_tol=1e-7)
+                   for key in ('point_line_speed', 'point_angular_speed')):
+                return False
+            if any(one[key] != two[key] for key in ('point_id', 'session_id', 'point_name')):
+                return False
+    except (TypeError, KeyError):
+        return False
+    return True
 
 
 def validate_distance(distance):
@@ -247,6 +284,7 @@ class M65Link:
         self.arrived = False
         self.motion_at = None
         self.sent_at = None
+        self.path_command = None
         self.peak = 0.0
         self.cancelled = False
         self.stop_unconfirmed = False
@@ -271,10 +309,12 @@ class M65Link:
         self.disconnect()
         ws = self._ws_connect(timeout=timeout)
         try:
-            for topic in (POSE, ODOM, DRIVER, NAV, SCAN, GRID, FLOOR, LOC, ANDROID_LOC, TASK, GOAL, STOP, '/task_op'):
+            for topic in (POSE, ODOM, DRIVER, NAV, SCAN, GRID, FLOOR, LOC, ANDROID_LOC, TASK, GOAL,
+                          CUSTOM_PATH, STOP, '/task_op'):
                 ws.send(json.dumps(dict(op='subscribe', topic=topic, queue_length=1,
                                         throttle_rate=100 if topic == SCAN else 0)))
-            for topic, kind in ((GOAL, 'geometry_msgs/PoseStamped'), (STOP, 'std_msgs/Int16')):
+            for topic, kind in ((GOAL, 'geometry_msgs/PoseStamped'), (STOP, 'std_msgs/Int16'),
+                                (CUSTOM_PATH, 'map_msgs/PoseEntryList')):
                 ws.send(json.dumps(dict(op='advertise', topic=topic, type=kind)))
         except BaseException:
             try:
@@ -429,7 +469,8 @@ class M65Link:
                     pose = self.latest.get(POSE)
                     if (self.active and self.motion_at is not None and pose and now - pose[0] <= MAX_GAP
                             and np.linalg.norm(pose[1][:2] - self.goal[:2]) <= 0.18
-                            and math.hypot(m['x'] - self.goal[0], m['y'] - self.goal[1]) <= 0.10):
+                            and (self.path_command is not None
+                                 or math.hypot(m['x'] - self.goal[0], m['y'] - self.goal[1]) <= 0.10)):
                         self.arrived = True
                 else:
                     self.error = '厂家导航异常：%s' % status
@@ -438,11 +479,17 @@ class M65Link:
         elif topic in (STOP, '/task_op') and self.start is not None and not self.cancelled:
             self.error = '小车收到外部任务控制：' + topic
         elif topic == GOAL and self.start is not None:
-            own = (self.sent and m.get('header', {}).get('frame_id') == 'map'
+            own = (self.sent and self.path_command is None and m.get('header', {}).get('frame_id') == 'map'
                    and np.allclose(pose_xyyaw(m), self.goal, atol=1e-5, rtol=0))
             if not own or self.report.get('goal_echo'):
                 self.error = '检测到其他导航目标'
             self.report['goal_echo'] = own
+        elif topic == CUSTOM_PATH and self.start is not None:
+            own = (self.sent and self.path_command is not None and not self.report.get('path_echo')
+                   and same_path(self.path_command, m))
+            if not own:
+                self.error = '检测到其他自定义路径'
+            self.report['path_echo'] = own
         elif topic == TASK and self.sent and m['data'] in (3, 51, 52, 84, 87):
             self.error = '厂家导航失败：%s' % m['data']
         self.latest[topic] = (now, m)
@@ -517,6 +564,7 @@ class M65Link:
             self.plan = self.plan_id = None
             self.sent = self.active = self.arrived = False
             self.motion_at = self.sent_at = None
+            self.path_command = None
             self.peak = 0.0
             self.cancelled = False
             self.error = ''
@@ -566,7 +614,23 @@ class M65Link:
                 self.plan_id = None
         return pts
 
-    def navigate(self, distance, guard, on_feedback=None):
+    def prepare_route(self, mode, distance, guard):
+        self.reset_trip()
+        self.capture(distance)
+        if mode == 'goal':
+            points = self.checked_plan(guard)
+        else:
+            points = straight_path(self.start, self.goal)
+            with self.lock:
+                clearance(points, self.get(GRID), self.get(SCAN, MAX_GAP), self.check(),
+                          record=self.report)
+        self.report.update(mode=mode, plan_map=points.tolist())
+        return points
+
+    def navigate(self, distance, guard, on_feedback=None, *, prepared=None):
+        if prepared is not None:
+            mode, points = prepared
+            return self._execute_route(mode, points, guard, on_feedback, recheck=True)
         with self.lock:
             if self.start is None or self.sent or self.parked is not None:
                 self.reset_trip()
@@ -576,13 +640,23 @@ class M65Link:
                 if abs(self.distance - validate_distance(distance)) > 1e-6:
                     self.capture(distance, require_drive=True)
         pts = self.checked_plan(guard, stage='navigation')
-        guard()
+        return self._execute_route('goal', pts, guard, on_feedback)
+
+    def _execute_route(self, mode, pts, guard, on_feedback, *, recheck=False):
         with self.lock:
-            self.check()
+            p = self.check()
             require(self.stopped(), '发目标前小车未停稳')
+            if recheck:
+                self.require_drive_mode()
+                clearance(pts, self.get(GRID), self.get(SCAN, MAX_GAP), p, record=self.report)
+            guard()
             self.sent, self.sent_at = True, time.monotonic()
             self.report.update(goal_attempts=1, goal_wall=time.time(), plan_map=pts.tolist())
-            self._send(dict(op='publish', topic=GOAL, msg=pose_msg(self.goal)))
+            if mode == 'path':
+                self.path_command = custom_path_msg(pts, self.start[2])
+                self._send(dict(op='publish', topic=CUSTOM_PATH, msg=self.path_command))
+            else:
+                self._send(dict(op='publish', topic=GOAL, msg=pose_msg(self.goal)))
         while True:
             guard()
             with self.lock:
@@ -590,6 +664,10 @@ class M65Link:
                 odom = self.latest.get(ODOM)
                 speed = float(odom[1][0]) if odom else 0.0
                 require(time.monotonic() - self.sent_at < 40.0, '小车导航或停车确认超时')
+                if recheck:
+                    self.require_drive_mode()
+                    require(self.active or time.monotonic() - self.sent_at < 3.0,
+                            '厂家未确认本趟导航正在运行')
                 remaining = np.array([p[:2], self.goal[:2]])
                 clearance(remaining, self.get(GRID), self.get(SCAN, MAX_GAP), p, record=self.report)
                 arrived_now = self.arrived and self.stopped(self.sent_at) and self.motion_at is not None

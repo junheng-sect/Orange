@@ -34,6 +34,7 @@ rc_bag_recorder:
     - /fastlio/odom_world
     - /fastlio/degeneracy                    # 逐帧几何诊断，无需录制原始点云
     - /car/pose
+    - /car/twist
     - /car/status
     - /car_motion/status                      # M65 停车、降落许可、导航状态与故障
     - /drone_reloc/pose
@@ -54,6 +55,7 @@ rc_bag_recorder:
     - /drone_nav/path_trajectory
     - /drone_nav/bspline
     - /drone_nav/command
+    - /drone_nav/roof_follow_command
     - /drone_nav/setpoint_preview
     - /drone_nav/input_status
     - /drone_nav/planner_status

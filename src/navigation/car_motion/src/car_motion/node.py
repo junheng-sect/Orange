@@ -10,7 +10,7 @@ from std_srvs.srv import Trigger, TriggerResponse
 
 from car_bridge import calib
 from car_motion.msg import GoToAction, GoToFeedback, GoToResult
-from car_motion.srv import PlanCheck, PlanCheckResponse
+from car_motion.srv import PlanCheck, PlanCheckResponse, PrepareMotion, PrepareMotionResponse
 
 from .m65_core import M65Link, MotionError, validate_distance
 
@@ -76,15 +76,21 @@ class CarMotionNode:
         self.lease_timeout_s = self.default_hb_timeout
         self._abort_reason = ''
         self._last_status_key = None
+        self.prepared_route = None
 
         self.status_pub = rospy.Publisher('/car_motion/status', String, queue_size=5, latch=True)
         self.hb_sub = rospy.Subscriber('/car_motion/heartbeat', String, self._on_heartbeat, queue_size=20, tcp_nodelay=True)
         self.plan_srv = rospy.Service('/car_motion/plan_check', PlanCheck, self._on_plan_check)
+        self.prepare_srv = rospy.Service('/car_motion/prepare_motion', PrepareMotion, self._prepare_motion)
         self.stop_srv = rospy.Service('/car_motion/stop', Trigger, self._on_stop)
         self.action_server = actionlib.SimpleActionServer(
             '/car_motion/go_to', GoToAction, execute_cb=self._on_go_to, auto_start=False
         )
+        self.prepared_server = actionlib.SimpleActionServer(
+            '/car_motion/execute_prepared', GoToAction, execute_cb=self._execute_prepared, auto_start=False
+        )
         self.action_server.start()
+        self.prepared_server.start()
 
         self._try_initial_connect()
         self.watchdog_thread = threading.Thread(target=self._watchdog_loop, name='car-motion-watchdog', daemon=True)
@@ -227,6 +233,7 @@ class CarMotionNode:
                 start_xyyaw=[0.0, 0.0, 0.0], goal_xyyaw=[0.0, 0.0, 0.0], report_json='{}',
             )
         try:
+            self.prepared_route = None
             if self.link.stop_unconfirmed or self.state == 'STOP_UNCONFIRMED':
                 raise MotionError('小车处于 STOP_UNCONFIRMED 状态，请先确认停稳后再规划')
             if not self.link.connected:
@@ -272,24 +279,64 @@ class CarMotionNode:
         finally:
             self.op_lock.release()
 
+    def _prepare_motion(self, req):
+        if not self.op_lock.acquire(blocking=False):
+            return PrepareMotionResponse(success=False, message='小车运动控制器正忙')
+        try:
+            self.prepared_route = None
+            if req.mode not in ('path', 'goal') or req.distance != 1.0 or not req.lease_id:
+                raise MotionError('仅支持带任务租约的 1 m path 或 goal')
+            if self.link.stop_unconfirmed or not self.link.connected:
+                raise MotionError('M65 未连接或停车未确认')
+            self._set_state('PLANNING', '检查本趟行车走廊', stop_confirmed=False, allow_landing=False)
+
+            def guard():
+                if self.shutdown_event.is_set() or rospy.is_shutdown():
+                    raise MotionError('节点正在退出')
+
+            points = self.link.prepare_route(req.mode, req.distance, guard)
+            self.prepared_route = (req.lease_id, time.monotonic() + 10., req.mode, points)
+            self._set_state('READY', '行车走廊已校验', stop_confirmed=True)
+            return PrepareMotionResponse(True, '行车走廊已校验', self.link.start.tolist(),
+                                         self.link.goal.tolist(), json.dumps(self.link.report))
+        except Exception as exc:
+            self._set_state('IDLE', str(exc), stop_confirmed=False)
+            return PrepareMotionResponse(success=False, message=str(exc))
+        finally:
+            self.op_lock.release()
+
     def _on_stop(self, _req):
         with self.state_lock:
             if self.lease_active:
                 self._abort_reason = '收到 /car_motion/stop 停车指令'
         with self.op_lock:
+            self.prepared_route = None
             confirmed, detail = self._perform_stop_locked('执行外部 /car_motion/stop 停车复核')
             return TriggerResponse(success=confirmed, message=detail)
 
     def _on_go_to(self, goal):
+        self._run_action(goal, self.action_server)
+
+    def _execute_prepared(self, goal):
+        self._run_action(goal, self.prepared_server, use_prepared=True)
+
+    def _run_action(self, goal, server, *, use_prepared=False):
         if not self.op_lock.acquire(blocking=False):
-            self.action_server.set_aborted(GoToResult(
+            server.set_aborted(GoToResult(
                 success=False, state='ABORTED', message='小车运动控制器正忙',
                 parked_xyyaw=[0.0, 0.0, 0.0], report_json='{}',
             ))
             return
         try:
+            prepared = self.prepared_route
+            self.prepared_route = None
+            if use_prepared and (prepared is None or prepared[0] != goal.lease_id
+                                 or time.monotonic() > prepared[1] or goal.distance != 1.
+                                 or not self.link.connected):
+                server.set_aborted(GoToResult(success=False, state='ABORTED', message='本趟路线预检缺失或过期'))
+                return
             if self.link.stop_unconfirmed or self.state == 'STOP_UNCONFIRMED':
-                self.action_server.set_aborted(GoToResult(
+                server.set_aborted(GoToResult(
                     success=False, state='STOP_UNCONFIRMED', message='小车停车未确认，禁止发车',
                     parked_xyyaw=[0.0, 0.0, 0.0], report_json='{}',
                 ))
@@ -315,7 +362,7 @@ class CarMotionNode:
             def _guard():
                 if self.shutdown_event.is_set() or rospy.is_shutdown():
                     raise MotionError('节点退出，中止导航')
-                if self.action_server.is_preempt_requested():
+                if server.is_preempt_requested():
                     raise MotionError('任务取消 go_to，触发安全停车')
                 with self.state_lock:
                     if self._abort_reason:
@@ -325,16 +372,17 @@ class CarMotionNode:
                         raise MotionError('任务心跳超时（%.2f s > %.2f s），触发兜底停车' % (age, self.lease_timeout_s))
 
             def _feedback(phase, pose, speed):
-                self.action_server.publish_feedback(GoToFeedback(
+                server.publish_feedback(GoToFeedback(
                     state=phase,
                     current_xyyaw=[float(pose[0]), float(pose[1]), float(pose[2])],
                     speed_mps=float(speed),
                     message='小车移动中' if phase == 'MOVING' else '小车到点停稳复核中',
                 ))
 
-            parked = self.link.navigate(distance, _guard, on_feedback=_feedback)
+            kwargs = dict(prepared=prepared[2:]) if use_prepared else {}
+            parked = self.link.navigate(distance, _guard, on_feedback=_feedback, **kwargs)
             self._set_state('STOPPED', '小车已到达并复核停稳', stop_confirmed=True, allow_landing=True)
-            self.action_server.set_succeeded(GoToResult(
+            server.set_succeeded(GoToResult(
                 success=True,
                 state='ARRIVED',
                 message='小车单目标跟进完成并停稳',
@@ -344,7 +392,7 @@ class CarMotionNode:
         except Exception as exc:
             err_msg = str(exc)
             rospy.logwarn('car_motion go_to 中止：%s，立即执行停车复核', err_msg)
-            preempted = self.action_server.is_preempt_requested()
+            preempted = server.is_preempt_requested()
             confirmed, stop_msg = self._perform_stop_locked(err_msg)
             rospy.logwarn('car_motion 停车复核结果（confirmed=%s）：%s', confirmed, stop_msg)
             final_state = 'STOPPED' if confirmed else 'STOP_UNCONFIRMED'
@@ -356,9 +404,9 @@ class CarMotionNode:
                 report_json=json.dumps(self.link.report, ensure_ascii=False),
             )
             if preempted:
-                self.action_server.set_preempted(result)
+                server.set_preempted(result)
             else:
-                self.action_server.set_aborted(result)
+                server.set_aborted(result)
         finally:
             with self.state_lock:
                 self.lease_active = False

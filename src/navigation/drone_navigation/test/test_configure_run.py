@@ -13,7 +13,7 @@ from mavros_msgs.msg import EstimatorStatus, ExtendedState, State
 from nav_msgs.msg import Odometry
 
 from drone_navigation.gateway import Gateway
-from drone_navigation.srv import ConfigureRunRequest
+from drone_navigation.srv import ConfigureRunRequest, SetRoofFollowRequest
 
 
 def _sample_config():
@@ -86,6 +86,43 @@ def _set_ground_state(gw, *, connected=True, armed=False, mode='POSCTL', landed=
 
 
 class ConfigureRunAndDecouplingTests(unittest.TestCase):
+    def test_roof_follow_owns_gateway_until_finish_or_cancel(self):
+        from drone_navigation.msg import NavigationCommand
+
+        gw, _ = _make_gateway({'/drone_nav/config': _sample_config(), '~require_planner': False})
+        request = SetRoofFollowRequest(run_seq=1, start=True)
+        gw.run_seq = 1
+        self.assertFalse(gw.set_roof_follow(request).success)
+        gw.ready = gw.prepared = True
+        gw.takeoff_state = 'DONE'
+        gw.alignment.r, gw.alignment.t = np.eye(3), np.zeros(3)
+        self.assertTrue(gw.set_roof_follow(request).success)
+        self.assertFalse(gw.land_start(None).success)
+        goal = PoseStamped()
+        goal.header.stamp = rospy.Time.from_sec(10.)
+        gw.on_goal(goal)
+        self.assertIsNone(gw.goal_stamp)
+        cmd = NavigationCommand(generation=2)
+        cmd.header.frame_id = 'drone_odom'
+        cmd.header.stamp = rospy.Time.from_sec(10.)
+        cmd.position.z = .70
+        with patch.object(rospy.Time, 'now', return_value=cmd.header.stamp):
+            gw.on_follow_cmd(cmd)
+            self.assertIsNone(gw.cmd)
+            cmd.generation = 1
+            gw.on_follow_cmd(cmd)
+            self.assertTrue(gw.running)
+            self.assertTrue(gw.set_roof_follow(SetRoofFollowRequest(run_seq=1, start=False)).success)
+        self.assertFalse(gw.running)
+        self.assertAlmostEqual(gw.hold_p[2], .70)
+        self.assertFalse(gw.set_roof_follow(request).success)
+        gw.run_seq = request.run_seq = 2
+        self.assertTrue(gw.set_roof_follow(request).success)
+        with patch.object(rospy.Time, 'now', return_value=cmd.header.stamp):
+            gw.on_cancel(None)
+        self.assertFalse(gw.roof_follow)
+        self.assertTrue(gw.fault)
+
     def test_real_gateway_starts_without_ego_when_require_planner_false(self):
         cfg = _sample_config()
         params = {
