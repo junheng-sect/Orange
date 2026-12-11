@@ -58,6 +58,7 @@ def main():
         import rospy
         import rosbag
         import rosgraph
+        from fast_lio.msg import DegeneracyStatus
         from mavros_msgs.msg import RCIn
         from livox_ros_driver2.msg import CustomMsg, CustomPoint
         from geometry_msgs.msg import Vector3Stamped, TransformStamped
@@ -69,7 +70,7 @@ def main():
             'bag_directory': str(bags), 'bag_prefix': 'test_rc',
             'rc_topic': '/test/rc', 'rc_channel': 6,
             'confirm_samples': 3, 'release_tail_s': 1.0,
-            'record_raw_cloud': False, 'topics': ['/Odometry', '/livox/imu'],
+            'record_raw_cloud': False, 'topics': ['/Odometry', '/livox/imu', '/fastlio/degeneracy'],
             'latched_topics': [], 'status_rate': 2.0})
         light = launch(['python3', '-u', str(here / 'bag_recorder_node.py')], 'light')
         raw = launch(['python3', '-u', str(here / 'raw_bag_recorder.py'),
@@ -80,6 +81,7 @@ def main():
             'cloud': rospy.Publisher('/livox/lidar', CustomMsg, queue_size=10),
             'imu': rospy.Publisher('/livox/imu', Imu, queue_size=10),
             'odom': rospy.Publisher('/Odometry', Odometry, queue_size=10),
+            'degeneracy': rospy.Publisher('/fastlio/degeneracy', DegeneracyStatus, queue_size=10),
             'gravity': rospy.Publisher('/fastlio/gravity_init', Vector3Stamped,
                                        queue_size=1, latch=True),
             'tf': rospy.Publisher('/tf_static', TFMessage, queue_size=1, latch=True)}
@@ -117,8 +119,15 @@ def main():
                 pubs['imu'].publish(imu)
                 odom = Odometry()
                 odom.header.stamp = stamp
+                odom.header.frame_id = 'camera_init'
                 odom.pose.pose.orientation.w = 1
                 pubs['odom'].publish(odom)
+                diagnosis = DegeneracyStatus()
+                diagnosis.header = odom.header
+                diagnosis.valid = True
+                diagnosis.effct_feat_num = 42
+                diagnosis.eig_trans = [1.0, 2.0, 3.0]
+                pubs['degeneracy'].publish(diagnosis)
                 time.sleep(.05)
 
         # Startup with CH6 already high must not create a partial recording.
@@ -168,7 +177,15 @@ def main():
                 assert counts.get('/fastlio/gravity_init', 0) >= 1, counts
             with rosbag.Bag(str(bags / ('test_rc_' + stem))) as bag:
                 assert '/livox/lidar' not in bag.get_type_and_topic_info().topics
+                odom_stamps = {msg.header.stamp.to_nsec() for _, msg, _ in
+                               bag.read_messages(topics=['/Odometry'])}
+                diagnoses = [msg for _, msg, _ in bag.read_messages(topics=['/fastlio/degeneracy'])]
+                assert len(diagnoses) >= 5, (stem, len(diagnoses))
+                assert all(msg.valid and msg.effct_feat_num == 42 and
+                           tuple(msg.eig_trans) == (1.0, 2.0, 3.0) for msg in diagnoses)
+                assert len(odom_stamps & {msg.header.stamp.to_nsec() for msg in diagnoses}) >= 5
         print('[PASS] three paired indexed bags, all five raw topics and latched metadata; SIGTERM closes active bag', flush=True)
+        print('[PASS] lightweight bags preserve FAST-LIO diagnostics and odometry timestamps', flush=True)
         print('EVIDENCE', root, flush=True)
     finally:
         for child in reversed(processes):

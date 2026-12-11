@@ -32,3 +32,9 @@ publish:
 pcd_save:
     pcd_save_en: false
     interval: -1                 # -1 : all frames will be saved in ONE pcd file
+
+# Geometry diagnostics only. Thresholds affect flags, not filtering.
+degeneracy:
+    enable: true
+    eig_threshold_trans: 100.0
+    eig_threshold_rot: 100.0
