@@ -71,7 +71,12 @@ class TetherSyncMission:
                 raise MissionAbort('车顶降落偏差 %.1f mm，超过 %.0f mm' % (1e3 * error, 1e3 * limit))
         self.winch.guard()
 
-    def _abort(self, _reason):
+    def _abort(self, reason):
+        flight = self.journal.flight
+        if flight is not None:
+            flight['first_fault'] = self.follow.first_fault or dict(
+                source='mission_guard', reason=reason, phase=self.drone.s.phase,
+                ros=flight.get('end_ros'), monotonic=time.monotonic())
         if (self.drone.s.phase in ('PREFLIGHT', 'WAIT_ARM') and not self.car.sent
                 and self.drone.fc.on_ground() and self.drone.s.fcu is not None
                 and not self.drone.s.fcu.armed):
@@ -92,6 +97,14 @@ class TetherSyncMission:
             self.winch.publish_permit(False)
         thread.join(12.)
         g = self.drone.s.st.get('gateway_status', {})
+        cancel = g.get('first_cancel')
+        if flight is not None and cancel:
+            flight['gateway_first_cancel'] = cancel
+            flight['gateway_cancel_count'] = g.get('cancel_count')
+            if (cancel.get('during_follow') and cancel['ros'] <= (flight.get('end_ros') or 0.)
+                    and cancel['monotonic'] < flight['first_fault']['monotonic']):
+                flight['first_fault'] = dict(cancel, source='gateway_cancel', phase=self.drone.s.phase,
+                                             reason=cancel.get('gateway_fault') or '收到随动取消')
         self.journal.flight['car_abort_stop'] = outcome[0] if outcome else '停车复核超时'
         self.journal.flight['drone_abort_stop'] = dict(requested=True, state=g.get('state'),
                                                        reason=g.get('reason'), roof_follow=g.get('roof_follow'))

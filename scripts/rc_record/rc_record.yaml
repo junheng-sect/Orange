@@ -56,6 +56,7 @@ rc_bag_recorder:
     - /drone_nav/bspline
     - /drone_nav/command
     - /drone_nav/roof_follow_command
+    - /drone_nav/cancel
     - /drone_nav/setpoint_preview
     - /drone_nav/input_status
     - /drone_nav/planner_status

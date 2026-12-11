@@ -74,6 +74,9 @@ class RoofFollow:
         self.clearance_ready = threading.Event()
         self.worker = None
         self.error = ''
+        self.first_fault = None
+        self.input_times = {}
+        self.last_clearance = None
         self.parked = None
         self.reference = None
         self.check = rospy.ServiceProxy('/drone_nav/check_trajectory', CheckTrajectory)
@@ -103,6 +106,15 @@ class RoofFollow:
             buffer.append((msg, time.monotonic()))
 
     def _telemetry(self, now, odom_stamp, home_z):
+        with self.lock:
+            poses, twists = tuple(self.poses), tuple(self.twists)
+        self.input_times = dict(odom_stamp=odom_stamp, odom_age_s=now - odom_stamp)
+        for name, items in (('pose', poses), ('twist', twists)):
+            if items:
+                msg, receipt = items[-1]
+                stamp = msg.header.stamp.to_sec()
+                self.input_times.update({name + '_stamp': stamp, name + '_age_s': now - stamp,
+                                         name + '_receipt_age_s': time.monotonic() - receipt})
         st = self.status
         if st is None or time.monotonic() - st[0] > 2. or not (
             st[1].get('valid') and st[1].get('clock') and st[1].get('drone_map_ok')
@@ -110,8 +122,6 @@ class RoofFollow:
             raise MissionAbort('车桥地图、定位或对时失效')
         if st[1].get('calibration') != self.calibration:
             raise MissionAbort('车桥标定与本趟标定不一致')
-        with self.lock:
-            poses, twists = tuple(self.poses), tuple(self.twists)
         if not all(items and is_msg_fresh(*items[-1], MAX_AGE) for items in (poses, twists)):
             raise MissionAbort('车位姿或速度缺失/超过 0.35 s')
 
@@ -119,6 +129,8 @@ class RoofFollow:
             pose = min(poses, key=lambda item: abs(item[0].header.stamp.to_sec() - when))[0]
             twist = min(twists, key=lambda item: abs(item[0].header.stamp.to_sec() - when))[0]
             stamp = pose.header.stamp.to_sec()
+            self.input_times.update(query_stamp=when, selected_pose_stamp=stamp,
+                                    selected_twist_stamp=twist.header.stamp.to_sec())
             if abs(when - stamp) > MAX_AGE or abs(twist.header.stamp.to_sec() - stamp) > .12:
                 raise MissionAbort('车位姿与速度无法按源戳配对')
             v = np.r_[xyz(twist.twist.linear)[:2], twist.twist.angular.z]
@@ -189,13 +201,15 @@ class RoofFollow:
     def _check_async(self, points):
         request = path_of(points)
         result = []
+        started = time.monotonic()
 
         def query():
             try:
                 reply = self.check(request)
-                result.append('' if reply.valid else (reply.reason or '空中轨迹未通过'))
+                reason = '' if reply.valid else (reply.reason or '空中轨迹未通过')
             except Exception as exc:
-                result.append(str(exc) or '净空检查失败')
+                reason = str(exc) or '净空检查失败'
+            result.append(dict(reason=reason, elapsed_s=time.monotonic() - started))
 
         threading.Thread(target=query, daemon=True, name='roof-clearance').start()
         return result
@@ -213,6 +227,9 @@ class RoofFollow:
                 stamp = rospy.Time.now()
                 odom, received = self.drone.s.odom, self.drone.s.odom_at
                 if not is_msg_fresh(odom, received, MAX_AGE):
+                    stamp_s = odom.header.stamp.to_sec() if odom is not None else None
+                    self.input_times.update(odom_stamp=stamp_s,
+                                            odom_age_s=stamp.to_sec()-stamp_s if stamp_s is not None else None)
                     raise MissionAbort('飞机里程计过期')
                 now, sample_stamp = stamp.to_sec(), odom.header.stamp.to_sec()
                 (target, feed, age, twist_age), (roof, roof_speed, _, _) = self._telemetry(now, sample_stamp, home_z)
@@ -227,8 +244,9 @@ class RoofFollow:
                 pos, vel, accel = step_reference(*self.reference, target[:2], feed, vmax, amax, dt)
                 self.reference = (pos, vel)
                 if pending:
-                    if pending[0]:
-                        raise MissionAbort('空中净空失效：' + pending[0])
+                    self.last_clearance = pending[0]
+                    if self.last_clearance['reason']:
+                        raise MissionAbort('空中净空失效：' + self.last_clearance['reason'])
                     checked, pending = check_at, None
                     self.clearance_ready.set()
                 if wall - checked > CLEARANCE_LEASE:
@@ -268,5 +286,11 @@ class RoofFollow:
                 self.stop.wait(max(0., PERIOD - (time.monotonic() - wall)))
         except Exception as exc:
             if not self.stop.is_set():
-                self.error = str(exc) or type(exc).__name__
+                reason = str(exc) or type(exc).__name__
+                wall = time.monotonic()
+                self.first_fault = dict(source='roof_follow', reason=reason, phase=self.drone.s.phase,
+                                        run_seq=run_seq, ros=rospy.Time.now().to_sec(), monotonic=wall,
+                                        inputs=self.input_times.copy(), last_clearance=self.last_clearance,
+                                        pending_clearance_s=wall-check_at if pending == [] else None)
+                self.error = reason
                 self.cancel.publish(Empty())
