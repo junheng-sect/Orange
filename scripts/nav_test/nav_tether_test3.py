@@ -136,8 +136,17 @@ class TetherFourPointMission:
                 else:
                     limit = ROOF_XY_TOL if phase == 'LAND_REQUEST' else ROOF_APPROACH_XY_TOL
                 if error > limit + 1e-9:
-                    raise MissionAbort('车顶水平误差 %.1f mm 超过 %.0f mm' % (error * 1000, limit * 1000))
+                    self._roof_limit_exceeded(error, limit, descending)
         self.winch.guard()
+
+    def _roof_limit_exceeded(self, error, limit, descending):
+        from mission_sdk import MissionAbort
+
+        raise MissionAbort('车顶水平误差 %.1f mm 超过 %.0f mm' % (error * 1000, limit * 1000))
+
+    def _land_on_roof(self):
+        self.drone.land(test_name=self.task_name, guard=self.ctx.guard, pre_land_check=self._pre_land_check,
+                        prepare_mode='ready_only')
 
     def _on_abort(self, _reason):
         try:
@@ -278,8 +287,7 @@ class TetherFourPointMission:
         self._wait_roof_settled(0.)
         self.drone.reprepare(guard=self.ctx.guard)
         self._wait_roof_settled(ROOF_SETTLE_S)
-        self.drone.land(test_name=self.task_name, guard=self.ctx.guard, pre_land_check=self._pre_land_check,
-                        prepare_mode='ready_only')
+        self._land_on_roof()
         self._confirm_ground_mode()
         self.journal.record.update(end='SUCCEEDED', end_wall=self._clock.time())
         self.journal.save()

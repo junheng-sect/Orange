@@ -1,0 +1,7 @@
+# Only the descent identified by a recent gateway status may be interrupted.
+uint32 run_seq
+uint32 land_session
+float64 status_stamp
+---
+bool success
+string message

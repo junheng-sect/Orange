@@ -7,7 +7,7 @@ from std_srvs.srv import Trigger,TriggerResponse
 from mavros_msgs.msg import PositionTarget,State,EstimatorStatus,ExtendedState
 from mavros_msgs.srv import CommandBool, SetMode
 from drone_navigation.msg import NavigationCommand
-from drone_navigation.srv import ConfigureRun, ConfigureRunResponse
+from drone_navigation.srv import ConfigureRun, ConfigureRunResponse, PauseLanding, PauseLandingResponse
 from .core import Alignment,brake,deployment,yaw,heading,rz,competing_publishers,climb_profile,descend_profile
 from .ros_common import *
 
@@ -23,6 +23,7 @@ LAND_PRESS_MAX_MEASURED_VZ=.40 # local-frame speed limit for every press, indepe
 LAND_PRESS_TIMEOUT=5.
 LAND_DISARM_INTERVAL=1.
 LAND_DISARM_TIMEOUT=5.
+LAND_PAUSE_MIN_HEIGHT = .20  # Keep the return leg above the indoor roof clearance.
 
 
 def landing_motion(odom, ground_z):
@@ -136,6 +137,7 @@ class Gateway:
         rospy.Service('/drone_nav/prepare_takeoff',Trigger,self.prepare_takeoff)
         rospy.Service('/drone_nav/takeoff',Trigger,self.takeoff)
         rospy.Service('/drone_nav/land',Trigger,self.land_start)
+        rospy.Service('/drone_nav/pause_landing', PauseLanding, self.pause_landing)
         loop(self.ownership,2);loop(self.tick)
         if self.posctl_service is not None:
             # Separate from the setpoint loop. A slow MAVROS service cannot stall flight control.
@@ -486,7 +488,7 @@ class Gateway:
     def land_start(self,_):
         with self.lock:
             if not self.ready or not self.prepared or self.fault:return TriggerResponse(False,'not READY in OFFBOARD')
-            if self.land is not None or self.land_state in LAND_ACTIVE:return TriggerResponse(False,'landing already started; explicit prepare required')
+            if self.land is not None or self.land_state in LAND_ACTIVE or self.land_state == 'PAUSED':return TriggerResponse(False,'landing already started; explicit prepare required')
             if self.ground_z is None:return TriggerResponse(False,'no ground reference: prepare a takeoff on the ground first')
             if self.ext is None or time.monotonic()-self.ext_at>=1.:return TriggerResponse(False,'fresh PX4 landed status required')
             if self.on_ground():return TriggerResponse(False,'PX4 already reports landed')
@@ -497,6 +499,36 @@ class Gateway:
             self.land_candidate_at = self.land_press_source = None
             self.land_target_z=float(self.hold_p[2]);self.land_limit_z=z1;self.land_limit_at=None;self.land_limit_reached=False
             return TriggerResponse(True,'descending at %.2f m/s until PX4 landed; target limited to %.2f m below ground'%(self.land_v,LAND_PRESS))
+    def pause_landing(self, req):
+        """Interrupt only this healthy descent. Hold here until a newly checked route arrives."""
+        with self.lock:
+            now = time.monotonic()
+            age = rospy.Time.now().to_sec() - req.status_stamp
+            if (not -.05 <= age <= .3 or req.run_seq != self.run_seq
+                    or req.land_session != self.land_session):
+                return PauseLandingResponse(False, 'stale landing session')
+            if (not self.vertical_test or self.vertical_aborted or now - self.vertical_guard_at > .5
+                    or not self.prepared or not self.ready or self.fault or self.running
+                    or self.land_state != 'DESCENDING' or self.land is None
+                    or self.land_velocity_only or self.land_limit_reached or self.land_disarm_pending
+                    or self.land_disarm_count or self.land_press_source is not None):
+                return PauseLandingResponse(False, 'not in a supervised position-controlled descent')
+            if (not self.was_offboard or self.state is None or not self.state.connected
+                    or not self.state.armed or self.state.mode != 'OFFBOARD' or now - self.state_at >= 2.
+                    or not fresh(self.ext, self.ext_at, 1.)
+                    or self.ext.landed_state != ExtendedState.LANDED_STATE_IN_AIR
+                    or not self.input_ok or now - self.input_at > self.odom_age
+                    or not self.owners_ok or now - self.owners_at > 1.5
+                    or not fresh(self.px, self.px_at, self.odom_age) or not self.estimator_ok()
+                    or self.ground_z is None or not (self.px.pose.pose.position.z - self.ground_z > LAND_PAUSE_MIN_HEIGHT)):
+                return PauseLandingResponse(False, 'airborne feedback or clearance insufficient')
+            self.capture_hold()
+            self.land = self.fast_press = self.land_candidate_at = None
+            self.land_state = 'PAUSED'
+            self.land_target_z = float(self.hold_p[2])
+            self.goal_stamp = self.expected_gen = self.cmd = self.terminal = None
+            return PauseLandingResponse(True, 'descent paused at measured position')
+
     def land_candidate(self,max_vz):
         if self.px is None or self.ground_z is None:return False
         h, vz, vxy = landing_motion(self.px, self.ground_z)
@@ -625,7 +657,7 @@ class Gateway:
             status(self.stat,'READY' if ready else ('FAULT' if self.fault else 'PREPARED' if self.prepared else 'ALIGNING'),reason=self.fault,real_output=self.real,takeoff=self.takeoff_state,land=self.land_state,postflight_mode=self.postflight_mode,
                    land_target_z=self.land_target_z,land_ground_z=self.ground_z,land_limit_z=self.land_limit_z,land_limit_reached=self.land_limit_reached,land_press_source=self.land_press_source,
                    land_z_velocity_only=self.land_velocity_only,land_command_vz=float(self.hold_v[2]),land_disarm_requests=self.land_disarm_count,land_disarm_result=self.land_disarm_result,
-                   run_seq=self.run_seq,vertical_test_guard=self.vertical_test,vertical_aborted=self.vertical_aborted,
+                   run_seq=self.run_seq,land_session=self.land_session,vertical_test_guard=self.vertical_test,vertical_aborted=self.vertical_aborted,
                    allow_planner_motion=self.allow_planner_motion,rejected_planner_goals=self.rejected_planner_goals,
                    allow_short_goals=bool(self.c.get('allow_short_goals',False)),planner_inflation_error=self.planner_inflation_error,
                    **self.vertical_status)

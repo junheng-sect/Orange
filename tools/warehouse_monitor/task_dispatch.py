@@ -99,7 +99,7 @@ def catalog(root, cache=None, board=False):
                               scanSaveFramesOptions=list(vertical_profile.SCAN_SAVE_FRAMES_VALUES),
                               scanSaveFramesDefault='off',
                               route='小车保持静止，飞机依次观察左下、左上、右上、右下，逐批抵近读取 QR',
-                              finish='末批扫码后回右下观察点，等高返航，对准车顶后慢降上锁并回 POSCTL'))
+                              finish='末批扫码后回右下观察点，等高返航。慢降偏离超过 8 cm 且净空足够时回降落起点，最多重试 3 次。着地上锁后回 POSCTL'))
     data['tasks'].append(dict(id=CONTINUOUS_FOLLOW, label='连续跟随', title='多段车机连续跟随',
                               mapId=vertical_profile.MAP, automatic=True, fixed=False, points=[], stops=[],
                               attachProfile='tether_test2_base', attachOnly=True,

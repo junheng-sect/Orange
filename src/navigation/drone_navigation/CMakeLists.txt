@@ -4,7 +4,7 @@ find_package(catkin REQUIRED COMPONENTS rospy actionlib_msgs geometry_msgs nav_m
 catkin_python_setup()
 add_action_files(FILES ExecuteRoute.action ExecutePath.action)
 add_message_files(FILES NavigationCommand.msg)
-add_service_files(FILES ConfigureRun.srv)
+add_service_files(FILES ConfigureRun.srv PauseLanding.srv)
 generate_messages(DEPENDENCIES actionlib_msgs geometry_msgs std_msgs)
 catkin_package(CATKIN_DEPENDS message_runtime actionlib_msgs geometry_msgs std_msgs)
 catkin_install_python(PROGRAMS scripts/nav_inputs scripts/waypoint_manager scripts/trajectory_executor scripts/offboard_gateway scripts/run_route DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})

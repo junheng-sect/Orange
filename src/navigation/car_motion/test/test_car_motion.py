@@ -187,6 +187,22 @@ class _MockM65Server:
         self.thread.join(timeout=1.0)
 
 
+class ParkingLimitTests(unittest.TestCase):
+    def test_raw_odom_parking_limits(self):
+        for v, w, still in ((0., .039, True), (.01, -.05, True), (0., .05, True),
+                            (0., .0501, False), (0., -.058, False), (.0101, 0., False)):
+            with self.subTest(v=v, w=w):
+                link = M65Link('ws://mock', 'test')
+                now = time.monotonic()
+                link.start = np.zeros(3)
+                link.last_pose = now
+                link.quiet = link.pose_since = now - 2.1
+                link.observe(ODOM, dict(header=dict(stamp=dict(secs=1, nsecs=0)),
+                                       twist=dict(twist=dict(linear=dict(x=v, y=0.), angular=dict(z=w)))), now)
+                self.assertEqual(link.stopped(), still)
+                self.assertEqual(bool(link.error), not still)
+
+
 class CarMotionCoreTests(unittest.TestCase):
     def setUp(self):
         self.server = _MockM65Server()

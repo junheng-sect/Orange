@@ -164,6 +164,128 @@ class ScanRig:
         )
 
 
+class LandingRetryTests(FourPointFlightFixture, unittest.TestCase):
+    def retry_flight(self, drift_count=1, scenario=''):
+        def build(h, scope, options):
+            scanner = Mock(session_dir='synthetic')
+            scanner.record_setup.return_value = {}
+            scanner.preflight_stream_problem.return_value = ''
+            scanner.scan_waypoint.return_value = False
+            mission = TetherScanMission(scanner=scanner, **options)
+            h.pauses = []
+            original_publish = h.publish
+
+            def publish():
+                original_publish()
+                h.state.st['gateway_status'].update(
+                    stamp=rospy.Time.now().to_sec(), run_seq=7, land_session=h.land_calls, vertical_aborted=False,
+                    land_disarm_requests=0, land_limit_reached=False, land_z_velocity_only=False)
+            h.publish = publish
+
+            def pause(**kwargs):
+                h.pauses.append(kwargs)
+                if scenario == 'reject':
+                    return SimpleNamespace(success=False, message='denied')
+                if scenario == 'no_ack':
+                    h.never_touch = True  # Frozen descent feedback, no PAUSED acknowledgement.
+                else:
+                    h.land_state = 'PAUSED'
+                return SimpleNamespace(success=True, message='hold')
+
+            def proxy(name, kind):
+                self.assertEqual(name, '/drone_nav/pause_landing')
+                return pause
+
+            scope.enter_context(patch.object(rospy, 'ServiceProxy', side_effect=proxy))
+            original_check = options['drone']._check_srv
+
+            def check(path):
+                reply = original_check(path)
+                if h.pauses and scenario == 'blocked' and len(path.poses) == 2:
+                    reply.valid, reply.reason = False, 'occupied'
+                return reply
+            options['drone']._check_srv = check
+            return mission
+
+        def telemetry(h, backend, winch):
+            if h.land_calls == 0 and len(h.client.goals) == 5 and h.client.get_state() == 3:
+                # The first settled pose can differ from the commanded roof centre.
+                h.position[0] = .015
+                h.publish()
+            if h.state.phase == 'LANDING' and h.land_state == 'DESCENDING' and h.land_calls <= drift_count:
+                if h.clock.t - h.land_at < 1.6:
+                    return
+                h.position[0] = .0817
+                if scenario == 'low':
+                    h.position[2] = .19
+                if scenario == 'press':
+                    h.land_state = 'PRESSING'
+                if scenario == 'takeover':
+                    h.mode = 'POSCTL'
+                h.publish()
+            if h.land_state == 'PAUSED' and scenario == 'car_moved':
+                backend.status['stopped'] = False
+            if h.land_state == 'PAUSED' and scenario == 'pilot_after_pause':
+                h.mode = 'POSCTL'
+                h.publish()
+            if h.land_state == 'PAUSED' and scenario == 'stale_session':
+                h.state.st['gateway_status']['land_session'] += 1
+            if h.land_state == 'PAUSED' and scenario == 'not_aligned' and len(h.client.goals) == 6:
+                h.position[0] = -.045  # Inside roof tolerance, 60 mm away from the saved start.
+                h.publish()
+
+        return self.flight(mission_factory=build, extra_telemetry=telemetry)
+
+    def test_return_to_same_start_and_recheck_before_each_descent(self):
+        h, car, _, _, _, ok = self.retry_flight(3)
+        journal = h.runner.journal
+        self.assertTrue(ok, journal.flight.get('reason'))
+        self.assertEqual(h.land_calls, 4)
+        self.assertEqual([p['land_session'] for p in h.pauses], [1, 2, 3])
+        self.assertEqual(h.runner.scanner.scan_waypoint.call_count, 4)
+        self.assertAlmostEqual(journal.flight['landing_start_odom'][0], .015)
+        self.assertEqual(h.takeoff_calls, 1)
+        self.assertEqual([mode for _, mode in h.mode_calls], ['OFFBOARD'])
+        self.assertEqual([a['result'] for a in journal.flight['landing_attempts']], ['drift'] * 3 + ['landed'])
+        for leg, entry in zip(journal.record['legs'][-3:], journal.flight['landing_attempts'][:3]):
+            np.testing.assert_allclose(leg['goal_odom'], journal.flight['landing_start_odom'])
+            self.assertAlmostEqual(leg['goal_yaw_map_deg'], math.degrees(h.map_yaw + journal.flight['landing_start_yaw_rad']))
+            self.assertGreaterEqual(entry['realigned_wall'] - leg['end_wall'], 1.)
+        self.assertAlmostEqual(journal.flight['landing_max_xy_error_m'], .0817)
+        car.stop_and_verify.assert_not_called()
+
+    def test_fourth_drift_aborts_without_fifth_descent(self):
+        h, car, winch, _, _, ok = self.retry_flight(4)
+        self.assertFalse(ok)
+        self.assertEqual((h.land_calls, len(h.pauses)), (4, 3))
+        self.assertIn('已用完 3 次', h.runner.journal.flight['reason'])
+        car.stop_and_verify.assert_called_once()
+        winch.publish_permit.assert_called_once_with(False)
+
+    def test_no_retry_after_takeover_or_failed_hold_or_unsafe_path(self):
+        for scenario, reason, pauses in (
+                ('low', '20 cm', 0), ('press', '80 mm', 0), ('takeover', '模式改变', 0),
+                ('reject', '拒绝暂停', 1), ('no_ack', '未收到本次暂停', 1),
+                ('car_moved', '未保持停车', 1), ('pilot_after_pause', '模式改变', 1),
+                ('stale_session', '降落会话改变', 1),
+                ('blocked', '整段路径检查拒绝', 1)):
+            with self.subTest(scenario=scenario):
+                h, car, winch, _, _, ok = self.retry_flight(scenario=scenario)
+                self.assertFalse(ok)
+                self.assertIn(reason, h.runner.journal.flight['reason'])
+                self.assertEqual((h.land_calls, len(h.pauses)), (1, pauses))
+                self.assertEqual(len(h.client.goals), 5)
+                car.stop_and_verify.assert_called_once()
+                winch.publish_permit.assert_called_once_with(False)
+
+    def test_reaching_roof_but_missing_original_start_does_not_redescend(self):
+        h, car, _, _, _, ok = self.retry_flight(scenario='not_aligned')
+        self.assertFalse(ok)
+        self.assertIn('未满足对准', h.runner.journal.flight['reason'])
+        self.assertEqual((h.land_calls, len(h.pauses), len(h.client.goals)), (1, 1, 6))
+        car.stop_and_verify.assert_called_once()
+
+
 class TetherScanTests(FourPointFlightFixture, unittest.TestCase):
     def scan_flight(self, scenario=''):
         def build(h, scope, options):

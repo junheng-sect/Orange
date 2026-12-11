@@ -132,6 +132,12 @@ rostopic echo /rc_record/bag_path    # latched："OPEN <path>" / "CLOSED <path>"
 节点平时缓存最新一条，开包时先补写一条当前值，包里第一条就是开包时刻所处的阶段。
 控制节点没跑时这些话题没有消息，不影响录包。
 
+## M65 停车状态记录
+
+飞机端通道 6 录包默认订阅 `/car_motion/status`（`std_msgs/String`，JSON），按接收时刻写入。
+其中 `stopped` 表示当前静止条件是否成立，`stop_confirmed` 是停车复核结果，`allow_landing` 是降落许可。
+定位有效性另见 `/car/status`。排查角速度尖峰时还需对照车端包的 `/raw_odom`。
+
 ## 绕线器状态记录
 
 默认话题列表已加入 `/tether_winch_control/status`，类型为

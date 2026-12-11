@@ -14,6 +14,7 @@ from drone_navigation.core import descend_profile
 from drone_navigation.gateway import (FastPressCandidate, Gateway, LAND_PRESS, LAND_CONFIRM_GRACE,
                                       LAND_PRESS_TIMEOUT, LAND_CANDIDATE_HOLD, LAND_DISARM_TIMEOUT)
 from drone_navigation.msg import NavigationCommand
+from drone_navigation.srv import PauseLandingRequest
 from drone_navigation.ros_common import put, xyz
 
 CONFIG = {'max_vel': 1., 'max_acc': 1., 'max_vel_z': .3, 'max_acc_z': .3, 'takeoff_height': 1.}
@@ -167,6 +168,63 @@ class GatewayLandTests(unittest.TestCase):
         g.tick()
         self.assertTrue(g.ready, g.fault)
         return g
+
+    def descending(self):
+        g = self.airborne(config=dict(CONFIG, vertical_test_guard=True))
+        self.assertTrue(g.land_start(None).success)
+        self.now += .2
+        self.refresh(g, p=(1.082, 2., .45))
+        g.tick()
+        return g, PauseLandingRequest(g.run_seq, g.land_session, self.now)
+
+    def test_pause_freezes_measured_pose_and_never_resumes_old_descent(self):
+        g, req = self.descending()
+        self.assertTrue(g.pause_landing(req).success)
+        self.assertFalse(g.pause_landing(req).success)
+        self.assertFalse(g.land_start(None).success)
+        for _ in range(5):
+            self.now += .1
+            self.refresh(g, p=(1.084, 2., .43))
+            g.tick()
+            self.assertEqual(g.land_state, 'PAUSED')
+            self.assertTrue(g.ready)
+            self.assertIsNone(g.land)
+            np.testing.assert_allclose(xyz(self.sent(g).position), [1.082, 2., .45])
+            np.testing.assert_allclose(xyz(self.sent(g).velocity), 0.)
+            self.assertAlmostEqual(g.ground_z, .05)
+        self.assertFalse(self.workers)
+        self.assertTrue(g.prepare(None).success)
+        self.now += 1.1
+        self.refresh(g)
+        g.tick()
+        self.assertTrue(g.land_start(None).success)
+        req.status_stamp = self.now
+        self.assertFalse(g.pause_landing(req).success)
+        self.assertEqual(g.land_state, 'DESCENDING')
+
+    def test_pause_rejects_stale_session_near_ground_and_faults(self):
+        for case in ('run', 'stamp', 'ground', 'low', 'press', 'touched', 'stale', 'abort', 'takeover',
+                     'disarm', 'limit', 'permit', 'fault', 'input', 'owners'):
+            with self.subTest(case=case):
+                g, req = self.descending()
+                if case == 'run': req.run_seq += 1
+                if case == 'stamp': req.status_stamp -= .4
+                if case == 'ground': self.refresh(g, airborne=False)
+                if case == 'low': self.refresh(g, p=(1., 2., .24))
+                if case == 'press': g.land_state = 'PRESSING'
+                if case == 'touched': g.land_state = 'TOUCHED'
+                if case == 'stale': g.ext_at -= 2.
+                if case == 'abort': g.vertical_permit(Bool(False))
+                if case == 'takeover': g.on_state(State(connected=True, armed=True, mode='POSCTL'))
+                if case == 'disarm': g.land_disarm_pending = True
+                if case == 'limit': g.land_limit_reached = True
+                if case == 'permit': g.vertical_guard_at -= .6
+                if case == 'fault': g.fail('test fault')
+                if case == 'input': g.input_ok = False
+                if case == 'owners': g.owners_ok = False
+                before = (g.land_state, g.fault, g.vertical_aborted)
+                self.assertFalse(g.pause_landing(req).success)
+                self.assertEqual((g.land_state, g.fault, g.vertical_aborted), before)
 
     def test_ground_posctl_once_per_flight_requires_fresh_disarmed_ground_and_echo(self):
         g = self.gateway()
