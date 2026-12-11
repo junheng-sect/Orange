@@ -58,7 +58,8 @@ def summarize(samples):
 
 
 class RoofFollow:
-    def __init__(self, drone, car, height, profile=DEFAULT_FOLLOW_PROFILE):
+    def __init__(self, drone, car, height, profile=DEFAULT_FOLLOW_PROFILE, *,
+                 check_service='/drone_nav/check_trajectory'):
         self.drone, self.car, self.height = drone, car, height
         if profile not in TETHER_FOLLOW_PROFILES:
             raise ValueError('未知随动配置：' + str(profile))
@@ -78,7 +79,7 @@ class RoofFollow:
         self.reference = None
         # Only one request is in flight. Reuse its TCPROS connection for this trip;
         # a transport failure is reported to the guard like any other failed check.
-        self.check = rospy.ServiceProxy('/drone_nav/check_trajectory', CheckTrajectory, persistent=True)
+        self.check = rospy.ServiceProxy(check_service, CheckTrajectory, persistent=True)
         self.set_mode = rospy.ServiceProxy('/drone_nav/set_roof_follow', SetRoofFollow)
         self.command = rospy.Publisher('/drone_nav/roof_follow_command', NavigationCommand, queue_size=1)
         self.cancel = rospy.Publisher('/drone_nav/cancel', Empty, queue_size=1)

@@ -501,7 +501,7 @@ class DroneSkill:
             self.map_deadline or math.inf,
         )
         event = dict(service=name, request=kwargs, wall=self._clock.time(), phase=self.s.phase)
-        if name == 'check_trajectory' and args:
+        if name in ('check_trajectory', 'check_entry') and args:
             path = args[0]
             event['request'] = dict(
                 frame_id=path.header.frame_id,
@@ -724,7 +724,7 @@ class DroneSkill:
         return srv()
 
     def takeoff(self, target_height, expected_map_z, *, delay_s=3.0, min_odom_z=-math.inf,
-                test_name='mission', guard, pre_takeoff_check=None, on_stable=None):
+                test_name='mission', guard, pre_takeoff_check=None, on_stable=None, clearance_check=None):
         self.takeoff_min_odom_z = float(min_odom_z)
         self.set_phase('COUNTDOWN', test_name=test_name)
         guard()
@@ -764,6 +764,8 @@ class DroneSkill:
         if not self.fc.on_ground():
             raise MissionAbort('发起飞请求前不在地面')
         self.stage_deadline = self._clock.monotonic() + _nav_full.TAKEOFF_TIMEOUT
+        if clearance_check is not None:
+            clearance_check()
         reply = self.service_call(
             'takeoff',
             lambda: self.dispatch_takeoff(self._takeoff_srv, pre_check=pre_takeoff_check),

@@ -176,6 +176,7 @@ public:
   inline bool isKnownOccupied(const Eigen::Vector3i& id);
 
   void initMap(ros::NodeHandle& nh);
+  void initMap(ros::NodeHandle& nh, const ros::NodeHandle& params, bool trip_grid);
 
   void publishMap();
   void publishMapInflate(bool all_info = false);
@@ -226,7 +227,14 @@ private:
   ros::Subscriber prior_result_sub_, prior_status_sub_;
   ros::Publisher prior_ready_pub_;
   ros::WallTimer prior_timer_;
-  void initPrior();
+  void initPrior(const ros::NodeHandle& params);
+  ros::ServiceServer entry_service_;
+  ros::Time trip_start_;
+  unsigned trip_frames_ = 0;
+  // Seconds since the trip started. Only allocated for the task's own map.
+  std::vector<float> trip_free_seen_;
+  bool entryObserved(const Eigen::Vector3d& center);
+  bool checkEntry(traj_utils::CheckTrajectory::Request&, traj_utils::CheckTrajectory::Response&);
   void refreshPrior(const ros::WallTimerEvent&);
   void onPriorRelocResult(const std_msgs::String::ConstPtr& message);
   void onPriorRelocStatus(const std_msgs::String::ConstPtr& message);

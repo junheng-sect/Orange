@@ -9,9 +9,11 @@ import numpy as np
 import rospy
 
 from drone_navigation.core import wrap
+from nav_forward import path_of
 from nav_indoor_takeoff_land import verify_vertical_profile
 from vertical_profile import DEFAULT_FOLLOW_PROFILE, MAX_MAP_Z, TETHER_SYNC
 from .roof_follow import RoofFollow, summarize
+from .trip_grid import TripGrid
 from .runtime import MissionAbort, MissionContext, say
 
 
@@ -23,14 +25,17 @@ class TetherSyncMission:
         self.out_dir, self.car_mode = out_dir, car_mode
         self.home = self.home_yaw = self.car_start = None
         self.landing_armed = False
-        self.follow = RoofFollow(drone, car, height, follow_profile)
+        self.grid = TripGrid(drone.cfg['map_id'], out_dir)
+        self.entry_path = None
+        self.follow = RoofFollow(drone, car, height, follow_profile, check_service=self.grid.check_name)
         self.ctx = MissionContext(TETHER_SYNC, drone, journal)
         self.drone.fc.before_takeoff_airborne = self._on_early_liftoff
         self.ctx.add_input_check(winch.problem)
         self.ctx.add_input_check(car.problem)
+        self.ctx.add_runtime_guard(self.grid.guard)
         self.ctx.add_runtime_guard(self._guard)
         self.ctx.add_abort_hook(self._abort)
-        for close in (self.follow.close, recorder.close, car.close, winch.close):
+        for close in (self.follow.close, self.grid.close, recorder.close, car.close, winch.close):
             self.ctx.add_cleanup_hook(close)
 
     def _on_early_liftoff(self):
@@ -144,9 +149,13 @@ class TetherSyncMission:
         self.drone.check_targets_bounds(path, ['车顶走廊'] * len(path))
         if self.drone.s.phase == 'ROUTE':
             path.insert(0, self.drone.pose()[0])
-        result = self.drone.check_trajectory(path, guard=self.ctx.guard)
-        if not result.valid:
-            raise MissionAbort('空中走廊预检未通过：' + result.reason)
+        if self.drone.s.phase == 'PREFLIGHT':
+            self.grid.check_entry(path, self.drone, self.ctx.guard, warmup=True)
+            self.entry_path = path
+        else:
+            result = self.drone.service_call('check_trajectory', self.grid.path, path_of(path), guard=self.ctx.guard)
+            if not result.valid:
+                raise MissionAbort('空中走廊预检未通过：' + result.reason)
         axis = np.linalg.solve(self.car.car_from_odom[:2, :2], rotate([1., 0.], start[2]))
         self.journal.flight.setdefault('routes', []).append(dict(
             phase=self.drone.s.phase, car=report, takeoff_yaw=self.home_yaw,
@@ -174,6 +183,8 @@ class TetherSyncMission:
         self.ctx.phase('PREFLIGHT')
         verify_vertical_profile(self.drone, Namespace(height=self.height, land_vel=self.land_vel), self.journal)
         self.drone.require_disarmed_ground_start()
+        self.journal.flight['grid_namespace'] = self.grid.name
+        self.grid.start(self.ctx.guard)
         r, t = self.drone.freeze_reference()
         self.car.bind_drone_frame(self.drone.reference)
         self.home, self.home_yaw, _ = self.drone.pose()
@@ -189,7 +200,8 @@ class TetherSyncMission:
                             guard=self.ctx.guard, ground_check=self._ground_check)
         self.drone.takeoff(self.height, (r @ takeoff + t)[2], delay_s=self.delay_s,
                            min_odom_z=self.home[2] + .30, test_name=TETHER_SYNC,
-                           guard=self.ctx.guard, pre_takeoff_check=self.winch.require_ready)
+                           guard=self.ctx.guard, pre_takeoff_check=self.winch.require_ready,
+                           clearance_check=lambda: self.grid.check_entry(self.entry_path, self.drone, self.ctx.guard))
         self.drone.hover(self.hover_s, test_name=TETHER_SYNC, guard=self.ctx.guard)
         self.ctx.phase('ROUTE')
         _, axis = self._prepare_route()
