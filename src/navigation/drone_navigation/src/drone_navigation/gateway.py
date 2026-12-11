@@ -7,8 +7,10 @@ from std_srvs.srv import Trigger,TriggerResponse
 from mavros_msgs.msg import PositionTarget,State,EstimatorStatus,ExtendedState
 from mavros_msgs.srv import CommandBool, SetMode
 from drone_navigation.msg import NavigationCommand
-from drone_navigation.srv import ConfigureRun, ConfigureRunResponse, PauseLanding, PauseLandingResponse
-from .core import Alignment,brake,deployment,yaw,heading,rz,competing_publishers,climb_profile,descend_profile
+from drone_navigation.srv import (AnchorHold, AnchorHoldResponse, ConfigureRun, ConfigureRunResponse,
+                                  PauseLanding, PauseLandingResponse)
+from .core import (Alignment, brake, check_goal_bounds, climb_profile, competing_publishers,
+                   deployment, descend_profile, heading, rz, wrap, yaw)
 from .ros_common import *
 
 STOPPED='task stopped; prepare before next route'
@@ -24,6 +26,8 @@ LAND_PRESS_TIMEOUT=5.
 LAND_DISARM_INTERVAL=1.
 LAND_DISARM_TIMEOUT=5.
 LAND_PAUSE_MIN_HEIGHT = .20  # Keep the return leg above the indoor roof clearance.
+MAX_ANCHOR_HOLD_OFFSET_M = .08
+MAX_ANCHOR_HOLD_YAW_RAD = math.radians(8.)
 
 
 def landing_motion(odom, ground_z):
@@ -76,6 +80,7 @@ class Gateway:
             if self.require_planner:
                 self.check_planner_inflation()
         self.lock=threading.RLock();self.alignment=Alignment();self.odom=None;self.px=None;self.px_at=0.;self.state=None;self.state_at=0.;self.est=None;self.est_at=0.;self.cmd=None;self.cmd_at=0.;self.goal_stamp=None;self.expected_gen=None;self.input_ok=False;self.input_at=0.;self.fault='';self.prepared=False;self.running=False;self.was_offboard=False;self.prepared_at=0.;self.owners_ok=False;self.owners_at=0.;self.hold_p=None;self.hold_v=np.zeros(3);self.hold_yaw=0.;self.last_clock=None;self.clock_at=time.monotonic();self.terminal=None;self.arrived_at=-math.inf
+        self.clear_hold_anchor()
         # PX4 samples are only taken in pairs with LIO odometry, so their age follows the LIO limit too.
         self.odom_age=odom_timeout(self.c)
         self.last_path_cancel = rospy.Time(0)
@@ -138,6 +143,7 @@ class Gateway:
         rospy.Service('/drone_nav/takeoff',Trigger,self.takeoff)
         rospy.Service('/drone_nav/land',Trigger,self.land_start)
         rospy.Service('/drone_nav/pause_landing', PauseLanding, self.pause_landing)
+        rospy.Service('/drone_nav/anchor_hold', AnchorHold, self.anchor_hold)
         loop(self.ownership,2);loop(self.tick)
         if self.posctl_service is not None:
             # Separate from the setpoint loop. A slow MAVROS service cannot stall flight control.
@@ -167,6 +173,7 @@ class Gateway:
             if self.was_offboard and not off:
                 if m.connected and not m.armed and self.land_state in LAND_ACTIVE and self.on_ground():
                     self.land_state='DONE';self.land=None;self.hold_v=np.zeros(3);self.land_velocity_only=False;self.prepared=False;self.ready=False
+                    self.clear_hold_anchor()
                 else:self.fail('OFFBOARD exited; explicit prepare/start required');self.prepared=False
             # Freeze the latest measured hold point on the OFFBOARD edge, including
             # movement since the preceding 50 Hz tick. Never retain the prepare pose.
@@ -293,6 +300,7 @@ class Gateway:
             if self.prepared and not self.fault and self.land is None and self.land_state not in LAND_ACTIVE and self.goal_stamp is not None and m.generation==self.expected_gen and m.header.stamp>=self.goal_stamp and m.header.frame_id=='drone_odom' and fresh(m,time.monotonic()):
                 if not np.isfinite(xyz(m.position)).all() or not np.isfinite(xyz(m.velocity)).all() or not np.isfinite(xyz(m.acceleration)).all() or not math.isfinite(m.yaw) or np.linalg.norm(xyz(m.velocity))>self.c['max_vel']*1.001 or np.linalg.norm(xyz(m.acceleration))>self.c['max_acc']*1.001:
                     self.fail('invalid navigation command');return
+                self.clear_hold_anchor()
                 self.cmd=m;self.cmd_at=time.monotonic();self.running=True
     def on_pair(self,o,p):
         with self.lock:
@@ -311,10 +319,16 @@ class Gateway:
             except Exception as e:
                 if self.prepared:self.fail(str(e));self.prepared=False
                 self.alignment=Alignment()
+    def clear_hold_anchor(self):
+        self.hold_anchored = False
+        self.hold_anchor_offset_m = 0.
+
     def capture_hold(self):
+        self.clear_hold_anchor()
         if self.px is not None:
             self.hold_p=xyz(self.px.pose.pose.position);self.hold_v=np.zeros(3);self.hold_yaw=yaw(quat(self.px.pose.pose.orientation))
     def capture_brake(self):
+        self.clear_hold_anchor()
         if self.px is not None:
             self.hold_p=xyz(self.px.pose.pose.position);self.hold_v=rotation(quat(self.px.pose.pose.orientation))@xyz(self.px.twist.twist.linear);self.hold_yaw=yaw(quat(self.px.pose.pose.orientation))
     def fail(self,reason):
@@ -386,6 +400,7 @@ class Gateway:
                 return self._configure_reply(False, 'map_id mismatch: gateway has %s, requested %s' % (self.c['map_id'], req_map))
 
             # Atomically clear previous run state and apply new run parameters.
+            self.clear_hold_anchor()
             self.fault = ''
             self.prepared = False
             self.ready = False
@@ -499,6 +514,62 @@ class Gateway:
             self.land_candidate_at = self.land_press_source = None
             self.land_target_z=float(self.hold_p[2]);self.land_limit_z=z1;self.land_limit_at=None;self.land_limit_reached=False
             return TriggerResponse(True,'descending at %.2f m/s until PX4 landed; target limited to %.2f m below ground'%(self.land_v,LAND_PRESS))
+
+    def anchor_hold(self, req):
+        """Anchor a stationary hold to a bounded drone_odom position and optional heading."""
+        with self.lock:
+            wall = time.monotonic()
+            if req.run_seq != self.run_seq:
+                return AnchorHoldResponse(False, 'stale run_seq', 0.)
+            if (not self.prepared or not self.ready or self.fault or self.vertical_aborted
+                    or self.running or self.takeoff_mode or self.climb is not None
+                    or self.land is not None or self.land_state in LAND_ACTIVE or self.land_state == 'PAUSED'
+                    or self.hold_p is None):
+                return AnchorHoldResponse(False, 'gateway must be READY in stationary hold', 0.)
+            if self.real and (not self.was_offboard or self.state is None or not self.state.connected
+                              or not self.state.armed or self.state.mode != 'OFFBOARD'
+                              or wall - self.state_at >= 2. or not self.estimator_ok()):
+                return AnchorHoldResponse(False, 'fresh armed OFFBOARD state and estimator required', 0.)
+            if (not self.owners_ok or wall - self.owners_at > 1.5 or wall - self.clock_at > .3
+                    or (self.vertical_test and self.ground_z is not None and wall - self.vertical_guard_at > .5)):
+                return AnchorHoldResponse(False, 'fresh ownership, clock and supervisor required', 0.)
+            if (self.alignment.r is None or not fresh(self.odom, self.px_at, self.odom_age)
+                    or not fresh(self.px, self.px_at, self.odom_age)
+                    or not self.input_ok or wall - self.input_at > self.odom_age):
+                return AnchorHoldResponse(False, 'fresh alignment and paired odometry required', 0.)
+            if (not all(math.isfinite(v) for v in (req.x_odom, req.y_odom, req.yaw_odom, req.max_offset_m))
+                    or not 0. < req.max_offset_m <= MAX_ANCHOR_HOLD_OFFSET_M):
+                return AnchorHoldResponse(False, 'invalid anchor coordinates or max_offset_m', 0.)
+
+            target_odom = np.array([req.x_odom, req.y_odom, self.odom.pose.pose.position.z])
+            try:
+                check_goal_bounds([target_odom], self.c, ['anchor_hold'])
+            except ValueError as exc:
+                return AnchorHoldResponse(False, str(exc), 0.)
+
+            r, t = self.alignment.r, self.alignment.t
+            target_xy = (r @ target_odom + t)[:2]
+            px_xy = xyz(self.px.pose.pose.position)[:2]
+            offset = float(np.linalg.norm(target_xy - px_xy))
+            if offset > req.max_offset_m + 1e-9:
+                return AnchorHoldResponse(False, 'anchor XY offset %.1f mm exceeds %.1f mm' % (
+                    offset * 1000., req.max_offset_m * 1000.), offset)
+            if np.linalg.norm(target_xy - self.hold_p[:2]) > req.max_offset_m + 1e-9:
+                return AnchorHoldResponse(False, 'anchor XY jump from current hold exceeds limit', offset)
+
+            if req.anchor_yaw:
+                new_yaw = heading(r, req.yaw_odom)
+                px_yaw = yaw(quat(self.px.pose.pose.orientation))
+                if any(abs(wrap(new_yaw - a)) > MAX_ANCHOR_HOLD_YAW_RAD + 1e-9 for a in (px_yaw, self.hold_yaw)):
+                    return AnchorHoldResponse(False, 'anchor yaw offset exceeds limit', offset)
+                self.hold_yaw = new_yaw
+
+            self.hold_p[:2] = target_xy
+            self.hold_v = np.zeros(3)
+            self.hold_anchored = True
+            self.hold_anchor_offset_m = offset
+            return AnchorHoldResponse(True, 'anchored hold XY (offset=%.1f mm)' % (offset * 1000.), offset)
+
     def pause_landing(self, req):
         """Interrupt only this healthy descent. Hold here until a newly checked route arrives."""
         with self.lock:
@@ -650,14 +721,16 @@ class Gateway:
                     if self.ext is not None and wall-self.ext_at<1. and not self.on_ground():self.takeoff_mode=False;self.takeoff_state='DONE'
                     elif wall-self.climb_end>3.:self.fail('takeoff not detected by PX4')
             # Pre-stream at the current measured pose while the pilot is in control.
-            if self.prepared and pxok and not self.was_offboard:self.capture_hold()
+            if self.prepared and pxok and not self.was_offboard and not self.hold_anchored:self.capture_hold()
             ready=self.ready=self.prepared and not self.fault and pxok and (not self.real or (self.was_offboard and wall-self.state_at<2. and wall-self.prepared_at>=1.))
+            if self.hold_anchored and not ready:self.capture_hold()
             if self.climb is not None and not ready:self.climb=None;self.takeoff_state='STOPPED' # never resume a climb clock that kept running
             if self.land is not None and not ready:self.land=None;self.land_state='STOPPED' # never resume a descent clock that kept running
             status(self.stat,'READY' if ready else ('FAULT' if self.fault else 'PREPARED' if self.prepared else 'ALIGNING'),reason=self.fault,real_output=self.real,takeoff=self.takeoff_state,land=self.land_state,postflight_mode=self.postflight_mode,
                    land_target_z=self.land_target_z,land_ground_z=self.ground_z,land_limit_z=self.land_limit_z,land_limit_reached=self.land_limit_reached,land_press_source=self.land_press_source,
                    land_z_velocity_only=self.land_velocity_only,land_command_vz=float(self.hold_v[2]),land_disarm_requests=self.land_disarm_count,land_disarm_result=self.land_disarm_result,
                    run_seq=self.run_seq,land_session=self.land_session,vertical_test_guard=self.vertical_test,vertical_aborted=self.vertical_aborted,
+                   hold_anchored=self.hold_anchored,hold_anchor_offset_m=self.hold_anchor_offset_m,
                    allow_planner_motion=self.allow_planner_motion,rejected_planner_goals=self.rejected_planner_goals,
                    allow_short_goals=bool(self.c.get('allow_short_goals',False)),planner_inflation_error=self.planner_inflation_error,
                    **self.vertical_status)

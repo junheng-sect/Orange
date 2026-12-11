@@ -186,6 +186,7 @@ class TetherScanMission(TetherFourPointMission):
         self.roof_approach = True
         self._wait_retry_aligned(0., stopped=True)
         self.drone.reprepare(guard=self.ctx.guard)
+        self.drone.anchor_hold(self._roof_odom()[:2], self._landing_yaw, guard=self.ctx.guard)
         self._wait_retry_aligned(ROOF_SETTLE_S, stopped=False)
         self._recovering = False
 

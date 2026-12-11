@@ -8,7 +8,9 @@
 
 回位后，飞机相对首次起点的水平和高度偏差均须在 5 cm 内，相对实时车顶落点的水平误差也须在 5 cm 内，航向差不超过 5°、速度不超过 0.10 m/s，连续满足 1 s 才重新慢降。首次下降外最多重试 3 次，重试不会重复扫码、解锁或切入 OFFBOARD。若已开始下压或接触、净空不足、暂停未确认、回程受阻、飞手接管或其他守卫失败，按原流程中止。test3 仍在超差时直接中止。
 
-飞行记录中的 `landing_attempts` 保存每次下降及偏差、暂停、回位信息。使用新版需先构建 `drone_navigation` 生成 `PauseLanding` 服务，并在下次启动底座时加载新版网关和录包配置。
+`tether_test2`、`tether_test3` 和 `tether_test4` 在 `prepare` 清除返航结束状态后调用 `/drone_nav/anchor_hold`，以实时车姿和本趟起飞时记录的 `roof_offset` 计算慢降水平靶心。网关核对本趟编号、静止悬停状态、定位和坐标边界，并将水平及航向修正分别限制在 60 mm 和 8° 内，保持原 Z 设定值。任务在锚定后检查连续 1 s 停稳，再沿该水平靶心慢降。`tether_test4` 每次重试回位后也执行这一步，锚定被拒时本趟中止。
+
+飞行记录中的 `landing_anchor` 保存每次成功锚定的 `drone_odom` XY、航向和应用偏差，`landing_attempts` 保存每次下降及偏差、暂停、回位信息。`/drone_nav/gateway_status` 回显 `hold_anchored` 和 `hold_anchor_offset_m`。使用新版需先构建 `drone_navigation` 生成 `PauseLanding` 和 `AnchorHold` 服务，再启动新版底座。
 
 ## test indoor 1：室内前进 1 m
 

@@ -25,7 +25,7 @@ if _NT_DIR not in sys.path:
 from drone_navigation.core import check_goal_bounds, heading, wrap  # noqa: E402
 from drone_navigation.msg import ExecuteRouteAction, ExecuteRouteGoal  # noqa: E402
 from drone_navigation.ros_common import TakeoffTransition, fresh as ros_fresh  # noqa: E402
-from drone_navigation.srv import ConfigureRun, ConfigureRunRequest  # noqa: E402
+from drone_navigation.srv import AnchorHold, ConfigureRun, ConfigureRunRequest  # noqa: E402
 from nav_forward import ACTION_STATE, hint, path_of, rot  # noqa: E402
 from nav_land import Fc, precheck  # noqa: E402
 import nav_outdoor_full as _nav_full  # noqa: E402
@@ -184,6 +184,7 @@ class DroneSkill:
     def __init__(self, cfg, state, tf_buf, fc, *,
                  prepare=None, check=None, client=None,
                  prepare_takeoff=None, takeoff=None, land=None, set_mode=None,
+                 anchor_hold=None,
                  journal=None, real_output=True, use_planner=True,
                  clock=time, say_fn=None):
         self.cfg = cfg
@@ -206,6 +207,7 @@ class DroneSkill:
         self._takeoff_srv = takeoff
         self._land_srv = land
         self._set_mode_srv = set_mode
+        self._anchor_hold_srv = anchor_hold
 
         self.reference = None
         self.ground_z = None
@@ -265,6 +267,7 @@ class DroneSkill:
             takeoff=rospy.ServiceProxy('/drone_nav/takeoff', Trigger),
             land=rospy.ServiceProxy('/drone_nav/land', Trigger),
             set_mode=rospy.ServiceProxy('/mavros/set_mode', SetMode),
+            anchor_hold=rospy.ServiceProxy('/drone_nav/anchor_hold', AnchorHold),
             journal=journal,
             real_output=real_output,
             use_planner=use_planner,
@@ -852,6 +855,33 @@ class DroneSkill:
             if self._clock.monotonic() >= until:
                 raise MissionAbort('下一段 prepare 后网关未 READY')
             self._clock.sleep(0.05)
+
+    def anchor_hold(self, target_xy_odom, yaw_odom=None, *, max_offset_m=.06, guard):
+        guard()
+        status = self.s.st.get('gateway_status', {})
+        run_seq = status.get('run_seq')
+        if status.get('state') != 'READY' or type(run_seq) is not int:
+            raise MissionAbort('锚定车顶降落靶心失败：网关未确认本趟 READY')
+        if self._anchor_hold_srv is None:
+            self._anchor_hold_srv = rospy.ServiceProxy('/drone_nav/anchor_hold', AnchorHold)
+        x, y = map(float, target_xy_odom)
+        yaw_target = float(yaw_odom) if yaw_odom is not None else None
+        reply = self.service_call(
+            'anchor_hold', self._anchor_hold_srv, guard=guard, run_seq=run_seq, x_odom=x, y_odom=y,
+            yaw_odom=yaw_target if yaw_target is not None else 0., anchor_yaw=yaw_target is not None,
+            max_offset_m=float(max_offset_m),
+        )
+        if not reply.success:
+            raise MissionAbort('锚定车顶降落靶心失败：' + reply.message)
+        offset = float(reply.applied_offset_m)
+        if self.journal.flight is not None:
+            self.journal.flight.setdefault('landing_anchor', []).append(dict(
+                wall=self._clock.time(), run_seq=run_seq, target_xy_odom=[x, y], yaw_odom=yaw_target,
+                applied_offset_m=offset,
+            ))
+            self.journal.save()
+        self._say('已将慢降水平靶心锚定至车顶参考点（当前偏心 %.1f mm），等待连续停稳 1 s' % (offset * 1000.))
+        return offset
 
     def wait_leg_coverage(self, leg_index, goal_odom, *, guard):
         hold = self.s.pose()[0].copy()

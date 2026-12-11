@@ -221,7 +221,7 @@ class TetherFourPointMission:
         roof = self._roof_odom()
         self.drone.wait_settled(
             self._roof_odom, ROOF_XY_TOL, height_ref_z=roof[2], target_height=0.,
-            yaw_ref=self.home_yaw, seconds=seconds, speed_limit=.10, guard=self.ctx.guard,
+            yaw_ref=self.home_yaw, seconds=seconds, speed_limit=.10, guard=self.ctx.guard, stopped=seconds == 0.,
         )
 
     def _confirm_ground_mode(self):
@@ -286,6 +286,7 @@ class TetherFourPointMission:
                               check_segment=True, max_map_z=MAX_MAP_Z)
         self._wait_roof_settled(0.)
         self.drone.reprepare(guard=self.ctx.guard)
+        self.drone.anchor_hold(self._roof_odom()[:2], self.home_yaw, guard=self.ctx.guard)
         self._wait_roof_settled(ROOF_SETTLE_S)
         self._land_on_roof()
         self._confirm_ground_mode()

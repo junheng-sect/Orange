@@ -10,11 +10,11 @@ import rospy
 from mavros_msgs.msg import EstimatorStatus, ExtendedState, PositionTarget, State
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Bool
-from drone_navigation.core import descend_profile
+from drone_navigation.core import descend_profile, rz
 from drone_navigation.gateway import (FastPressCandidate, Gateway, LAND_PRESS, LAND_CONFIRM_GRACE,
                                       LAND_PRESS_TIMEOUT, LAND_CANDIDATE_HOLD, LAND_DISARM_TIMEOUT)
 from drone_navigation.msg import NavigationCommand
-from drone_navigation.srv import PauseLandingRequest
+from drone_navigation.srv import AnchorHoldRequest, PauseLandingRequest
 from drone_navigation.ros_common import put, xyz
 
 CONFIG = {'max_vel': 1., 'max_acc': 1., 'max_vel_z': .3, 'max_acc_z': .3, 'takeoff_height': 1.}
@@ -176,6 +176,121 @@ class GatewayLandTests(unittest.TestCase):
         self.refresh(g, p=(1.082, 2., .45))
         g.tick()
         return g, PauseLandingRequest(g.run_seq, g.land_session, self.now)
+
+    def anchoring(self):
+        g = self.airborne(config=dict(CONFIG, bounds_min=[0., 0., 0.], bounds_max=[4., 4., 4.]))
+        g.run_seq = 7
+        g.odom = self.odom()
+        req = AnchorHoldRequest(g.run_seq, 1.03, 1.98, .35, True, .06)
+        return g, req
+
+    def test_anchor_hold_updates_xy_and_yaw_preserving_z_and_flows_into_land(self):
+        g, req = self.anchoring()
+        r = g.alignment.r = rz(.4)
+        measured = xyz(g.px.pose.pose.position)
+        g.alignment.t = measured - r @ measured
+        g.hold_p[2] += .015
+        start_z = g.hold_p[2]
+        req.yaw_odom -= .4
+        expected_xy = (r @ [req.x_odom, req.y_odom, 1.05] + g.alignment.t)[:2]
+        applied = g.anchor_hold(req)
+        self.assertTrue(applied.success, applied.message)
+        self.assertAlmostEqual(applied.applied_offset_m, math.hypot(.03, .02))
+        self.assertEqual(g.hold_p[2], start_z)
+        g.tick()
+        np.testing.assert_allclose(xyz(self.sent(g).position), [*expected_xy, start_z])
+        np.testing.assert_array_equal(xyz(self.sent(g).velocity), [0., 0., 0.])
+        self.assertAlmostEqual(self.sent(g).yaw, .35)
+        status = json.loads(g.stat.publish.call_args.args[0].data)
+        self.assertTrue(status['hold_anchored'])
+        self.assertEqual(status['hold_anchor_offset_m'], applied.applied_offset_m)
+
+        self.assertTrue(g.land_start(None).success)
+        for state, airborne in (('DESCENDING', True), ('PRESSING', True), ('TOUCHED', False)):
+            self.now += .2
+            self.refresh(g, p=(1., 2., .09 if airborne else .05), airborne=airborne)
+            source = 'low_slow_hold' if state == 'PRESSING' else None
+            with patch.object(g, 'press_source', return_value=source):
+                g.tick()
+            self.assertEqual(g.land_state, state)
+            np.testing.assert_allclose(xyz(self.sent(g).position)[:2], expected_xy)
+            self.assertAlmostEqual(self.sent(g).yaw, .35)
+
+    def test_anchor_hold_rejects_excessive_xy_or_yaw_offset(self):
+        for changes, reason in ((dict(x_odom=1.061), 'XY offset'), (dict(max_offset_m=.081), 'max_offset_m'),
+                                (dict(yaw_odom=.3 + math.radians(8.1)), 'yaw offset')):
+            with self.subTest(changes=changes):
+                g, req = self.anchoring()
+                for key, value in changes.items():
+                    setattr(req, key, value)
+                before = g.hold_p.copy(), g.hold_yaw
+                reply = g.anchor_hold(req)
+                self.assertFalse(reply.success)
+                self.assertIn(reason, reply.message)
+                np.testing.assert_array_equal(g.hold_p, before[0])
+                self.assertEqual(g.hold_yaw, before[1])
+                self.assertFalse(g.hold_anchored)
+        g, req = self.anchoring()
+        req.anchor_yaw, req.yaw_odom = False, 1.5
+        before_yaw = g.hold_yaw
+        self.assertTrue(g.anchor_hold(req).success)
+        self.assertEqual(g.hold_yaw, before_yaw)
+        req.x_odom, req.y_odom = .945, 2.
+        reply = g.anchor_hold(req)
+        self.assertFalse(reply.success)
+        self.assertIn('XY jump', reply.message)
+        np.testing.assert_allclose(g.hold_p[:2], [1.03, 1.98])
+
+    def test_anchor_hold_rejects_stale_run_seq_or_non_stationary_state(self):
+        for changes in (dict(run_seq=8), dict(prepared=False), dict(ready=False), dict(fault='test'),
+                        dict(running=True), dict(climb=object()), dict(land=object()),
+                        dict(land_state='DESCENDING'), dict(land_state='PRESSING'),
+                        dict(land_state='TOUCHED'), dict(land_state='PAUSED'), dict(was_offboard=False),
+                        dict(state_at=0.), dict(odom=None), dict(px_at=0.), dict(input_at=0.),
+                        dict(input_ok=False), dict(owners_ok=False)):
+            with self.subTest(changes=changes):
+                g, req = self.anchoring()
+                for key, value in changes.items():
+                    setattr(g, key, value)
+                before = g.hold_p.copy()
+                self.assertFalse(g.anchor_hold(req).success)
+                np.testing.assert_array_equal(g.hold_p, before)
+                self.assertFalse(g.hold_anchored)
+
+    def test_anchor_hold_rejects_out_of_bounds_or_non_finite(self):
+        for key, value in (('x_odom', 4.01), ('x_odom', math.nan), ('y_odom', math.inf),
+                           ('yaw_odom', -math.inf), ('max_offset_m', math.nan), ('max_offset_m', 0.)):
+            with self.subTest(key=key, value=value):
+                g, req = self.anchoring()
+                before = g.hold_p.copy()
+                setattr(req, key, value)
+                self.assertFalse(g.anchor_hold(req).success)
+                np.testing.assert_array_equal(g.hold_p, before)
+
+    def test_anchor_hold_flag_resets_on_prepare_or_motion(self):
+        for reset in ('prepare', 'command', 'fault', 'takeover', 'state_timeout', 'brake'):
+            with self.subTest(reset=reset):
+                g, req = self.anchoring()
+                self.assertTrue(g.anchor_hold(req).success)
+                if reset == 'prepare':
+                    self.assertTrue(g.prepare(None).success)
+                elif reset == 'command':
+                    cmd = NavigationCommand(generation=3)
+                    cmd.header.seq, cmd.header.stamp, cmd.header.frame_id = 3, rospy.Time.now(), 'drone_odom'
+                    g.on_goal(cmd)
+                    g.on_cmd(cmd)
+                    self.assertTrue(g.running)
+                elif reset == 'fault':
+                    g.fail('test fault')
+                elif reset == 'takeover':
+                    g.on_state(State(connected=True, armed=True, mode='POSCTL'))
+                elif reset == 'state_timeout':
+                    g.state_at = self.now - 2.1
+                    g.tick()
+                else:
+                    g.capture_brake()
+                self.assertFalse(g.hold_anchored)
+                self.assertEqual(g.hold_anchor_offset_m, 0.)
 
     def test_pause_freezes_measured_pose_and_never_resumes_old_descent(self):
         g, req = self.descending()

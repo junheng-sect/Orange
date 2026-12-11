@@ -234,7 +234,8 @@ class LandingRetryTests(FourPointFlightFixture, unittest.TestCase):
                 h.position[0] = -.045  # Inside roof tolerance, 60 mm away from the saved start.
                 h.publish()
 
-        return self.flight(mission_factory=build, extra_telemetry=telemetry)
+        return self.flight(mission_factory=build, extra_telemetry=telemetry,
+                           reject_anchor=2 if scenario == 'retry_anchor_reject' else None)
 
     def test_return_to_same_start_and_recheck_before_each_descent(self):
         h, car, _, _, _, ok = self.retry_flight(3)
@@ -247,12 +248,26 @@ class LandingRetryTests(FourPointFlightFixture, unittest.TestCase):
         self.assertEqual(h.takeoff_calls, 1)
         self.assertEqual([mode for _, mode in h.mode_calls], ['OFFBOARD'])
         self.assertEqual([a['result'] for a in journal.flight['landing_attempts']], ['drift'] * 3 + ['landed'])
-        for leg, entry in zip(journal.record['legs'][-3:], journal.flight['landing_attempts'][:3]):
+        anchors = journal.flight['landing_anchor']
+        self.assertEqual(len(anchors), 4)
+        for anchor in anchors:
+            np.testing.assert_allclose(anchor['target_xy_odom'], h.runner.home[:2], atol=1e-12)
+            self.assertEqual(anchor['run_seq'], 7)
+        self.assertAlmostEqual(anchors[0]['applied_offset_m'], .015)
+        for leg, entry, anchor in zip(journal.record['legs'][-3:], journal.flight['landing_attempts'][:3], anchors[1:]):
             np.testing.assert_allclose(leg['goal_odom'], journal.flight['landing_start_odom'])
             self.assertAlmostEqual(leg['goal_yaw_map_deg'], math.degrees(h.map_yaw + journal.flight['landing_start_yaw_rad']))
-            self.assertGreaterEqual(entry['realigned_wall'] - leg['end_wall'], 1.)
+            self.assertEqual(anchor['yaw_odom'], journal.flight['landing_start_yaw_rad'])
+            self.assertGreater(anchor['wall'], leg['end_wall'])
+            self.assertGreaterEqual(entry['realigned_wall'] - anchor['wall'], 1. - 1e-9)
         self.assertAlmostEqual(journal.flight['landing_max_xy_error_m'], .0817)
         car.stop_and_verify.assert_not_called()
+
+    def test_retry_anchor_rejection_does_not_redescend(self):
+        h, _, _, _, _, ok = self.retry_flight(scenario='retry_anchor_reject')
+        self.assertFalse(ok)
+        self.assertIn('锚定车顶降落靶心失败：anchor denied', h.runner.journal.flight['reason'])
+        self.assertEqual((h.land_calls, len(h.anchor_calls), len(h.pauses)), (1, 2, 1))
 
     def test_fourth_drift_aborts_without_fifth_descent(self):
         h, car, winch, _, _, ok = self.retry_flight(4)
