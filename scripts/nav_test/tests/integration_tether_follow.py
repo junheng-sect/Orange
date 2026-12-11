@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
@@ -21,7 +22,6 @@ from traj_utils.srv import CheckTrajectory, CheckTrajectoryResponse
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / 'scripts/nav_test'), str(ROOT / 'scripts/rc_record'),
                 str(ROOT / 'src/navigation/car_motion/test')]
-from bag_recorder_node import RcBagRecorder
 from car_bridge.calib import signature
 from car_motion.node import CarMotionNode
 from drone_navigation.gateway import Gateway
@@ -106,13 +106,18 @@ def main(folder):
         return CheckTrajectoryResponse(valid=kind != 'obstacle', reason='fixture obstacle')
     rospy.Service('/drone_nav/check_trajectory', CheckTrajectory, clearance)
 
+    ticks = 0
+
     def tick(_):
+        nonlocal ticks
+        ticks += 1
         stamp = rospy.Time.now()
         pose = PoseStamped()
         pose.header.stamp, pose.header.frame_id = (stamp, 'map')
         pose.pose.orientation.w = 1.0
         pose.pose.position.x, pose.pose.position.y = (fake.x, fake.y)
-        pos.publish(pose)
+        if ticks % 3 == 1:
+            pos.publish(pose)
         vel = TwistStamped()
         vel.header.frame_id = 'car_base'
         delay = min(0.2, 0.8 * (time.monotonic() - injection['since'])) if injection['kind'] == 'skew' else 0.0
@@ -120,7 +125,8 @@ def main(folder):
         vel.twist.linear.x = fake.v
         if injection['kind'] != 'loss':
             twist.publish(vel)
-        bridge.publish(car_status)
+        if ticks % 50 == 1:
+            bridge.publish(car_status)
         od = Odometry()
         od.header.stamp = stamp
         od.pose.pose.orientation.w = 1.0
@@ -135,11 +141,11 @@ def main(folder):
     timer = rospy.Timer(rospy.Duration(0.02), tick)
     topics = ['/car/twist', '/drone_nav/roof_follow_command', '/drone_nav/cancel',
               '/drone_nav/setpoint_preview', '/drone_nav/gateway_status', '/car_motion/status']
-    rospy.set_param('~topics', topics)
-    rospy.set_param('~bag_directory', str(folder))
-    rospy.set_param('~release_tail_s', 0.0)
-    rospy.set_param('~bag_prefix', 'follow')
-    recorder = RcBagRecorder()
+    rospy.set_param('/rc_bag_recorder', dict(topics=topics, bag_directory=str(folder),
+                                            release_tail_s=0.0, bag_prefix='follow'))
+    recording = []
+    rospy.Subscriber('/rc_record/bag_path', String, lambda msg: recording.append(msg.data))
+    recorder = subprocess.Popen([sys.executable, str(ROOT / 'scripts/rc_record/bag_recorder_node.py')])
     rc = rospy.Publisher('/mavros/rc/in', RCIn, queue_size=10)
 
     def switch(high):
@@ -151,7 +157,7 @@ def main(folder):
         wait(lambda: vehicle.link.snapshot()['stopped'] and rc.get_num_connections() > 0)
         switch(False)
         switch(True)
-        wait(lambda: recorder._bag is not None)
+        wait(lambda: recording and recording[-1].startswith('OPEN '))
         client = CarMotionClient(task_id='fixture', expected_map_id=fake.map_id, prepared_motion=True)
         for index, kind in enumerate(('loss', 'skew', 'obstacle', 'timeout', 'external', 'path', 'goal'), 1):
             injection['kind'] = ''
@@ -181,7 +187,13 @@ def main(folder):
                 follow.start(0.0, 0.0, np.array([1.0, 0.0]), follow.guard)
                 wait(lambda: follow.clearance_ready.is_set() and gateway.running)
                 if kind in ('path', 'goal'):
-                    parked = client.navigate(follow.guard, distance=1.0)
+                    try:
+                        parked = client.navigate(follow.guard, distance=1.0)
+                    except MissionAbort as err:
+                        journal.flight.update(end='ABORTED', end_ros=rospy.Time.now().to_sec(), reason=str(err))
+                        mission._abort(str(err))
+                        journal.save()
+                        raise
                     follow.parked = roof.target_above(parked, 0.0, 0.7)
                     wait(lambda: np.linalg.norm(follow.reference[1]) <= 0.01 and
                          np.linalg.norm(follow.reference[0] - follow.parked[:2]) <= 0.015)
@@ -189,6 +201,10 @@ def main(folder):
                     assert gateway.follow_profile == follow.profile and (not gateway.running)
                     assert not gateway.fault
                     client.landing_allowed()
+                    journal.flight.update(end='PARKED_HOLD', car_mode=mode,
+                                          gateway_follow_profile=gateway.follow_profile)
+                    mission._record_follow()
+                    journal.save()
                     print(kind, 'parked and transferred to stationary roof hold', flush=True)
                     continue
 
@@ -216,13 +232,15 @@ def main(folder):
                 for child in proc:
                     child.wait(timeout=5)
         switch(False)
-        wait(lambda: recorder._bag is None)
+        wait(lambda: recording and recording[-1].startswith('CLOSED '))
         verify_bag(folder, topics)
     finally:
         if client:
             client.close()
         timer.shutdown()
-        recorder.close()
+        timer.join(1.)
+        recorder.send_signal(signal.SIGINT)
+        recorder.wait(timeout=8)
         vehicle.shutdown()
         fake.close()
         rospy.signal_shutdown('fixture complete')

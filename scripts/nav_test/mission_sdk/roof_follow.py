@@ -76,7 +76,9 @@ class RoofFollow:
         self.last_clearance = None
         self.parked = None
         self.reference = None
-        self.check = rospy.ServiceProxy('/drone_nav/check_trajectory', CheckTrajectory)
+        # Only one request is in flight. Reuse its TCPROS connection for this trip;
+        # a transport failure is reported to the guard like any other failed check.
+        self.check = rospy.ServiceProxy('/drone_nav/check_trajectory', CheckTrajectory, persistent=True)
         self.set_mode = rospy.ServiceProxy('/drone_nav/set_roof_follow', SetRoofFollow)
         self.command = rospy.Publisher('/drone_nav/roof_follow_command', NavigationCommand, queue_size=1)
         self.cancel = rospy.Publisher('/drone_nav/cancel', Empty, queue_size=1)
@@ -188,6 +190,7 @@ class RoofFollow:
         self.stop.set()
         if self.worker is not None:
             self.worker.join(.5)
+        self.check.close()
         for subscriber in self.subscribers:
             subscriber.unregister()
 
