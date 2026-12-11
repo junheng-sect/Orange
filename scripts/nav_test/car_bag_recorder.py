@@ -21,6 +21,20 @@ import time
 from urllib.parse import urlparse
 from urllib.request import urlopen
 
+# The recorder also runs directly before a catkin environment has been sourced.
+try:
+    from car_bridge.clock import measure
+except ModuleNotFoundError as exc:
+    if exc.name not in ('car_bridge', 'car_bridge.clock'):
+        raise
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src/localization/car_bridge/src'))
+    from car_bridge.clock import measure
+
+
+def format_clock_offset(offset):
+    return '未测得' if offset is None else '%+.3f s' % offset
+
+
 DEFAULT_TOPICS = (
     '/scan',
     '/scan_1',
@@ -345,7 +359,7 @@ class CarBagRecorder:
                  duration_s=DEFAULT_DURATION_S, remote_base=REMOTE_BASE_DIR,
                  bag_name=DEFAULT_BAG_NAME, min_free_mb=MIN_FREE_MB,
                  http_ttl_s=HTTP_TTL_S, verify_bag_fn=verify_local_bag,
-                 download_fn=download_file_verified):
+                 download_fn=download_file_verified, clock_probe=None):
         self.endpoint = endpoint
         self.host, self.port = parse_car_endpoint(endpoint)
         self.ssh = ssh_client or RobotSshClient(endpoint)
@@ -357,6 +371,25 @@ class CarBagRecorder:
         self.http_ttl_s = int(http_ttl_s)
         self.verify_bag_fn = verify_bag_fn
         self.download_fn = download_fn
+        self.clock_probe = clock_probe or (lambda: measure(RobotSshClient(self.endpoint)._open))
+
+    def _event_clock(self, prefix, car_wall, board_received):
+        # The event occurs on the car. Use an independent probe to translate it.
+        # Losing timing metadata must never strand an active recorder or its bag.
+        try:
+            probe = self.clock_probe()
+            offset = probe['offset_s']
+            error = None
+        except Exception as exc:
+            probe, offset, error = None, None, str(exc)
+        return {
+            prefix + '_car_wall_s': car_wall,
+            prefix + '_board_wall_s': car_wall + offset if offset is not None else board_received,
+            prefix + '_board_time_source': 'car_event_plus_offset' if probe else 'board_receipt',
+            prefix + '_clock_offset_s': offset,
+            prefix + '_clock_probe': probe,
+            prefix + '_clock_error': error,
+        }
 
     def cleanup_stale(self):
         base_q = shlex.quote(self.remote_base)
@@ -401,7 +434,6 @@ echo "CAR_BAG_STALE_STOPPED=$stopped"
         topics_q = ' '.join(shlex.quote(t) for t in self.topics)
 
         stale_stopped = self.cleanup_stale()
-        t_before = time.time()
         cmd = f"""
 set -u
 BASE={shlex.quote(self.remote_base)}
@@ -454,7 +486,6 @@ exit 1
             tail = ' | '.join(line.strip() for line in out.splitlines()[-5:] if line.strip())
             raise CarBagError('小车 rosbag 启动未就绪：%s' % (tail or '无输出'))
 
-        board_wall = 0.5 * (t_before + t_after)
         car_wall = float(kv['CAR_BAG_CAR_WALL'])
         state = {
             'session_id': session_id,
@@ -470,9 +501,7 @@ exit 1
             'duration_limit_s': self.duration_s,
             'avail_mb_at_start': int(kv.get('CAR_BAG_AVAIL_MB', '0')),
             'stale_stopped': stale_stopped,
-            'start_board_wall_s': board_wall,
-            'start_car_wall_s': car_wall,
-            'start_clock_offset_s': board_wall - car_wall,
+            **self._event_clock('start', car_wall, t_after),
             'out_dir': str(out_dir) if out_dir else None,
         }
         write_json_atomic(state_path, state)
@@ -483,7 +512,6 @@ exit 1
         remote_bag = state['remote_bag']
         pid = int(state['pid'])
         starttime = str(state['starttime'])
-        t_before = time.time()
         cmd = f"""
 set -u
 PID={pid}
@@ -540,14 +568,11 @@ echo "CAR_BAG_STOPPED=1"
             raise CarBagError('小车录包仍停留在 .bag.active，索引未封口')
         if kv.get('CAR_BAG_STOPPED') != '1' or 'CAR_BAG_SIZE' not in kv or 'CAR_BAG_SHA256' not in kv:
             raise CarBagError('小车录包文件缺失或元数据读取失败：%s' % out.strip()[:240])
-        board_wall = 0.5 * (t_before + t_after)
         car_wall = float(kv['CAR_BAG_END_CAR_WALL'])
         return {
             'size_bytes': int(kv['CAR_BAG_SIZE']),
             'sha256': kv['CAR_BAG_SHA256'],
-            'end_board_wall_s': board_wall,
-            'end_car_wall_s': car_wall,
-            'end_clock_offset_s': board_wall - car_wall,
+            **self._event_clock('end', car_wall, t_after),
         }
 
     def _start_remote_http(self, state, token):
@@ -627,6 +652,7 @@ echo "CAR_BAG_HTTP_STOPPED=1"
         if not state_path.is_file():
             raise CarBagError('找不到小车录包状态文件：%s' % state_path)
         state = json.loads(state_path.read_text(encoding='utf-8'))
+        completed_stop = state.pop('completed_stop', None)
         target_dir = Path(out_dir or state.get('out_dir') or '.')
         target_dir.mkdir(parents=True, exist_ok=True)
         bag_name = state.get('bag_name') or self.bag_name
@@ -645,10 +671,27 @@ echo "CAR_BAG_HTTP_STOPPED=1"
         http_pid = None
         http_st = ''
         try:
-            stop_info = self._stop_remote_recorder(state)
+            stop_info = completed_stop
+            if stop_info is None:
+                stop_info = self._stop_remote_recorder(state)
+                # Download retries reuse the original event time, digest and clock probe.
+                write_json_atomic(state_path, dict(state, completed_stop=stop_info))
             meta.update(stop_info)
-            meta['clock_offset_s'] = 0.5 * (state['start_clock_offset_s'] + stop_info['end_clock_offset_s'])
             meta['duration_s'] = stop_info['end_board_wall_s'] - state['start_board_wall_s']
+            start_probe = state.get('start_clock_probe')
+            end_probe = stop_info.get('end_clock_probe')
+            meta['clock_offset_s'] = None
+            if start_probe and end_probe:
+                change = abs(start_probe['offset_s'] - end_probe['offset_s'])
+                # Allow 100 ppm relative drift plus the uncertainty of both probes.
+                limit = (max(0., meta['duration_s']) * 1e-4 + start_probe['uncertainty_s']
+                         + end_probe['uncertainty_s'])
+                if change <= limit:
+                    meta['clock_offset_s'] = (start_probe['offset_s'] + end_probe['offset_s']) / 2
+                else:
+                    meta['clock_warning'] = '起止钟差不一致，分段复核时间基准'
+            else:
+                meta['clock_warning'] = '缺少独立起止探针或为旧版状态，整包钟差未知'
 
             token = secrets.token_hex(16)
             http_port, http_pid, http_st = self._start_remote_http(state, token)
@@ -826,8 +869,8 @@ class CarBagWatcher:
             'status_count': None,
         }
         self.log(
-            'CH6 开：小车本机录包已启动 %s（目录 %s，M65 %s，pid %d，时钟差 %+.2f s）'
-            % (bag_name, target_dir, state['car_host'], state['pid'], state['start_clock_offset_s'])
+            'CH6 开：小车本机录包已启动 %s（目录 %s，M65 %s，pid %d，时钟差 %s）'
+            % (bag_name, target_dir, state['car_host'], state['pid'], format_clock_offset(state['start_clock_offset_s']))
         )
 
     def _close_active(self):
@@ -1027,7 +1070,7 @@ def main(argv=None):
             state = rec.start(args.state, out_dir=args.out, session_id=args.session_id)
             print(
                 f'小车录包已启动（M65 {state["car_host"]}，pid {state["pid"]}，'
-                f'剩余磁盘 {state["avail_mb_at_start"]} MB，时钟差 {state["start_clock_offset_s"]:+.2f} s）',
+                f'剩余磁盘 {state["avail_mb_at_start"]} MB，时钟差 {format_clock_offset(state["start_clock_offset_s"])}）',
                 flush=True,
             )
             return 0

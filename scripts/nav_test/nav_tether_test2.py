@@ -195,9 +195,9 @@ class FollowFlight:
             raise MissionAbort('预计起飞终点超过室内地图限高 1.70 m')
         return target
 
-    def _height_yaw_ok(self, p, yaw):
+    def _height_yaw_ok(self, p, yaw, *, yaw_tolerance_deg=5.0):
         return (abs(p[2] - self.home[2] - self.a.height) <= 0.10
-                and abs(wrap(yaw - self.home_yaw)) <= math.radians(5))
+                and abs(wrap(yaw - self.home_yaw)) <= math.radians(yaw_tolerance_deg))
 
     def _guard_follow_and_winch(self):
         if self.home is None:
@@ -211,7 +211,7 @@ class FollowFlight:
         if self.s.phase in ('TAKEOFF', 'HOVER') and np.linalg.norm(p[:2] - self.home[:2]) > 0.15:
             raise MissionAbort('车顶起飞或悬停期间偏离起飞点')
         if self.s.phase == 'ROUTE':
-            if not self._height_yaw_ok(p, yaw):
+            if not self._height_yaw_ok(p, yaw, yaw_tolerance_deg=8.0):
                 raise MissionAbort('飞机偏离前飞高度或起飞航向')
             d = self.forward_goal[:2] - self.home[:2]
             along = np.clip(np.dot(p[:2] - self.home[:2], d) / np.dot(d, d), 0.0, 1.0)

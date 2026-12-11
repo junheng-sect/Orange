@@ -2,10 +2,10 @@
 
   /tf_static  map -> drone_map   map_frame.yaml; only when --drone-map is the calibrated drone map
               map -> car_map     map_frame.yaml; only when the site has a registered car map
-  /tf         car_map -> car_base  every /tracked_pose (10 Hz), z = car_base_height, board receive time
+  /tf         car_map -> car_base  every fresh /tracked_pose, z = car_base_height, board-aligned source time
   /car/pose   PoseStamped, map <- car_base, same stamp as the TF
   /car/status latched JSON at 1 Hz: online, age_s, map_ok, score, why, valid
-The car clock is not synced with the board, so stamps are the board's receive time (rosbridge throttle <= 0.1 s).
+Source timestamps are translated with /rosapi/get_time. Receive time tracks link health.
 A car map id other than the calibrated one (or no car map registered for the site) withholds car_base and /car/pose; status says why.
 """
 import argparse
@@ -15,9 +15,11 @@ import os
 import threading
 import time
 from . import calib
+from .clock import ClockMonitor, ros_seconds
 
-CAR_STALE_S=1.  # /tracked_pose is throttled to 10 Hz
-TOPICS=(('/tracked_pose',100),('/current_floormap',0),('/location_status',0),('/androidmsg_locationstatus',0),('/local_global_score',1000))
+CAR_STALE_S=1.  # telemetry link timeout
+MAX_POSE_AGE_S = 0.5
+TOPICS=(('/tracked_pose',0),('/current_floormap',0),('/location_status',0),('/androidmsg_locationstatus',0),('/local_global_score',1000))
 
 
 def location_ok(loc,android_loc=None):
@@ -34,9 +36,12 @@ class Bridge(threading.Thread):
     """Latest message per topic from the car rosbridge; subscribe only, reconnect every 2 s.
     on_message(topic, msg, monotonic_receive_time) runs in this thread."""
 
-    def __init__(self,url,on_message=None):
+    def __init__(self,url,on_message=None,board_now=None):
         super().__init__(daemon=True);self.url=url;self.on_message=on_message;self.lock=threading.Lock();self.latest={}
         self.stop=threading.Event();self.ws=None;self.last_error=None
+        self.board_now = board_now
+        self.receive_wall = None
+        self.clock = None
 
     def get(self,topic,max_age=None):
         with self.lock:r=self.latest.get(topic)
@@ -52,18 +57,28 @@ class Bridge(threading.Thread):
             try:
                 self.ws=ws=websocket.create_connection(self.url,timeout=3)
                 self.last_error=None
+                if self.board_now:
+                    self.clock = ClockMonitor(self.url, self.board_now)
+                    self.clock.start()
                 for topic,ms in TOPICS:ws.send(json.dumps(dict(op='subscribe',topic=topic,throttle_rate=ms,queue_length=1)))
                 last=time.monotonic()
-                while not self.stop.is_set() and time.monotonic()-last<5:  # tracked_pose comes at 10 Hz
-                    try:m=json.loads(ws.recv())
+                while not self.stop.is_set() and time.monotonic()-last<5:
+                    try:
+                        raw = ws.recv()
+                        received = time.monotonic()
+                        self.receive_wall = self.board_now() if self.board_now else None
+                        m = json.loads(raw)
                     except websocket.WebSocketTimeoutException:continue
                     if m.get('op')=='publish':
-                        last=time.monotonic()
+                        last=received
                         with self.lock:self.latest[m['topic']]=(last,m['msg'])
                         if self.on_message:self.on_message(m['topic'],m['msg'],last)
             except Exception as exc:  # rosbridge offline, restarting, or malformed frame
                 self.last_error=str(exc)
             finally:
+                if self.clock:
+                    self.clock.stopped.set()
+                    self.clock = None
                 with self.lock:self.latest.clear()
                 if self.on_message:self.on_message('disconnect',{},time.monotonic())
                 try:self.ws.close()
@@ -111,7 +126,13 @@ class CarBridgeNode:
         else:rospy.logerr('car_bridge: 无人机图 %s 不是标定用的 %s，不发 map->drone_map'%(name,F['drone_map']))
         self.static.sendTransform(static)
         self.last_why=None
-        self.bridge=Bridge(url,self.on_message)
+        self.timing_lock = threading.RLock()
+        self.source_stamp = None
+        self.published_stamp = None
+        self.received_age = None
+        self.accepted_generation = None
+        self.timing_reason = 'clock acquiring'
+        self.bridge=Bridge(url,self.on_message,rospy.get_time)
         if importlib.util.find_spec('websocket') is None:rospy.logerr('car_bridge: 缺 websocket-client（pip3 install --user websocket-client），连不了车')
         else:self.bridge.start()
         rospy.on_shutdown(self.bridge.stop.set)
@@ -126,18 +147,73 @@ class CarBridgeNode:
 
     def on_message(self,topic,msg,_received):
         if self.rospy.is_shutdown():return
-        pose,why=car_state(self.bridge,self.F)
-        if why!=self.last_why:self.last_why=why;self.publish_status()
-        if pose is None or topic!='/tracked_pose':return
-        stamp=self.rospy.Time.now();T=calib.car_base(self.F,pose)
+        with self.timing_lock:
+            if topic == 'disconnect':
+                self.source_stamp = self.accepted_generation = self.received_age = None
+                self.timing_reason = 'car offline'
+            pose, why = car_state(self.bridge, self.F)
+            if topic == '/tracked_pose':
+                self.accepted_generation = None
+                self.received_age = None
+                if pose is not None:
+                    try:
+                        self.publish_pose(pose)
+                        self.timing_reason = ''
+                    except (KeyError, TypeError, ValueError) as exc:
+                        self.timing_reason = str(exc)
+                else:
+                    self.timing_reason = why
+            why = why or self.timing_reason
+            if why != self.last_why:
+                self.last_why = why
+                self.publish_status()
+
+    def publish_pose(self, pose):
+        source = ros_seconds(pose['header']['stamp'])
+        clock = self.bridge.clock
+        if self.source_stamp is not None and source < self.source_stamp:
+            self.source_stamp = source
+            if clock:
+                clock.invalidate('car source time went backwards')
+            raise ValueError('car source time went backwards')
+        if source == self.source_stamp:
+            raise ValueError('duplicate car source time')
+        self.source_stamp = source
+        sample, generation, reason = clock.snapshot() if clock else (None, None, 'clock acquiring')
+        if sample is None:
+            raise ValueError(reason)
+        corrected = source + sample['offset_s']
+        self.received_age = self.bridge.receive_wall - corrected
+        if self.received_age < 0 or self.received_age > MAX_POSE_AGE_S:
+            raise ValueError('car source time is future or stale')
+        if self.published_stamp is not None and corrected <= self.published_stamp:
+            raise ValueError('corrected car time did not advance')
+        stamp = self.rospy.Time.from_sec(corrected)
+        T = calib.car_base(self.F, pose)
         self.dynamic.sendTransform(self.tf('car_map','car_base',T,stamp))
         M=self.F['map_car']@T;ps=self.Pose();ps.header.stamp=stamp;ps.header.frame_id='map'
         ps.pose.position.x,ps.pose.position.y,ps.pose.position.z=M[:3,3]
         ps.pose.orientation.x,ps.pose.orientation.y,ps.pose.orientation.z,ps.pose.orientation.w=calib.quat_yaw(calib.yaw(M))
         self.pub_pose.publish(ps)
+        self.published_stamp = corrected
+        self.accepted_generation = generation
 
     def publish_status(self,_event=None):
-        s=status(self.bridge,self.F,time.monotonic());s['stamp']=self.rospy.Time.now().to_sec()
+        with self.timing_lock:
+            s = status(self.bridge, self.F, time.monotonic())
+            s['stamp'] = self.rospy.get_time()
+            clock = self.bridge.clock
+            sample, generation, reason = clock.snapshot() if clock else (None, None, 'clock offline')
+            age = None if self.published_stamp is None else s['stamp'] - self.published_stamp
+            s.update(clock=sample, clock_status=reason or 'ok', receive_age_s=s['age_s'],
+                     pose_age_s=age, pose_age_at_receive_s=self.received_age)
+            if s['valid']:
+                why = self.timing_reason
+                if sample is None or self.accepted_generation != generation:
+                    why = why or reason or 'waiting for a synchronized pose'
+                if age is None or not 0 <= age <= MAX_POSE_AGE_S:
+                    why = why or 'car source time is future or stale'
+                s.update(valid=not why, why=why)
         s.update(calibration=self.signature, drone_map=self.F['drone_map'], drone_map_ok=self.drone_map_ok, car_base_height=self.F['height'])
         self.pub_status.publish(self.String(data=json.dumps(s,ensure_ascii=False)))
 
