@@ -273,3 +273,54 @@ The main structure of this UAV is 3d printed (Aluminum or PLA), the .stl file wi
 ## 6.Acknowledgments
 
 Thanks for LOAM(J. Zhang and S. Singh. LOAM: Lidar Odometry and Mapping in Real-time), [Livox_Mapping](https://github.com/Livox-SDK/livox_mapping), [LINS](https://github.com/ChaoqinRobotics/LINS---LiDAR-inertial-SLAM) and [Loam_Livox](https://github.com/hku-mars/loam_livox).
+
+## 几何退化诊断（MID-360S）
+
+每次发布 `/Odometry` 时，`/fastlio/degeneracy` 使用同一雷达帧末时间戳和
+`camera_init` 坐标系。诊断取末次有效 IESKF 迭代的前六列雅可比，输出
+`H_poseᵀ H_pose`、升序特征值、条件数（上限 `1e9`）和最弱轴。
+平移轴在 `camera_init`，旋转轴在 `body`。特征向量的正负表示同一条轴。
+首次雷达帧、IMU 初始化和地图种子等未发布里程计的帧由回放审计记录。
+若一帧尝试了 IESKF 更新但没有有效点到面约束，诊断标为 `valid=false`。
+
+`config/mid360s.yaml` 的 `degeneracy/enable` 默认为 `true`。未设置该参数的
+雷达配置保持诊断关闭。`eig_threshold_trans` 和 `eig_threshold_rot` 的默认值
+各为 `100.0`，用于标记低于阈值的有效帧。
+`rc_record` 默认订阅诊断，原始雷达点云仍由 `record_raw_cloud` 单独控制。
+
+### 回放和分析
+
+在 Docker Noetic 或板端的独立 ROS master 上启动一份新的 FAST-LIO。每个 bag
+重启一次 master 和 FAST-LIO，以便清空旧地图和传感器队列。回放节点使用
+`/fastlio/frame_timing` 的逐帧完成回执流控（默认最多 5 个未完成帧），
+启动阶段同样受流控。输出 bag 只保留里程计和诊断，旁边的 JSON 逐帧列出
+没有里程计的输入及其原因。源 bag 需要可同步的 IMU 样本覆盖雷达帧。
+传感器时间倒退、回执不符或长时间没有进展会报错。
+
+在仓库根目录执行，两个终端使用同一个隔离 master 和同一份 Noetic 工作空间环境：
+
+```bash
+roslaunch fast_lio mapping_mid360s.launch frame_timing:=true
+```
+
+```bash
+python3 scripts/replay_fastlio_degeneracy.py RAW.bag degeneracy.bag
+```
+
+离线分析电脑需要 Python、`rosbags`、`numpy`、`matplotlib` 和 `plotly`。
+
+```bash
+python3 tools/lio_degeneracy_analysis.py analyze degeneracy.bag --out report \
+  --measurement-variance 0.001
+python3 tools/lio_degeneracy_analysis.py compare outdoor.bag indoor.bag --out comparison \
+  --group outdoor --group indoor
+```
+
+CSV 保留逐帧原始特征谱、矩阵上三角、条件数和方向。Schur 补使用对称伪逆
+（相对奇异值截断 `1e-12`）。`--measurement-variance` 可另存统一标量测量方差
+加权的特征值。`--trans-threshold` 和 `--rot-threshold` 可重算标志及低值区间。
+轨迹以诊断和里程计的雷达帧末时间戳精确匹配，图中 `body` 旋转轴按关联
+里程计姿态转换到固定系。联合谱同时含平移和旋转列，量级与点数、点的力臂
+及采样配置有关。比较时保持雷达处理参数一致。
+
+方法参考 [Zhang、Kaess 和 Singh, ICRA 2016](https://www.cs.cmu.edu/~kaess/pub/Zhang16icra.html)。

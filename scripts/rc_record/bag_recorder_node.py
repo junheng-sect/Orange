@@ -70,6 +70,7 @@ DEFAULT_TOPICS = [
     '/mavros/odometry/out',
     '/fastlio/vision_odom',
     '/fastlio/odom_world',
+    '/fastlio/degeneracy',
     '/tether_winch_control/status', '/tether_winch_control/endpoints',
     '/car/pose', '/car/status', '/drone_reloc/pose', '/drone_reloc/status', '/drone_reloc/result', '/tf', '/tf_static',
     '/Odometry',
@@ -123,6 +124,11 @@ def topic_type_registry():
         '/front_marker_control/position_error': Vector3Stamped,
         '/mavros/setpoint_raw/local': PositionTarget,
     }
+    try:
+        from fast_lio.msg import DegeneracyStatus
+        registry['/fastlio/degeneracy'] = DegeneracyStatus
+    except ImportError:
+        pass
     try:
         from tether_winch_control.msg import WinchStatus
         registry['/tether_winch_control/status'] = WinchStatus
@@ -218,6 +224,9 @@ class RcBagRecorder(object):
             wanted.append('/drone_nav/cloud')
         self._topics = []
         for topic in wanted:
+            if topic == '/fastlio/degeneracy' and topic not in registry:
+                rospy.logwarn('未找到 fast_lio/DegeneracyStatus，跳过退化诊断录制')
+                continue
             if topic not in registry:
                 rospy.logerr('话题 %s 没有登记消息类型，已跳过（可用话题：%s）',
                              topic, ', '.join(sorted(registry)))

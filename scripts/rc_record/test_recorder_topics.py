@@ -12,7 +12,7 @@ from geometry_msgs.msg import PoseArray, TransformStamped, Vector3Stamped
 from tf2_msgs.msg import TFMessage
 from sensor_msgs.msg import PointCloud2
 from mavros_msgs.msg import ExtendedState, EstimatorStatus
-from bag_recorder_node import RcBagRecorder, topic_type_registry
+from bag_recorder_node import DEFAULT_TOPICS, RcBagRecorder, topic_type_registry
 
 
 class TopicTests(unittest.TestCase):
@@ -36,6 +36,32 @@ class TopicTests(unittest.TestCase):
                 stack.enter_context(patch.object(rospy, name))
             node = RcBagRecorder()
         return node, [c.args[0] for c in subscriber.call_args_list]
+
+    def test_degeneracy_is_subscribed_by_default_without_cloud(self):
+        from fast_lio.msg import DegeneracyStatus
+
+        topic = '/fastlio/degeneracy'
+        config = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']
+        self.assertIn(topic, config['topics'])
+        self.assertIn(topic, DEFAULT_TOPICS)
+        self.assertIs(topic_type_registry()[topic], DegeneracyStatus)
+        for topics in (DEFAULT_TOPICS, config['topics']):
+            _, subscribed = self.recorder(topics=topics)
+            self.assertEqual(subscribed.count(topic), 1)
+            self.assertNotIn('/livox/lidar', subscribed)
+
+    def test_degeneracy_message_is_optional_on_older_builds(self):
+        original = builtins.__import__
+
+        def no_fast_lio(name, *args, **kwargs):
+            if name == 'fast_lio.msg':
+                raise ImportError('message intentionally unavailable')
+            return original(name, *args, **kwargs)
+
+        with patch('builtins.__import__', side_effect=no_fast_lio):
+            _, subscribed = self.recorder(topics=DEFAULT_TOPICS)
+        self.assertNotIn('/fastlio/degeneracy', subscribed)
+        self.assertIn('/Odometry', subscribed)
 
     def test_tether_topics_and_static_edges_at_bag_open(self):
         cfg = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']

@@ -32,6 +32,7 @@ rc_bag_recorder:
     - /mavros/odometry/out                    # ev_mode=odom 时实际送飞控的位姿 + 速度
     - /fastlio/vision_odom                    # 同上的本地回显（不送飞控时只有它）
     - /fastlio/odom_world
+    - /fastlio/degeneracy                    # 逐帧几何诊断，无需录制原始点云
     - /car/pose
     - /car/status
     - /drone_reloc/pose

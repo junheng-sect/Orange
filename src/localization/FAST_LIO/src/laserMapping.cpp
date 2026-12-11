@@ -62,6 +62,8 @@
 #include <geometry_msgs/Vector3.h>
 #include <geometry_msgs/Vector3Stamped.h>
 #include <livox_ros_driver2/CustomMsg.h>
+#include <fast_lio/DegeneracyStatus.h>
+#include "degeneracy_evaluator.hpp"
 #include "preprocess.h"
 #include <ikd-Tree/ikd_Tree.h>
 
@@ -213,6 +215,9 @@ vect3 pos_lid;
 
 nav_msgs::Path path;
 nav_msgs::Odometry odomAftMapped;
+bool degeneracy_enabled = false;
+fast_lio::DegeneracyConfig degeneracy_config;
+fast_lio::ScanDegeneracyTracker degeneracy_tracker;
 geometry_msgs::Quaternion geoQuat;
 geometry_msgs::PoseStamped msg_body_pose;
 
@@ -735,6 +740,42 @@ void publish_odometry(const ros::Publisher & pubOdomAftMapped, const ros::Publis
     br.sendTransform( tf::StampedTransform( transform, odomAftMapped.header.stamp, "camera_init", "body" ) );
 }
 
+void publish_degeneracy(const ros::Publisher &publisher)
+{
+    const auto result = degeneracy_tracker.finishScan(degeneracy_config);
+    fast_lio::DegeneracyStatus msg;
+    msg.header = odomAftMapped.header;
+    msg.valid = result.valid;
+    msg.downsampled_points = result.downsampled_points;
+    msg.effct_feat_num = result.effct_feat_num;
+    msg.eskf_iterations = result.eskf_iterations;
+    msg.res_mean = result.res_mean;
+    std::copy_n(result.pose.values.data(), 6, msg.eig_pose.begin());
+    std::copy_n(result.trans.values.data(), 3, msg.eig_trans.begin());
+    std::copy_n(result.rot.values.data(), 3, msg.eig_rot.begin());
+    msg.min_eig_pose = result.pose.values(0);
+    msg.min_eig_trans = result.trans.values(0);
+    msg.min_eig_rot = result.rot.values(0);
+    msg.min_eig_trans_ratio = result.min_eig_trans_ratio;
+    msg.cond_pose = result.pose.condition;
+    msg.cond_trans = result.trans.condition;
+    msg.cond_rot = result.rot.condition;
+    std::copy_n(result.pose.weakest.data(), 6, msg.degen_vec_pose.begin());
+    msg.degen_dir_trans.x = result.trans.weakest.x();
+    msg.degen_dir_trans.y = result.trans.weakest.y();
+    msg.degen_dir_trans.z = result.trans.weakest.z();
+    msg.degen_dir_rot.x = result.rot.weakest.x();
+    msg.degen_dir_rot.y = result.rot.weakest.y();
+    msg.degen_dir_rot.z = result.rot.weakest.z();
+    msg.eig_threshold_trans = degeneracy_config.eig_threshold_trans;
+    msg.eig_threshold_rot = degeneracy_config.eig_threshold_rot;
+    msg.degenerate_trans = result.degenerate_trans;
+    msg.degenerate_rot = result.degenerate_rot;
+    msg.is_degenerate = msg.degenerate_trans || msg.degenerate_rot;
+    std::copy(result.hth_upper.begin(), result.hth_upper.end(), msg.hth_upper.begin());
+    publisher.publish(msg);
+}
+
 void publish_path(const ros::Publisher pubPath)
 {
     set_posestamp(msg_body_pose);
@@ -824,6 +865,7 @@ void h_share_model(state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_
     if (effct_feat_num < 1)
     {
         ekfom_data.valid = false;
+        if (degeneracy_enabled) degeneracy_tracker.recordInvalidIteration();
         ROS_WARN("No Effective Points! \n");
         return;
     }
@@ -867,6 +909,8 @@ void h_share_model(state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_
         ekfom_data.h(i) = -norm_p.intensity;
     }
     solve_time += omp_get_wtime() - solve_start_;
+    if (degeneracy_enabled)
+        degeneracy_tracker.recordIteration(ekfom_data.h_x, effct_feat_num, res_mean_last);
 }
 
 int main(int argc, char** argv)
@@ -876,6 +920,10 @@ int main(int argc, char** argv)
     ros::param::param("~frame_timing", frame_timing_enabled, false);
     if (frame_timing_enabled)
         frame_timing_pub = nh.advertise<std_msgs::UInt64MultiArray>("/fastlio/frame_timing", 100);
+
+    nh.param("degeneracy/enable", degeneracy_enabled, false);
+    nh.param("degeneracy/eig_threshold_trans", degeneracy_config.eig_threshold_trans, 100.0);
+    nh.param("degeneracy/eig_threshold_rot", degeneracy_config.eig_threshold_rot, 100.0);
 
     nh.param<bool>("publish/path_en",path_en, true);
     nh.param<bool>("publish/scan_publish_en",scan_pub_en, true);
@@ -977,6 +1025,9 @@ int main(int argc, char** argv)
             ("/Odometry", 100000);
     ros::Publisher pubVelocity = nh.advertise<geometry_msgs::Vector3Stamped>
             ("/fastlio/velocity", 10);
+    ros::Publisher pubDegeneracy;
+    if (degeneracy_enabled)
+        pubDegeneracy = nh.advertise<fast_lio::DegeneracyStatus>("/fastlio/degeneracy", 100);
     ros::Publisher pubPath          = nh.advertise<nav_msgs::Path> 
             ("/path", 100000);
     /* Latched gravity of this run, expressed in camera_init. Published once when the
@@ -1115,6 +1166,7 @@ int main(int argc, char** argv)
             double solve_H_time = 0;
             timing.mark(SOLVE_START);
             timing.mark(SOLVE_START_CPU, CLOCK_THREAD_CPUTIME_ID);
+            if (degeneracy_enabled) degeneracy_tracker.beginScan(feats_down_size);
             kf.update_iterated_dyn_share_modified(LASER_POINT_COV, solve_H_time);
             timing.mark(SOLVE_DONE);
             timing.mark(SOLVE_DONE_CPU, CLOCK_THREAD_CPUTIME_ID);
@@ -1131,6 +1183,7 @@ int main(int argc, char** argv)
 
             /******* Publish odometry *******/
             publish_odometry(pubOdomAftMapped, pubVelocity, timing);
+            if (degeneracy_enabled) publish_degeneracy(pubDegeneracy);
 
             /*** add the feature points to map kdtree ***/
             t3 = omp_get_wtime();
