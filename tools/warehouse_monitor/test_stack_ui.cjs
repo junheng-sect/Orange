@@ -147,7 +147,8 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
         taskSubmits.push(body);
         const seq = recentTrips.length + 1;
         if (seq === 2) await secondTripResponse;
-        const params = { ...body.vertical, ...body.follow, scanSaveFrames: body.scanSaveFrames };
+        const fixed = data.tasks.find(task => task.id === body.taskId)?.fixedParameters;
+        const params = { ...fixed, ...body.vertical, ...body.follow, scanSaveFrames: body.scanSaveFrames, carMode: body.carMode };
         const rec = {
           id: body.id,
           seq,
@@ -196,9 +197,11 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
     ...profiles.filter(profile => profile.id !== 'tether_scan_base').map(profile => profile.id)]);
   assert.equal(await page.locator('#profile-select').inputValue(), 'tether_scan_base');
   const firstChoices = await page.locator('#mission-choice option').evaluateAll(options =>
-    options.slice(0, 3).map(option => option.value));
-  assert.deepEqual(firstChoices, ['tether_test4', 'tether_test3', 'tether_test2']);
-  assert.equal(await page.locator('#mission-choice').inputValue(), 'tether_test4');
+    options.slice(0, 4).map(option => option.value));
+  assert.deepEqual(firstChoices, ['tether_test5', 'tether_test4', 'tether_test3', 'tether_test2']);
+  assert.equal(await page.locator('#mission-choice').inputValue(), 'tether_test5');
+  assert.equal(await page.locator('#opt-car-mode').inputValue(), 'path');
+  await page.locator('#mission-choice').selectOption('tether_test4');
   assert.equal(await page.locator('#opt-scan-save-frames').inputValue(), 'off');
   assert.equal(await page.locator('#mparam-hold').getAttribute('min'), '3');
   // Before base up: dispatch button is disabled
@@ -318,6 +321,19 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   assert.equal(taskSubmits[3].scanSaveFrames, 'failed');
   assert.match(await page.locator('#trip-history-body tr').first().innerText(), /存图=failed/);
 
+  await page.locator('#mission-choice').selectOption('tether_test5');
+  assert.equal(await page.locator('#opt-car-mode').inputValue(), 'path');
+  await page.locator('#opt-car-mode').selectOption('goal');
+  await page.locator('#btn-mission-dispatch').click();
+  assert.match(await page.locator('#mission-confirm-summary').innerText(), /单点导航 厂家自动速度/);
+  await Promise.all([
+    page.waitForResponse('**/task/submit'),
+    page.locator('#mission-auto-dialog button[value="confirm"]').click(),
+  ]);
+  await page.waitForSelector('#trip-history-body tr:nth-child(5)');
+  assert.equal(taskSubmits[4].taskId, 'tether_test5');
+  assert.equal(taskSubmits[4].carMode, 'goal');
+
   // Stop guard block banner renders clearly
   await Promise.all([
     page.waitForResponse('**/api/stack/down'),
@@ -330,7 +346,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   online = false;
   await page.waitForFunction(() => document.getElementById('btn-mission-dispatch').disabled);
   await page.locator('#mission-auto-dialog button[value="confirm"]').click();
-  assert.equal(taskSubmits.length, 4);
+  assert.equal(taskSubmits.length, 5);
   assert.deepEqual(pageErrors, []);
 });
 

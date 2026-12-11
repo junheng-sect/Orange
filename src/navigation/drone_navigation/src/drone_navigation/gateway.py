@@ -8,7 +8,7 @@ from mavros_msgs.msg import PositionTarget,State,EstimatorStatus,ExtendedState
 from mavros_msgs.srv import CommandBool, SetMode
 from drone_navigation.msg import NavigationCommand
 from drone_navigation.srv import (AnchorHold, AnchorHoldResponse, ConfigureRun, ConfigureRunResponse,
-                                  PauseLanding, PauseLandingResponse)
+                                  PauseLanding, PauseLandingResponse, SetRoofFollow, SetRoofFollowResponse)
 from .core import (Alignment, brake, check_goal_bounds, climb_profile, competing_publishers,
                    deployment, descend_profile, heading, rz, wrap, yaw)
 from .ros_common import *
@@ -84,6 +84,11 @@ class Gateway:
         # PX4 samples are only taken in pairs with LIO odometry, so their age follows the LIO limit too.
         self.odom_age=odom_timeout(self.c)
         self.last_path_cancel = rospy.Time(0)
+        self.first_cancel = None
+        self.first_follow_cancel = None
+        self.cancel_count = 0
+        self.run_seq = 0
+        self.roof_follow = False
         # Ground takeoff: prepare_takeoff while armed on the ground, select OFFBOARD, then takeoff climbs takeoff_height
         # above the landed hold point at max_vel_z / max_acc_z and holds there.
         self.takeoff_transition = None
@@ -134,7 +139,11 @@ class Gateway:
                                 if self.vertical_test else {})
         self.vertical_guard_at = -math.inf
         self.vertical_aborted = False
-        self.run_seq = 0
+        self.follow_started_at = -math.inf
+        self.follow_used_run = None
+        self.follow_profile = None
+        rospy.Subscriber('/drone_nav/roof_follow_command',NavigationCommand,self.on_follow_cmd,queue_size=1)
+        rospy.Service('/drone_nav/set_roof_follow', SetRoofFollow, self.set_roof_follow)
         self.planner_inflation_error = ''
         rospy.Subscriber('/drone_nav/vertical_test_permit', Bool, self.vertical_permit, queue_size=1)
         rospy.Service('/drone_nav/configure_run', ConfigureRun, self.configure_run)
@@ -246,13 +255,24 @@ class Gateway:
     def on_executor(self,m):
         with self.lock:
             if read_status(m).get('state')=='FAULT' and self.running:self.fail('executor fault')
-    def on_cancel(self,_):
+    def on_cancel(self, message):
         with self.lock:
+            following = self.roof_follow
+            self.roof_follow = False
             self.last_path_cancel = rospy.Time.now()
+            self.cancel_count += 1
+            if self.first_cancel is None or (following and self.first_follow_cancel is None):
+                header = getattr(message, '_connection_header', None) or {}
+                event = dict(ros=self.last_path_cancel.to_sec(), monotonic=time.monotonic(), run_seq=self.run_seq,
+                             caller=header.get('callerid'), during_follow=following, gateway_fault=self.fault)
+                if following:
+                    self.first_follow_cancel = event
+                if self.first_cancel is None:
+                    self.first_cancel = event
             if self.expected_gen is not None and self.expected_gen >= PATH_GENERATION:
                 self.goal_stamp = self.expected_gen = None
             self.cmd=None
-            if self.running:
+            if self.running or following:
                 self.capture_brake()
                 self.fault=self.fault or STOPPED
             self.running=False
@@ -285,6 +305,8 @@ class Gateway:
                 self.cancel.publish(Empty())
                 return
         with self.lock:
+            if self.roof_follow:
+                return
             # Inflation lookup may block. Commit the path only if no cancel
             # superseded it while the lock was released.
             if m.header.seq >= PATH_GENERATION and m.header.stamp <= self.last_path_cancel:
@@ -297,11 +319,64 @@ class Gateway:
         if not self.allow_planner_motion:
             return
         with self.lock:
-            if self.prepared and not self.fault and self.land is None and self.land_state not in LAND_ACTIVE and self.goal_stamp is not None and m.generation==self.expected_gen and m.header.stamp>=self.goal_stamp and m.header.frame_id=='drone_odom' and fresh(m,time.monotonic()):
+            if not self.roof_follow and self.prepared and not self.fault and self.land is None and self.land_state not in LAND_ACTIVE and self.goal_stamp is not None and m.generation==self.expected_gen and m.header.stamp>=self.goal_stamp and m.header.frame_id=='drone_odom' and fresh(m,time.monotonic()):
                 if not np.isfinite(xyz(m.position)).all() or not np.isfinite(xyz(m.velocity)).all() or not np.isfinite(xyz(m.acceleration)).all() or not math.isfinite(m.yaw) or np.linalg.norm(xyz(m.velocity))>self.c['max_vel']*1.001 or np.linalg.norm(xyz(m.acceleration))>self.c['max_acc']*1.001:
                     self.fail('invalid navigation command');return
                 self.clear_hold_anchor()
                 self.cmd=m;self.cmd_at=time.monotonic();self.running=True
+
+    def set_roof_follow(self, req):
+        if req.start and self.real and not self.require_planner:
+            try:
+                self.check_planner_inflation()
+            except Exception as exc:
+                return SetRoofFollowResponse(False, str(exc))
+        with self.lock:
+            if (req.run_seq != self.run_seq or not self.allow_planner_motion or not self.vertical_test
+                    or not self.ready or self.fault or self.vertical_aborted
+                    or self.takeoff_state != 'DONE' or self.land is not None):
+                return SetRoofFollowResponse(False, 'roof follow requires this run in READY airborne hold')
+            if req.start:
+                if self.running or self.goal_stamp is not None or self.follow_used_run == self.run_seq:
+                    return SetRoofFollowResponse(False, 'navigation busy or roof follow already used')
+                profile = req.profile or 'legacy-pva'
+                if profile not in ('legacy-pva', 'legacy-pv', 'shaped-pva'):
+                    return SetRoofFollowResponse(False, 'unknown roof follow profile')
+                self.follow_used_run = self.run_seq
+                self.follow_profile = profile
+                self.follow_started_at = time.monotonic()
+                self.roof_follow = True
+                return SetRoofFollowResponse(True, 'roof follow enabled')
+            if not self.roof_follow or self.cmd is None or not fresh(self.cmd, self.cmd_at, .3):
+                return SetRoofFollowResponse(False, 'active fresh roof reference required')
+            if np.linalg.norm(xyz(self.cmd.velocity)) > .01:
+                return SetRoofFollowResponse(False, 'roof reference is still moving')
+            r, t = self.alignment.r, self.alignment.t
+            self.hold_p = r @ xyz(self.cmd.position) + t
+            self.hold_yaw = heading(r, self.cmd.yaw)
+            self.hold_v = np.zeros(3)
+            self.roof_follow = self.running = False
+            self.cmd = None
+            return SetRoofFollowResponse(True, 'roof follow finished in stationary hold')
+
+    def on_follow_cmd(self, m):
+        with self.lock:
+            if (not self.roof_follow or not self.ready or self.fault or m.generation != self.run_seq
+                    or not fresh(m, time.monotonic(), .25) or m.header.frame_id != 'drone_odom'
+                    or (self.cmd is not None and m.header.stamp <= self.cmd.header.stamp)):
+                return
+            p, v, a = xyz(m.position), xyz(m.velocity), xyz(m.acceleration)
+            try:
+                check_goal_bounds([p], self.c, ['roof follow'])
+                if (not np.isfinite(np.r_[p, v, a, m.yaw]).all()
+                        or np.linalg.norm(v) > min(.45, self.c['max_vel']) * 1.001
+                        or np.linalg.norm(a) > min(.40, self.c['max_acc']) * 1.001):
+                    raise ValueError('invalid roof follow reference')
+            except ValueError as exc:
+                self.fail(str(exc))
+                return
+            self.clear_hold_anchor()
+            self.cmd, self.cmd_at, self.running = m, time.monotonic(), True
     def on_pair(self,o,p):
         with self.lock:
             try:
@@ -333,6 +408,7 @@ class Gateway:
             self.hold_p=xyz(self.px.pose.pose.position);self.hold_v=rotation(quat(self.px.pose.pose.orientation))@xyz(self.px.twist.twist.linear);self.hold_yaw=yaw(quat(self.px.pose.pose.orientation))
     def fail(self,reason):
         if not self.fault:
+            self.roof_follow = False
             self.fault=reason;self.capture_brake();self.running=False;self.cmd=None;self.cancel.publish(Empty())
             self.climb=None;self.land=None;self.land_velocity_only=False
             if self.takeoff_state:self.takeoff_state='STOPPED'
@@ -451,6 +527,10 @@ class Gateway:
             self.c['vertical_test_land_vel'] = self.land_v
             self.c['allow_short_goals'] = new_short
             self.run_seq += 1
+            self.follow_profile = None
+            self.first_cancel = None
+            self.first_follow_cancel = None
+            self.cancel_count = 0
             sync_params = (self.takeoff_h, self.vertical_test, self.land_v, new_short)
             reply = self._configure_reply(True, 'configured run_seq=%d' % self.run_seq)
         if sync_params is not None:
@@ -502,6 +582,8 @@ class Gateway:
             return TriggerResponse(True,'climbing %.2f m at %.2f m/s'%(self.takeoff_h,self.takeoff_v))
     def land_start(self,_):
         with self.lock:
+            if self.roof_follow:
+                return TriggerResponse(False, 'finish roof follow before descent')
             if not self.ready or not self.prepared or self.fault:return TriggerResponse(False,'not READY in OFFBOARD')
             if self.land is not None or self.land_state in LAND_ACTIVE or self.land_state == 'PAUSED':return TriggerResponse(False,'landing already started; explicit prepare required')
             if self.ground_z is None:return TriggerResponse(False,'no ground reference: prepare a takeoff on the ground first')
@@ -713,6 +795,8 @@ class Gateway:
                 if not self.owners_ok or wall-self.owners_at>1.5:self.fail('another setpoint publisher or ownership check lost');self.prepared=False
                 if not self.input_ok or wall-self.input_at>self.odom_age or wall-self.clock_at>.3:self.fail('navigation inputs/clock stale')
                 if self.running and not fresh(self.cmd,self.cmd_at,.3):self.fail('trajectory command stale')
+                if self.roof_follow and not self.running and wall-self.follow_started_at>.3:
+                    self.fail('roof follow command missing')
                 if not pxok:self.fail('PX4 local estimate unavailable')
                 if self.land_state in LAND_ACTIVE and (self.ext is None or wall-self.ext_at>=1.):
                     self.fail('PX4 landed status stale during landing')
@@ -731,6 +815,9 @@ class Gateway:
                    land_z_velocity_only=self.land_velocity_only,land_command_vz=float(self.hold_v[2]),land_disarm_requests=self.land_disarm_count,land_disarm_result=self.land_disarm_result,
                    run_seq=self.run_seq,land_session=self.land_session,vertical_test_guard=self.vertical_test,vertical_aborted=self.vertical_aborted,
                    hold_anchored=self.hold_anchored,hold_anchor_offset_m=self.hold_anchor_offset_m,
+                   roof_follow=self.roof_follow,roof_follow_streaming=self.roof_follow and self.running,
+                   follow_profile=self.follow_profile,
+                   first_cancel=self.first_cancel,first_follow_cancel=self.first_follow_cancel,cancel_count=self.cancel_count,
                    allow_planner_motion=self.allow_planner_motion,rejected_planner_goals=self.rejected_planner_goals,
                    allow_short_goals=bool(self.c.get('allow_short_goals',False)),planner_inflation_error=self.planner_inflation_error,
                    **self.vertical_status)
@@ -741,6 +828,8 @@ class Gateway:
                 p,v,a=self.land_command(wall)
             elif ready and self.running and self.cmd is not None:
                 r,t=self.alignment.r,self.alignment.t;p=r@xyz(self.cmd.position)+t;v=r@xyz(self.cmd.velocity);acc=r@xyz(self.cmd.acceleration);a=heading(r,self.cmd.yaw)
+                if self.roof_follow and self.follow_profile == 'legacy-pv':
+                    acc = None
                 self.terminal=(p,a,wall) if self.cmd.terminal else None
             elif ready and self.climb is not None:
                 # The hold follows the climb, so any interruption brakes from the last climb setpoint.

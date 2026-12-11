@@ -31,7 +31,7 @@ class CarMotionClient:
     """L3 ROS client talking to resident /car_motion/{plan_check,go_to,stop,status,heartbeat}."""
 
     def __init__(self, heartbeat_timeout_s=DEFAULT_HEARTBEAT_TIMEOUT_S, *, task_id='tether_test2',
-                 expected_map_id=None):
+                 expected_map_id=None, prepared_motion=False):
         import actionlib
         from car_motion.msg import GoToAction, GoToGoal
         from car_motion.srv import PlanCheck
@@ -65,9 +65,14 @@ class CarMotionClient:
         rospy.wait_for_service('/car_motion/stop', timeout=10.0)
         self._plan_srv = rospy.ServiceProxy('/car_motion/plan_check', PlanCheck)
         self._stop_srv = rospy.ServiceProxy('/car_motion/stop', Trigger)
-        self._action = actionlib.SimpleActionClient('/car_motion/go_to', GoToAction)
+        action_name = '/car_motion/execute_prepared' if prepared_motion else '/car_motion/go_to'
+        self._action = actionlib.SimpleActionClient(action_name, GoToAction)
         if not self._action.wait_for_server(rospy.Duration(10.0)):
-            raise TripError('等待 /car_motion/go_to Action Server 超时')
+            raise TripError('等待 %s Action Server 超时' % action_name)
+        if prepared_motion:
+            from car_motion.srv import PrepareMotion
+            rospy.wait_for_service('/car_motion/prepare_motion', timeout=10.)
+            self.prepare_motion = rospy.ServiceProxy('/car_motion/prepare_motion', PrepareMotion)
 
         self._hb_thread = threading.Thread(target=self._heartbeat_loop, name='car-motion-hb', daemon=True)
         self._hb_thread.start()
@@ -274,13 +279,13 @@ class CarSkill:
 
     @classmethod
     def from_base(cls, frames_path, *, heartbeat_timeout_s=DEFAULT_HEARTBEAT_TIMEOUT_S,
-                  task_id='mission', map_name=MAP):
+                  task_id='mission', map_name=MAP, prepared_motion=False):
         from car_bridge import calib
         site = calib.load(frames_path)
         if map_name and (site.get('drone_map') != map_name or site.get('map_car') is None):
             raise ValueError('车机地图标定不匹配')
         client = CarMotionClient(heartbeat_timeout_s=heartbeat_timeout_s, task_id=task_id,
-                                 expected_map_id=site['car_map_id'])
+                                 expected_map_id=site['car_map_id'], prepared_motion=prepared_motion)
         return cls(client, site)
 
     @classmethod

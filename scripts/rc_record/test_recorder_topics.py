@@ -17,6 +17,19 @@ from bag_recorder_node import DEFAULT_TOPICS, RcBagRecorder, topic_type_registry
 
 
 class TopicTests(unittest.TestCase):
+    def test_follow_inputs_commands_and_cancel_have_subscribers(self):
+        from drone_navigation.msg import NavigationCommand
+        from geometry_msgs.msg import TwistStamped
+        from std_msgs.msg import Empty
+
+        topics = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']['topics']
+        _, subscribed = self.recorder(topics=topics)
+        registry = topic_type_registry()
+        for topic, kind in (('/car/twist', TwistStamped), ('/drone_nav/roof_follow_command', NavigationCommand),
+                            ('/drone_nav/cancel', Empty)):
+            self.assertIs(registry[topic], kind)
+            self.assertEqual(subscribed.count(topic), 1)
+
     def test_landing_feedback_topics_are_registered_and_in_defaults(self):
         with Path(__file__).with_name('rc_record.yaml').open() as stream:
             topics=yaml.safe_load(stream)['rc_bag_recorder']['topics']

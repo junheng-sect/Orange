@@ -19,6 +19,7 @@ find_package(catkin REQUIRED COMPONENTS
   message_filters
   traj_utils
   nav_msgs
+  mavros_msgs
   tf2_ros
 )
 
@@ -55,6 +56,10 @@ target_link_libraries( plan_env
     ${PCL_LIBRARIES}
     ${OpenCV_LIBS}
     )  
+
+add_executable(tether_trip_grid src/tether_trip_grid.cpp)
+add_dependencies(tether_trip_grid ${catkin_EXPORTED_TARGETS})
+target_link_libraries(tether_trip_grid plan_env ${catkin_LIBRARIES})
 
 add_executable(obj_generator
     src/obj_generator.cpp 

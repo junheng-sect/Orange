@@ -208,6 +208,7 @@ class DroneSkill:
         self._land_srv = land
         self._set_mode_srv = set_mode
         self._anchor_hold_srv = anchor_hold
+        self.on_gateway_stop = None
 
         self.reference = None
         self.ground_z = None
@@ -463,7 +464,10 @@ class DroneSkill:
                     raise MissionAbort('已上锁但没有新鲜着地确认，不算成功')
         if self.s.phase in ('ROUTE', 'HOVER') or not self.real:
             g, reason = self.s.get('gateway_status'), self.s.get('gateway_status', 'reason')
-            expected = stopped and g == 'FAULT' and reason == STOP_REASON
+            cancelled = g == 'FAULT' and reason == STOP_REASON
+            if cancelled and not stopped and self.on_gateway_stop is not None:
+                self.on_gateway_stop(self.s.get('gateway_status', 'first_follow_cancel'))
+            expected = stopped and cancelled
             if not (g == 'READY' or expected or (preparing and g == 'PREPARED')):
                 raise MissionAbort('网关 %s：%s' % (g or '无消息', hint(str(reason))))
             if self.s.get('executor_status') == 'FAULT':
@@ -501,7 +505,7 @@ class DroneSkill:
             self.map_deadline or math.inf,
         )
         event = dict(service=name, request=kwargs, wall=self._clock.time(), phase=self.s.phase)
-        if name == 'check_trajectory' and args:
+        if name in ('check_trajectory', 'check_entry') and args:
             path = args[0]
             event['request'] = dict(
                 frame_id=path.header.frame_id,
@@ -724,7 +728,7 @@ class DroneSkill:
         return srv()
 
     def takeoff(self, target_height, expected_map_z, *, delay_s=3.0, min_odom_z=-math.inf,
-                test_name='mission', guard, pre_takeoff_check=None, on_stable=None):
+                test_name='mission', guard, pre_takeoff_check=None, on_stable=None, clearance_check=None):
         self.takeoff_min_odom_z = float(min_odom_z)
         self.set_phase('COUNTDOWN', test_name=test_name)
         guard()
@@ -764,6 +768,8 @@ class DroneSkill:
         if not self.fc.on_ground():
             raise MissionAbort('发起飞请求前不在地面')
         self.stage_deadline = self._clock.monotonic() + _nav_full.TAKEOFF_TIMEOUT
+        if clearance_check is not None:
+            clearance_check()
         reply = self.service_call(
             'takeoff',
             lambda: self.dispatch_takeoff(self._takeoff_srv, pre_check=pre_takeoff_check),

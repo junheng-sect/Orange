@@ -7,7 +7,12 @@ TETHER_TASK = 'tether_test1'
 TETHER_FOLLOW = 'tether_test2'
 TETHER_FOUR_POINT = 'tether_test3'
 TETHER_SCAN = 'tether_test4'
-VERTICAL_TASKS = (TASK, TETHER_TASK, TETHER_FOLLOW, TETHER_FOUR_POINT, TETHER_SCAN)
+TETHER_SYNC = 'tether_test5'
+TETHER_SYNC_MODES = ('path', 'goal')
+TETHER_FOLLOW_PROFILES = ('legacy-pva', 'legacy-pv', 'shaped-pva')
+DEFAULT_FOLLOW_PROFILE = 'shaped-pva'
+TETHER_SYNC_VALUES = dict(height=.70, hover=3., delay=3., land_vel=.10, distance=1.)
+VERTICAL_TASKS = (TASK, TETHER_TASK, TETHER_FOLLOW, TETHER_FOUR_POINT, TETHER_SCAN, TETHER_SYNC)
 MAP = '20261114_101654_indoor_fly_raw_000001'
 MAX_MAP_Z = 1.70
 PARAMETERS = {
@@ -33,6 +38,12 @@ SCAN_PARAMETERS = dict(FOUR_POINT_PARAMETERS, hold=dict(FOUR_POINT_PARAMETERS['h
 SCAN_SAVE_FRAMES_VALUES = ('off', 'failed', 'all')
 
 
+def validate_car_mode(value):
+    if value not in TETHER_SYNC_MODES:
+        raise ValueError('系流test5 的车端模式须为 path 或 goal')
+    return value
+
+
 def validate_scan_save_frames(value):
     if value not in SCAN_SAVE_FRAMES_VALUES:
         raise ValueError('存图模式须为 off、failed 或 all')
@@ -40,6 +51,10 @@ def validate_scan_save_frames(value):
 
 
 def validate_web(task, values):
+    if task == TETHER_SYNC:
+        if values is not None and values != TETHER_SYNC_VALUES:
+            raise ValueError('系流test5 使用固定起降和距离参数')
+        return dict(TETHER_SYNC_VALUES)
     if task == TETHER_FOLLOW and isinstance(values, dict):
         # Older requests and board receipts used a fixed one-metre route.
         values = {'distance': FOLLOW_PARAMETERS['distance']['default'], **values}

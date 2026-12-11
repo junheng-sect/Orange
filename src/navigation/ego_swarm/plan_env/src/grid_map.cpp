@@ -1,72 +1,78 @@
 #include "plan_env/grid_map.h"
 
 #include <boost/property_tree/json_parser.hpp>
+#include <limits>
 #include <sstream>
 #include <std_msgs/Bool.h>
 
 // #define current_img_ md_.depth_image_[image_cnt_ & 1]
 // #define last_img_ md_.depth_image_[!(image_cnt_ & 1)]
 
-void GridMap::initMap(ros::NodeHandle &nh)
+void GridMap::initMap(ros::NodeHandle& nh)
+{
+  initMap(nh, nh, false);
+}
+
+void GridMap::initMap(ros::NodeHandle &nh, const ros::NodeHandle& params, bool trip_grid)
 {
   node_ = nh;
-  node_.param("grid_map/nav_radius", nav_radius_, 0.4);
-  node_.param("grid_map/nav_half_height", nav_half_height_, 0.25);
+  params.param("grid_map/nav_radius", nav_radius_, 0.4);
+  params.param("grid_map/nav_half_height", nav_half_height_, 0.25);
   std::vector<double> lo,hi;
-  if(!node_.getParam("/drone_nav/config/bounds_min",lo)||!node_.getParam("/drone_nav/config/bounds_max",hi)||lo.size()!=3||hi.size()!=3) throw std::runtime_error("navigation bounds required");
+  if(!params.getParam("/drone_nav/config/bounds_min",lo)||!params.getParam("/drone_nav/config/bounds_max",hi)||lo.size()!=3||hi.size()!=3) throw std::runtime_error("navigation bounds required");
   for(int i=0;i<3;++i){nav_min_[i]=lo[i];nav_max_[i]=hi[i];}
   std::vector<double> body;
-  if(!node_.getParam("/drone_nav/config/body_half_extent",body)||body.size()!=3||!(body[0]>0&&body[1]>0&&body[2]>0)) throw std::runtime_error("navigation body_half_extent required");
+  if(!params.getParam("/drone_nav/config/body_half_extent",body)||body.size()!=3||!(body[0]>0&&body[1]>0&&body[2]>0)) throw std::runtime_error("navigation body_half_extent required");
   nav_body_xy_=std::max(body[0],body[1]);nav_body_z_=body[2];
-  node_.param("/drone_nav/config/allow_unknown_above",nav_unknown_above_free_,false);
+  params.param("/drone_nav/config/allow_unknown_above",nav_unknown_above_free_,false);
   if(nav_unknown_above_free_) ROS_WARN("[grid_map] allow_unknown_above: unknown cells above observed free space are treated as free");
   check_service_=node_.advertiseService("check_trajectory", &GridMap::checkPath,this);
 
   /* get parameter */
   double x_size, y_size, z_size;
-  node_.param("grid_map/resolution", mp_.resolution_, -1.0);
-  node_.param("grid_map/map_size_x", x_size, -1.0);
-  node_.param("grid_map/map_size_y", y_size, -1.0);
-  node_.param("grid_map/map_size_z", z_size, -1.0);
-  node_.param("grid_map/local_update_range_x", mp_.local_update_range_(0), -1.0);
-  node_.param("grid_map/local_update_range_y", mp_.local_update_range_(1), -1.0);
-  node_.param("grid_map/local_update_range_z", mp_.local_update_range_(2), -1.0);
-  node_.param("grid_map/obstacles_inflation", mp_.obstacles_inflation_, -1.0);
+  params.param("grid_map/resolution", mp_.resolution_, -1.0);
+  params.param("grid_map/map_size_x", x_size, -1.0);
+  params.param("grid_map/map_size_y", y_size, -1.0);
+  params.param("grid_map/map_size_z", z_size, -1.0);
+  params.param("grid_map/local_update_range_x", mp_.local_update_range_(0), -1.0);
+  params.param("grid_map/local_update_range_y", mp_.local_update_range_(1), -1.0);
+  params.param("grid_map/local_update_range_z", mp_.local_update_range_(2), -1.0);
+  params.param("grid_map/obstacles_inflation", mp_.obstacles_inflation_, -1.0);
 
-  node_.param("grid_map/fx", mp_.fx_, -1.0);
-  node_.param("grid_map/fy", mp_.fy_, -1.0);
-  node_.param("grid_map/cx", mp_.cx_, -1.0);
-  node_.param("grid_map/cy", mp_.cy_, -1.0);
+  params.param("grid_map/fx", mp_.fx_, -1.0);
+  params.param("grid_map/fy", mp_.fy_, -1.0);
+  params.param("grid_map/cx", mp_.cx_, -1.0);
+  params.param("grid_map/cy", mp_.cy_, -1.0);
 
-  node_.param("grid_map/use_depth_filter", mp_.use_depth_filter_, true);
-  node_.param("grid_map/depth_filter_tolerance", mp_.depth_filter_tolerance_, -1.0);
-  node_.param("grid_map/depth_filter_maxdist", mp_.depth_filter_maxdist_, -1.0);
-  node_.param("grid_map/depth_filter_mindist", mp_.depth_filter_mindist_, -1.0);
-  node_.param("grid_map/depth_filter_margin", mp_.depth_filter_margin_, -1);
-  node_.param("grid_map/k_depth_scaling_factor", mp_.k_depth_scaling_factor_, -1.0);
-  node_.param("grid_map/skip_pixel", mp_.skip_pixel_, -1);
+  params.param("grid_map/use_depth_filter", mp_.use_depth_filter_, true);
+  params.param("grid_map/depth_filter_tolerance", mp_.depth_filter_tolerance_, -1.0);
+  params.param("grid_map/depth_filter_maxdist", mp_.depth_filter_maxdist_, -1.0);
+  params.param("grid_map/depth_filter_mindist", mp_.depth_filter_mindist_, -1.0);
+  params.param("grid_map/depth_filter_margin", mp_.depth_filter_margin_, -1);
+  params.param("grid_map/k_depth_scaling_factor", mp_.k_depth_scaling_factor_, -1.0);
+  params.param("grid_map/skip_pixel", mp_.skip_pixel_, -1);
 
-  node_.param("grid_map/p_hit", mp_.p_hit_, 0.70);
-  node_.param("grid_map/p_miss", mp_.p_miss_, 0.35);
-  node_.param("grid_map/p_min", mp_.p_min_, 0.12);
-  node_.param("grid_map/p_max", mp_.p_max_, 0.97);
-  node_.param("grid_map/p_occ", mp_.p_occ_, 0.80);
-  node_.param("grid_map/min_ray_length", mp_.min_ray_length_, -0.1);
-  node_.param("grid_map/max_ray_length", mp_.max_ray_length_, -0.1);
+  params.param("grid_map/p_hit", mp_.p_hit_, 0.70);
+  params.param("grid_map/p_miss", mp_.p_miss_, 0.35);
+  params.param("grid_map/p_min", mp_.p_min_, 0.12);
+  params.param("grid_map/p_max", mp_.p_max_, 0.97);
+  params.param("grid_map/p_occ", mp_.p_occ_, 0.80);
+  params.param("grid_map/min_ray_length", mp_.min_ray_length_, -0.1);
+  params.param("grid_map/max_ray_length", mp_.max_ray_length_, -0.1);
 
-  node_.param("grid_map/visualization_truncate_height", mp_.visualization_truncate_height_, -0.1);
-  node_.param("grid_map/virtual_ceil_height", mp_.virtual_ceil_height_, -0.1);
-  node_.param("grid_map/virtual_ceil_yp", mp_.virtual_ceil_yp_, -0.1);
-  node_.param("grid_map/virtual_ceil_yn", mp_.virtual_ceil_yn_, -0.1);
+  params.param("grid_map/visualization_truncate_height", mp_.visualization_truncate_height_, -0.1);
+  params.param("grid_map/virtual_ceil_height", mp_.virtual_ceil_height_, -0.1);
+  params.param("grid_map/virtual_ceil_yp", mp_.virtual_ceil_yp_, -0.1);
+  params.param("grid_map/virtual_ceil_yn", mp_.virtual_ceil_yn_, -0.1);
 
-  node_.param("grid_map/show_occ_time", mp_.show_occ_time_, false);
-  node_.param("grid_map/pose_type", mp_.pose_type_, 1);
+  params.param("grid_map/show_occ_time", mp_.show_occ_time_, false);
+  params.param("grid_map/pose_type", mp_.pose_type_, 1);
 
-  node_.param("grid_map/frame_id", mp_.frame_id_, string("world"));
-  node_.param("grid_map/local_map_margin", mp_.local_map_margin_, 1);
-  node_.param("grid_map/ground_height", mp_.ground_height_, 1.0);
+  params.param("grid_map/frame_id", mp_.frame_id_, string("world"));
+  params.param("grid_map/local_map_margin", mp_.local_map_margin_, 1);
+  params.param("grid_map/ground_height", mp_.ground_height_, 1.0);
 
-  node_.param("grid_map/odom_depth_timeout", mp_.odom_depth_timeout_, 1.0);
+  params.param("grid_map/odom_depth_timeout", mp_.odom_depth_timeout_, 1.0);
 
   if( mp_.virtual_ceil_height_ - mp_.ground_height_ > z_size)
   {
@@ -172,7 +178,12 @@ void GridMap::initMap(ros::NodeHandle &nh)
 
   md_.local_bound_min_.setZero();
   md_.local_bound_max_.setZero();
-  initPrior();
+  if (trip_grid) {
+    trip_start_ = ros::Time::now();
+    trip_free_seen_.assign(buffer_size, -std::numeric_limits<float>::infinity());
+    entry_service_ = node_.advertiseService("check_entry", &GridMap::checkEntry, this);
+  }
+  initPrior(params);
 
   // rand_noise_ = uniform_real_distribution<double>(-0.2, 0.2);
   // rand_noise2_ = normal_distribution<double>(0, 0.2);
@@ -180,15 +191,15 @@ void GridMap::initMap(ros::NodeHandle &nh)
   // eng_ = default_random_engine(rd());
 }
 
-void GridMap::initPrior()
+void GridMap::initPrior(const ros::NodeHandle& params)
 {
   std::string path, map_sha;
-  node_.param<std::string>("grid_map/prior_grid_file", path, "");
+  params.param<std::string>("grid_map/prior_grid_file", path, "");
   if (path.empty()) return;
   prior_required_ = true;
   if (mp_.frame_id_ != "drone_odom" ||
-      !node_.getParam("/drone_nav/config/map_id", prior_map_id_) || prior_map_id_.empty() ||
-      !node_.getParam("grid_map/prior_map_sha256", map_sha) ||
+      !params.getParam("/drone_nav/config/map_id", prior_map_id_) || prior_map_id_.empty() ||
+      !params.getParam("grid_map/prior_map_sha256", map_sha) ||
       !nav_min_.allFinite() || !nav_max_.allFinite() || (nav_min_.array() >= nav_max_.array()).any())
     throw std::runtime_error("prior grid requires drone_odom, map_id, verified SHA-256 and navigation bounds");
 
@@ -650,6 +661,8 @@ void GridMap::raycastProcess()
     const bool live_hit = md_.count_hit_[idx_ctns] > 0;
     md_.count_hit_[idx_ctns] = md_.count_hit_and_miss_[idx_ctns] = 0;
 
+    if (!trip_free_seen_.empty() && !live_hit)
+      trip_free_seen_[idx_ctns] = (last_odom_stamp_ - trip_start_).toSec();
     if (!prior_flags_.empty()) {
       const bool seeded = prior_flags_[idx_ctns] & Seeded;
       prior_flags_[idx_ctns] |= SeenLive;
@@ -885,7 +898,7 @@ void GridMap::updateOccupancyCallback(const ros::TimerEvent & /*event*/)
 void GridMap::depthPoseCallback(const sensor_msgs::ImageConstPtr &img,
                                 const geometry_msgs::PoseStampedConstPtr &pose)
 {
-  if (prior_required_) return;
+  if (prior_required_ || !trip_free_seen_.empty()) return;
   /* get depth image */
   cv_bridge::CvImagePtr cv_ptr;
   cv_ptr = cv_bridge::toCvCopy(img, img->encoding);
@@ -930,6 +943,8 @@ void GridMap::odomCallback(const nav_msgs::OdometryConstPtr &odom)
 
 void GridMap::cloudCallback(const sensor_msgs::PointCloud2ConstPtr &img)
 {
+  if (!trip_free_seen_.empty() && (img->header.stamp <= trip_start_ ||
+      img->header.stamp > ros::Time::now() || (prior_required_ && !prior_alignment_ok_))) return;
   if((prior_required_ && !prior_projected_) || !md_.has_odom_ || img->header.frame_id!=mp_.frame_id_ || img->header.stamp<=last_cloud_stamp_ ||
      img->header.stamp!=last_odom_stamp_ || (ros::Time::now()-img->header.stamp).toSec()>.3) return;
   const auto start = mp_.show_occ_time_ ? ros::WallTime::now() : ros::WallTime();
@@ -946,6 +961,7 @@ void GridMap::cloudCallback(const sensor_msgs::PointCloud2ConstPtr &img)
   if(isUnknown(origin_id)) md_.occupancy_buffer_[origin_address]=mp_.clamp_min_log_;
   if(!prior_flags_.empty()) prior_flags_[origin_address] |= SeenLive;
   inflateNavigationMap();
+  if (!trip_free_seen_.empty()) ++trip_frames_;
   last_cloud_stamp_=img->header.stamp; last_cloud_wall_=ros::WallTime::now();md_.has_cloud_=true;
   if (mp_.show_occ_time_)
     ROS_INFO_STREAM("[grid_map] cloud_update_ms=" << (last_cloud_wall_ - start).toSec() * 1000);
@@ -987,6 +1003,60 @@ std::string GridMap::unknownColumnReason(const Eigen::Vector3d &pos)
     " inflated="+std::to_string(int(md_.occupancy_buffer_inflate_[toAddress(below)]));
  }
  return "no observed voxel below in column "+std::to_string(id.x())+","+std::to_string(id.y());
+}
+
+// The regular collision and unknown-space policy still checks the entire path.
+bool GridMap::entryObserved(const Eigen::Vector3d& center)
+{
+  const double age_limit = mp_.odom_depth_timeout_;
+  const double cutoff = (ros::Time::now()-trip_start_).toSec() - age_limit;
+  Eigen::Vector3i cell;
+  posToIndex(center, cell);
+  const int xy = std::ceil(nav_radius_ / mp_.resolution_);
+  const int z = std::ceil(nav_half_height_ / mp_.resolution_);
+  int columns = 0;
+  for (int x=std::max(0,cell.x()-xy); x<=std::min(mp_.map_voxel_num_.x()-1,cell.x()+xy); ++x)
+    for (int y=std::max(0,cell.y()-xy); y<=std::min(mp_.map_voxel_num_.y()-1,cell.y()+xy); ++y)
+      for (int k=std::max(0,cell.z()-z); k<=std::min(mp_.map_voxel_num_.z()-1,cell.z()+z); ++k) {
+        const int address = toAddress(Eigen::Vector3i(x, y, k));
+        if (trip_free_seen_[address] >= cutoff && md_.occupancy_buffer_[address] <= mp_.min_occupancy_log_) {
+          if (++columns == 2) return true;
+          break;
+        }
+      }
+  return false;
+}
+
+bool GridMap::checkEntry(traj_utils::CheckTrajectory::Request& req, traj_utils::CheckTrajectory::Response& res)
+{
+  checkPath(req,res);
+  if (!res.valid) return true;
+  // Sample the first 20 cm of the planned corridor, including its starting cell.
+  const double length = .20;
+  double covered = 0.;
+  const auto position = [](const geometry_msgs::PoseStamped& pose) {
+    const auto& p = pose.pose.position;
+    return Eigen::Vector3d(p.x,p.y,p.z);
+  };
+  Eigen::Vector3d prev = position(req.path.poses.front());
+  for (const auto& pose : req.path.poses) {
+    const Eigen::Vector3d p = position(pose);
+    const double segment = (p-prev).norm();
+    const double distance = std::min(segment, length-covered);
+    const int steps = std::max(1, int(std::ceil(distance/(.5*mp_.resolution_))));
+    for (int i=0; i<=steps; ++i) {
+      const double fraction = segment > 0. ? distance*i/(steps*segment) : 0.;
+      if (trip_frames_ < 3 || !entryObserved(prev + (p-prev)*fraction)) {
+        res.valid = false;
+        res.reason = "waiting for fresh trip observations in launch corridor";
+        return true;
+      }
+    }
+    covered += distance;
+    if (covered >= length) break;
+    prev = p;
+  }
+  return true;
 }
 
 bool GridMap::checkPath(traj_utils::CheckTrajectory::Request &req, traj_utils::CheckTrajectory::Response &res)
@@ -1164,7 +1234,7 @@ void GridMap::extrinsicCallback(const nav_msgs::OdometryConstPtr &odom)
 void GridMap::depthOdomCallback(const sensor_msgs::ImageConstPtr &img,
                                 const nav_msgs::OdometryConstPtr &odom)
 {
-  if (prior_required_) return;
+  if (prior_required_ || !trip_free_seen_.empty()) return;
   /* get pose */
   Eigen::Quaterniond body_q = Eigen::Quaterniond(odom->pose.pose.orientation.w,
                                                  odom->pose.pose.orientation.x,

@@ -37,7 +37,7 @@ import time
 
 import rosbag
 import rospy
-from std_msgs.msg import String
+from std_msgs.msg import Empty, String
 from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import TransformStamped
 from geometry_msgs.msg import (PoseArray, PoseStamped, PoseWithCovarianceStamped, TwistStamped,
@@ -72,7 +72,8 @@ DEFAULT_TOPICS = [
     '/fastlio/odom_world',
     '/fastlio/degeneracy',
     '/tether_winch_control/status', '/tether_winch_control/endpoints',
-    '/car/pose', '/car/status', '/car_motion/status',
+    '/car/pose', '/car/twist', '/car/status', '/car_motion/status',
+    '/drone_nav/roof_follow_command', '/drone_nav/cancel',
     '/drone_reloc/pose', '/drone_reloc/status', '/drone_reloc/result', '/tf', '/tf_static',
     '/Odometry',
     '/livox/imu',
@@ -109,7 +110,8 @@ def topic_type_registry():
         '/Odometry': Odometry,
         '/livox/imu': Imu,
         '/tf': TFMessage,
-        '/car/pose': PoseStamped, '/car/status': String,
+        '/car/pose': PoseStamped, '/car/twist': TwistStamped, '/car/status': String,
+        '/drone_nav/cancel': Empty,
         '/car_motion/status': String,
         '/tether_winch_control/endpoints': PoseArray,
         '/drone_reloc/status': String, '/drone_reloc/result': String,
@@ -151,6 +153,7 @@ def topic_type_registry():
             '/drone_nav/planner_path': Path,
             '/drone_nav/bspline': Bspline,
             '/drone_nav/command': NavigationCommand,
+            '/drone_nav/roof_follow_command': NavigationCommand,
             '/drone_nav/setpoint_preview': PositionTarget,
             '/drone_nav/input_status': String,
             '/drone_nav/planner_status': String,
