@@ -231,8 +231,8 @@ class FourPointTests(unittest.TestCase):
         for args, low_z in (([], '0.950'), (['--height', '.55', '--low-z', '.90',
                                             '--hold', '2.5', '--land-vel', '.12'], '0.900')):
             run = subprocess.run([str(script), '--dry-run', *args], capture_output=True, text=True, check=True)
-            self.assertIn('左下 ' + low_z, run.stdout)
-            self.assertIn('车顶等高返航 ' + low_z, run.stdout)
+            self.assertIn(f'左下 {low_z} m → 左上 1.350 m → 右上 1.350 m → 右下 {low_z} m'
+                          f' → 车顶等高返航 {low_z} m', run.stdout)
         for key, value in (('height', '1.01'), ('low-z', '1.21'), ('hold', '-1'), ('land-vel', 'nan')):
             with self.subTest(key=key):
                 run = subprocess.run([str(script), '--dry-run', '--' + key, value], capture_output=True, text=True)

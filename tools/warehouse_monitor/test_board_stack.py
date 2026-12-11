@@ -273,7 +273,7 @@ class BoardStackTests(unittest.TestCase):
         task = task_for(self.data, task_id, self.data["maps"][vertical_profile.MAP]["key"])
         self.assertTrue(task["attachOnly"])
         self.assertEqual(task["attachProfile"], "tether_test2_base")
-        self.assertEqual([p[2] for p in task["points"]], [.95, 1.23, 1.23, .95])
+        self.assertEqual([p[2] for p in task["points"]], [.95, 1.35, 1.35, .95])
         with patch.object(board_stack.stack_ctl, "collect_status",
                           return_value=_fake_running_modules("tether_test2_base")):
             self.assertEqual(board_stack.verify_base_for_task(task_id), "tether_test2_base")

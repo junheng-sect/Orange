@@ -12,7 +12,7 @@ from vertical_profile import FOUR_POINT_PARAMETERS, MAP, MAX_MAP_Z, TETHER_FOUR_
 
 TASK_NAME = TETHER_FOUR_POINT
 SHELF_YAW_DEG = -89.5
-UPPER_Z = 1.230
+UPPER_Z = 1.350
 HOVER_S = DELAY_S = 3.0
 ROUTE_MIN_ABOVE_ROOF = .20
 ROOF_XY_TOL = .05
@@ -22,9 +22,9 @@ LANDING_XY_TOL = .08
 
 
 def load_tether_four_point_route(low_z):
-    """Read the measured shelf positions used by both the mission and the web catalog."""
+    """Use the measured shelf XY positions with test3 heights for flight and web preview."""
     if not 0 < low_z <= UPPER_Z:
-        raise ValueError('四点巡检下排航点高度须大于 0 且不超过 1.230 m')
+        raise ValueError(f'四点巡检下排航点高度须大于 0 且不超过 {UPPER_Z:.3f} m')
     route = load_route()
     if route['map_id'] != MAP or route['yaw_deg'] != SHELF_YAW_DEG:
         raise ValueError('四点巡检地图或货架航向与 indoor3_route.yaml 不一致')
@@ -36,11 +36,9 @@ def load_tether_four_point_route(low_z):
         x, y, z = point['xyz']
         if not all(math.isfinite(v) for v in (x, y, z)):
             raise ValueError('四点巡检航点坐标须为有限数值')
-        if point['name'].endswith('下'):
-            z = low_z
-        elif z != UPPER_Z:
-            raise ValueError('四点巡检上排航点高度须为 1.230 m')
-        result.append((point['name'], (x, y, z)))
+        name = point['name']
+        target_z = low_z if name.endswith('下') else UPPER_Z
+        result.append((name, (x, y, target_z)))
     return result
 
 

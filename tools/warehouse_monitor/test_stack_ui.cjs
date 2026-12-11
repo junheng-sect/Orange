@@ -181,6 +181,10 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   await page.goto('http://localhost/stack');
   await page.locator('#module-grid .module-card').first().waitFor();
   assert.equal(await page.locator('#module-grid .module-card').count(), 8);
+  const firstChoices = await page.locator('#mission-choice option').evaluateAll(options =>
+    options.slice(0, 2).map(option => option.value));
+  assert.deepEqual(firstChoices, ['tether_test3', 'tether_test2']);
+  assert.equal(await page.locator('#mission-choice').inputValue(), 'tether_test3');
   // Before base up: dispatch button is disabled
   assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
 
@@ -207,6 +211,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   assert.deepEqual(stackCalls.slice(1, 3).map(c => c.body.module), ['ego_planner', 'reloc']);
 
   // 3. Dispatch Trip #1: tether_test2 (H=0.70, D=1.0, V=0.10)
+  await page.locator('#mission-choice').selectOption('tether_test2');
   await page.locator('#btn-mission-dispatch').click();
   await Promise.all([
     page.waitForResponse('**/task/submit'),
@@ -253,9 +258,6 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   assert.match(await page.locator('#check-carstop .check-detail').innerText(), /停车未确认/);
   assert.equal(await page.locator('#trip-history-body tr').count(), 2);
 
-  const firstChoices = await page.locator('#mission-choice option').evaluateAll(options =>
-    options.slice(0, 2).map(option => option.value));
-  assert.deepEqual(firstChoices, ['tether_test2', 'tether_test3']);
   await page.locator('#mission-choice').selectOption('tether_test3');
   assert.equal(await page.locator('#mparam-low_z').inputValue(), '0.95');
   assert.equal(await page.locator('#mparam-hold').inputValue(), '3');
