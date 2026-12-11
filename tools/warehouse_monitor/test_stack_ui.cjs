@@ -191,6 +191,10 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   assert.equal(await page.locator('#stack-startup').isHidden(), true);
   assert.equal(await page.locator('.stack-workspace').evaluate(node => getComputedStyle(node).display), 'grid');
   assert.equal(await page.locator('#module-grid .module-card').count(), 9);
+  assert.deepEqual(await page.locator('#profile-select option').evaluateAll(options =>
+    options.map(option => option.value)), ['tether_scan_base',
+    ...profiles.filter(profile => profile.id !== 'tether_scan_base').map(profile => profile.id)]);
+  assert.equal(await page.locator('#profile-select').inputValue(), 'tether_scan_base');
   const firstChoices = await page.locator('#mission-choice option').evaluateAll(options =>
     options.slice(0, 3).map(option => option.value));
   assert.deepEqual(firstChoices, ['tether_test4', 'tether_test3', 'tether_test2']);
@@ -201,12 +205,14 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
 
   // 1. Start tether_test2_base Profile
+  await page.locator('#profile-select').selectOption('tether_test2_base');
   await Promise.all([
     page.waitForResponse('**/api/stack/up'),
     page.locator('#btn-profile-up').click(),
   ]);
   assert.equal(stackCalls[0].action, 'up');
   assert.equal(stackCalls[0].body.profile, 'tether_test2_base');
+  assert.equal(await page.locator('#profile-select').inputValue(), 'tether_test2_base');
   assert.equal(await page.locator('#module-grid .module-card[data-lamp="ready"]').count(), 8);
   assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
   await page.locator('#mission-choice').selectOption('tether_test2');

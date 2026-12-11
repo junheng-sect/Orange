@@ -135,8 +135,10 @@ function formatParamsSummary(params) {
 
 function populateProfiles() {
   const select = byId("profile-select");
-  const profiles = stackSnap?.profiles || [];
-  if (!profiles.length) return;
+  const available = stackSnap?.profiles || [];
+  if (!available.length) return;
+  const scanBase = available.find(profile => profile.id === "tether_scan_base");
+  const profiles = scanBase ? [scanBase, ...available.filter(profile => profile !== scanBase)] : available;
   const existing = [...select.options].map(o => o.value).join(",");
   const wanted = profiles.map(p => p.id).join(",");
   if (existing !== wanted) {
