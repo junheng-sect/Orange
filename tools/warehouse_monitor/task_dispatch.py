@@ -24,8 +24,8 @@ MANUAL_FASTLIO = "manual_fastlio"
 HANDFLY_WINCH = "handfly_winch"
 CONTINUOUS_FOLLOW = "continuous_follow"
 ATTACH_TASKS = (vertical_profile.TETHER_FOLLOW, vertical_profile.TETHER_FOUR_POINT,
-                vertical_profile.TETHER_TASK, CONTINUOUS_FOLLOW, HANDFLY_WINCH)
-ATTACH_ONLY_TASKS = (vertical_profile.TETHER_FOUR_POINT, CONTINUOUS_FOLLOW, HANDFLY_WINCH)
+                vertical_profile.TETHER_SCAN, vertical_profile.TETHER_TASK, CONTINUOUS_FOLLOW, HANDFLY_WINCH)
+ATTACH_ONLY_TASKS = (vertical_profile.TETHER_FOUR_POINT, vertical_profile.TETHER_SCAN, CONTINUOUS_FOLLOW, HANDFLY_WINCH)
 CONTINUOUS_FOLLOW_PARAMETERS = {
     'height': dict(vertical_profile.FOLLOW_PARAMETERS['height']),
     'step_distance': dict(default=.60, min=.20, label='单段前进距离', unit='m'),
@@ -33,7 +33,7 @@ CONTINUOUS_FOLLOW_PARAMETERS = {
     'hover': dict(default=2., min=0., max=30., label='起飞悬停', unit='s'),
     'land_vel': dict(vertical_profile.FOLLOW_PARAMETERS['land_vel']),
 }
-OPTIONAL_SUBMIT_FIELDS = {"damperDeg", "vertical", "attachBase", "follow", "skipPrewind"}
+OPTIONAL_SUBMIT_FIELDS = {"damperDeg", "vertical", "attachBase", "follow", "skipPrewind", "scanSaveFrames"}
 
 
 def _log_time():
@@ -88,6 +88,18 @@ def catalog(root, cache=None, board=False):
                               verticalParameters=specs, hover=3., delay=3.,
                               route='小车保持静止，飞机从车顶起飞，依次悬停于左下、左上、右上、右下',
                               finish='以下排高度返回车顶并回正航向，对准至 5 cm 内连续 1 s 后慢降上锁'))
+    specs = vertical_profile.SCAN_PARAMETERS
+    data['tasks'].append(dict(id=vertical_profile.TETHER_SCAN, label='系流test4', title='车不动四点系留扫码',
+                              mapId=vertical_profile.MAP, automatic=True, fixed=False,
+                              points=[list(xyz) for _, xyz in shelf],
+                              stops=[dict(index=i, name=name, seconds=specs['hold']['default'])
+                                     for i, (name, _) in enumerate(shelf)],
+                              attachProfile='tether_scan_base', attachOnly=True,
+                              verticalParameters=specs, hover=3., delay=3.,
+                              scanSaveFramesOptions=list(vertical_profile.SCAN_SAVE_FRAMES_VALUES),
+                              scanSaveFramesDefault='off',
+                              route='小车保持静止，飞机依次观察左下、左上、右上、右下，逐批抵近读取 QR',
+                              finish='末批扫码后回右下观察点，等高返航，对准车顶后慢降上锁并回 POSCTL'))
     data['tasks'].append(dict(id=CONTINUOUS_FOLLOW, label='连续跟随', title='多段车机连续跟随',
                               mapId=vertical_profile.MAP, automatic=True, fixed=False, points=[], stops=[],
                               attachProfile='tether_test2_base', attachOnly=True,
@@ -130,6 +142,13 @@ def check_vertical(body):
         body['vertical'] = vertical_profile.validate_web(body['taskId'], body.get('vertical'))
     elif 'vertical' in body:
         raise ValueError('当前任务不接受原地起降参数')
+
+
+def check_scan_save_frames(body):
+    if body.get('taskId') == vertical_profile.TETHER_SCAN:
+        body['scanSaveFrames'] = vertical_profile.validate_scan_save_frames(body.get('scanSaveFrames', 'off'))
+    elif 'scanSaveFrames' in body:
+        raise ValueError('存图模式仅适用于系流test4')
 
 
 def check_follow(body):
@@ -262,7 +281,7 @@ class Dispatch:
                     for item in self.history.get(current_id, [])]
             return dict(request={key: val for key, val in self.request.items()
                                  if key in {"id", "taskId", "mapKey", "state", "message", "expiresAt",
-                                            "vertical", "attachBase", "follow", "skipPrewind"}}
+                                            "vertical", "attachBase", "follow", "skipPrewind", "scanSaveFrames"}}
                                 if self.request else None,
                         board=self.board, online=self.online, enabled=True, logs=logs)
 
@@ -275,6 +294,7 @@ class Dispatch:
         check_vertical(body)
         check_follow(body)
         check_attach(body)
+        check_scan_save_frames(body)
         task = task_for(self.data, body["taskId"], body["mapKey"])
         if type(body["confirmAuto"]) is not bool or (task["automatic"] and not body["confirmAuto"]):
             raise ValueError("请确认地面解锁后自动起飞")
@@ -286,7 +306,7 @@ class Dispatch:
                 raise ValueError("电脑缓存与任务绑定的 PCD 不匹配，请同步该地图")
         with self.lock:
             if self.request and self.request["id"] == body["id"]:
-                if (any(self.request.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "damperDeg", "vertical", "follow"))
+                if (any(self.request.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "damperDeg", "vertical", "follow", "scanSaveFrames"))
                         or bool(self.request.get("attachBase", False)) != bool(body.get("attachBase", False))
                         or bool(self.request.get("skipPrewind", False)) != bool(body.get("skipPrewind", False))):
                     raise TaskConflict("请求 ID 已用于另一任务")

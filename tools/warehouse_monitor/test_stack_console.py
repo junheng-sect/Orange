@@ -59,8 +59,8 @@ class StackConsoleHttpTests(unittest.TestCase):
             with opener.open(base + "/api/stack", timeout=3) as resp:
                 snap = json.load(resp)
                 self.assertFalse(snap["enabled"])
-                self.assertEqual(len(snap["profiles"]), 5)
-                self.assertEqual(len(snap["modules"]), 8)
+                self.assertEqual(len(snap["profiles"]), 6)
+                self.assertEqual(len(snap["modules"]), 9)
             req = Request(base + "/api/stack/up",
                           data=json.dumps({"profile": "tether_test2_base"}).encode(),
                           headers={"Origin": base, "Content-Type": "application/json"})
@@ -219,6 +219,36 @@ class StackConsoleHttpTests(unittest.TestCase):
             self.assertEqual(rec3["bagPrefix"], "tether_test3")
             self.assertTrue(rec3["expectCarBag"])
             self.assertEqual(set(rec3["checks"]), {"configureRun", "prewind", "carStop", "recording"})
+
+            with board_tasks.locked():
+                stored = board_tasks.get_record(trip3["id"])
+                stored["state"] = "done"
+                board_tasks.save(stored)
+                board_tasks.update_recent(stored)
+            dispatch.tick()
+            stack_mgr.tick()
+            trip4 = dict(id="5" * 32, taskId=vertical_profile.TETHER_SCAN, mapKey=self.map_key,
+                         confirmAuto=True, attachBase=True, scanSaveFrames="failed",
+                         vertical=dict(height=.50, low_z=.95, hold=3., land_vel=.10))
+            self.assertEqual(post("/task/submit", trip4)[0], 409)
+            raw_modules.update(_fake_running_modules("tether_scan_base"))
+            stack_mgr.tick()
+            with opener.open(base + "/api/stack", timeout=3) as resp:
+                self.assertNotIn("tether_scan_base", json.load(resp)["readyProfiles"])
+            _TelemetryStub.stack_health["camera_scan"] = dict(ok=True, state="READY", detail="相机已就绪")
+            with opener.open(base + "/telemetry?epoch=scan-test", timeout=3) as resp:
+                self.assertTrue(json.load(resp)["stackHealth"]["camera_scan"]["ok"])
+            self.assertEqual(post("/task/submit", dict(trip4, scanSaveFrames="bad"))[0], 400)
+            self.assertEqual(post("/task/submit", dict(trip4, vertical=dict(trip4["vertical"], hold=2.99)))[0], 400)
+            code, response = post("/task/submit", trip4)
+            self.assertEqual(code, 202, response)
+            dispatch.tick()
+            with opener.open(base + "/task", timeout=3) as resp:
+                view = json.load(resp)
+            self.assertEqual(view["request"]["scanSaveFrames"], "failed")
+            self.assertEqual(view["board"]["recent"][0]["params"]["scanSaveFrames"], "failed")
+            self.assertEqual(view["board"]["recent"][0]["bagPrefix"], "tether_test4")
+            self.assertEqual(post("/task/submit", dict(trip4, scanSaveFrames="all"))[0], 409)
 
 
 if __name__ == "__main__":

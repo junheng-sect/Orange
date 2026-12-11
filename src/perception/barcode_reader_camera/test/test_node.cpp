@@ -3,7 +3,9 @@
 #include <dirent.h>
 
 #include <atomic>
+#include <cstdlib>
 #include <fstream>
+#include <future>
 #include <mutex>
 #include <set>
 #include <string>
@@ -24,6 +26,7 @@
 
 #include "barcode_reader_camera/BarcodeArray.h"
 #include "barcode_reader_camera/DecodeBarcodes.h"
+#include "barcode_reader_camera/SetSession.h"
 #include "synthetic_label.hpp"
 
 namespace {
@@ -386,6 +389,92 @@ TEST(BarcodeReaderCameraNode, FailedAttemptRecordsRetryFrames) {
     }
   }
   EXPECT_EQ(saved, 3);
+}
+
+TEST(BarcodeReaderCameraNode, SwitchesSessionsAndDrainsPreviousWrites) {
+  char temp[] = "/tmp/barcode_reader_camera_sessions_XXXXXX";
+  ASSERT_NE(mkdtemp(temp), nullptr);
+  const std::string root = temp;
+  const std::string set_session = "/barcode_reader_camera/set_session";
+  const std::string decode = "/barcode_reader_camera/decode";
+  ASSERT_TRUE(ros::service::waitForService(set_session, 20000));
+
+  const auto scene = synthetic::makeScene();
+  Publisher publisher(scene);
+  ros::WallDuration(1.0).sleep();
+
+  barcode_reader_camera::SetSession session;
+  session.request.save_dir = root + "/flight1";
+  session.request.save_frames = "all";
+  session.request.log_attempts = true;
+  ASSERT_TRUE(ros::service::call(set_session, session));
+  ASSERT_TRUE(session.response.success) << session.response.message;
+  const std::string first = session.response.session_dir;
+  EXPECT_EQ(first.rfind(session.request.save_dir + "/", 0), 0u);
+  EXPECT_TRUE(csvLines(first).empty());
+
+  barcode_reader_camera::DecodeBarcodes reply;
+  ASSERT_TRUE(ros::service::call(decode, reply));
+  ASSERT_TRUE(reply.response.success) << reply.response.error;
+  EXPECT_EQ(reply.response.session_dir, first);
+
+  session.request.save_dir = root + "/invalid";
+  session.request.save_frames = "invalid";
+  ASSERT_TRUE(ros::service::call(set_session, session));
+  EXPECT_FALSE(session.response.success);
+  session.request.save_dir.clear();
+  session.request.save_frames = "off";
+  ASSERT_TRUE(ros::service::call(set_session, session));
+  EXPECT_FALSE(session.response.success);
+
+  ASSERT_TRUE(ros::service::call(decode, reply));
+  ASSERT_TRUE(reply.response.success) << reply.response.error;
+  EXPECT_EQ(reply.response.session_dir, first);
+  session.request.save_dir = root + "/flight2";
+  ASSERT_TRUE(ros::service::call(set_session, session));
+  ASSERT_TRUE(session.response.success) << session.response.message;
+  const std::string second = session.response.session_dir;
+  EXPECT_EQ(second.rfind(session.request.save_dir + "/", 0), 0u);
+  const auto old_rows = csvLines(first);
+  ASSERT_EQ(old_rows.size(), 3u);
+  for (size_t i = 1; i < old_rows.size(); ++i) {
+    const auto comma = old_rows[i].rfind(",\"");
+    ASSERT_NE(comma, std::string::npos);
+    const auto dir = old_rows[i].substr(comma + 2, old_rows[i].size() - comma - 3);
+    EXPECT_TRUE(readable(first + "/" + dir + "/frame.png"));
+  }
+
+  ASSERT_TRUE(ros::service::call(decode, reply));
+  ASSERT_TRUE(reply.response.success) << reply.response.error;
+  EXPECT_EQ(reply.response.session_dir, second);
+  session.request.save_dir = root + "/flight3";
+  session.request.save_frames = "failed";
+  ASSERT_TRUE(ros::service::call(set_session, session));
+  ASSERT_TRUE(session.response.success);
+  const auto new_rows = csvLines(second);
+  ASSERT_EQ(new_rows.size(), 2u);
+  for (const auto& dir : listDir(second))
+    EXPECT_FALSE(readable(second + "/" + dir + "/frame.png"));
+
+  publisher.blurred = true;
+  ros::WallDuration(.3).sleep();
+  auto running = std::async(std::launch::async, [&]() {
+    barcode_reader_camera::DecodeBarcodes request;
+    const bool called = ros::service::call(decode, request);
+    return std::make_pair(called, request.response.error);
+  });
+  const auto deadline = ros::WallTime::now() + ros::WallDuration(1.0);
+  while (!publisher.imageSubscribers() && ros::WallTime::now() < deadline)
+    ros::WallDuration(.01).sleep();
+  ASSERT_GT(publisher.imageSubscribers(), 0u);
+  session.request.save_dir = root + "/busy";
+  ASSERT_TRUE(ros::service::call(set_session, session));
+  EXPECT_FALSE(session.response.success);
+  EXPECT_EQ(session.response.message, "busy");
+  std_srvs::Trigger cancel;
+  ASSERT_TRUE(ros::service::call("/barcode_reader_camera/cancel", cancel));
+  EXPECT_TRUE(cancel.response.success);
+  EXPECT_EQ(running.get(), std::make_pair(true, std::string("cancelled")));
 }
 
 int main(int argc, char** argv) {

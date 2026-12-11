@@ -2,10 +2,10 @@ import { startDroneStatus } from "./drone-status.js";
 
 const byId = id => document.getElementById(id);
 const TERMINAL = new Set(["done", "failed", "cancelled", "expired"]);
-const ATTACH_TASK_ORDER = ["tether_test3", "tether_test2", "tether_test1", "continuous_follow", "handfly_winch"];
+const ATTACH_TASK_ORDER = ["tether_test4", "tether_test3", "tether_test2", "tether_test1", "continuous_follow", "handfly_winch"];
 const MODULE_ORDER = [
   "fusion", "reloc", "car_bridge", "recorder",
-  "winch", "car_motion", "drone_gateway", "ego_planner",
+  "winch", "car_motion", "drone_gateway", "ego_planner", "camera_scan",
 ];
 
 const TASK_LABELS = {
@@ -128,6 +128,7 @@ function formatParamsSummary(params) {
   if (params.low_z != null) parts.push(`底Z=${params.low_z}m`);
   if (params.hold != null) parts.push(`点停=${params.hold}s`);
   if (params.land_vel != null) parts.push(`V=${params.land_vel}`);
+  if (params.scanSaveFrames != null) parts.push(`存图=${params.scanSaveFrames}`);
   if (params.skipPrewind) parts.push("跳过预收");
   return parts.join(" · ") || "默认参数";
 }
@@ -329,9 +330,13 @@ function renderMissionForm() {
   const paramsEl = byId("mission-params");
   const specs = task?.verticalParameters || task?.followParameters || null;
   byId("mission-handfly-opts").hidden = task?.id !== "handfly_winch";
+  byId("mission-scan-opts").hidden = !task?.scanSaveFramesOptions;
   if (paramsEl.dataset.task !== (task?.id || "")) {
     paramsEl.replaceChildren();
     paramsEl.dataset.task = task?.id || "";
+    if (task?.scanSaveFramesOptions) {
+      byId("opt-scan-save-frames").value = task.scanSaveFramesDefault;
+    }
     if (specs) {
       for (const [name, spec] of Object.entries(specs)) {
         const box = document.createElement("div");
@@ -607,6 +612,11 @@ function buildMissionPayload(task) {
   if (task.id === "handfly_winch") {
     body.skipPrewind = byId("opt-skip-prewind").checked;
   }
+  if (task.scanSaveFramesOptions) {
+    const mode = byId("opt-scan-save-frames").value;
+    if (!task.scanSaveFramesOptions.includes(mode)) return null;
+    body.scanSaveFrames = mode;
+  }
   return body;
 }
 
@@ -714,6 +724,7 @@ byId("mission-choice").addEventListener("change", () => {
 
 byId("mission-params").addEventListener("input", () => { nextRequestId = null; });
 byId("opt-skip-prewind").addEventListener("change", () => { nextRequestId = null; });
+byId("opt-scan-save-frames").addEventListener("change", () => { nextRequestId = null; });
 
 const autoDialog = byId("mission-auto-dialog");
 byId("btn-mission-dispatch").addEventListener("click", () => {
@@ -724,7 +735,9 @@ byId("btn-mission-dispatch").addEventListener("click", () => {
   if (task.automatic) {
     pendingConfirm = body;
     byId("mission-confirm-summary").textContent =
-      `${task.label}（${task.title}）· ${formatParamsSummary(body.vertical || body.follow)}`;
+      `${task.label}（${task.title}）· ${formatParamsSummary({
+        ...body.vertical, ...body.follow, scanSaveFrames: body.scanSaveFrames,
+      })}`;
     autoDialog.returnValue = "cancel";
     autoDialog.showModal();
   } else {
@@ -770,16 +783,22 @@ document.addEventListener("visibilitychange", () => {
 });
 
 async function init() {
-  startDroneStatus();
+  if (location.protocol === "file:") return;
+  const detail = byId("stack-startup-detail");
+  detail.textContent = "正在读取任务目录…";
   try {
     const res = await fetch("/tasks");
-    if (res.ok) {
-      catalogData = await res.json();
-      populateTasks();
-    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    catalogData = await res.json();
+    if (!Array.isArray(catalogData?.tasks)) throw new Error("返回的任务目录格式无效");
+    populateTasks();
   } catch (err) {
-    reportMissionError("读取任务目录失败：" + err.message);
+    detail.textContent = "读取任务目录失败：" + err.message;
+    return;
   }
+  byId("stack-startup").hidden = true;
+  byId("stack-console").hidden = false;
+  startDroneStatus();
   await pollAll();
 }
 

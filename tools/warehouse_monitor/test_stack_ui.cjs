@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { execFileSync } = require('node:child_process');
 const { chromium } = require('playwright');
 
@@ -17,16 +18,18 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   const pageErrors = [];
   page.on('pageerror', err => pageErrors.push(err.message));
 
-  const MODULE_ORDER = ['fusion', 'reloc', 'car_bridge', 'recorder', 'winch', 'car_motion', 'drone_gateway', 'ego_planner'];
+  const MODULE_ORDER = ['fusion', 'reloc', 'car_bridge', 'recorder', 'winch', 'car_motion', 'drone_gateway', 'ego_planner', 'camera_scan'];
   const MODULE_LABELS = {
     fusion: '定位融合', reloc: '重定位', car_bridge: '小车坐标桥', recorder: '同步录包',
     winch: '系留绞盘', car_motion: 'M65 运动控制', drone_gateway: '飞行网关', ego_planner: 'EGO 规划执行',
+    camera_scan: '相机与扫码',
   };
-  const RESTARTABLE = new Set(['ego_planner', 'reloc', 'car_bridge', 'car_motion', 'recorder']);
+  const RESTARTABLE = new Set(['ego_planner', 'reloc', 'car_bridge', 'car_motion', 'recorder', 'camera_scan']);
   const QUICK = new Set(['ego_planner', 'reloc']);
   const GUARDED = new Set(['fusion', 'drone_gateway', 'winch']);
 
   let baseRunning = false;
+  let scanRunning = false;
   let online = true;
   let stackJob = null;
   let activeTask = null;
@@ -39,27 +42,31 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   function buildStackSnapshot() {
     const modules = {};
     for (const mod of MODULE_ORDER) {
+      const running = mod === 'camera_scan' ? scanRunning : baseRunning;
       modules[mod] = {
         name: mod,
         label: MODULE_LABELS[mod],
-        running: baseRunning,
-        state: baseRunning ? 'RUNNING' : 'STOPPED',
-        pids: baseRunning ? [2000 + MODULE_ORDER.indexOf(mod)] : [],
-        lamp: baseRunning ? 'ready' : 'stopped',
-        lampText: baseRunning ? (mod === 'car_motion' ? '停稳就绪' : '已就绪') : '已停止',
-        detail: baseRunning ? (mod === 'drone_gateway' ? 'PREPARED · seq=2' : '运行就绪') : '未启动',
+        running,
+        state: running ? 'RUNNING' : 'STOPPED',
+        pids: running ? [2000 + MODULE_ORDER.indexOf(mod)] : [],
+        lamp: running ? 'ready' : 'stopped',
+        lampText: running ? (mod === 'car_motion' ? '停稳就绪' : '已就绪') : '已停止',
+        detail: running ? (mod === 'drone_gateway' ? 'PREPARED · seq=2' : '运行就绪') : '未启动',
         restartable: RESTARTABLE.has(mod),
         quickRestart: QUICK.has(mod),
         fcuGuarded: GUARDED.has(mod),
       };
     }
     const profileStates = {};
+    const readyProfiles = [];
     for (const p of profiles) {
+      const ready = (baseRunning && p.id === 'tether_test2_base') || (scanRunning && p.id === 'tether_scan_base');
+      if (ready) readyProfiles.push(p.id);
       profileStates[p.id] = {
-        state: baseRunning && p.id === 'tether_test2_base' ? 'ready' : 'stopped',
-        runningCount: baseRunning && p.id === 'tether_test2_base' ? p.modules.length : 0,
+        state: ready ? 'ready' : 'stopped',
+        runningCount: ready ? p.modules.length : 0,
         totalCount: p.modules.length,
-        detail: baseRunning && p.id === 'tether_test2_base' ? `全部 ${p.modules.length} 个模块运行中` : '未启动',
+        detail: ready ? `全部 ${p.modules.length} 个模块运行中` : '未启动',
       };
     }
     return {
@@ -68,7 +75,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
       boot: 'test-boot',
       profiles,
       profileStates,
-      readyProfiles: baseRunning ? ['tether_test2_base'] : [],
+      readyProfiles,
       modules,
       job: stackJob,
       hasActiveTask: Boolean(activeTask),
@@ -107,6 +114,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
         const body = route.request().postDataJSON();
         stackCalls.push({ action: 'up', body });
         baseRunning = true;
+        if (body.profile === 'tether_scan_base') scanRunning = true;
         stackJob = {
           action: 'up', target: body.profile, state: 'done',
           message: `底座 ${body.profile} 已就绪`,
@@ -139,7 +147,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
         taskSubmits.push(body);
         const seq = recentTrips.length + 1;
         if (seq === 2) await secondTripResponse;
-        const params = body.vertical || body.follow || {};
+        const params = { ...body.vertical, ...body.follow, scanSaveFrames: body.scanSaveFrames };
         const rec = {
           id: body.id,
           seq,
@@ -180,11 +188,15 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
 
   await page.goto('http://localhost/stack');
   await page.locator('#module-grid .module-card').first().waitFor();
-  assert.equal(await page.locator('#module-grid .module-card').count(), 8);
+  assert.equal(await page.locator('#stack-startup').isHidden(), true);
+  assert.equal(await page.locator('.stack-workspace').evaluate(node => getComputedStyle(node).display), 'grid');
+  assert.equal(await page.locator('#module-grid .module-card').count(), 9);
   const firstChoices = await page.locator('#mission-choice option').evaluateAll(options =>
-    options.slice(0, 2).map(option => option.value));
-  assert.deepEqual(firstChoices, ['tether_test3', 'tether_test2']);
-  assert.equal(await page.locator('#mission-choice').inputValue(), 'tether_test3');
+    options.slice(0, 3).map(option => option.value));
+  assert.deepEqual(firstChoices, ['tether_test4', 'tether_test3', 'tether_test2']);
+  assert.equal(await page.locator('#mission-choice').inputValue(), 'tether_test4');
+  assert.equal(await page.locator('#opt-scan-save-frames').inputValue(), 'off');
+  assert.equal(await page.locator('#mparam-hold').getAttribute('min'), '3');
   // Before base up: dispatch button is disabled
   assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
 
@@ -196,6 +208,8 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   assert.equal(stackCalls[0].action, 'up');
   assert.equal(stackCalls[0].body.profile, 'tether_test2_base');
   assert.equal(await page.locator('#module-grid .module-card[data-lamp="ready"]').count(), 8);
+  assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
+  await page.locator('#mission-choice').selectOption('tether_test2');
   assert.equal(await page.locator('#base-gate').getAttribute('data-ready'), 'true');
   assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), false);
 
@@ -279,6 +293,25 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
     assert.equal(await page.locator('#check-' + card).getAttribute('data-state'), 'ok');
   }
 
+  // Add the scan module to the running base and dispatch with a per-trip image policy.
+  await page.locator('#mission-choice').selectOption('tether_test4');
+  assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
+  await page.locator('#btn-select-profile').click();
+  assert.equal(await page.locator('#profile-select').inputValue(), 'tether_scan_base');
+  await Promise.all([page.waitForResponse('**/api/stack/up'), page.locator('#btn-profile-up').click()]);
+  assert.equal(await page.locator('#module-grid .module-card[data-lamp="ready"]').count(), 9);
+  await page.locator('#opt-scan-save-frames').selectOption('failed');
+  await page.locator('#btn-mission-dispatch').click();
+  assert.match(await page.locator('#mission-confirm-summary').innerText(), /存图=failed/);
+  await Promise.all([
+    page.waitForResponse('**/task/submit'),
+    page.locator('#mission-auto-dialog button[value="confirm"]').click(),
+  ]);
+  await page.waitForSelector('#trip-history-body tr:nth-child(4)');
+  assert.equal(taskSubmits[3].taskId, 'tether_test4');
+  assert.equal(taskSubmits[3].scanSaveFrames, 'failed');
+  assert.match(await page.locator('#trip-history-body tr').first().innerText(), /存图=failed/);
+
   // Stop guard block banner renders clearly
   await Promise.all([
     page.waitForResponse('**/api/stack/down'),
@@ -291,6 +324,31 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   online = false;
   await page.waitForFunction(() => document.getElementById('btn-mission-dispatch').disabled);
   await page.locator('#mission-auto-dialog button[value="confirm"]').click();
-  assert.equal(taskSubmits.length, 3);
+  assert.equal(taskSubmits.length, 4);
   assert.deepEqual(pageErrors, []);
+});
+
+test('控制台从文件直接打开或任务接口不可用时显示服务入口', async t => {
+  const browser = await chromium.launch({ channel: 'chrome', chromiumSandbox: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const failed = [];
+  page.on('requestfailed', request => failed.push(request.url()));
+  await page.goto(pathToFileURL(path.join(__dirname, 'web/stack.html')).href);
+  assert.equal(await page.locator('#stack-console').isHidden(), true);
+  assert.equal(await page.locator('#stack-startup').isVisible(), true);
+  assert.equal(await page.locator('#stack-startup a').getAttribute('href'), 'http://127.0.0.1:8765/stack');
+  assert.deepEqual(failed, []);
+
+  await page.route('http://localhost/**', async route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const files = {'/stack': 'stack.html', '/stack.js': 'stack.js',
+      '/stack.css': 'stack.css', '/monitor.css': 'monitor.css'};
+    if (files[pathname]) return route.fulfill({ path: path.join(__dirname, 'web', files[pathname]) });
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto('http://localhost/stack');
+  await page.waitForFunction(() => document.getElementById('stack-startup-detail').textContent.includes('HTTP 404'));
+  assert.equal(await page.locator('#stack-console').isHidden(), true);
+  assert.equal(await page.locator('#stack-startup a').isVisible(), true);
 });

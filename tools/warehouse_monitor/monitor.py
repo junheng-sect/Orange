@@ -17,6 +17,7 @@ import uuid
 
 import numpy as np
 import rospy
+import rosservice
 from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import PoseArray, PoseStamped, TransformStamped
 from nav_msgs.msg import Odometry
@@ -37,6 +38,9 @@ from drone_navigation.core import Spline, rotation
 
 from map_cloud import display_map, sample
 import dll_drift
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from nav_test.camera_scan_health import CameraScanTelemetry, SERVICES as SCAN_SERVICES
 
 
 MAP_FRESH = 1.25
@@ -142,8 +146,12 @@ class Monitor:
         self.rc_bag_path = ""
         self.rc_session = None
         self.rc_session_at = 0.
+        self.camera_scan = None
+        self.camera_scan_services = (0., set())
 
     def subscribe(self):
+        self.camera_scan = CameraScanTelemetry(allow_missing_corners=True)
+        self.camera_scan_timer = rospy.Timer(rospy.Duration(1.), self.poll_camera_scan_services)
         topics = [
             ("/drone_reloc/result", String, self.on_result, {}),
             ("/drone_reloc/status", String, self.on_relocation, {}),
@@ -185,6 +193,23 @@ class Monitor:
                 callback = self.on_drift_input
             depth = 12 if topic in dll_drift.TOPICS else 1
             self.subs.append(rospy.Subscriber(topic, kind, callback, queue_size=depth, **options))
+
+    def poll_camera_scan_services(self, _event):
+        try:
+            online = set(SCAN_SERVICES).intersection(rosservice.get_service_list())
+        except rosservice.ROSServiceIOException:
+            online = set()
+        self.camera_scan_services = (time.monotonic(), online)
+
+    def camera_scan_health(self, now):
+        if self.camera_scan is None:
+            return dict(ok=False, state="WAITING", cornersFresh=False, smallInfoOk=False,
+                        fullInfoOk=False, detail="等待相机遥测")
+        state = self.camera_scan.snapshot(now)
+        received, online = self.camera_scan_services
+        if state["ok"] and (now - received > 3. or online != set(SCAN_SERVICES)):
+            state.update(ok=False, state="WAITING", detail="等待读码与会话服务")
+        return state
 
     def on_drift_input(self, msg, routing):
         topic, callback, argument = routing
@@ -654,6 +679,7 @@ class Monitor:
                              priorGridReady=prior_ok,
                              detail=(f"执行器 {exec_state}" + (" · 先验栅格就绪" if prior_ok else "")
                                      if exec_state else "等待 EGO 执行器")),
+            camera_scan=self.camera_scan_health(now),
         )
 
     def on_legacy_plan(self, msg):

@@ -22,6 +22,7 @@ MODULE_META = {
     "car_motion": dict(label="M65 运动控制", desc="单目标跟进与停车复核"),
     "drone_gateway": dict(label="飞行网关", desc="安全包络、装参与慢降"),
     "ego_planner": dict(label="EGO 规划执行", desc="先验栅格与轨迹执行"),
+    "camera_scan": dict(label="相机与扫码", desc="OV13855 双路 + AprilTag + QR 读码"),
 }
 
 PROFILE_DEBUG_KEYS = {
@@ -263,6 +264,8 @@ def merge_module_lamps(modules, stack_health=None):
                     lamp, lamp_text = "ready", "已就绪"
                 else:
                     lamp, lamp_text = "starting", "等待栅格"
+            elif mod == "camera_scan":
+                lamp, lamp_text = ("ready", "相机与读码就绪") if ros.get("ok") else ("starting", "等待相机/角点流")
             else:
                 lamp, lamp_text = ("ready", "已就绪") if ros.get("ok") else ("starting", "启动中")
             detail = " · ".join(part for part in (ros_detail, brief) if part) or lamp_text

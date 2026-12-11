@@ -16,6 +16,7 @@ from .drone import (
 )
 from .recorder import RecorderSession, switch_recorder_session
 from .runtime import FlightJournal, MissionAbort, MissionContext, is_msg_fresh, say
+from .scanner import ShelfScannerSkill
 from .winch import WinchSkill, trigger_winch_prewind
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     'MissionAbort',
     'MissionContext',
     'RecorderSession',
+    'ShelfScannerSkill',
     'WinchSkill',
     'compute_target_above_car',
     'configure_gateway_run',

@@ -33,6 +33,7 @@ from task_dispatch import (
     check_attach,
     check_damper,
     check_follow,
+    check_scan_save_frames,
     check_vertical,
     task_for,
     vertical_profile,
@@ -57,6 +58,8 @@ CONFLICT_NODE_OWNERS = {
     "/drone_0_ego_planner_node": "ego_planner", "/waypoint_manager": "ego_planner",
     "/trajectory_executor": "ego_planner", "/car_motion": "car_motion",
     "/tether_winch_control": "winch", "/rc_bag_recorder": "recorder",
+    "/ov13855_cam": "camera_scan", "/ov13855_full_cam": "camera_scan",
+    "/ov13855_apriltag_vision_node": "camera_scan", "/barcode_reader_camera": "camera_scan",
 }
 CONFLICT_NODES = {*CONFLICT_NODE_OWNERS, "/ywl_localization", "/ywl_init_adapter", "/fastlio_dll"}
 
@@ -71,10 +74,12 @@ PREWIND_OK_RE = re.compile(r"绞盘串行预收通过：(.+?)（writes=(\d+)）"
 CAR_LANDING_OK = "[ OK ] 本趟小车已复核停车，允许车顶下降"
 BAG_SEQ_RE = re.compile(r"_(\d{6,})\.bag\Z")
 BAG_ACTIVE_RE = re.compile(r"_(\d{6,})\.bag\.active\Z")
-CAR_FOLLOW_TASKS = {vertical_profile.TETHER_FOLLOW, vertical_profile.TETHER_FOUR_POINT, CONTINUOUS_FOLLOW}
+CAR_FOLLOW_TASKS = {vertical_profile.TETHER_FOLLOW, vertical_profile.TETHER_FOUR_POINT,
+                    vertical_profile.TETHER_SCAN, CONTINUOUS_FOLLOW}
 ATTACH_BAG_PREFIX = {
     vertical_profile.TETHER_FOLLOW: "tether_test2",
     vertical_profile.TETHER_FOUR_POINT: "tether_test3",
+    vertical_profile.TETHER_SCAN: "tether_test4",
     vertical_profile.TETHER_TASK: "test_indoor_takeoff_land",
     CONTINUOUS_FOLLOW: "continuous_follow",
     HANDFLY_WINCH: "tether_fixed",
@@ -250,7 +255,10 @@ def inspect_trip_bags(out_dir, prefix, expect_car_bag=False, session_info=None):
 
 def _trip_params(value):
     if value.get("vertical"):
-        return dict(value["vertical"])
+        params = dict(value["vertical"])
+        if "scanSaveFrames" in value:
+            params["scanSaveFrames"] = value["scanSaveFrames"]
+        return params
     if value.get("follow"):
         return dict(value["follow"])
     if "skipPrewind" in value:
@@ -362,6 +370,7 @@ def submit(body):
     check_vertical(body)
     check_follow(body)
     check_attach(body)
+    check_scan_save_frames(body)
     if set(body) - OPTIONAL_SUBMIT_FIELDS != expected or type(body["remaining"]) is not int or not 0 < body["remaining"] <= TTL:
         raise ValueError("下发请求无效或已过期")
     request_id = body["id"]
@@ -372,8 +381,9 @@ def submit(body):
     if previous:
         if previous.get('taskId') in vertical_profile.VERTICAL_TASKS:
             check_vertical(previous)
+            check_scan_save_frames(previous)
         if "taskId" in previous and (
-            any(previous.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "damperDeg", "vertical", "follow"))
+            any(previous.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "damperDeg", "vertical", "follow", "scanSaveFrames"))
             or bool(previous.get("attachBase", False)) != bool(body.get("attachBase", False))
             or bool(previous.get("skipPrewind", False)) != bool(body.get("skipPrewind", False))
         ):
@@ -514,7 +524,8 @@ def initial_checks(task_id, skip_prewind=False):
     )
 
 
-def script_command(task, damper_deg=None, vertical=None, attach_base=False, out_dir=None, follow=None, skip_prewind=False):
+def script_command(task, damper_deg=None, vertical=None, attach_base=False, out_dir=None, follow=None,
+                   skip_prewind=False, scan_save_frames="off"):
     if task.get("mission"):
         return ["rosrun", "drone_inspection", "run_mission", "--mission", "missions/" + task["mission"]]
     if task["id"] == MANUAL_FASTLIO:
@@ -554,10 +565,12 @@ def script_command(task, damper_deg=None, vertical=None, attach_base=False, out_
             command = [str(SCRIPTS / "nav_tether_test2.sh")]
             if attach_base:
                 command.append("--attach-base")
-        elif task["id"] == vertical_profile.TETHER_FOUR_POINT:
+        elif task["id"] in (vertical_profile.TETHER_FOUR_POINT, vertical_profile.TETHER_SCAN):
             if not attach_base:
-                raise ValueError("系流test3 仅支持附着常驻底座运行")
-            command = [str(SCRIPTS / "nav_tether_test3.sh"), "--attach-base"]
+                raise ValueError(task["id"].replace("tether_", "系流") + " 仅支持附着常驻底座运行")
+            command = [str(SCRIPTS / ("nav_" + task["id"] + ".sh")), "--attach-base"]
+            if task["id"] == vertical_profile.TETHER_SCAN:
+                command += ["--scan-save-frames", vertical_profile.validate_scan_save_frames(scan_save_frames)]
         elif task["id"] == vertical_profile.TETHER_TASK:
             if attach_base:
                 command.append("--attach-base")
@@ -823,6 +836,17 @@ class Progress:
             if not line or line.startswith("----"):
                 continue
             with self.lock:
+                if "TETHER_SCAN_EVENT " in line:
+                    try:
+                        scan = json.loads(line.split("TETHER_SCAN_EVENT ", 1)[1])
+                        self.scan = dict(scan, phase=scan["action"], observation=scan["name"])
+                        self.note = f"{scan['name']} · {scan['action']}"
+                        if "tagId" in scan:
+                            self.note += f" · Tag {scan['tagId']}"
+                        append_log(self.logs, self.note)
+                        continue
+                    except (ValueError, KeyError, TypeError):
+                        pass
                 if line.startswith("INSPECTION_EVENT "):
                     try:
                         event = json.loads(line.partition(" ")[2])
@@ -860,7 +884,8 @@ class Progress:
                 if "continuous_follow 地面终止：" in line and not self.vertical_error:
                     self.vertical_error = line.split("continuous_follow 地面终止：", 1)[1]
                 if not self.vertical_error:
-                    for mark in ("tether_test3 终止：", "tether_test3 地面终止：", "系流test3 中止："):
+                    for mark in ("tether_test3 终止：", "tether_test3 地面终止：", "系流test3 中止：",
+                                 "tether_test4 终止：", "tether_test4 地面终止：", "系流test4 中止："):
                         if mark in line:
                             self.vertical_error = line.split(mark, 1)[1]
                             break
@@ -937,7 +962,7 @@ class Progress:
                     self.takeoff_ready = line.endswith("解锁后自动起飞")
                 if " 阶段：" in line:
                     self.phase = line.rsplit(" 阶段：", 1)[1].strip()
-                    if "test_indoor6 阶段：" in line and self.phase != "ROUTE":
+                    if any(name + " 阶段：" in line for name in ("test_indoor6", "tether_test4")) and self.phase != "ROUTE":
                         self.scan = None
                 if "收尾被拒" in line:
                     self.stop_refused = True
@@ -1301,6 +1326,7 @@ def supervise(request_id):
             out_dir=value.get("outDir") or None,
             follow=value.get("follow"),
             skip_prewind=bool(value.get("skipPrewind", False)),
+            scan_save_frames=value.get("scanSaveFrames", "off"),
         )
         child = subprocess.Popen(cmd, cwd=SCRIPTS, env=env, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

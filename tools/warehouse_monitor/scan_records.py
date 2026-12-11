@@ -9,7 +9,10 @@ import re
 import select
 import sys
 
-RUN_ID = re.compile(r"[0-9]{8}_[0-9]{6}_(?:test_indoor[456]|mission_[a-z][a-z0-9_]{0,47})(?:-[A-Za-z0-9_-]+)?")
+RUN_ID = re.compile(
+    r"[0-9]{8}_[0-9]{6}_(?P<task>test_indoor[456]|mission_[a-z][a-z0-9_]{0,47}|(?P<tether>tether_test4))"
+    r"(?(tether)_[A-Za-z0-9_]{6,8}|(?:-[A-Za-z0-9_-]+)?)"
+)
 TERMINAL = {"SUCCEEDED", "ABORTED", "INTERRUPTED"}
 
 
@@ -34,7 +37,7 @@ def parse_file(path, inode, size, mtime):
                 raise ValueError("相机帧元数据尚不完整") from error
         if path.suffix == ".log":
             # A run can finish its preflight before it creates a goal file.
-            return any("全部记录：" in line for line in stream)
+            return any("全部记录：" in line or "tether_test4 地面终止：" in line for line in stream)
         return json.load(stream)
 
 
@@ -143,14 +146,15 @@ def mission_detail(folder):
 
 
 def run_detail(root, run_id):
-    if not RUN_ID.fullmatch(run_id):
+    match = RUN_ID.fullmatch(run_id)
+    if match is None:
         raise ValueError("无效实验")
     folder = root / run_id
     if folder.is_symlink() or not folder.is_dir():
         raise FileNotFoundError(run_id)
-    if run_id[16:].startswith("mission_"):
+    task = match["task"]
+    if task.startswith("mission_"):
         return mission_detail(folder)
-    task = run_id[16:].split("-")[0]
     goals = sorted(folder.glob("goal_" + task + "_*.json"))
     flights = sorted(folder.glob("flight_" + task + "_*.json"))
     flight = load_file(flights[-1]) if flights else {}

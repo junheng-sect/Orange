@@ -30,8 +30,8 @@ class FourPointHarness(Harness):
                                                    vertical_test_land_vel=.10)
 
 
-class FourPointTests(unittest.TestCase):
-    def flight(self, scenario='', **params):
+class FourPointFlightFixture:
+    def flight(self, scenario='', *, mission_factory=None, extra_telemetry=None, **params):
         scope = ExitStack()
         self.addCleanup(scope.close)
         scope.enter_context(patch.object(vertical, 'MAP', 'synthetic'))
@@ -74,9 +74,11 @@ class FourPointTests(unittest.TestCase):
             scope.enter_context(patch.object(ros_common, 'time', h.clock))
             scope.enter_context(patch.object(car_sdk, 'time', h.clock))
             car = CarSkill(backend, dict(car_drone=np.eye(4)))
-            return four.TetherFourPointMission(drone=drone, car=car, winch=winch, recorder=recorder,
-                                             height=height, out_dir=h.tmp.name, clock=h.clock,
-                                             on_waypoint=callback, say_fn=say, **params)
+            options = dict(drone=drone, car=car, winch=winch, recorder=recorder, height=height,
+                           out_dir=h.tmp.name, clock=h.clock, on_waypoint=callback, say_fn=say, **params)
+            if mission_factory is not None:
+                return mission_factory(h, scope, options)
+            return four.TetherFourPointMission(**options)
 
         h = FourPointHarness(build)
         self.addCleanup(h.close)
@@ -121,6 +123,8 @@ class FourPointTests(unittest.TestCase):
             if h.state.phase == 'LANDING' and h.landed == 1 and not h.armed and scenario != 'no_posctl':
                 h.mode = 'POSCTL'
                 h.publish()
+            if extra_telemetry is not None:
+                extra_telemetry(h, backend, winch)
 
         h.inject = telemetry
         h.publish()
@@ -131,6 +135,8 @@ class FourPointTests(unittest.TestCase):
         recorder.close.assert_called_once()
         return h, backend, winch, callback, say, ok
 
+
+class FourPointTests(FourPointFlightFixture, unittest.TestCase):
     def test_four_shelf_holds_and_roof_return_with_perpendicular_car(self):
         h, car, _, callback, say, ok = self.flight('correction', low_z=.90, hold_s=.40)
         journal = h.runner.journal

@@ -13,31 +13,32 @@ from nav_msgs.msg import Odometry
 from tf.transformations import quaternion_from_matrix
 from drone_navigation.core import finite, check_goal_bounds, rotation
 from front_marker_control.localization import LocalPoseBuffer
-from nav_forward import path_of
+from nav_forward import path_of, say
 from nav_square import Stopped
 from .geometry import STANDOFF, scan_target, shortest_order, paper_axes, fit_observation
 from .vision import FRAME, SIZE, ShelfVision, load_calibration
 
 
-class ShelfScan:
-    def __init__(self, motion, args):
+class ShelfScanTracker:
+    """Track fixed-orientation tag poses and associate decoded pixels with the paper."""
+
+    def __init__(self, motion, *, target_topic=None, frames_limit=100):
         self.motion = motion
-        self.points = args.mission['waypoints']
-        self.ceiling = args.mission['flight']['max_control_z']
-        self.out = Path(args.archive)
-        self.capture_waypoints = args.mission['recording']['capture_waypoints']
         self.cam_translation, self.cam_rotation, self.layout, self.config_paths = load_calibration()
         self.lever = finite(motion.cfg['lever_body'])
-        self.vision = ShelfVision()
+        self.vision = ShelfVision(target_topic=target_topic, frames_limit=frames_limit)
         self.pose_lock = threading.Lock()
         self.poses = LocalPoseBuffer(400)
         self.odom = rospy.Subscriber('/drone_nav/odom', Odometry, self.on_odom, queue_size=25)
-        self.attempted = set()
         self.discovered = set()
-        self.counts = Counter()
         self.axes = None
         self.yaw = None
         self.timer = rospy.Timer(rospy.Duration(.01), self.forward_pending)
+
+    def close(self):
+        self.timer.shutdown()
+        self.vision.close()
+        self.odom.unregister()
 
     def on_odom(self, msg):
         with self.pose_lock:
@@ -51,34 +52,6 @@ class ShelfScan:
     def pose_at(self, stamp):
         with self.pose_lock:
             return self.poses.lookup(stamp.to_sec(), .20)
-
-    def stopped(self):
-        self.motion.guard(stopped=True)
-
-    def capture(self, frame, index):
-        if frame is None:
-            return dict(error='no_fresh_full_resolution_frame')
-        path = self.out / ('%02d_%s.png' % (index + 1, self.points[index]['name']))
-        temp = path.with_suffix('.tmp.png')
-        try:
-            img = np.frombuffer(frame.data, np.uint8).reshape(SIZE[1], frame.step)[:, :SIZE[0]]
-            if path.exists() or not cv2.imwrite(str(temp), img, [cv2.IMWRITE_PNG_COMPRESSION, 1]):
-                raise OSError('cannot save observation photograph: ' + path.name)
-            self.stopped()
-            temp.replace(path)
-        finally:
-            temp.unlink(missing_ok=True)
-        photo = dict(file=path.name, stamp_ns=frame.header.stamp.to_nsec(), frame_id=FRAME)
-        nav = self.pose_at(frame.header.stamp)
-        if nav is not None:
-            r, t = self.motion.reference
-            control = r @ nav.position + t
-            camera = control + r @ rotation(nav.quaternion) @ (self.cam_translation - self.lever)
-            photo.update(control_xyz_map=control.tolist(), camera_xyz_map=camera.tolist(),
-                         body_quat_odom_xyzw=list(nav.quaternion))
-        else:
-            photo['pose_error'] = 'no time-aligned odometry for photo'
-        return photo
 
     def measure(self, tag, pose):
         info = self.vision.small_info
@@ -121,9 +94,11 @@ class ShelfScan:
                 vision.forwarded.append(msg)
                 vision.pose_pub.publish(msg)
 
-    def observe(self, frames, history):
+    def observe(self, frames, history, guard=None):
         samples = defaultdict(dict)
         for frame in frames:
+            if guard is not None:
+                guard()
             pose = self.pose_at(frame.header.stamp)
             ids = Counter(tag.id for tag in frame.tags)
             for tag in frame.tags:
@@ -159,6 +134,77 @@ class ShelfScan:
         return g, odom, angle, dict(tag_xyz_map=center.tolist(), goal_map=g.tolist(), goal_odom=odom.tolist(),
                                     goal_height_map_m=float(g[2]), yaw_map_deg=math.degrees(angle),
                                     camera_map=camera.tolist(), paper_map=paper.tolist(), standoff_m=STANDOFF)
+
+    def decode_result(self, response, start):
+        record = dict(frame_ns=response.header.stamp.to_nsec(), elapsed_s=response.elapsed_s,
+                      decoder_report=response.report, session_dir=response.session_dir)
+        if response.success and response.used_tag_roi and response.header.frame_id == FRAME and response.header.stamp >= start:
+            pose = self.vision.matched_pose(response.header.stamp)
+            if len(response.codes) == 1 and pose and self.code_on_label(response.codes[0], pose):
+                code = response.codes[0]
+                return dict(record, status='success', qr=code.code, raw_hex=code.raw_hex,
+                            decode_strategy=code.source)
+        return dict(record, status='failed', reason=response.error or 'QR not associated with requested tag')
+
+    def code_on_label(self, code, pose):
+        info = self.vision.info
+        if code.format != 'QRCode' or info is None:
+            return False
+        p, q = pose.pose.position, pose.pose.orientation
+        rvec = cv2.Rodrigues(rotation([q.x, q.y, q.z, q.w]))[0]
+        tvec = np.array([p.x, p.y, p.z])
+        label = self.layout['label']
+        w = label['width_meters'] / 2.
+        h = label['height_meters'] / 2.
+        x, y = label['tag_offset_x_meters'], label['tag_offset_y_meters']
+        # Check the code against the physical paper above the tag, not the
+        # larger padded ROI the decoder uses for detection.
+        bottom, top = self.layout['target_marker_size_m'] / 2., h - y
+        corners = np.array([[-w-x, bottom, 0], [w-x, bottom, 0], [w-x, top, 0], [-w-x, top, 0]])
+        area, _ = cv2.projectPoints(corners, rvec, tvec, np.asarray(info.K).reshape(3, 3), np.asarray(info.D))
+        pixels = np.asarray(code.corners).reshape(4, 2)
+        return (np.isfinite(pixels).all() and
+                all(cv2.pointPolygonTest(area.astype(np.float32), tuple(p), True) >= -3. for p in pixels)
+                and abs(cv2.contourArea(pixels.astype(np.float32))) > 64.)
+
+
+class ShelfScan(ShelfScanTracker):
+    def __init__(self, motion, args):
+        super().__init__(motion)
+        self.points = args.mission['waypoints']
+        self.ceiling = args.mission['flight']['max_control_z']
+        self.out = Path(args.archive)
+        self.capture_waypoints = args.mission['recording']['capture_waypoints']
+        self.attempted = set()
+        self.counts = Counter()
+
+    def stopped(self):
+        self.motion.guard(stopped=True)
+
+    def capture(self, frame, index):
+        if frame is None:
+            return dict(error='no_fresh_full_resolution_frame')
+        path = self.out / ('%02d_%s.png' % (index + 1, self.points[index]['name']))
+        temp = path.with_suffix('.tmp.png')
+        try:
+            img = np.frombuffer(frame.data, np.uint8).reshape(SIZE[1], frame.step)[:, :SIZE[0]]
+            if path.exists() or not cv2.imwrite(str(temp), img, [cv2.IMWRITE_PNG_COMPRESSION, 1]):
+                raise OSError('cannot save observation photograph: ' + path.name)
+            self.stopped()
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+        photo = dict(file=path.name, stamp_ns=frame.header.stamp.to_nsec(), frame_id=FRAME)
+        nav = self.pose_at(frame.header.stamp)
+        if nav is not None:
+            r, t = self.motion.reference
+            control = r @ nav.position + t
+            camera = control + r @ rotation(nav.quaternion) @ (self.cam_translation - self.lever)
+            photo.update(control_xyz_map=control.tolist(), camera_xyz_map=camera.tolist(),
+                         body_quat_odom_xyzw=list(nav.quaternion))
+        else:
+            photo['pose_error'] = 'no time-aligned odometry for photo'
+        return photo
 
     def precheck(self, g, odom, current=None):
         self.stopped()
@@ -286,15 +332,7 @@ class ShelfScan:
             if not result or isinstance(result[0], Exception):
                 return dict(status='failed', reason='decode_service_error: ' + str(result[0] if result else 'no response'))
             response = result[0]
-            record = dict(frame_ns=response.header.stamp.to_nsec(), elapsed_s=response.elapsed_s,
-                          decoder_report=response.report, session_dir=response.session_dir)
-            if response.success and response.used_tag_roi and response.header.frame_id == FRAME and response.header.stamp >= start:
-                pose = self.vision.matched_pose(response.header.stamp)
-                if len(response.codes) == 1 and pose and self.code_on_label(response.codes[0], pose):
-                    code = response.codes[0]
-                    return dict(record, status='success', qr=code.code, raw_hex=code.raw_hex,
-                                decode_strategy=code.source)
-            return dict(record, status='failed', reason=response.error or 'QR not associated with requested tag')
+            return self.decode_result(response, start)
         finally:
             self.vision.select(None)
             if worker is not None and not done.is_set():
@@ -307,24 +345,3 @@ class ShelfScan:
             self.vision.cancel()
         except rospy.ServiceException as error:
             say('读码取消服务异常：' + str(error))
-
-    def code_on_label(self, code, pose):
-        info = self.vision.info
-        if code.format != 'QRCode' or info is None:
-            return False
-        p, q = pose.pose.position, pose.pose.orientation
-        rvec = cv2.Rodrigues(rotation([q.x, q.y, q.z, q.w]))[0]
-        tvec = np.array([p.x, p.y, p.z])
-        label = self.layout['label']
-        w = label['width_meters'] / 2.
-        h = label['height_meters'] / 2.
-        x, y = label['tag_offset_x_meters'], label['tag_offset_y_meters']
-        # Check the code against the physical paper above the tag, not the
-        # larger padded ROI the decoder uses for detection.
-        bottom, top = self.layout['target_marker_size_m'] / 2., h - y
-        corners = np.array([[-w-x, bottom, 0], [w-x, bottom, 0], [w-x, top, 0], [-w-x, top, 0]])
-        area, _ = cv2.projectPoints(corners, rvec, tvec, np.asarray(info.K).reshape(3, 3), np.asarray(info.D))
-        pixels = np.asarray(code.corners).reshape(4, 2)
-        return (np.isfinite(pixels).all() and
-                all(cv2.pointPolygonTest(area.astype(np.float32), tuple(p), True) >= -3. for p in pixels)
-                and abs(cv2.contourArea(pixels.astype(np.float32))) > 64.)

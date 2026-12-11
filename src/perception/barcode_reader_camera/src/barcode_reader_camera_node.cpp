@@ -12,6 +12,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -29,6 +30,7 @@
 #include "barcode_reader_camera/BarcodeArray.h"
 #include "barcode_reader_camera/BarcodeFrame.h"
 #include "barcode_reader_camera/DecodeBarcodes.h"
+#include "barcode_reader_camera/SetSession.h"
 #include "barcode_reader_camera/config_yaml.hpp"
 #include "barcode_reader_camera/frame_recorder.hpp"
 #include "barcode_reader_camera/multi_decoder.hpp"
@@ -82,6 +84,7 @@ class BarcodeReaderCameraNode {
     pose_sub_ = nh.subscribe(pose_topic, 10, &BarcodeReaderCameraNode::onPose, this);
     decode_srv_ = pnh.advertiseService("decode", &BarcodeReaderCameraNode::onDecode, this);
     cancel_srv_ = pnh.advertiseService("cancel", &BarcodeReaderCameraNode::onCancel, this);
+    set_session_srv_ = pnh.advertiseService("set_session", &BarcodeReaderCameraNode::onSetSession, this);
     ROS_INFO("barcode_reader_camera: config=%s image=%s (subscribed only during ~decode) pose=%s require_tag=%d",
              config_file.c_str(), image_topic_.c_str(), pose_topic.c_str(), (int)require_tag_);
   }
@@ -94,7 +97,22 @@ class BarcodeReaderCameraNode {
     uint64_t seq = 0;
   };
 
-  // Every node run records into its own session directory <save_dir>/<start time>_<layout>/, created
+  static std::string resolveSaveRoot(const std::string& raw) {
+    if (raw.find_first_not_of(" \t\r\n") == std::string::npos)
+      throw std::invalid_argument("save_dir must not be empty");
+    if (raw.rfind("~/", 0) != 0) return raw;
+    const char* home = std::getenv("HOME");
+    if (!home || !*home) throw std::invalid_argument("cannot expand save_dir without HOME");
+    return std::string(home) + raw.substr(1);
+  }
+
+  std::string sessionLabel() const {
+    std::string label = layout_file_.substr(layout_file_.find_last_of('/') + 1);
+    label = label.substr(0, label.rfind(".yaml"));
+    return label.empty() ? "default" : label;
+  }
+
+  // A session records in <save_dir>/<start time>_<layout>/, created
   // with the first decode; ~decode returns it as session_dir so barcode_rc_trigger writes there too.
   // ~save_frames off/failed/all: per-attempt directory with frame, retries, pose, intrinsics, log.
   // ~save_retry_frames: retry images kept per attempt besides the one that read the code and the
@@ -102,17 +120,13 @@ class BarcodeReaderCameraNode {
   // ~log_attempts: one row per ~decode in <session>/attempts.csv, independent of ~save_frames.
   void setupRecorder(ros::NodeHandle& pnh) {
     save_retry_frames_ = pnh.param("save_retry_frames", 2);
-    std::string root = pnh.param<std::string>("save_dir", "~/test_data/barcode");
-    if (root.rfind("~/", 0) == 0 && std::getenv("HOME")) root = std::string(std::getenv("HOME")) + root.substr(1);
+    const auto root = pnh.param<std::string>("save_dir", "~/test_data/barcode");
     const std::string mode_name = pnh.param<std::string>("save_frames", "off");
     const bool log_attempts = pnh.param("log_attempts", true);
-    // Session label: layout file name without directory and extension.
-    std::string label = layout_file_.substr(layout_file_.find_last_of('/') + 1);
-    label = label.substr(0, label.rfind(".yaml"));
-    if (label.empty()) label = "default";
     try {
-      recorder_ = std::make_unique<FrameRecorder>(sessionDir(root, label, ros::WallTime::now().toSec()),
-                                                  parseSaveFrames(mode_name), log_attempts);
+      recorder_ = std::make_unique<FrameRecorder>(
+          sessionDir(resolveSaveRoot(root), sessionLabel(), ros::WallTime::now().toSec()),
+          parseSaveFrames(mode_name), log_attempts);
     } catch (const std::exception& e) {
       ROS_ERROR("barcode_reader_camera: recording disabled: %s", e.what());
       return;
@@ -120,6 +134,28 @@ class BarcodeReaderCameraNode {
     if (recorder_->enabled())
       ROS_INFO("barcode_reader_camera: save_frames=%s log_attempts=%d session=%s (created on first decode)",
                mode_name.c_str(), (int)log_attempts, recorder_->dir().c_str());
+  }
+
+  bool onSetSession(SetSession::Request& req, SetSession::Response& res) {
+    std::unique_lock<std::mutex> lock(decode_mutex_, std::try_to_lock);
+    if (!lock.owns_lock()) {
+      res.message = "busy";
+      return true;
+    }
+    try {
+      const auto mode = parseSaveFrames(req.save_frames);
+      const auto previous = recorder_ ? recorder_->dir() : "";
+      const auto dir = sessionDir(resolveSaveRoot(req.save_dir), sessionLabel(),
+                                  ros::WallTime::now().toSec(), previous);
+      auto next = std::make_unique<FrameRecorder>(dir, mode, req.log_attempts);
+      recorder_ = std::move(next);  // joins the previous writer before releasing the session lock
+      res.session_dir = recorder_->dir();
+      res.message = "session switched";
+      res.success = true;
+    } catch (const std::exception& error) {
+      res.message = error.what();
+    }
+    return true;
   }
 
   void onImage(const sensor_msgs::ImageConstPtr& msg) {
@@ -187,10 +223,14 @@ class BarcodeReaderCameraNode {
         node_.frames_.clear();
       }
       node_.image_sub_ = node_.nh_.subscribe(node_.image_topic_, 2, &BarcodeReaderCameraNode::onImage, &node_);
+      std::lock_guard<std::mutex> lock(node_.mutex_);
+      node_.cancel_ = false;
+      node_.decode_active_ = true;
     }
     ~ImageSubscription() {
       node_.image_sub_.shutdown();
       std::lock_guard<std::mutex> lock(node_.mutex_);
+      node_.decode_active_ = false;
       node_.frames_.clear();
     }
 
@@ -212,13 +252,12 @@ class BarcodeReaderCameraNode {
   }
 
   bool onDecode(DecodeBarcodes::Request&, DecodeBarcodes::Response& res) {
-    if (recorder_ && recorder_->enabled()) res.session_dir = recorder_->dir();
     std::unique_lock<std::mutex> busy(decode_mutex_, std::try_to_lock);
     if (!busy.owns_lock()) {
       res.error = "busy";
       return true;
     }
-    cancel_ = false;
+    if (recorder_ && recorder_->enabled()) res.session_dir = recorder_->dir();
     const ros::WallTime started = ros::WallTime::now();
     const bool keep_log = recorder_ && recorder_->savesFrames();
     std::vector<std::string> strategy_log;
@@ -419,8 +458,8 @@ class BarcodeReaderCameraNode {
   }
 
   bool onCancel(std_srvs::Trigger::Request&, std_srvs::Trigger::Response& res) {
-    std::unique_lock<std::mutex> busy(decode_mutex_, std::try_to_lock);
-    if (busy.owns_lock()) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!decode_active_) {
       res.success = false;
       res.message = "no decode in progress";
       return true;
@@ -455,11 +494,12 @@ class BarcodeReaderCameraNode {
   cv::Size info_size_;
 
   std::mutex decode_mutex_;
+  bool decode_active_ = false;  // protected by mutex_
   std::atomic<bool> cancel_{false};
 
   ros::Publisher result_pub_, monitor_result_;
   ros::Subscriber image_sub_, info_sub_, pose_sub_;
-  ros::ServiceServer decode_srv_, cancel_srv_;
+  ros::ServiceServer decode_srv_, cancel_srv_, set_session_srv_;
 };
 
 }  // namespace barcode_reader_camera
