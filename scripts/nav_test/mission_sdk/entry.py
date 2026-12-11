@@ -70,7 +70,7 @@ def trip_directory(requested, task_name):
     return tempfile.mkdtemp(prefix=time.strftime('%Y%m%d_%H%M%S_') + task_name + '_', dir=str(root))
 
 
-def run_example(args, task_name, mission_cls, **mission_options):
+def run_example(args, task_name, mission_cls, *, prepare_mission=None, **mission_options):
     """Only real runs enter here; keep the trip lock until all mission resources close."""
     try:
         with trip_lock(), mission_signals(), ExitStack() as setup:
@@ -106,6 +106,8 @@ def run_example(args, task_name, mission_cls, **mission_options):
             mission = mission_cls(drone=drone, car=car, winch=winch, recorder=recorder, journal=journal,
                                   height=args.height, hover_s=args.hover, delay_s=args.delay,
                                   land_vel=args.land_vel, out_dir=out, **mission_options)
+            if prepare_mission is not None:
+                prepare_mission(mission, setup)
             drone.wait_ground_ready(input_check=mission.ctx.inputs_problem)
             # From run_once onwards MissionContext owns these same cleanup hooks.
             setup.pop_all()

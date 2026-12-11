@@ -1,6 +1,15 @@
 .stack-page {
   --mono: "IBM Plex Mono", ui-monospace, "Noto Sans CJK SC", monospace;
 }
+.stack-startup {
+  max-width: 560px;
+  margin: clamp(20px, 8vh, 72px) auto;
+  padding: 18px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.stack-startup a { color: var(--cyan); }
 .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0, 0, 0, 0); border: 0;

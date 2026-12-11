@@ -45,13 +45,16 @@ def load_tether_four_point_route(low_z):
 class TetherFourPointMission:
     """The optional on_waypoint(name, xyz_map) hook samples during the guarded hold."""
 
+    task_name = TASK_NAME
+    task_label = '系流test3'
+
     def __init__(self, *, drone, car, winch, recorder=None, journal=None,
                  height=.50, low_z=.95, hold_s=3., hover_s=HOVER_S, delay_s=DELAY_S,
                  land_vel=.10, out_dir='', on_waypoint=None, clock=time, say_fn=None):
         from mission_sdk import MissionContext, say
 
         params = dict(height=height, low_z=low_z, hold=hold_s, land_vel=land_vel)
-        self.params = validate_web(TASK_NAME, params)
+        self.params = validate_web(self.task_name, params)
         self.route = load_tether_four_point_route(low_z)
         self.drone, self.car, self.winch = drone, car, winch
         self.journal = journal if journal is not None else drone.journal
@@ -63,7 +66,7 @@ class TetherFourPointMission:
         self.home = self.home_map = self.home_yaw = self.car0 = None
         self.roof_approach = False
 
-        self.ctx = MissionContext(TASK_NAME, drone, self.journal, clock=clock, say_fn=self._say)
+        self.ctx = MissionContext(self.task_name, drone, self.journal, clock=clock, say_fn=self._say)
         drone.fc.before_takeoff_airborne = self._on_early_liftoff
         self.ctx.add_input_check(winch.problem)
         self.ctx.add_input_check(car.problem)
@@ -151,7 +154,7 @@ class TetherFourPointMission:
 
     def _create_records(self):
         self.journal.create(
-            self.out_dir, TASK_NAME, self.drone.cfg['map_id'], self.drone.real,
+            self.out_dir, self.task_name, self.drone.cfg['map_id'], self.drone.real,
             route=[(*xyz, SHELF_YAW_DEG) for _, xyz in self.route],
             holds=[self.params['hold']] * len(self.route),
             extra_flight=dict(parameters=self.params, landing_xy_limit_m=LANDING_XY_TOL,
@@ -234,19 +237,7 @@ class TetherFourPointMission:
     def _observe_waypoint(self, name, xyz):
         self.on_waypoint(name, xyz)
 
-    def _execute(self):
-        takeoff_map_z, return_goal = self._preflight()
-        self.drone.wait_arm(
-            '系流test3 预检通过，POSCTL 地面人工解锁',
-            test_name=TASK_NAME, guard=self.ctx.guard, ground_check=self._ground_check,
-        )
-        self.drone.takeoff(
-            self.params['height'], takeoff_map_z, delay_s=self.delay_s,
-            min_odom_z=self.home[2] + ROUTE_MIN_ABOVE_ROOF,
-            test_name=TASK_NAME, guard=self.ctx.guard, pre_takeoff_check=self.winch.require_ready,
-        )
-        self.drone.hover(self.hover_s, test_name=TASK_NAME, guard=self.ctx.guard)
-        self.ctx.phase('ROUTE')
+    def fly_route_waypoints(self):
         for index, (name, xyz) in enumerate(self.route):
             if index:
                 self.drone.reprepare(guard=self.ctx.guard)
@@ -257,6 +248,21 @@ class TetherFourPointMission:
             if self.on_waypoint is not None:
                 self.drone.service_call('on_waypoint', self._observe_waypoint, name, xyz,
                                         guard=self.ctx.guard, stopped=True)
+
+    def _execute(self):
+        takeoff_map_z, return_goal = self._preflight()
+        self.drone.wait_arm(
+            self.task_label + ' 预检通过，POSCTL 地面人工解锁',
+            test_name=self.task_name, guard=self.ctx.guard, ground_check=self._ground_check,
+        )
+        self.drone.takeoff(
+            self.params['height'], takeoff_map_z, delay_s=self.delay_s,
+            min_odom_z=self.home[2] + ROUTE_MIN_ABOVE_ROOF,
+            test_name=self.task_name, guard=self.ctx.guard, pre_takeoff_check=self.winch.require_ready,
+        )
+        self.drone.hover(self.hover_s, test_name=self.task_name, guard=self.ctx.guard)
+        self.ctx.phase('ROUTE')
+        self.fly_route_waypoints()
 
         self.drone.reprepare(guard=self.ctx.guard)
         self.drone.fly_to(return_goal, self.home_yaw, name='车顶等高返航', guard=self.ctx.guard,
@@ -272,7 +278,7 @@ class TetherFourPointMission:
         self._wait_roof_settled(0.)
         self.drone.reprepare(guard=self.ctx.guard)
         self._wait_roof_settled(ROOF_SETTLE_S)
-        self.drone.land(test_name=TASK_NAME, guard=self.ctx.guard, pre_land_check=self._pre_land_check,
+        self.drone.land(test_name=self.task_name, guard=self.ctx.guard, pre_land_check=self._pre_land_check,
                         prepare_mode='ready_only')
         self._confirm_ground_mode()
         self.journal.record.update(end='SUCCEEDED', end_wall=self._clock.time())

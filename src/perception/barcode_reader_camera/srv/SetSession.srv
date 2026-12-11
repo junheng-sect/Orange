@@ -1,0 +1,8 @@
+# Switch attempt recording between trips. Rejected while decoding.
+string save_dir
+string save_frames
+bool log_attempts
+---
+bool success
+string session_dir
+string message

@@ -304,6 +304,38 @@ class BoardStackTests(unittest.TestCase):
                 failure.collect([prefix + "测试故障"])
                 self.assertEqual(failure.vertical_error, "测试故障")
 
+    def test_scan_profile_gate_camera_ownership_and_logs(self):
+        task = task_for(self.data, vertical_profile.TETHER_SCAN, self.data["maps"][vertical_profile.MAP]["key"])
+        self.assertEqual(task["scanSaveFramesOptions"], ["off", "failed", "all"])
+        self.assertEqual(task["verticalParameters"]["hold"]["min"], 3.)
+        base = _fake_running_modules("tether_test2_base")
+        with self.assertRaisesRegex(ValueError, "camera_scan"):
+            board_stack.verify_base_for_task(task["id"], base)
+        raw = _fake_running_modules("tether_scan_base")
+        self.assertEqual(board_stack.verify_base_for_task(task["id"], raw), "tether_scan_base")
+        self.assertEqual(board_stack.verify_base_for_task("tether_test3", raw), "tether_test2_base")
+        self.assertEqual(board_tasks.CONFLICT_NODE_OWNERS["/barcode_reader_camera"], "camera_scan")
+        self.assertEqual(board_stack.build_stack_command("restart", "camera_scan")[-2:], ["restart", "camera_scan"])
+        for ok, expected in ((True, "ready"), (False, "starting")):
+            lamps = board_stack.merge_module_lamps(raw, {"camera_scan": {"ok": ok}})
+            self.assertEqual(lamps["camera_scan"]["lamp"], expected)
+
+        values = {key: spec["default"] for key, spec in task["verticalParameters"].items()}
+        cmd = board_tasks.script_command(task, vertical=values, attach_base=True, out_dir=self.root,
+                                         scan_save_frames="failed")
+        self.assertEqual(cmd[:4], [str(board_tasks.SCRIPTS / "nav_tether_test4.sh"), "--attach-base",
+                                  "--scan-save-frames", "failed"])
+        self.assertIn(str(self.root), cmd)
+        progress = board_tasks.Progress(attach_base=True)
+        progress.collect(["[ OK ] 扫码会话切换成功：/tmp/trip/barcode/rec (存图=failed)",
+                          '[12:00:01] TETHER_SCAN_EVENT {"name":"左下","action":"读取 QR","tagId":12}'])
+        self.assertEqual(progress.scan["tagId"], 12)
+        self.assertIn("扫码会话切换成功", progress.logs[0]["text"])
+        for prefix in ("tether_test4 终止：", "tether_test4 地面终止：", "系流test4 中止："):
+            failed = board_tasks.Progress(attach_base=True)
+            failed.collect([prefix + "相机断流"])
+            self.assertEqual(failed.vertical_error, "相机断流")
+
 
 if __name__ == "__main__":
     unittest.main()

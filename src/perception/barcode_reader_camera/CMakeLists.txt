@@ -17,7 +17,7 @@ pkg_check_modules(YAML_CPP REQUIRED yaml-cpp)
 find_package(apriltag 3.4.5 REQUIRED CONFIG)
 
 add_message_files(FILES Barcode.msg BarcodeArray.msg BarcodeFrame.msg)
-add_service_files(FILES DecodeBarcodes.srv)
+add_service_files(FILES DecodeBarcodes.srv SetSession.srv)
 generate_messages(DEPENDENCIES std_msgs)
 
 catkin_package(

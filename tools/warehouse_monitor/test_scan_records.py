@@ -82,6 +82,32 @@ class ScanRecordsTest(unittest.TestCase):
         (self.folder / "flight_test_indoor6_fixture.json").write_text(json.dumps(flight))
         self.assertEqual(run_detail(self.root, self.run)["state"], "ABORTED")
 
+    def test_tether_scan_run_and_csv_frame_number(self):
+        web = "20261211_163000_tether_test4_a1b2c3d4"
+        cli = "20261211_163000_tether_test4_QWEr34"
+        (self.root / cli).mkdir()
+        folder = self.root / web
+        session = folder / "barcode" / "session"
+        session.mkdir(parents=True)
+        goal = folder / "goal_tether_test4_fixture.json"
+        goal.write_text(json.dumps(dict(
+            end="SUCCEEDED",
+            batches=[dict(observation=1, name="左下", candidates=[dict(id=9, status="planned")], order=[9])],
+            scans=[dict(observation=1, id=9, status="success", qr="BOX-09",
+                        frame_ns=1796977800011000000, session_dir=str(session))],
+        )))
+        (folder / "flight_tether_test4_fixture.json").write_text(json.dumps(dict(
+            goal_record=goal.name, end="SUCCEEDED", scan_save_frames="off",
+        )))
+        (session / "attempts.csv").write_text(
+            "stamp,result,codes,frames,result_frame,dir\n1796977800.011000,ok,QRCode:BOX-09,1,0,\n"
+        )
+        self.assertEqual(run_ids(self.root)[:2], [web, cli])
+        detail = run_detail(self.root, web)
+        self.assertEqual(detail["state"], "SUCCEEDED")
+        self.assertEqual(detail["rows"][0]["frame"], 1)
+        self.assertEqual(detail["rows"][0]["qr"], "BOX-09")
+
 
 if __name__ == "__main__":
     unittest.main()

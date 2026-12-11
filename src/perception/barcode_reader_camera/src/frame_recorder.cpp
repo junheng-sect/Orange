@@ -228,7 +228,8 @@ SaveFrames parseSaveFrames(const std::string& s) {
   throw std::invalid_argument("save_frames must be off/failed/all, got \"" + s + "\"");
 }
 
-std::string sessionDir(const std::string& root, const std::string& label, double t) {
+std::string sessionDir(const std::string& root, const std::string& label, double t,
+                       const std::string& reserved) {
   std::string r = root;
   while (r.size() > 1 && r.back() == '/') r.pop_back();
   const time_t s = (time_t)std::floor(t);
@@ -238,7 +239,7 @@ std::string sessionDir(const std::string& root, const std::string& label, double
   std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &tm);
   const std::string base = r + "/" + stamp + (label.empty() ? "" : "_" + label);
   std::string dir = base;
-  for (int i = 2; exists(dir); ++i) dir = base + "_" + std::to_string(i);
+  for (int i = 2; dir == reserved || exists(dir); ++i) dir = base + "_" + std::to_string(i);
   return dir;
 }
 

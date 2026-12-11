@@ -600,6 +600,10 @@ class DroneSkill:
     def check_targets_bounds(self, targets_odom, names):
         check_goal_bounds(np.asarray(targets_odom, dtype=float), self.cfg, list(names))
 
+    def check_trajectory(self, points_odom, *, guard, stopped=False):
+        return self.service_call('check_trajectory', self._check_srv, path_of(points_odom),
+                                 guard=guard, stopped=stopped)
+
     def sample_param(self, param_id='MPC_TKO_RAMP_T', timeout_s=1.0):
         """Diagnostic-only parameter read that never blocks preflight if MAVROS wedges."""
         values = []

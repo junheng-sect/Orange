@@ -6,7 +6,8 @@ TASK = 'test_indoor_takeoff_land'
 TETHER_TASK = 'tether_test1'
 TETHER_FOLLOW = 'tether_test2'
 TETHER_FOUR_POINT = 'tether_test3'
-VERTICAL_TASKS = (TASK, TETHER_TASK, TETHER_FOLLOW, TETHER_FOUR_POINT)
+TETHER_SCAN = 'tether_test4'
+VERTICAL_TASKS = (TASK, TETHER_TASK, TETHER_FOLLOW, TETHER_FOUR_POINT, TETHER_SCAN)
 MAP = '20261114_101654_indoor_fly_raw_000001'
 MAX_MAP_Z = 1.70
 PARAMETERS = {
@@ -28,15 +29,23 @@ FOUR_POINT_PARAMETERS = {
     'hold': dict(default=3., min=0., max=15., label='单点悬停时长', unit='s'),
     'land_vel': TETHER_PARAMETERS['land_vel'],
 }
+SCAN_PARAMETERS = dict(FOUR_POINT_PARAMETERS, hold=dict(FOUR_POINT_PARAMETERS['hold'], min=3., label='观察点停留时长'))
+SCAN_SAVE_FRAMES_VALUES = ('off', 'failed', 'all')
+
+
+def validate_scan_save_frames(value):
+    if value not in SCAN_SAVE_FRAMES_VALUES:
+        raise ValueError('存图模式须为 off、failed 或 all')
+    return value
 
 
 def validate_web(task, values):
     if task == TETHER_FOLLOW and isinstance(values, dict):
         # Older requests and board receipts used a fixed one-metre route.
         values = {'distance': FOLLOW_PARAMETERS['distance']['default'], **values}
-    if task in (TETHER_TASK, TETHER_FOLLOW, TETHER_FOUR_POINT):
+    if task in (TETHER_TASK, TETHER_FOLLOW, TETHER_FOUR_POINT, TETHER_SCAN):
         specs = {TETHER_TASK: TETHER_PARAMETERS, TETHER_FOLLOW: FOLLOW_PARAMETERS,
-                 TETHER_FOUR_POINT: FOUR_POINT_PARAMETERS}[task]
+                 TETHER_FOUR_POINT: FOUR_POINT_PARAMETERS, TETHER_SCAN: SCAN_PARAMETERS}[task]
         if not isinstance(values, dict) or values.keys() != specs.keys():
             label = task.replace('tether_', '系流')
             raise ValueError(label + ' 需要' + '、'.join(spec['label'] for spec in specs.values()))

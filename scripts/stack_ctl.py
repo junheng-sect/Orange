@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'scripts'
 NT_DIR = SCRIPTS / 'nav_test'
 
-ALL_MODULES = (
+TETHER_TEST2_MODULES = (
     'fusion',
     'reloc',
     'car_bridge',
@@ -24,10 +24,11 @@ ALL_MODULES = (
     'drone_gateway',
     'ego_planner',
 )
+ALL_MODULES = (*TETHER_TEST2_MODULES, 'camera_scan')
 
 PROFILE_SPECS = {
     'tether_test2_base': dict(
-        modules=list(ALL_MODULES),
+        modules=list(TETHER_TEST2_MODULES),
         description='系留车机协同试飞完整底座（含 EGO 规划与 M65 跟进）',
         defaults=dict(
             send_to_mavros=True,
@@ -91,10 +92,15 @@ PROFILE_SPECS = {
         ),
     ),
 }
+PROFILE_SPECS['tether_scan_base'] = dict(
+    modules=list(ALL_MODULES),
+    description='系留车机协同扫码底座（含 EGO、M65 与常驻 OV13855 扫码链路）',
+    defaults=dict(PROFILE_SPECS['tether_test2_base']['defaults']),
+)
 
 PROFILES = {name: list(spec['modules']) for name, spec in PROFILE_SPECS.items()}
 
-FREE_STOP_MODULES = {'car_bridge', 'car_motion', 'ego_planner', 'recorder', 'reloc'}
+FREE_STOP_MODULES = {'car_bridge', 'car_motion', 'ego_planner', 'recorder', 'reloc', 'camera_scan'}
 FCU_GUARDED_MODULES = {'fusion', 'drone_gateway', 'winch'}
 
 DEFAULT_MAP = Path.home() / 'test_data/mapping/20261114_101654_indoor_fly_raw_000001'
@@ -535,6 +541,12 @@ def build_module_specs(module, opts):
             map_dir=map_dir, nav_config=nav_cfg, prior_grid=prior_grid, prior_sha=prior_sha, opts=opts,
         )
 
+    if module == 'camera_scan':
+        cmd = ['roslaunch', str(NT_DIR / 'tether_scan_camera.launch')]
+        return [dict(name='camera_scan', cmd=cmd, env=env, stop_sig=signal.SIGINT, stop_timeout=25.0)], dict(
+            layout='qr_top_tag_bottom', pose_topic='/tether_test4/target_tag_pose', opts=opts,
+        )
+
     raise ValueError('未知模块：%s' % module)
 
 
@@ -720,6 +732,30 @@ def wait_module_ready(module, timeout_s=30.0):
         rec = load_module_record(module)
         if rec is not None and not module_running(module):
             raise RuntimeError('模块 %s 在就绪前已退出' % module)
+
+    if module == 'camera_scan':
+        import rosservice
+        from nav_test.camera_scan_health import CameraScanTelemetry, SERVICES
+
+        telemetry = CameraScanTelemetry()
+        missing = set(SERVICES)
+        try:
+            while time.monotonic() < deadline:
+                _check_alive()
+                state = telemetry.snapshot()
+                try:
+                    online = set(rosservice.get_service_list())
+                except rosservice.ROSServiceIOException:
+                    online = set()
+                missing = set(SERVICES) - online
+                if state['ok'] and not missing:
+                    return True
+                time.sleep(.10)
+            detail = telemetry.snapshot()['detail']
+            raise TimeoutError('等待 camera_scan 超时：%s；缺失服务 %s' %
+                               (detail, ', '.join(sorted(missing)) or '无'))
+        finally:
+            telemetry.close()
 
     if module == 'fusion':
         got = []
@@ -1062,7 +1098,7 @@ def build_parser():
     sub = parser.add_subparsers(dest='cmd', required=True)
 
     p_up = sub.add_parser('up', help='启动指定配方或模块（已运行的模块自动热补齐复用）')
-    p_up.add_argument('targets', nargs='+', help='配方名（如 tether_test2_base / tether_fixed_base / handfly_winch_base / debug_car_winch / debug_lidar）或模块名列表')
+    p_up.add_argument('targets', nargs='+', help='配方名（如 tether_test2_base / tether_scan_base / tether_fixed_base）或模块名列表')
     p_up.add_argument('--skip', default='', help='逗号分隔的跳过模块列表')
     p_up.add_argument('--map', default=str(DEFAULT_MAP))
     p_up.add_argument('--frames', default=str(DEFAULT_MAP_FRAME))

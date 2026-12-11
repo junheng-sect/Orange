@@ -21,9 +21,9 @@ enum class SaveFrames { Off, Failed, All };
 // "off" / "failed" / "all"; throws std::invalid_argument otherwise.
 SaveFrames parseSaveFrames(const std::string& s);
 
-// Directory for one node run: <root>/<YYYYmmdd_HHMMSS>_<label> (local time t), with _2, _3 ... when it
-// already exists. Only computes the path; FrameRecorder creates it with the first record.
-std::string sessionDir(const std::string& root, const std::string& label, double t);
+// Computes a session path without creating it. The reserved path may still have pending writes.
+std::string sessionDir(const std::string& root, const std::string& label, double t,
+                       const std::string& reserved = "");
 
 // One retry frame scanned by decodeBarcodes (numbered like DecodedCode::frame).
 struct RetryFrameRecord {

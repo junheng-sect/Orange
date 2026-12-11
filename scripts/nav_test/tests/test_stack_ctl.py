@@ -259,6 +259,19 @@ class StackCtlTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'stack_ctl.py down fusion'):
                 stack_ctl.spawn_module('fusion', tf_opts, reuse=True)
 
+    def test_scan_profile_adds_only_the_free_stop_camera_chain(self):
+        original = stack_ctl.expand_targets(['tether_test2_base'])
+        self.assertEqual(len(original), 8)
+        self.assertEqual(stack_ctl.expand_targets(['tether_scan_base']), original + ['camera_scan'])
+        self.assertEqual(stack_ctl.expand_targets(['tether_test2_base', 'tether_scan_base']),
+                         original + ['camera_scan'])
+        base_opts = stack_ctl.resolve_profile_opts(['tether_test2_base'], {})
+        self.assertEqual(stack_ctl.resolve_profile_opts(['tether_scan_base'], {}), base_opts)
+        self.assertTrue(stack_ctl.check_stop_guard('camera_scan')[0])
+        procs, meta = stack_ctl.build_module_specs('camera_scan', base_opts)
+        self.assertEqual(Path(procs[0]['cmd'][-1]).name, 'tether_scan_camera.launch')
+        self.assertEqual(meta['pose_topic'], '/tether_test4/target_tag_pose')
+
     def test_profiles_and_status_cli(self):
         self.assertEqual(stack_ctl.main(['profiles']), 0)
         self.assertEqual(stack_ctl.main(['profiles', '--json']), 0)

@@ -1,0 +1,295 @@
+"""Four-point scan mission with projected tags, synthetic telemetry and in-process services."""
+from contextlib import ExitStack
+import json
+import math
+from pathlib import Path
+import subprocess
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import cv2
+import numpy as np
+import rospy
+from barcode_reader_camera.msg import Barcode
+from barcode_reader_camera.srv import DecodeBarcodesResponse
+from geometry_msgs.msg import Point32
+from nav_msgs.msg import Odometry
+from ov13855_apriltag_vision.msg import TagCornerArray, TagCorners
+from sensor_msgs.msg import CameraInfo
+from std_msgs.msg import Header, String
+
+from test_nav_tether_test3 import FourPointFlightFixture
+from camera_scan_health import CAMERA_FRAME, FULL_SIZE, SERVICES, SMALL_SIZE
+from drone_inspection.geometry import scan_target
+from drone_navigation.core import rotation, rz
+from mission_sdk import MissionAbort
+from nav_tether_test4 import TetherScanMission
+
+
+class ScanRig:
+    def __init__(self, h, scenario, scope, options):
+        self.h, self.scenario = h, scenario
+        self.camera_time = -math.inf
+        self.active = threading.Event()
+        self.cancelled = threading.Event()
+        self.release = threading.Event()
+        self.pose_changed = threading.Condition()
+        scope.callback(self.release.set)
+        scope.enter_context(patch.object(rospy, 'Subscriber', return_value=Mock()))
+        scope.enter_context(patch.object(rospy, 'Publisher', return_value=Mock()))
+        scope.enter_context(patch.object(rospy, 'Timer', return_value=Mock()))
+        scope.enter_context(patch.object(rospy, 'ServiceProxy', side_effect=self.proxy))
+        scope.enter_context(patch('rosservice.get_service_list', return_value=(
+            SERVICES[1:] if scenario == 'missing_decode' else SERVICES)))
+        options['drone'].cfg['lever_body'] = [.04, 0., 0.]
+        self.mission = TetherScanMission(save_frames='failed', **options)
+        self.scanner = self.mission.scanner
+        self.tracker = self.scanner.tracker
+        self.vision = self.tracker.vision
+        with ExitStack() as setup:
+            self.mission.activate_scanner(setup)
+            setup.pop_all()  # run_once will close the scanner after the mission.
+        self.small_k = self.intrinsics(SMALL_SIZE)
+        self.full_k = self.intrinsics(FULL_SIZE)
+
+    @staticmethod
+    def intrinsics(size):
+        width, height = size
+        return np.array([[width * .85, 0., width / 2], [0., width * .85, height / 2], [0., 0., 1.]])
+
+    def proxy(self, name, _kind):
+        return {SERVICES[0]: self.decode, SERVICES[1]: self.cancel, SERVICES[2]: self.set_session}[name]
+
+    @staticmethod
+    def set_session(*, save_dir, save_frames, log_attempts):
+        assert save_frames == 'failed' and log_attempts
+        return SimpleNamespace(success=True, session_dir=str(Path(save_dir) / 'session'), message='')
+
+    def cancel(self):
+        self.cancelled.set()
+        self.release.set()
+
+    def targets(self, batch_index):
+        xyz = np.asarray(self.mission.route[batch_index][1])
+        targets = {batch_index + 1: xyz + [0., -.09, .03]}
+        if batch_index == 0 and self.scenario == 'filter':
+            targets.update({21: [xyz[0], xyz[1] - .04, .60],
+                            22: [xyz[0], xyz[1] - .04, 1.75],
+                            23: xyz + [.07, -.04, .02],
+                            24: xyz + [.07, .04, .02],
+                            25: xyz + [4.5, -.04, .02]})
+        if batch_index == 1:
+            targets[1] = xyz + [0., -.12, 0.]   # an already attempted ID
+        return targets
+
+    def emit(self):
+        h = self.h
+        stamp = rospy.Time.now()
+        if h.clock.t - self.camera_time < .10:
+            return
+        self.camera_time = h.clock.t
+        header = Header(stamp=stamp, frame_id=CAMERA_FRAME)
+        for size, k, update in ((SMALL_SIZE, self.small_k, self.vision.on_small_info),
+                                (FULL_SIZE, self.full_k, self.vision.on_info)):
+            width, height = size
+            if size == SMALL_SIZE and self.scenario == 'bad_calibration':
+                width -= 1
+            update(CameraInfo(header=header, width=width, height=height, K=k.ravel().tolist(),
+                              D=[0.] * 5, distortion_model='plumb_bob'))
+        odom = Odometry(header=Header(stamp=stamp, frame_id='drone_odom'), child_frame_id='drone_nav_base')
+        p, q = odom.pose.pose.position, odom.pose.pose.orientation
+        p.x, p.y, p.z = h.position
+        q.z, q.w = math.sin(h.yaw / 2), math.cos(h.yaw / 2)
+        self.tracker.on_odom(odom)
+        if (self.scenario == 'no_ground_corners'
+                or (self.scenario == 'countdown_loss' and h.state.phase == 'COUNTDOWN')):
+            return
+        frame = TagCornerArray(header=header, family='tag36h11', width=1280, height=960)
+        record = self.mission.journal.record or {}
+        batches = record.get('batches', [])
+        if batches and h.state.phase == 'ROUTE':
+            if self.scenario == 'corners_lost':
+                return
+            axes = self.tracker.axes
+            lever = self.tracker.cam_translation - self.tracker.lever
+            body_map = h.r @ rz(h.yaw)
+            camera = h.r @ h.position + h.translation + body_map @ lever
+            view = body_map @ self.tracker.cam_rotation
+            offset = scan_target(np.zeros(3), axes, self.tracker.layout['label'],
+                                 self.mission.drone.reference, lever, self.tracker.yaw)[0]
+            rot = cv2.Rodrigues(view.T @ axes)[0]
+            size = self.tracker.layout['target_marker_size_m']
+            points = size / 2 * np.array([[-1., -1., 0.], [1., -1., 0.], [1., 1., 0.], [-1., 1., 0.]])
+            for tag, goal in self.targets(len(batches) - 1).items():
+                center = view.T @ (goal - offset - camera)
+                if center[2] <= .1:
+                    continue
+                pixels = cv2.projectPoints(points, rot, center, self.small_k, None)[0].reshape(4, 2)
+                frame.tags.append(TagCorners(id=tag, corners=[Point32(x, y, 0.) for x, y in pixels]))
+        self.vision.on_detections(frame)
+        self.tracker.forward_pending(None)
+        with self.pose_changed:
+            self.pose_changed.notify_all()
+
+    def decode(self):
+        self.active.set()
+        if self.scenario in ('timeout', 'car_shift', 'winch_fault', 'pilot_mode'):
+            self.release.wait(5.)
+            return DecodeBarcodesResponse(session_dir=self.scanner.session_dir, error='cancelled')
+        key = self.vision.target[1]
+        if self.scenario == 'decode_failures' and key in (1, 2):
+            return DecodeBarcodesResponse(session_dir=self.scanner.session_dir,
+                                          error='decode_fail' if key == 1 else 'no_tag')
+        started = rospy.Time.now()
+
+        def matching_pose():
+            with self.vision.lock:
+                return next((p for p in reversed(self.vision.forwarded) if p.header.stamp >= started), None)
+
+        with self.pose_changed:
+            pose = self.pose_changed.wait_for(matching_pose, timeout=.5)
+        if pose is None:
+            return DecodeBarcodesResponse(session_dir=self.scanner.session_dir, error='no_tag')
+        p, q = pose.pose.position, pose.pose.orientation
+        x = .09 if self.scenario == 'decode_failures' and key == 3 else -.02
+        corners = np.array([[x, .04, 0.], [x + .04, .04, 0.], [x + .04, .08, 0.], [x, .08, 0.]])
+        rot = cv2.Rodrigues(rotation([q.x, q.y, q.z, q.w]))[0]
+        pixels = cv2.projectPoints(corners, rot, np.array([p.x, p.y, p.z]), self.full_k, None)[0]
+        return DecodeBarcodesResponse(
+            success=True, used_tag_roi=True, session_dir=self.scanner.session_dir, elapsed_s=.1,
+            header=pose.header,
+            codes=[Barcode(format='QRCode', code=f'QR-{key}', source='WARP-2d', corners=pixels.ravel().tolist())],
+        )
+
+
+class TetherScanTests(FourPointFlightFixture, unittest.TestCase):
+    def scan_flight(self, scenario=''):
+        def build(h, scope, options):
+            h.scan_rig = ScanRig(h, scenario, scope, options)
+            if scenario == 'filter':
+                real_check = options['drone']._check_srv
+
+                def reject_candidate(path):
+                    response = real_check(path)
+                    p = path.poses[-1].pose.position
+                    goal = h.r @ np.array([p.x, p.y, p.z]) + h.translation
+                    if np.linalg.norm(goal - h.scan_rig.targets(0)[23]) < 1e-4:
+                        response.valid, response.reason = False, 'occupied test cell'
+                    return response
+
+                options['drone']._check_srv = reject_candidate
+            return h.scan_rig.mission
+
+        def telemetry(h, backend, winch):
+            rig = h.scan_rig
+            rig.emit()
+            if not rig.active.is_set():
+                return
+            if scenario == 'car_shift':
+                status = dict(backend.status)
+                status['pose_xyyaw'] = [.06, 0., status['pose_xyyaw'][2]]
+                backend._on_status(String(json.dumps(status)))
+            elif scenario == 'winch_fault':
+                winch.guard.side_effect = MissionAbort('绞盘故障')
+            elif scenario == 'pilot_mode':
+                h.mode = 'POSCTL'
+                h.publish()
+
+        return self.flight(mission_factory=build, extra_telemetry=telemetry)
+
+    def test_four_batches_with_qr_and_return_via_last_observation(self):
+        h, car, _, _, _, ok = self.scan_flight()
+        journal = h.runner.journal
+        self.assertTrue(ok, journal.flight.get('reason'))
+        flight = json.loads(Path(journal.flight_path).read_text())
+        record = json.loads(Path(journal.record_path).read_text())
+        self.assertEqual(flight['test'], 'tether_test4')
+        self.assertEqual(flight['goal_record'], Path(journal.record_path).name)
+        self.assertEqual(flight['scan_save_frames'], 'failed')
+        self.assertTrue(flight['barcode_session_dir'].endswith('/barcode/session'))
+        self.assertEqual([b['order'] for b in record['batches']], [[1], [2], [3], [4]])
+        self.assertEqual([s.get('qr') for s in record['scans']], ['QR-1', 'QR-2', 'QR-3', 'QR-4'])
+        self.assertEqual(record['tag_counts'], dict(discovered=4, passed_precheck=4, arrived=4, read_ok=4))
+        self.assertEqual([leg['direction'] for leg in record['legs'][-2:]], ['返回右下观察点', '车顶等高返航'])
+        self.assertAlmostEqual(record['legs'][-1]['goal_map'][2], .95)
+        self.assertGreaterEqual(flight['land_service_wall'] - record['legs'][-1]['end_wall'], 1.)
+        self.assertGreaterEqual(flight['posctl_confirmed_wall'], flight['landed_wall'])
+        car.stop_and_verify.assert_not_called()
+
+    def test_ineligible_candidates_are_skipped_and_short_move_checks_segment(self):
+        h, _, _, _, _, ok = self.scan_flight('filter')
+        journal = h.runner.journal
+        self.assertTrue(ok, journal.flight.get('reason'))
+        batch = journal.record['batches'][0]
+        rejected = {c['id']: c['reason'] for c in batch['candidates'] if c['status'] == 'skipped'}
+        self.assertIn('车顶最小净空', rejected[21])
+        self.assertIn('限高', rejected[22])
+        self.assertEqual(rejected[23], 'occupied test cell')
+        self.assertIn('clearance', rejected[25])
+        self.assertEqual(set(batch['order']), {1, 24})
+        self.assertTrue(any(len(path.poses) == 2 for path in h.checked))
+
+    def test_decode_failures_and_qr_from_outside_paper_continue(self):
+        h, _, _, _, _, ok = self.scan_flight('decode_failures')
+        journal = h.runner.journal
+        self.assertTrue(ok, journal.flight.get('reason'))
+        scans = journal.record['scans']
+        self.assertEqual([s['status'] for s in scans], ['failed', 'failed', 'failed', 'success'])
+        self.assertEqual([s['reason'] for s in scans[:2]], ['decode_fail', 'no_tag'])
+        self.assertIn('requested tag', scans[2]['reason'])
+
+    def test_ground_camera_and_service_checks_precede_arm_wait(self):
+        for scenario, reason in (('bad_calibration', '标定'), ('missing_decode', '扫码服务未就绪'),
+                                 ('no_ground_corners', '角点流未就绪')):
+            with self.subTest(scenario=scenario):
+                h, car, winch, _, _, ok = self.scan_flight(scenario)
+                flight = h.runner.journal.flight
+                self.assertFalse(ok)
+                self.assertIn(reason, flight['reason'])
+                self.assertNotIn('WAIT_ARM', [p['phase'] for p in flight['phases']])
+                car.stop_and_verify.assert_called_once()
+                winch.publish_permit.assert_called_once_with(False)
+
+    def test_countdown_camera_loss_blocks_takeoff(self):
+        h, car, winch, _, _, ok = self.scan_flight('countdown_loss')
+        self.assertFalse(ok)
+        flight = h.runner.journal.flight
+        self.assertIn('COUNTDOWN', [p['phase'] for p in flight['phases']])
+        self.assertIn('角点流未就绪或已断流', flight['reason'])
+        self.assertEqual(h.takeoff_calls, 0)
+        car.stop_and_verify.assert_called_once()
+        winch.publish_permit.assert_called_once_with(False)
+
+    def test_observation_corner_stream_loss_aborts_without_decode(self):
+        h, car, winch, _, _, ok = self.scan_flight('corners_lost')
+        self.assertFalse(ok)
+        self.assertIn('观察窗口内 AprilTag 相机数据断流', h.runner.journal.flight['reason'])
+        self.assertFalse(h.scan_rig.active.is_set())
+        car.stop_and_verify.assert_called_once()
+        winch.publish_permit.assert_called_once_with(False)
+
+    def test_decode_timeout_and_runtime_guards_cancel_reader(self):
+        for scenario, reason in (('timeout', '读码服务超时'), ('car_shift', '偏移超过'),
+                                 ('winch_fault', '绞盘故障'), ('pilot_mode', '模式改变')):
+            with self.subTest(scenario=scenario):
+                h, car, winch, _, _, ok = self.scan_flight(scenario)
+                self.assertFalse(ok)
+                journal = h.runner.journal
+                self.assertIn(reason, journal.flight['reason'])
+                self.assertEqual(journal.record['scans'][0]['status'], 'aborted')
+                self.assertTrue(h.scan_rig.cancelled.wait(.5))
+                self.assertEqual(h.land_calls, 0)
+                car.stop_and_verify.assert_called_once()
+                winch.publish_permit.assert_called_once_with(False)
+
+    def test_dry_run_and_argument_limits(self):
+        script = Path(__file__).resolve().parents[2] / 'nav_tether_test4.sh'
+        command = [str(script), '--dry-run']
+        result = subprocess.run(command + ['--hold', '15', '--scan-save-frames', 'all'],
+                                text=True, capture_output=True, check=True)
+        self.assertIn('存图=all', result.stdout)
+        self.assertIn('右下 0.950 m', result.stdout)
+        for args in (['--hold', '2.9'], ['--hold', '15.1'], ['--scan-save-frames', 'yes']):
+            self.assertEqual(subprocess.run(command + args, capture_output=True).returncode, 2)

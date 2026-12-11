@@ -58,22 +58,28 @@ class ShelfVision:
     detection_type = TagCornerArray
     target_topic = '/drone_inspection/target_tag_pose'
 
-    def __init__(self):
+    def __init__(self, *, target_topic=None, frames_limit=100):
         self.small_info = None
         self.pending = deque(maxlen=10)
         self.lock = threading.Lock()
         self.latest = None
         self.info = None
-        self.frames = deque(maxlen=100)
+        self.frames = deque(maxlen=frames_limit)
         self.target = None
         self.since = rospy.Time(0)
         self.forwarded = deque(maxlen=150)
-        self.pose_pub = rospy.Publisher(self.target_topic, PoseStamped, queue_size=3)
+        self.pose_pub = rospy.Publisher(target_topic or self.target_topic, PoseStamped, queue_size=3)
         self.detections = rospy.Subscriber(self.detection_topic, self.detection_type, self.on_detections, queue_size=4)
         self.camera = rospy.Subscriber(CAMERA_INFO, CameraInfo, self.on_info, queue_size=1)
         self.decode = rospy.ServiceProxy(DECODE, DecodeBarcodes)
         self.cancel = rospy.ServiceProxy(CANCEL_DECODE, Trigger)
         self.small_sub = rospy.Subscriber('/ov13855/camera_info', CameraInfo, self.on_small_info, queue_size=1)
+
+    def close(self):
+        self.select(None)
+        for sub in (self.detections, self.camera, self.small_sub):
+            sub.unregister()
+        self.pose_pub.unregister()
 
     def on_small_info(self, info):
         valid = ((info.width, info.height) == (1280,960) and info.header.frame_id == FRAME

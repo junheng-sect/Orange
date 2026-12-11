@@ -4,12 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>底座与任务控制台 · 仓库无人机</title>
-<link rel="stylesheet" href="/monitor.css">
-<link rel="stylesheet" href="/stack.css">
-<script defer src="/stack.js"></script>
+<link rel="stylesheet" href="./monitor.css">
+<link rel="stylesheet" href="./stack.css">
+<script defer src="./stack.js"></script>
 </head>
 <body>
-<main class="stack-page">
+<section id="stack-startup" class="stack-startup" aria-labelledby="stack-startup-title">
+  <h1 id="stack-startup-title">底座与任务控制台</h1>
+  <p id="stack-startup-detail" role="status">请通过本机仓库监控服务打开此页。</p>
+  <a href="http://127.0.0.1:8765/stack">打开本机控制台</a>
+</section>
+<main id="stack-console" class="stack-page" hidden>
   <header>
     <div class="view-heading">
       <h1>底座与任务控制台</h1>
@@ -114,6 +119,15 @@
           <div><dt>结束</dt><dd id="mission-finish">—</dd></div>
         </dl>
         <div id="mission-params" class="param-grid" aria-label="本趟任务参数"></div>
+        <div id="mission-scan-opts" class="opt-grid" hidden>
+          <label for="opt-scan-save-frames">扫码存图
+            <select id="opt-scan-save-frames">
+              <option value="off">不存图</option>
+              <option value="failed">仅存失败</option>
+              <option value="all">全部存图</option>
+            </select>
+          </label>
+        </div>
         <div id="mission-handfly-opts" class="opt-grid" hidden>
           <label><input type="checkbox" id="opt-skip-prewind"> 跳过上锁预收（--no-prewind）</label>
         </div>
