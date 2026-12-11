@@ -85,7 +85,10 @@ class Gateway:
         self.odom_age=odom_timeout(self.c)
         self.last_path_cancel = rospy.Time(0)
         self.first_cancel = None
+        self.first_follow_cancel = None
         self.cancel_count = 0
+        self.run_seq = 0
+        self.roof_follow = False
         # Ground takeoff: prepare_takeoff while armed on the ground, select OFFBOARD, then takeoff climbs takeoff_height
         # above the landed hold point at max_vel_z / max_acc_z and holds there.
         self.takeoff_transition = None
@@ -136,8 +139,6 @@ class Gateway:
                                 if self.vertical_test else {})
         self.vertical_guard_at = -math.inf
         self.vertical_aborted = False
-        self.run_seq = 0
-        self.roof_follow = False
         self.follow_started_at = -math.inf
         self.follow_used_run = None
         self.follow_profile = None
@@ -260,11 +261,14 @@ class Gateway:
             self.roof_follow = False
             self.last_path_cancel = rospy.Time.now()
             self.cancel_count += 1
-            if self.first_cancel is None:
+            if self.first_cancel is None or (following and self.first_follow_cancel is None):
                 header = getattr(message, '_connection_header', None) or {}
-                self.first_cancel = dict(ros=self.last_path_cancel.to_sec(), monotonic=time.monotonic(),
-                                         caller=header.get('callerid'), during_follow=following,
-                                         gateway_fault=self.fault)
+                event = dict(ros=self.last_path_cancel.to_sec(), monotonic=time.monotonic(), run_seq=self.run_seq,
+                             caller=header.get('callerid'), during_follow=following, gateway_fault=self.fault)
+                if following:
+                    self.first_follow_cancel = event
+                if self.first_cancel is None:
+                    self.first_cancel = event
             if self.expected_gen is not None and self.expected_gen >= PATH_GENERATION:
                 self.goal_stamp = self.expected_gen = None
             self.cmd=None
@@ -525,6 +529,7 @@ class Gateway:
             self.run_seq += 1
             self.follow_profile = None
             self.first_cancel = None
+            self.first_follow_cancel = None
             self.cancel_count = 0
             sync_params = (self.takeoff_h, self.vertical_test, self.land_v, new_short)
             reply = self._configure_reply(True, 'configured run_seq=%d' % self.run_seq)
@@ -812,7 +817,7 @@ class Gateway:
                    hold_anchored=self.hold_anchored,hold_anchor_offset_m=self.hold_anchor_offset_m,
                    roof_follow=self.roof_follow,roof_follow_streaming=self.roof_follow and self.running,
                    follow_profile=self.follow_profile,
-                   first_cancel=self.first_cancel,cancel_count=self.cancel_count,
+                   first_cancel=self.first_cancel,first_follow_cancel=self.first_follow_cancel,cancel_count=self.cancel_count,
                    allow_planner_motion=self.allow_planner_motion,rejected_planner_goals=self.rejected_planner_goals,
                    allow_short_goals=bool(self.c.get('allow_short_goals',False)),planner_inflation_error=self.planner_inflation_error,
                    **self.vertical_status)

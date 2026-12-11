@@ -97,9 +97,10 @@ class TetherSyncMission:
             self.winch.publish_permit(False)
         thread.join(12.)
         g = self.drone.s.st.get('gateway_status', {})
-        cancel = g.get('first_cancel')
+        cancel = g.get('first_follow_cancel') or g.get('first_cancel')
         if flight is not None and cancel:
-            flight['gateway_first_cancel'] = cancel
+            flight['gateway_first_cancel'] = g['first_cancel']
+            flight['gateway_first_follow_cancel'] = g.get('first_follow_cancel')
             flight['gateway_cancel_count'] = g.get('cancel_count')
             if (cancel.get('during_follow') and cancel['ros'] <= (flight.get('end_ros') or 0.)
                     and cancel['monotonic'] < flight['first_fault']['monotonic']):
