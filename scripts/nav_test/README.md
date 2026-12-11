@@ -17,11 +17,16 @@
 ```bash
 ./scripts/nav_tether_test5.sh --dry-run --car-mode path
 ./scripts/nav_tether_test5.sh --dry-run --car-mode goal
+./scripts/nav_tether_test5.sh --dry-run --car-mode goal --follow-profile legacy-pva
 ```
+
+飞机端默认使用 `shaped-pva`。轮速用于在两帧车定位之间推算车顶，位置修正逐步生效；120 ms 参考速度响应生成连续的加速度前馈。前向净空检查同时采样参考运动和制动段。
+
+`--follow-profile legacy-pva` 回到原有随动；`legacy-pv` 保留旧位置、速度参考并忽略三轴加速度前馈，仅用于对照。配置在本趟进入随动时由网关锁定，任务核对回显后才发车。更换 `SetRoofFollow` 服务版本后须构建 `drone_navigation` 并启动新版网关。
 
 现场在底座就绪后移除 `--dry-run` 运行。车停止在起点且飞机已有经净空检查的随动输出后才发车。巡航时网关接收基于 `/car/pose` 和 `/car/twist` 的位置与速度参考，按飞控位置反馈对准车顶。巡航 XY 误差写入本趟 `flight_*.json`。车辆或空中走廊受阻、净空检查失效、定位超时或其他运行守卫触发时请求车停、飞机刹停。现场确认线缆扫掠区域。
 
-M65 到 B 并连续停稳 2 s 后，飞机对准实际停车车顶。锚定后连续 1 s 保持水平误差 ≤5 cm 和速度 ≤0.10 m/s，再以 0.10 m/s 请求慢降。中止后由飞手接管。
+M65 到 B 并连续停稳 2 s 后，飞机对准实际停车车顶。锚定后连续 1 s 保持水平误差 ≤5 cm 和速度 ≤0.10 m/s，再以 0.10 m/s 请求慢降。中止后由飞手接管。复盘时先查任务 JSON 的 `first_fault`、`gateway_first_follow_cancel` 和 `car_abort_stop`，再比对机包里的 `/car/twist`、`/drone_nav/roof_follow_command`、`/drone_nav/cancel` 和网关状态。
 
 飞行记录中的 `landing_anchor` 保存每次成功锚定的 `drone_odom` XY、航向和应用偏差，`landing_attempts` 保存每次下降及偏差、暂停、回位信息。`/drone_nav/gateway_status` 回显 `hold_anchored` 和 `hold_anchor_offset_m`。使用新版需先构建 `drone_navigation` 生成 `PauseLanding` 和 `AnchorHold` 服务，再启动新版底座。
 

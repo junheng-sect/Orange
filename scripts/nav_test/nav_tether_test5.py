@@ -3,7 +3,8 @@
 import argparse
 from pathlib import Path
 
-from vertical_profile import MAP, TETHER_SYNC, TETHER_SYNC_MODES, TETHER_SYNC_VALUES
+from vertical_profile import (DEFAULT_FOLLOW_PROFILE, MAP, TETHER_FOLLOW_PROFILES, TETHER_SYNC,
+                              TETHER_SYNC_MODES, TETHER_SYNC_VALUES)
 
 
 def main(argv=None):
@@ -11,8 +12,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.set_defaults(**TETHER_SYNC_VALUES, attach_base=True, skip_prewind=False, no_recorder_session=False)
     parser.add_argument('--car-mode', choices=TETHER_SYNC_MODES, default='path')
-    parser.add_argument('--follow-profile', choices=('legacy-pva', 'legacy-pv'), default='legacy-pva',
-                        help='随动期间输出位置、速度与加速度前馈 (pva)，或只输出位置和速度 (pv)')
+    parser.add_argument('--follow-profile', choices=TETHER_FOLLOW_PROFILES, default=DEFAULT_FOLLOW_PROFILE,
+                        help='默认 shaped-pva 平滑随动；legacy-pva 复现旧版，legacy-pv 仅关闭加速度前馈')
     parser.add_argument('--map', default=str(Path.home() / 'test_data/mapping' / MAP))
     parser.add_argument('--frames', default=str(root / 'src/localization/car_bridge/config/map_frame_indoor_fly.yaml'))
     parser.add_argument('--reloc-config', default=str(root / 'src/localization/drone_relocalization/config/indoor.yaml'))

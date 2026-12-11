@@ -10,14 +10,14 @@ import rospy
 
 from drone_navigation.core import wrap
 from nav_indoor_takeoff_land import verify_vertical_profile
-from vertical_profile import MAX_MAP_Z, TETHER_SYNC
+from vertical_profile import DEFAULT_FOLLOW_PROFILE, MAX_MAP_Z, TETHER_SYNC
 from .roof_follow import RoofFollow, summarize
 from .runtime import MissionAbort, MissionContext, say
 
 
 class TetherSyncMission:
     def __init__(self, *, drone, car, winch, recorder, journal, height, hover_s, delay_s,
-                 land_vel, out_dir, car_mode, follow_profile='legacy-pva'):
+                 land_vel, out_dir, car_mode, follow_profile=DEFAULT_FOLLOW_PROFILE):
         self.drone, self.car, self.winch, self.journal = drone, car, winch, journal
         self.height, self.hover_s, self.delay_s, self.land_vel = height, hover_s, delay_s, land_vel
         self.out_dir, self.car_mode = out_dir, car_mode

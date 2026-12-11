@@ -340,7 +340,7 @@ class Gateway:
                 if self.running or self.goal_stamp is not None or self.follow_used_run == self.run_seq:
                     return SetRoofFollowResponse(False, 'navigation busy or roof follow already used')
                 profile = req.profile or 'legacy-pva'
-                if profile not in ('legacy-pva', 'legacy-pv'):
+                if profile not in ('legacy-pva', 'legacy-pv', 'shaped-pva'):
                     return SetRoofFollowResponse(False, 'unknown roof follow profile')
                 self.follow_used_run = self.run_seq
                 self.follow_profile = profile

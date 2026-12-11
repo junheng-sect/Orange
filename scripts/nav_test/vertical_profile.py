@@ -9,6 +9,8 @@ TETHER_FOUR_POINT = 'tether_test3'
 TETHER_SCAN = 'tether_test4'
 TETHER_SYNC = 'tether_test5'
 TETHER_SYNC_MODES = ('path', 'goal')
+TETHER_FOLLOW_PROFILES = ('legacy-pva', 'legacy-pv', 'shaped-pva')
+DEFAULT_FOLLOW_PROFILE = 'shaped-pva'
 TETHER_SYNC_VALUES = dict(height=.70, hover=3., delay=3., land_vel=.10, distance=1.)
 VERTICAL_TASKS = (TASK, TETHER_TASK, TETHER_FOLLOW, TETHER_FOUR_POINT, TETHER_SCAN, TETHER_SYNC)
 MAP = '20261114_101654_indoor_fly_raw_000001'

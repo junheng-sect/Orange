@@ -1,5 +1,6 @@
 """Bounded position and velocity references for a moving M65 roof."""
 from collections import deque
+from copy import copy
 import json
 import threading
 import time
@@ -16,7 +17,8 @@ from drone_navigation.ros_common import quat, rotation, xyz
 from drone_navigation.srv import SetRoofFollow
 from nav_forward import path_of, yaw_of
 from tether_m65 import rotate
-from vertical_profile import MAX_MAP_Z
+from vertical_profile import DEFAULT_FOLLOW_PROFILE, MAX_MAP_Z, TETHER_FOLLOW_PROFILES
+from .roof_reference import RoofEstimate, advance, stopping_points
 from .runtime import MissionAbort, is_msg_fresh
 
 MAX_AGE = .35
@@ -24,16 +26,8 @@ PERIOD = .02
 CLEARANCE_LEASE = .25
 
 
-def limit(vector, maximum):
-    length = np.linalg.norm(vector)
-    return vector * (maximum / length) if length > maximum else vector
-
-
 def step_reference(position, velocity, target, feedforward, vmax, amax, dt=PERIOD):
-    desired = limit(feedforward + 2. * (target - position), vmax)
-    acceleration = limit((desired - velocity) / dt, amax)
-    next_velocity = velocity + acceleration * dt
-    return position + .5 * (next_velocity + velocity) * dt, next_velocity, acceleration
+    return advance((position, velocity, None), target, feedforward, vmax, amax, dt, shaped=False)
 
 
 def roof_velocity(transform, offset, car_yaw, twist):
@@ -64,9 +58,9 @@ def summarize(samples):
 
 
 class RoofFollow:
-    def __init__(self, drone, car, height, profile='legacy-pva'):
+    def __init__(self, drone, car, height, profile=DEFAULT_FOLLOW_PROFILE):
         self.drone, self.car, self.height = drone, car, height
-        if profile not in ('legacy-pva', 'legacy-pv'):
+        if profile not in TETHER_FOLLOW_PROFILES:
             raise ValueError('未知随动配置：' + str(profile))
         self.profile = profile
         self.poses, self.twists = deque(maxlen=64), deque(maxlen=64)
@@ -167,7 +161,7 @@ class RoofFollow:
         if type(run_seq) is not int:
             raise MissionAbort('网关没有本趟 run_seq')
         p, _, _ = self.drone.pose()
-        self.reference = (p[:2].copy(), np.zeros(2))
+        self.reference = (p[:2].copy(), np.zeros(2), np.zeros(2))
         self._mode(run_seq, True, guard)
         self.worker = threading.Thread(target=self._run, args=(run_seq, home_z, yaw, axis),
                                        daemon=True, name='roof-follow')
@@ -218,6 +212,8 @@ class RoofFollow:
         return result
 
     def _run(self, run_seq, home_z, yaw, axis):
+        shaped = self.profile == 'shaped-pva'
+        estimate = RoofEstimate()
         checked = time.monotonic()
         check_at, pending, previous = -np.inf, None, checked - PERIOD
         last_sample = -np.inf
@@ -236,16 +232,23 @@ class RoofFollow:
                     raise MissionAbort('飞机里程计过期')
                 now, sample_stamp = stamp.to_sec(), odom.header.stamp.to_sec()
                 (target, feed, age, twist_age), (roof, roof_speed, _, _) = self._telemetry(now, sample_stamp, home_z)
-                if self.parked is not None:
-                    target, feed = self.parked, np.zeros(2)
+                parked = self.parked
+                if parked is not None:
+                    target, feed = parked, np.zeros(2)
                 p = xyz(odom.pose.pose.position)
                 velocity = rotation(quat(odom.pose.pose.orientation)) @ xyz(odom.twist.twist.linear)
                 if not np.isfinite(np.r_[p, velocity]).all():
                     raise MissionAbort('飞机里程计含无效数值')
-                dt = min(PERIOD, max(.001, wall - previous))
+                dt = max(.001, wall - previous)
                 previous = wall
-                pos, vel, accel = step_reference(*self.reference, target[:2], feed, vmax, amax, dt)
-                self.reference = (pos, vel)
+                if not shaped:
+                    dt = min(PERIOD, dt)
+                pose_stamp = now - age
+                target_xy = target[:2]
+                if shaped and parked is None:
+                    target_xy = estimate.update(target_xy, feed, pose_stamp, dt)
+                self.reference = advance(self.reference, target_xy, feed, vmax, amax, dt, shaped)
+                pos, vel, accel = self.reference
                 if pending:
                     self.last_clearance = pending[0]
                     if self.last_clearance['reason']:
@@ -263,15 +266,21 @@ class RoofFollow:
                     # Check reaction travel and braking from measured motion, plus
                     # the reference's own short rollout and braking endpoint.
                     stop_actual = p + velocity * (CLEARANCE_LEASE + np.linalg.norm(velocity) / (2. * amax))
-                    horizon = .35
-                    future, future_v = pos.copy(), vel.copy()
+                    future = self.reference
+                    prediction = copy(estimate)
                     points = [p, stop_actual, p, ref]
                     for n in range(1, 8):
-                        future, future_v, _ = step_reference(
-                            future, future_v, target[:2] + feed * (.05 * n),
-                            feed, vmax, amax, horizon / 7)
-                        points.append(np.r_[future, z])
-                    points.append(np.r_[future + future_v * np.linalg.norm(future_v) / (2. * amax), z])
+                        future_target = target_xy + feed * (.05 * n)
+                        if shaped and parked is None:
+                            future_target = prediction.update(future_target, feed, pose_stamp, .05)
+                        future = advance(future, future_target, feed, vmax, amax, .05, shaped)
+                        points.append(np.r_[future[0], z])
+                    if shaped:
+                        # GridMap::checkPath accepts at most 2000 poses per request.
+                        points.extend(np.r_[xy, z] for xy in stopping_points(future, amax, 2000 - len(points)))
+                    else:
+                        fp, fv, _ = future
+                        points.append(np.r_[fp + fv * np.linalg.norm(fv) / (2. * amax), z])
                     pending, check_at = self._check_async(points), wall
                 if sample_stamp > last_sample:
                     error = p[:2] - roof[:2]
