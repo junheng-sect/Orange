@@ -64,8 +64,11 @@ def summarize(samples):
 
 
 class RoofFollow:
-    def __init__(self, drone, car, height):
+    def __init__(self, drone, car, height, profile='legacy-pva'):
         self.drone, self.car, self.height = drone, car, height
+        if profile not in ('legacy-pva', 'legacy-pv'):
+            raise ValueError('未知随动配置：' + str(profile))
+        self.profile = profile
         self.poses, self.twists = deque(maxlen=64), deque(maxlen=64)
         self.lock = threading.Lock()
         self.status = None
@@ -172,7 +175,7 @@ class RoofFollow:
 
     def _mode(self, run_seq, start, guard):
         reply = self.drone.service_call('set_roof_follow', self.set_mode, guard=guard,
-                                        run_seq=run_seq, start=start)
+                                        run_seq=run_seq, start=start, profile=self.profile)
         if not reply.success:
             raise MissionAbort(reply.message)
 

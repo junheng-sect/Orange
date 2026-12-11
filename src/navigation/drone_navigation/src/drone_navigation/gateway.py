@@ -140,6 +140,7 @@ class Gateway:
         self.roof_follow = False
         self.follow_started_at = -math.inf
         self.follow_used_run = None
+        self.follow_profile = None
         rospy.Subscriber('/drone_nav/roof_follow_command',NavigationCommand,self.on_follow_cmd,queue_size=1)
         rospy.Service('/drone_nav/set_roof_follow', SetRoofFollow, self.set_roof_follow)
         self.planner_inflation_error = ''
@@ -334,7 +335,11 @@ class Gateway:
             if req.start:
                 if self.running or self.goal_stamp is not None or self.follow_used_run == self.run_seq:
                     return SetRoofFollowResponse(False, 'navigation busy or roof follow already used')
+                profile = req.profile or 'legacy-pva'
+                if profile not in ('legacy-pva', 'legacy-pv'):
+                    return SetRoofFollowResponse(False, 'unknown roof follow profile')
                 self.follow_used_run = self.run_seq
+                self.follow_profile = profile
                 self.follow_started_at = time.monotonic()
                 self.roof_follow = True
                 return SetRoofFollowResponse(True, 'roof follow enabled')
@@ -518,6 +523,7 @@ class Gateway:
             self.c['vertical_test_land_vel'] = self.land_v
             self.c['allow_short_goals'] = new_short
             self.run_seq += 1
+            self.follow_profile = None
             self.first_cancel = None
             self.cancel_count = 0
             sync_params = (self.takeoff_h, self.vertical_test, self.land_v, new_short)
@@ -805,6 +811,7 @@ class Gateway:
                    run_seq=self.run_seq,land_session=self.land_session,vertical_test_guard=self.vertical_test,vertical_aborted=self.vertical_aborted,
                    hold_anchored=self.hold_anchored,hold_anchor_offset_m=self.hold_anchor_offset_m,
                    roof_follow=self.roof_follow,roof_follow_streaming=self.roof_follow and self.running,
+                   follow_profile=self.follow_profile,
                    first_cancel=self.first_cancel,cancel_count=self.cancel_count,
                    allow_planner_motion=self.allow_planner_motion,rejected_planner_goals=self.rejected_planner_goals,
                    allow_short_goals=bool(self.c.get('allow_short_goals',False)),planner_inflation_error=self.planner_inflation_error,
@@ -816,6 +823,8 @@ class Gateway:
                 p,v,a=self.land_command(wall)
             elif ready and self.running and self.cmd is not None:
                 r,t=self.alignment.r,self.alignment.t;p=r@xyz(self.cmd.position)+t;v=r@xyz(self.cmd.velocity);acc=r@xyz(self.cmd.acceleration);a=heading(r,self.cmd.yaw)
+                if self.roof_follow and self.follow_profile == 'legacy-pv':
+                    acc = None
                 self.terminal=(p,a,wall) if self.cmd.terminal else None
             elif ready and self.climb is not None:
                 # The hold follows the climb, so any interruption brakes from the last climb setpoint.

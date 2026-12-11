@@ -17,13 +17,13 @@ from .runtime import MissionAbort, MissionContext, say
 
 class TetherSyncMission:
     def __init__(self, *, drone, car, winch, recorder, journal, height, hover_s, delay_s,
-                 land_vel, out_dir, car_mode):
+                 land_vel, out_dir, car_mode, follow_profile='legacy-pva'):
         self.drone, self.car, self.winch, self.journal = drone, car, winch, journal
         self.height, self.hover_s, self.delay_s, self.land_vel = height, hover_s, delay_s, land_vel
         self.out_dir, self.car_mode = out_dir, car_mode
         self.home = self.home_yaw = self.car_start = None
         self.landing_armed = False
-        self.follow = RoofFollow(drone, car, height)
+        self.follow = RoofFollow(drone, car, height, follow_profile)
         self.ctx = MissionContext(TETHER_SYNC, drone, journal)
         self.drone.fc.before_takeoff_airborne = self._on_early_liftoff
         self.ctx.add_input_check(winch.problem)
@@ -194,8 +194,10 @@ class TetherSyncMission:
         _, axis = self._prepare_route()
         self.follow.start(self.home[2], self.home_yaw, axis, self.ctx.guard)
         self._wait(lambda: self.follow.clearance_ready.is_set()
-                   and self.drone.s.get('gateway_status', 'roof_follow_streaming') is True,
-                   1.5, '未确认随动输出和运行期净空')
+                   and self.drone.s.get('gateway_status', 'roof_follow_streaming') is True
+                   and self.drone.s.get('gateway_status', 'follow_profile') == self.follow.profile,
+                   1.5, '未确认网关随动配置、指令流和运行期净空')
+        self.journal.flight['gateway_follow_profile'] = self.follow.profile
         self.drone.wait_settled(self._roof, .05, height_ref_z=self.home[2], target_height=self.height,
                                 yaw_ref=self.home_yaw, seconds=.20, speed_limit=.10,
                                 guard=self.ctx.guard, timeout_s=3., stopped=False)
@@ -233,7 +235,7 @@ class TetherSyncMission:
 
     def _create_records(self):
         self.journal.create(self.out_dir, TETHER_SYNC, self.drone.cfg['map_id'], self.drone.real,
-                            extra_flight=dict(car_mode=self.car_mode, distance_m=1.,
+                            extra_flight=dict(car_mode=self.car_mode, follow_profile=self.follow.profile, distance_m=1.,
                                               height_m=self.height, land_vel_mps=self.land_vel))
 
     def run_once(self):

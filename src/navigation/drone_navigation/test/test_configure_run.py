@@ -96,7 +96,13 @@ class ConfigureRunAndDecouplingTests(unittest.TestCase):
         gw.ready = gw.prepared = True
         gw.takeoff_state = 'DONE'
         gw.alignment.r, gw.alignment.t = np.eye(3), np.zeros(3)
+        request.profile = 'invalid'
+        self.assertFalse(gw.set_roof_follow(request).success)
+        request.profile = 'legacy-pv'
         self.assertTrue(gw.set_roof_follow(request).success)
+        request.profile = 'legacy-pva'
+        self.assertFalse(gw.set_roof_follow(request).success)
+        self.assertEqual(gw.follow_profile, 'legacy-pv')
         self.assertFalse(gw.land_start(None).success)
         goal = PoseStamped()
         goal.header.stamp = rospy.Time.from_sec(10.)
