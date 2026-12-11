@@ -1,4 +1,5 @@
 """Bounded position and velocity references for a moving M65 roof."""
+from bisect import bisect_right
 from collections import deque
 from copy import copy
 import json
@@ -22,6 +23,9 @@ from .roof_reference import RoofEstimate, advance, stopping_points
 from .runtime import MissionAbort, is_msg_fresh
 
 MAX_AGE = .35
+PAIR_SKEW = .12
+HEAD_SKEW = .22
+HEAD_SKEW_DURATION = .20
 PERIOD = .02
 CLEARANCE_LEASE = .25
 
@@ -33,6 +37,19 @@ def step_reference(position, velocity, target, feedforward, vmax, amax, dt=PERIO
 def roof_velocity(transform, offset, car_yaw, twist):
     body = np.asarray(twist[:2]) + twist[2] * np.array([-offset[1], offset[0]])
     return np.linalg.solve(transform[:2, :2], rotate(body, car_yaw))
+
+
+def body_velocity(msg):
+    v = msg.twist
+    values = np.array([v.linear.x, v.linear.y, v.angular.z])
+    if not np.isfinite(values).all():
+        raise MissionAbort('车速含无效数值')
+    return values
+
+
+def propagate_car(xy, yaw, velocity, dt):
+    turn = velocity[2] * dt
+    return xy + rotate(velocity[:2], yaw + turn / 2.) * dt, yaw + turn
 
 
 def summarize(samples):
@@ -65,6 +82,7 @@ class RoofFollow:
             raise ValueError('未知随动配置：' + str(profile))
         self.profile = profile
         self.poses, self.twists = deque(maxlen=64), deque(maxlen=64)
+        self.head_skew_since = None
         self.lock = threading.Lock()
         self.status = None
         self.samples = []
@@ -100,14 +118,25 @@ class RoofFollow:
         with self.lock:
             if msg.header.frame_id != frame:
                 buffer.clear()
+                self.head_skew_since = None
                 return
             if buffer and msg.header.stamp <= buffer[-1][0].header.stamp:
                 buffer.clear()
-            buffer.append((msg, time.monotonic()))
+                self.head_skew_since = None
+            received = time.monotonic()
+            buffer.append((msg, received))
+            if self.poses and self.twists:
+                skew = self.poses[-1][0].header.stamp - self.twists[-1][0].header.stamp
+                if abs(skew.to_sec()) <= HEAD_SKEW:
+                    self.head_skew_since = None
+                elif self.head_skew_since is None:
+                    self.head_skew_since = received
 
     def _telemetry(self, now, odom_stamp, home_z):
         with self.lock:
             poses, twists = tuple(self.poses), tuple(self.twists)
+            skew_since = self.head_skew_since
+            wall = time.monotonic()
         self.input_times = dict(odom_stamp=odom_stamp, odom_age_s=now - odom_stamp)
         for name, items in (('pose', poses), ('twist', twists)):
             if items:
@@ -124,28 +153,46 @@ class RoofFollow:
             raise MissionAbort('车桥标定与本趟标定不一致')
         if not all(items and is_msg_fresh(*items[-1], MAX_AGE) for items in (poses, twists)):
             raise MissionAbort('车位姿或速度缺失/超过 0.35 s')
+        if skew_since is not None and wall - skew_since >= HEAD_SKEW_DURATION:
+            self.input_times['head_skew_duration_s'] = wall - skew_since
+            raise MissionAbort('车位姿与速度最新源戳持续偏斜')
 
-        def evaluate(when):
+        twist_stamps = [msg.header.stamp.to_sec() for msg, _ in twists]
+
+        def evaluate(when, live):
             pose = min(poses, key=lambda item: abs(item[0].header.stamp.to_sec() - when))[0]
-            twist = min(twists, key=lambda item: abs(item[0].header.stamp.to_sec() - when))[0]
             stamp = pose.header.stamp.to_sec()
-            self.input_times.update(query_stamp=when, selected_pose_stamp=stamp,
-                                    selected_twist_stamp=twist.header.stamp.to_sec())
-            if abs(when - stamp) > MAX_AGE or abs(twist.header.stamp.to_sec() - stamp) > .12:
+            paired = min(range(len(twists)), key=lambda i: abs(twist_stamps[i] - stamp))
+            feed = min(range(len(twists)), key=lambda i: abs(twist_stamps[i] - when)) if live else paired
+            age = when - stamp
+            pair_ok = abs(age) <= MAX_AGE and abs(twist_stamps[paired] - stamp) <= PAIR_SKEW
+            if live or not pair_ok:
+                self.input_times.update(query_stamp=when, selected_pose_stamp=stamp,
+                                        selected_twist_stamp=twist_stamps[feed], paired_twist_stamp=twist_stamps[paired])
+            if not pair_ok:
                 raise MissionAbort('车位姿与速度无法按源戳配对')
-            v = np.r_[xyz(twist.twist.linear)[:2], twist.twist.angular.z]
             p = pose.pose
             local = self.car_map_from_world @ np.r_[xyz(p.position), 1.]
             yaw = wrap(yaw_of(p.orientation) + self.car_map_yaw)
-            if not np.isfinite(np.r_[local, yaw, v]).all():
-                raise MissionAbort('车姿或速度含无效数值')
-            roof = self.car.target_above(np.r_[local[:2], yaw], home_z, self.height)
-            speed = roof_velocity(self.car.car_from_odom, self.car.roof_offset, yaw, v)
-            age = when - stamp
-            roof[:2] += speed * age
-            return roof, speed, age, abs(when - twist.header.stamp.to_sec())
+            if not np.isfinite(np.r_[local, yaw]).all():
+                raise MissionAbort('车姿含无效数值')
+            xy, cursor = local[:2], stamp
+            velocity = body_velocity(twists[paired][0])
+            if live:
+                # Anchor at the pose epoch, then hold each observed wheel velocity
+                # until its successor. Braking does not erase travel before the stop.
+                after_pose = bisect_right(twist_stamps, stamp)
+                if after_pose and stamp - twist_stamps[after_pose - 1] <= PAIR_SKEW:
+                    velocity = body_velocity(twists[after_pose - 1][0])
+                for i in range(after_pose, bisect_right(twist_stamps, when)):
+                    xy, yaw = propagate_car(xy, yaw, velocity, twist_stamps[i] - cursor)
+                    cursor, velocity = twist_stamps[i], body_velocity(twists[i][0])
+            xy, yaw = propagate_car(xy, yaw, velocity, when - cursor)
+            roof = self.car.target_above(np.r_[xy, yaw], home_z, self.height)
+            speed = roof_velocity(self.car.car_from_odom, self.car.roof_offset, yaw, body_velocity(twists[feed][0]))
+            return roof, speed, age, abs(when - twist_stamps[feed])
 
-        return evaluate(now), evaluate(odom_stamp)
+        return evaluate(now, True), evaluate(odom_stamp, False)
 
     def setup(self):
         from car_bridge.calib import signature
@@ -198,6 +245,15 @@ class RoofFollow:
     def guard(self):
         if self.error:
             raise MissionAbort(self.error)
+
+    def guard_cancel(self, cancel):
+        # The worker records its fault before publishing cancel; an earlier or
+        # external cancellation still belongs to the gateway.
+        fault = self.first_fault
+        if fault and (not cancel or (cancel.get('caller') == rospy.get_name()
+                                     and cancel.get('run_seq') == fault['run_seq']
+                                     and cancel['monotonic'] >= fault['monotonic'])):
+            self.guard()
 
     def _check_async(self, points):
         request = path_of(points)

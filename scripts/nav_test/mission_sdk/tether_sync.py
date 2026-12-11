@@ -28,6 +28,7 @@ class TetherSyncMission:
         self.grid = TripGrid(drone.cfg['map_id'], out_dir)
         self.entry_path = None
         self.follow = RoofFollow(drone, car, height, follow_profile, check_service=self.grid.check_name)
+        self.drone.on_gateway_stop = self.follow.guard_cancel
         self.ctx = MissionContext(TETHER_SYNC, drone, journal)
         self.drone.fc.before_takeoff_airborne = self._on_early_liftoff
         self.ctx.add_input_check(winch.problem)

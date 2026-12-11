@@ -26,9 +26,11 @@ from car_bridge.calib import signature
 from car_motion.node import CarMotionNode
 from drone_navigation.gateway import Gateway
 from mission_sdk.car import CarMotionClient, compute_target_above_car
+from mission_sdk.drone import DroneSkill
 from mission_sdk.roof_follow import RoofFollow
 from mission_sdk.runtime import FlightJournal, MissionAbort
 from mission_sdk.tether_sync import TetherSyncMission
+from nav_square import STOP_REASON
 from test_car_motion import _MockM65Server
 from tether_m65 import TripError
 
@@ -46,10 +48,12 @@ def check_failure(path, kind, fake, gateway):
     fault = f['first_fault']
     if kind == 'external':
         assert fault['source'] == 'gateway_cancel' and 'external_fixture' in fault['caller'], fault
+        assert STOP_REASON in f['reason'], f['reason']
     else:
         assert fault['source'] == 'roof_follow' and fault['inputs']['odom_stamp'] > 0, fault
+        assert f['reason'] == fault['reason'], (kind, f['reason'], fault)
         if kind == 'skew':
-            assert abs(fault['inputs']['selected_twist_stamp'] - fault['inputs']['selected_pose_stamp']) > 0.12, fault
+            assert abs(fault['inputs']['paired_twist_stamp'] - fault['inputs']['selected_pose_stamp']) > 0.12, fault
         if kind == 'timeout':
             assert fault['pending_clearance_s'] is not None, fault
         if kind == 'obstacle':
@@ -87,8 +91,10 @@ def main(folder):
     with patch('drone_navigation.gateway.loop'):
         gateway = Gateway()
     status = {}
-    state = SimpleNamespace(phase='ROUTE', odom=None, odom_at=0.0, st={'gateway_status': status},
-                            get=lambda _, k: status.get(k))
+    state = SimpleNamespace(phase='ROUTE', issue='', odom=None, odom_at=0.0, st={'gateway_status': status},
+                            get=lambda topic, key='state': status.get(key) if topic == 'gateway_status' else None)
+    guard_drone = DroneSkill(cfg, state, None, SimpleNamespace(), real_output=False)
+    guard_drone.inputs_problem = lambda **_: ''
     drone = SimpleNamespace(s=state, cfg=cfg, reference=(np.eye(3), np.zeros(3)),
                             pose=lambda: (np.array([fake.x - 0.02, fake.y, 0.7]), 0.0, fake.v),
                             service_call=lambda _, proxy, guard, **kw: proxy(**kw))
@@ -174,6 +180,7 @@ def main(folder):
                 gateway.alignment.r, gateway.alignment.t = (np.eye(3), np.zeros(3))
             wait(lambda: status.get('run_seq') == index and status.get('state') == 'READY')
             follow = RoofFollow(drone, roof, 0.7, 'shaped-pva')
+            guard_drone.on_gateway_stop = follow.guard_cancel
             follow.setup()
             journal = FlightJournal()
             journal.create(str(folder / kind), 'tether_test5', 'fixture', False)
@@ -219,8 +226,7 @@ def main(folder):
                     continue
 
                 def guard():
-                    if gateway.fault:
-                        raise MissionAbort(gateway.fault)
+                    guard_drone.guard()
                     follow.guard()
                     if fake.v > 0.01 and (not injection['kind']):
                         injection.update(kind=kind, since=time.monotonic())
