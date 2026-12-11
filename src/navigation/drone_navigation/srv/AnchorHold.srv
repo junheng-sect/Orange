@@ -1,0 +1,11 @@
+# Anchor the stationary hold in drone_odom. Z is carried over from the current hold.
+uint32 run_seq
+float64 x_odom
+float64 y_odom
+float64 yaw_odom
+bool anchor_yaw
+float64 max_offset_m
+---
+bool success
+string message
+float64 applied_offset_m

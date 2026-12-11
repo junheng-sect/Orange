@@ -79,6 +79,13 @@ echo resumed
         h = Harness(build)
         self.addCleanup(h.close)
         runner = h.runner
+        h.anchor_calls = []
+
+        def anchor(**request):
+            h.anchor_calls.append(request)
+            return NS(success=scenario != 'anchor_reject', message='anchor denied', applied_offset_m=.02)
+
+        services.side_effect = lambda name, kind: anchor if name == '/drone_nav/anchor_hold' else services.return_value
         displaced = False
         def telemetry():
             nonlocal displaced
@@ -99,7 +106,7 @@ echo resumed
                 displaced = True
             if scenario == 'takeover' and runner.car.sent:
                 h.mode = 'POSCTL'
-            h.state.st['gateway_status'].update(vertical_test_height=1., vertical_test_land_vel=.10)
+            h.state.st['gateway_status'].update(vertical_test_height=1., vertical_test_land_vel=.10, run_seq=7)
             if odom_hook is not None:
                 odom_hook(h)
         h.inject = telemetry
@@ -121,10 +128,23 @@ echo resumed
         self.assertGreaterEqual(waited, 1.)
         self.assertLess(waited, 1.1)
         self.assertGreater(h.land_at-h.vendor.still_at, 3.)
+        anchor, = h.runner.flight['landing_anchor']
+        np.testing.assert_allclose(anchor['target_xy_odom'], h.runner.landing_goal[:2])
+        self.assertEqual(anchor['yaw_odom'], h.runner.home_yaw)
+        self.assertGreater(anchor['wall'], h.prepare_calls[-1])
+        self.assertGreaterEqual(h.runner.flight['land_service_wall'] - anchor['wall'], 1. - 1e-9)
+        self.assertEqual([e['service'] for e in h.runner.flight['services'][-3:]], ['prepare', 'anchor_hold', 'land'])
         self.assertEqual(h.land_calls, 1)
         self.assertAlmostEqual(car.report['stop_error_m'], .06)
         np.testing.assert_allclose(h.runner.landing_goal[:2],
                                    .94*np.array([math.cos(h.yaw), math.sin(h.yaw)]), atol=1e-6)
+
+    def test_anchor_rejection_aborts_before_land(self):
+        h, result = self.run_flight(.94, scenario='anchor_reject')
+        self.assertFalse(result)
+        self.assertIn('锚定车顶降落靶心失败：anchor denied', h.runner.flight['reason'])
+        self.assertEqual(len(h.anchor_calls), 1)
+        self.assertEqual(h.land_calls, 0)
 
     def test_reconstructs_off_center_touchdown_with_car_rotation_and_map_tilt(self):
         runner = object.__new__(follow.FollowFlight)

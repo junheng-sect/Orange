@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 import subprocess
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -27,11 +28,11 @@ class FourPointHarness(Harness):
         super().publish()
         if hasattr(self, 'mode'):
             self.state.st['gateway_status'].update(vertical_test_height=self.cfg['takeoff_height'],
-                                                   vertical_test_land_vel=.10)
+                                                   vertical_test_land_vel=.10, run_seq=7)
 
 
 class FourPointFlightFixture:
-    def flight(self, scenario='', *, mission_factory=None, extra_telemetry=None, **params):
+    def flight(self, scenario='', *, mission_factory=None, extra_telemetry=None, reject_anchor=None, **params):
         scope = ExitStack()
         self.addCleanup(scope.close)
         scope.enter_context(patch.object(vertical, 'MAP', 'synthetic'))
@@ -60,9 +61,17 @@ class FourPointFlightFixture:
             c, s = math.cos(h.map_yaw), math.sin(h.map_yaw)
             h.r = np.array([[c, -s, 0.], [s, c, 0.], [0., 0., 1.]])
             journal = FlightJournal(clock=h.clock)
+            h.anchor_calls = []
+
+            def anchor(**request):
+                h.anchor_calls.append(request)
+                offset = float(np.linalg.norm(h.position[:2] - [request['x_odom'], request['y_odom']]))
+                accepted = len(h.anchor_calls) != reject_anchor
+                return SimpleNamespace(success=accepted, message='anchor denied', applied_offset_m=offset)
+
             drone = DroneSkill(cfg, state, h, fc, prepare=prepare, check=check, client=client,
                                prepare_takeoff=prepare_takeoff, takeoff=takeoff, land=land, set_mode=set_mode,
-                               journal=journal, clock=h.clock, say_fn=say)
+                               anchor_hold=anchor, journal=journal, clock=h.clock, say_fn=say)
             drone.sample_param = Mock(return_value=None)
             if scenario == 'unknown':
                 def check_future(path):
@@ -161,7 +170,21 @@ class FourPointTests(FourPointFlightFixture, unittest.TestCase):
         self.assertEqual(legs[5]['direction'], '车顶落点微调')
         say.assert_any_call('[ OK ] 本趟小车已复核停车，允许车顶下降')
         self.assertGreaterEqual(journal.flight['land_service_wall'] - legs[5]['end_wall'], 1.)
+        anchor, = journal.flight['landing_anchor']
+        np.testing.assert_allclose(anchor['target_xy_odom'], h.runner.home[:2], atol=1e-12)
+        self.assertAlmostEqual(anchor['yaw_odom'], h.runner.home_yaw)
+        self.assertGreater(anchor['wall'], h.prepare_calls[-1])
+        self.assertGreaterEqual(journal.flight['land_service_wall'] - anchor['wall'], 1. - 1e-9)
+        self.assertEqual([event['service'] for event in journal.flight['services'][-3:]],
+                         ['prepare', 'anchor_hold', 'land'])
         car.stop_and_verify.assert_not_called()
+
+    def test_anchor_rejection_aborts_before_land(self):
+        h, _, _, _, _, ok = self.flight(reject_anchor=1)
+        self.assertFalse(ok)
+        self.assertIn('锚定车顶降落靶心失败：anchor denied', h.runner.journal.flight['reason'])
+        self.assertEqual(len(h.anchor_calls), 1)
+        self.assertEqual(h.land_calls, 0)
 
     def test_other_car_tasks_keep_default_yaw_guard(self):
         car = CarSkill(None, dict(car_drone=np.eye(4)))

@@ -375,11 +375,12 @@ class FollowFlight:
             guard=self.ctx.guard,
         )
         self.drone.reprepare(guard=self.ctx.guard)
+        self.drone.anchor_hold(roof_target()[:2], self.home_yaw, guard=self.ctx.guard)
         self.drone.wait_settled(
             roof_target, ROOF_XY_TOLERANCE,
             height_ref_z=self.home[2], target_height=self.a.height,
             yaw_ref=self.home_yaw, seconds=ROOF_SETTLE_SEC, speed_limit=HOVER_SPEED_LIMIT,
-            guard=self.ctx.guard,
+            guard=self.ctx.guard, stopped=False,
         )
         self.aligned = True
         self.journal.flight['aligned_wall'] = time.time()
