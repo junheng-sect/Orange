@@ -2,7 +2,7 @@ import { startDroneStatus } from "./drone-status.js";
 
 const byId = id => document.getElementById(id);
 const TERMINAL = new Set(["done", "failed", "cancelled", "expired"]);
-const ATTACH_TASK_ORDER = ["tether_test4", "tether_test5", "tether_test3", "tether_test2", "tether_test1", "continuous_follow", "handfly_winch"];
+const ATTACH_TASK_ORDER = ["tether_test5", "tether_test4", "tether_test3", "tether_test2", "tether_test1", "continuous_follow", "handfly_winch"];
 const MODULE_ORDER = [
   "fusion", "reloc", "car_bridge", "recorder",
   "winch", "car_motion", "drone_gateway", "ego_planner", "camera_scan",

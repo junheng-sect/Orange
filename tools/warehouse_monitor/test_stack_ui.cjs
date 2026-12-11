@@ -198,8 +198,10 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   assert.equal(await page.locator('#profile-select').inputValue(), 'tether_scan_base');
   const firstChoices = await page.locator('#mission-choice option').evaluateAll(options =>
     options.slice(0, 4).map(option => option.value));
-  assert.deepEqual(firstChoices, ['tether_test4', 'tether_test5', 'tether_test3', 'tether_test2']);
-  assert.equal(await page.locator('#mission-choice').inputValue(), 'tether_test4');
+  assert.deepEqual(firstChoices, ['tether_test5', 'tether_test4', 'tether_test3', 'tether_test2']);
+  assert.equal(await page.locator('#mission-choice').inputValue(), 'tether_test5');
+  assert.equal(await page.locator('#opt-car-mode').inputValue(), 'path');
+  await page.locator('#mission-choice').selectOption('tether_test4');
   assert.equal(await page.locator('#opt-scan-save-frames').inputValue(), 'off');
   assert.equal(await page.locator('#mparam-hold').getAttribute('min'), '3');
   // Before base up: dispatch button is disabled
