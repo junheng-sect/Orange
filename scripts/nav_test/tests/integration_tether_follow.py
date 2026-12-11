@@ -183,7 +183,16 @@ def main(folder):
             try:
                 time.sleep(0.35)
                 mode = 'goal' if kind == 'goal' else 'path'
-                assert client.prepare_motion(mode=mode, distance=1.0, lease_id=client.lease_id).success
+                # Each case starts only after the simulated M65 again satisfies its
+                # normal two-second rest requirement. Preparation sends no motion.
+                def parked_and_prepared():
+                    if not vehicle.link.snapshot()['stopped']:
+                        return False
+                    reply = client.prepare_motion(mode=mode, distance=1.0, lease_id=client.lease_id)
+                    if not reply.success and reply.message not in ('起始车姿及 /raw_odom 尚未连续停稳 2 s', '小车运动控制器正忙'):
+                        raise AssertionError(reply.message)
+                    return reply.success
+                wait(parked_and_prepared, timeout=10.)
                 follow.start(0.0, 0.0, np.array([1.0, 0.0]), follow.guard)
                 wait(lambda: follow.clearance_ready.is_set() and gateway.running)
                 if kind in ('path', 'goal'):
