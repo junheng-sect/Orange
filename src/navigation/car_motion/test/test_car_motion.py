@@ -138,9 +138,14 @@ class _MockM65Server:
                 sock.inbox.put(json.dumps(dict(op='publish', topic=NAV, msg=dict(status=0, x=self.x, y=self.y, z=0.0))))
 
     def _tick_loop(self):
-        dt = 0.05
-        while not self.stop_event.wait(dt):
+        previous = time.monotonic()
+        while not self.stop_event.wait(0.05):
             with self.lock:
+                # Include scheduling and message encoding time in the simulated
+                # clock. Otherwise healthy 20 Hz feedback accumulates artificial lag.
+                now = time.monotonic()
+                dt = now - previous
+                previous = now
                 self.stamp += dt
                 if self.moving_goal is not None:
                     dx = self.moving_goal[0] - self.x

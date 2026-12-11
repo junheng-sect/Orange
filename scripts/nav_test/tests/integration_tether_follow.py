@@ -30,6 +30,7 @@ from mission_sdk.roof_follow import RoofFollow
 from mission_sdk.runtime import FlightJournal, MissionAbort
 from mission_sdk.tether_sync import TetherSyncMission
 from test_car_motion import _MockM65Server
+from tether_m65 import TripError
 
 def wait(test, timeout=5.0):
     end = time.monotonic() + timeout
@@ -198,7 +199,7 @@ def main(folder):
                 if kind in ('path', 'goal'):
                     try:
                         parked = client.navigate(follow.guard, distance=1.0)
-                    except MissionAbort as err:
+                    except (MissionAbort, TripError) as err:
                         journal.flight.update(end='ABORTED', end_ros=rospy.Time.now().to_sec(), reason=str(err))
                         mission._abort(str(err))
                         journal.save()
