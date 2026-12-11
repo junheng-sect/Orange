@@ -79,6 +79,7 @@ class CarBagRecorderTests(unittest.TestCase):
         self.state_path = self.tmp / 'run' / 'car_bag_state.json'
 
     def _recorder(self, ssh, **kwargs):
+        kwargs.setdefault('clock_probe', lambda: dict(offset_s=122.5, uncertainty_s=.004))
         return cbr.CarBagRecorder(
             '127.0.0.1:9090',
             ssh_client=ssh,
@@ -119,7 +120,22 @@ class CarBagRecorderTests(unittest.TestCase):
         self.assertFalse(self.state_path.exists())
         saved_meta = json.loads((self.out_dir / cbr.DEFAULT_META_NAME).read_text(encoding='utf-8'))
         self.assertTrue(saved_meta['pulled'])
-        self.assertIn('clock_offset_s', saved_meta)
+        self.assertEqual(saved_meta['clock_offset_s'], 122.5)
+        for prefix in ['start', 'end']:
+            self.assertAlmostEqual(saved_meta[prefix+'_board_wall_s'] - saved_meta[prefix+'_car_wall_s'], 122.5)
+
+    def test_missing_probe_keeps_bag(self):
+        make_fake_rosbag(self.fake_bin)
+        def unavailable():
+            raise TimeoutError('clock RPC unavailable')
+        rec = self._recorder(LocalShellSsh(self.fake_bin), clock_probe=unavailable)
+        state = rec.start(self.state_path, out_dir=self.out_dir, session_id='sess_clock')
+        self.assertIsNone(state['start_clock_offset_s'])
+        meta = rec.stop(self.state_path, out_dir=self.out_dir)
+        self.assertTrue(meta['pulled'])
+        self.assertIsNone(meta['clock_offset_s'])
+        self.assertIn('unavailable', meta['end_clock_error'])
+
 
     def test_http_server_rejects_wrong_token(self):
         make_fake_rosbag(self.fake_bin)
@@ -158,6 +174,12 @@ class CarBagRecorderTests(unittest.TestCase):
         self.assertFalse(saved_meta['pulled'])
         self.assertFalse(saved_meta['remote_cleaned'])
         self.assertEqual(saved_meta['remote_bag_preserved'], str(remote_bag))
+        retry = self._recorder(ssh)
+        with patch.object(retry, '_stop_remote_recorder', side_effect=AssertionError('already stopped')):
+            recovered = retry.stop(self.state_path, out_dir=self.out_dir)
+        self.assertTrue(recovered['pulled'])
+        self.assertEqual(recovered['end_board_wall_s'], saved_meta['end_board_wall_s'])
+        self.assertEqual(recovered['end_clock_probe'], saved_meta['end_clock_probe'])
 
     def test_cleanup_stale_stops_leftover_recorder(self):
         make_fake_rosbag(self.fake_bin)

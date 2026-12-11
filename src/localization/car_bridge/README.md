@@ -20,11 +20,13 @@ map ──静态──> drone_map ──重定位──> drone_odom ──> came
 | 输出 | 说明 |
 |---|---|
 | `/tf_static` `map→drone_map`、`map→car_map` | 统一 map 标定，来自 `config/map_frame.yaml`；`--drone-map` 不是标定用的那张图时不发 `map→drone_map` |
-| `/tf` `car_map→car_base` | 车 `/tracked_pose`（Cartographer 纯定位，`base_footprint`）的 x、y、yaw，z 固定 `car_base_height`=0.20 m（车激光高度），10 Hz |
+| `/tf` `car_map→car_base` | 车 `/tracked_pose`（Cartographer 纯定位，`base_footprint`）的 x、y、yaw，z 固定 `car_base_height`=0.20 m（车激光高度），按源频率发布 |
 | `/car/pose` | `PoseStamped`，`map` 系下的 `car_base`，和 TF 同一时间戳 |
 | `/car/status` | latched JSON，1 Hz：`online`、`age_s`（距上一帧车位姿的秒数）、`map_id`/`map_name`/`map_ok`、`score`（车 `/local_global_score` 最后一项）、`valid`、`why` |
 
-- 车和板端时钟不同步，时间戳用板端收到的时间；rosbridge 节流 0.1 s，网络与接收排队的额外延迟计入现场验证。
+- 桥接器在独立连接上读取 M65 的 `/rosapi/get_time`。每批 8 次，剔除 RTT 超过 40 ms 的样本，在至少 3 个有效收发区间的交集取中点。钟差方向为板端减车端，`clock.offset_s` 为估计值，`uncertainty_s` 为本批区间半宽，`min_rtt_s` 为最小往返时间（单位均为秒）。正常每 10 s 更新，估计可沿用 20 s。遥测重连、源戳回退和超过 25 ms 的钟差变化触发重测。
+- 动态 TF 与 `/car/pose` 共用换算后的源戳，`/tracked_pose` 取消节流。源戳重复、换算到未来、到达时超过 0.5 s 或缺少有效钟差时停发该帧。`age_s` 及 `receive_age_s` 衡量距最近收包的时间，`pose_age_at_receive_s` 衡量最新一帧到达时的年龄，`pose_age_s` 衡量最后一次发布的位姿到当前的年龄。任务可按速度及位置误差预算配置更短的可用年龄。
+- 小车录包器复用同一测量函数，元数据保留起止探针、误差区间和钟差。探针失败仍保存 bag，整包钟差不可用时 `clock_offset_s` 为 `null`。
 - 车的 `/current_floormap` mapId 不是标定时的 `1792549441088`（车换了图）时，不发 `car_base` 和 `/car/pose`，`/car/status` 写原因。
 - 车断线后 TF 停在最后一帧，用位姿前先看 `/car/status` 的 `valid` 和 `age_s`。
 - 无人机和车的相对位姿直接查 TF：`drone_base` ↔ `car_base`（无人机需已重定位，`drone_map→drone_odom` 存在）。
