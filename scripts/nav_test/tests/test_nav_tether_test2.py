@@ -14,7 +14,7 @@ import rospy
 from geometry_msgs.msg import PoseStamped, TransformStamped
 from nav_msgs.msg import Odometry
 from drone_navigation import mission
-from drone_navigation.msg import NavigationCommand
+from drone_navigation.msg import ExecuteRouteGoal, NavigationCommand
 
 from test_nav_outdoor_full import Harness, ros_common
 from test_nav_square import Clock
@@ -123,6 +123,7 @@ echo resumed
         car = h.runner.car
         self.assertEqual(car.report['goal_attempts'], 1)
         self.assertEqual(len(h.client.goals), 2)
+        self.assertEqual([goal.roof_alignment for _, goal in h.client.goals], [False, True])
         waited = h.runner.flight['forward_settled_wall'] - h.runner.record['legs'][0]['hold_end_wall']
         self.assertGreaterEqual(waited, 1.)
         self.assertLess(waited, 1.1)
@@ -250,7 +251,7 @@ echo resumed
         self.assertLess(h.land_at - ready_at, 1.85)
         self.assertEqual(h.land_calls, 1)
 
-    def test_short_roof_correction_requires_slow_start_and_finish(self):
+    def check_short_goal_settle(self, roof_alignment, early_error, early_speed):
         clock = Clock()
         task = Mock()
         task.c = dict(map_id='mock', allow_short_goals=True, bounds_min=[-1,-1,0], bounds_max=[1,1,2])
@@ -268,7 +269,7 @@ echo resumed
         goal.header.frame_id = 'drone_map'
         goal.pose.orientation.w = 1.
         goal.pose.position.x, goal.pose.position.z = .06, .7
-        route = NS(map_id='mock', waypoints=[goal])
+        route = ExecuteRouteGoal(map_id='mock', waypoints=[goal], roof_alignment=roof_alignment)
         task.command = NavigationCommand(terminal=True, position=goal.pose.position)
         start = clock.t
 
@@ -277,8 +278,12 @@ echo resumed
             transform.header.stamp = task.command.header.stamp = task.odom.header.stamp = stamp
             task.gw_at = task.odom_at = clock.t
             if task.goal_pub.publish.called:
-                task.odom.pose.pose.position.x = goal.pose.position.x
-                task.odom.twist.twist.linear.x = .08 if clock.t - start < 1.5 else .05
+                if clock.t - start < 1.5:
+                    task.odom.pose.pose.position.x = goal.pose.position.x + early_error
+                    task.odom.twist.twist.linear.x = early_speed
+                else:
+                    task.odom.pose.pose.position.x = goal.pose.position.x
+                    task.odom.twist.twist.linear.x = .05
 
         clock.hook = feedback
         with patch.object(mission, 'time', clock), patch.object(ros_common, 'time', clock), \
@@ -294,7 +299,22 @@ echo resumed
             mission.Mission.execute_route(task, route)
         task.abort.assert_not_called()
         task.server.set_succeeded.assert_called_once()
-        self.assertGreaterEqual(clock.t - start, 2.5)
+        return clock.t - start
+
+    def test_short_roof_correction_uses_wider_finish_tolerances(self):
+        elapsed = self.check_short_goal_settle(True, .045, .08)
+        self.assertGreaterEqual(elapsed, 1.)
+        self.assertLess(elapsed, 1.1)
+
+    def test_short_roof_correction_waits_when_either_finish_tolerance_is_exceeded(self):
+        for error, speed in ((.051, .08), (.045, .081)):
+            with self.subTest(error=error, speed=speed):
+                self.assertGreaterEqual(self.check_short_goal_settle(True, error, speed), 2.5)
+
+    def test_other_short_goals_require_default_finish_tolerances(self):
+        for error, speed in ((.045, .05), (.03, .08)):
+            with self.subTest(error=error, speed=speed):
+                self.assertGreaterEqual(self.check_short_goal_settle(False, error, speed), 2.5)
 
     def test_hand_push_rejected_before_takeoff_or_car_goal(self):
         h, result = self.run_flight(1., scenario='hand_push')

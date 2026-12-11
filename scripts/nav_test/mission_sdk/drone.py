@@ -926,7 +926,8 @@ class DroneSkill:
             self.map_deadline = None
 
     def fly_to(self, goal_odom, yaw_odom, *, name, guard, check_segment=False,
-               hold_s=0.0, leg_timeout=None, wait_coverage=True, max_map_z=None):
+               hold_s=0.0, leg_timeout=None, wait_coverage=True, max_map_z=None,
+               roof_alignment=False):
         if not self.use_planner or self.client is None:
             raise MissionAbort('当前为无规划器模式，禁止执行航线飞行')
         goal = np.asarray(goal_odom, dtype=float)
@@ -976,7 +977,9 @@ class DroneSkill:
                 self.journal.record['legs'].append(leg)
                 self.journal.save()
             self.active = True
-            self.client.send_goal(ExecuteRouteGoal(map_id=self.cfg['map_id'], waypoints=[ps]))
+            self.client.send_goal(ExecuteRouteGoal(
+                map_id=self.cfg['map_id'], waypoints=[ps], roof_alignment=roof_alignment,
+            ))
             start, next_note, stop_at = self._clock.monotonic(), self._clock.monotonic(), None
             self._say('#%d %s，目标航向 %.1f°（drone_map）' % (leg_index + 1, name, math.degrees(yaw_map)))
             while True:

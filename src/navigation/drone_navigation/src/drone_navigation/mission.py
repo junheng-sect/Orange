@@ -148,6 +148,9 @@ class Mission:
     def execute_route(self,g):
         self.cancelled=False
         if not self.c['map_id'] or g.map_id!=self.c['map_id'] or not g.waypoints or len(g.waypoints)>100:self.abort('map_id/route invalid');return
+        if g.roof_alignment and len(g.waypoints) != 1:
+            self.abort('roof alignment requires one waypoint')
+            return
         if not self.map_ok() or not self.ready or time.monotonic()-self.gw_at>.3:self.abort('localization/gateway not ready');return
         try:
             transform=self.buf.lookup_transform('drone_map','drone_odom',rospy.Time(0),rospy.Duration(.2))
@@ -173,6 +176,9 @@ class Mission:
             except Exception:
                 guarded_arrival = bool(self.c.get('allow_short_goals', False))
             short_goal = guarded_arrival and distance < .2
+            if g.roof_alignment and not short_goal:
+                self.abort('roof alignment requires an enabled short waypoint')
+                return
             if short_goal and np.linalg.norm(xyz(self.odom.twist.twist.linear)) > .05:
                 self.abort('short goal requires a settled start at <=0.05 m/s');return
             if not guarded_arrival and distance<.2 and (self.last_completed_goal is None or
@@ -182,6 +188,9 @@ class Mission:
             # rospy supplies Header.seq on this single publisher. Gateway and executor
             # use the same received sequence as NavigationCommand.generation; never
             # assign a local seq that rospy will overwrite during serialization.
+            position_tolerance, speed_limit = .15, .10
+            if short_goal:
+                position_tolerance, speed_limit = (.05, .08) if g.roof_alignment else (.04, .05)
             self.cancelled=False;goal.header.stamp=rospy.Time.now();self.goal_pub.publish(goal);start=time.monotonic();settled=None
             while not rospy.is_shutdown():
                 if self.server.is_preempt_requested():self.abort('cancelled by client',True);return
@@ -191,8 +200,8 @@ class Mission:
                     if not fresh(tr,time.monotonic(),.5) or np.linalg.norm(xyz(tr.transform.translation)-t)>.01 or np.linalg.norm(rotation(quat(tr.transform.rotation))-r)>.01:raise ValueError('map transform reset')
                 except Exception as e:self.abort(str(e));return
                 o = self.odom
-                ok = (np.linalg.norm(xyz(o.pose.pose.position) - p) <= (.04 if short_goal else .15)
-                      and np.linalg.norm(xyz(o.twist.twist.linear)) <= (.05 if short_goal else .1)
+                ok = (np.linalg.norm(xyz(o.pose.pose.position) - p) <= position_tolerance
+                      and np.linalg.norm(xyz(o.twist.twist.linear)) <= speed_limit
                       and abs(wrap(yaw(quat(o.pose.pose.orientation)) - yaw(quat(goal.pose.orientation)))) <= math.radians(5))
                 if guarded_arrival:
                     cmd = self.command
