@@ -24,7 +24,7 @@ def check_swept(points, path, radius, half_height):
         v = xy - a
         u = np.clip(np.sum(v * d, axis=1) / max(1e-12, d @ d), 0., 1.)
         if np.any(np.sum((v - u[:, None] * d) ** 2, axis=1) <= radius ** 2):
-            raise MissionAbort('前往 A 的载机高度净空不足')
+            raise MissionAbort('前往起点的载机高度净空不足')
 
 
 class CarryClearance:

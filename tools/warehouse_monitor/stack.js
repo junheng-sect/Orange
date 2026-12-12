@@ -1,4 +1,4 @@
-import { TRACK, TRACK_CONFIRM, paintTrackMap, paintTrackHint, stampTrack } from "./tether_track.js";
+import { TRACK, isTrack, trackConfirm, paintTrackMap, paintTrackHint, stampTrack } from "./tether_track.js";
 import { createLogPages } from "./log_pages.js";
 import { getMapCatalog } from "./map_layers.js";
 import { createMissionForm, taskLabel, taskMapKey, isAttached } from "./mission_form.js";
@@ -11,7 +11,7 @@ const MODULE_ORDER = [
 ];
 
 const TASK_LABELS = {
-  approach: "驶向起点 A", verify_start: "起点复核",
+  approach: "驶向起点", verify_start: "起点复核",
   queued: "等待上电", waiting_fcu: "等待飞控", preparing: "准备与预检", ev_interrupted: "外部里程计中断",
   wait_pilot: "等待遥控起飞", wait_offboard: "等待切 OFFBOARD",
   wait_arm: "等待遥控解锁", running: "执行中", action_done: "动作结束",
@@ -408,11 +408,15 @@ function paintMission() {
   const request = taskSnap?.request;
   const active = taskSnap?.board?.active;
   const recent = taskSnap?.board?.recent || [];
-  const track = catalogData.tasks.find(t => t.id === TRACK);
+  const track = catalogData.tasks.find(t => t.id === active?.taskId);
   const trackLabel = paintTrackHint(taskSnap, stackSnap, track, missionBusy, paintMission);
-  paintTrackMap(active?.taskId === TRACK ? track?.carTrack : task?.carTrack,
-    stackFresh && stackSnap?.online ? stackSnap.modules?.car_motion?.ros : null);
-  byId("mission-details-open").textContent = byId("track-map").hidden ? "任务详情" : "跑道详情";
+  const shownTask = isTrack(active?.taskId) ? track : task;
+  const car = stackSnap?.modules?.car_motion?.ros;
+  const poseCurrent = stackFresh && stackSnap?.online
+    && (!isTrack(active?.taskId) || taskSnap.online && active.trackExpires > performance.now());
+  paintTrackMap(shownTask?.carTrack, poseCurrent ? car : {mapId: car?.mapId});
+  byId("mission-details-open").textContent = byId("track-map").hidden ? "任务详情"
+    : shownTask.id === TRACK ? "跑道详情" : "扫码路线";
   const nextSeq = recent.reduce((acc, item) => Math.max(acc, Number(item.seq || 0)), 0) + 1;
   byId("mission-next-seq").textContent = `下一趟编号 #${nextSeq}`;
   const current = active || request;
@@ -611,7 +615,7 @@ async function pollAll() {
   paintStack();
   paintMission();
   const fast = stackSnap?.job?.state === "running" || Boolean(taskSnap?.board?.active);
-  schedulePoll(taskSnap?.board?.active?.taskId === TRACK ? 500 : fast ? 1000 : 1800);
+  schedulePoll(isTrack(taskSnap?.board?.active?.taskId) ? 500 : fast ? 1000 : 1800);
 }
 
 function schedulePoll(delayMs) {
@@ -777,7 +781,7 @@ export function createStack({ onUpdate: publish, onPreview }) {
       ? `附着 ${task.attachProfile}，结束后底座保持运行。`
       : "独立运行，确认后等待上电，15 分钟内有效。";
     const details = [task.mission ? task.title : `${taskLabel(task)} · ${task.title}`];
-    if (task.carTrack) details.push(TRACK_CONFIRM);
+    if (task.carTrack) details.push(trackConfirm(task.id));
     if (task.id === "tether_test1") details.push("保持小车静止，上锁后先预收");
     if (task.id === "tether_test2") {
       details.push(`飞机先飞 ${body.vertical.distance} m，小车跟进 ${body.vertical.distance} m`);

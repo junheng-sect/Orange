@@ -17,27 +17,30 @@ from .runtime import MissionAbort, say
 from .tether_sync import TetherSyncMission
 
 
-def prepare_track(car, mode, call):
+def prepare_track(car, mode, call, *, route=track):
     """Prepare one stage. Never execute a ticket from another stage or preview."""
     backend = car.backend
     lease_id = backend.next_lease()
-    if mode == 'track_lap':
+    if mode != 'track_start':
         backend.start_heartbeat()
-    reply = call('prepare_motion', backend.prepare_motion, mode=mode, distance=track.LENGTH,
+    reply = call('prepare_motion', backend.prepare_motion, mode=mode, distance=route.LENGTH,
                  lease_id=lease_id)
     if not reply.success:
         raise MissionAbort(reply.message)
     report = json.loads(reply.report_json)
     start = np.asarray(reply.start_xyyaw, float)
+    goal = np.asarray(reply.goal_xyyaw, float)
     path = np.asarray(report['plan_xyyaw'], float)
-    if (report.get('mode') != mode or report.get('track_id') != track.TRACK_ID
+    at_goal = route.at_end if mode == 'scan_transfer' else route.at_start
+    if (report.get('mode') != mode or report.get('track_id') != route.TRACK_ID
             or start.shape != (3,) or not np.isfinite(start).all()
+            or goal.shape != (3,) or not np.isfinite(goal).all() or not at_goal(goal)
             or path.ndim != 2 or path.shape[1] != 3 or len(path) < 2 or not np.isfinite(path).all()
-            or not track.at_start(reply.goal_xyyaw)
-            or report.get('already_at_start') is not track.at_start(start)):
-        raise MissionAbort('小车预检结果与固定跑道不匹配')
-    if mode == 'track_lap' and (not track.at_start(start) or not np.array_equal(path, track.POINTS)):
-        raise MissionAbort('整圈预检起点或轨迹与固定跑道不符')
+            or report.get('already_at_start') is not route.at_start(start)):
+        raise MissionAbort('小车预检结果与固定路线不匹配')
+    if mode in ('track_lap', 'scan_transfer') and (
+            not route.at_start(start) or not np.array_equal(path, route.POINTS)):
+        raise MissionAbort('固定路线预检起点或轨迹不符')
     return start, report
 
 
@@ -48,12 +51,83 @@ def release_parked_lap(car, call):
         raise MissionAbort(reply.message)
 
 
-def start_error(pose):
-    return dict(xy_m=float(np.linalg.norm(pose[:2] - track.START[:2])),
-                yaw_deg=math.degrees(wrap(pose[2] - track.START[2])))
+def start_error(pose, target=track.START):
+    return dict(xy_m=float(np.linalg.norm(pose[:2] - target[:2])),
+                yaw_deg=math.degrees(wrap(pose[2] - target[2])))
 
 
-class TetherTrackMission(TetherSyncMission):
+class FixedRouteSupport:
+    """Carry a disarmed aircraft to a fixed start, then monitor the reserved path."""
+
+    route_spec = track
+    start_mode, drive_mode, start_label = 'track_start', 'track_lap', 'A'
+
+    def _before_capture(self):
+        from .track_carry import CarryClearance
+
+        self.run_seq = self.drone.s.get('gateway_status', 'run_seq')
+        if type(self.run_seq) is not int or self.run_seq < 1:
+            raise MissionAbort('网关没有有效任务编号')
+        self.car.capture(self.route_spec.LENGTH)
+        self.car.bind_drone_frame(self.drone.freeze_reference())
+        p, yaw, speed = self.drone.pose()
+        if speed > .1:
+            raise MissionAbort('归位前飞机未停稳')
+        self.car.capture_roof_offset(p, yaw, self.car.check())
+        if np.any(np.abs(self.car.roof_offset) > [.325, .275]):
+            raise MissionAbort('飞机实测位置超出 M65 车顶投影，请检查摆放和标定')
+        self.follow.setup()
+        self.carry_z = p[2]
+        self._wait(lambda: self._inputs_ready(p[2]), 3., '归位前缺少车桥对时及位姿')
+        self._publish('VERIFY')
+        self.prepared = True
+        start, report = prepare_track(self.car, self.start_mode, route=self.route_spec,
+                                      call=partial(self.drone.service_call, guard=self.ctx.guard, rpc_timeout_s=10.))
+        self.journal.flight['approach'] = report
+        self.journal.flight['initial_error'] = start_error(start, self.route_spec.START)
+        self.journal.save()
+        if not report['already_at_start']:
+            say('无人机保持上锁，小车即将前往起点 ' + self.start_label)
+            carry = CarryClearance(self.drone, self.car, report['plan_xyyaw'], p[2])
+            try:
+                self._wait(carry.ready, 3., '未获得新鲜载机净空点云')
+                self.carry = carry
+                self._publish('APPROACH')
+                self.car.backend.navigate(self.ctx.guard, distance=self.route_spec.LENGTH, approach=True)
+                report.update(self.car.report)
+            finally:
+                self.carry = None
+                carry.close()
+        self.at_start = True
+        self._publish('VERIFY')
+        self.ctx.guard()
+        self.drone.require_disarmed_ground_start()
+        self.journal.flight['start_error'] = start_error(self.car.check(), self.route_spec.START)
+        self.journal.save()
+        say('小车已在起点 %s 对准并停稳，复核路线净空，请勿提前解锁' % self.start_label)
+
+    def _waiting_clearance(self):
+        # Do not retain a green prompt if the occupancy service stops responding.
+        now = time.monotonic()
+        if self.pending is not None:
+            if now - self.checked_at > .5:
+                raise MissionAbort('等待解锁期间净空查询超时')
+            if self.pending:
+                if self.pending[0]['reason']:
+                    raise MissionAbort('等待解锁期间空中净空失效：' + self.pending[0]['reason'])
+                self.pending = None
+        if self.pending is None and now - self.checked_at >= .2:
+            self.checked_at = now
+            self.pending = self.follow._check_async(self.entry_path)
+
+    def _lease_confirmed(self):
+        status = self.car.backend._fresh_status()
+        return (status.get('lease_active') is True and status.get('state') == 'READY'
+                and status.get('lease_id') == self.car.backend.lease_id
+                and status.get('track_id') == self.route_spec.TRACK_ID and status.get('track_phase') == self.drive_mode)
+
+
+class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
     task = TETHER_TRACK
     distance = track.LENGTH
     destination = '跑道起点 A'
@@ -95,50 +169,6 @@ class TetherTrackMission(TetherSyncMission):
         payload = dict(track_id=track.TRACK_ID, run_seq=self.run_seq, stage=stage,
                        ready=stage == 'WAIT_ARM', xy_error_m=self.follow.xy_error_m)
         self.status.publish(String(data=json.dumps(payload, allow_nan=False)))
-
-    def _before_capture(self):
-        from .track_carry import CarryClearance
-
-        self.run_seq = self.drone.s.get('gateway_status', 'run_seq')
-        if type(self.run_seq) is not int or self.run_seq < 1:
-            raise MissionAbort('网关没有有效任务编号')
-        self.car.capture(track.LENGTH)
-        self.car.bind_drone_frame(self.drone.freeze_reference())
-        p, yaw, speed = self.drone.pose()
-        if speed > .1:
-            raise MissionAbort('归位前飞机未停稳')
-        self.car.capture_roof_offset(p, yaw, self.car.check())
-        if np.any(np.abs(self.car.roof_offset) > [.325, .275]):
-            raise MissionAbort('飞机实测位置超出 M65 车顶投影，请检查摆放和标定')
-        self.follow.setup()
-        self.carry_z = p[2]
-        self._wait(lambda: self._inputs_ready(p[2]), 3., '归位前缺少车桥对时及位姿')
-        self._publish('VERIFY')
-        self.prepared = True
-        start, report = prepare_track(self.car, 'track_start',
-                                      partial(self.drone.service_call, guard=self.ctx.guard, rpc_timeout_s=10.))
-        self.journal.flight['approach'] = report
-        self.journal.flight['initial_error'] = start_error(start)
-        self.journal.save()
-        if not report['already_at_start']:
-            say('无人机保持上锁，小车即将前往起点 A')
-            carry = CarryClearance(self.drone, self.car, report['plan_xyyaw'], p[2])
-            try:
-                self._wait(carry.ready, 3., '未获得新鲜载机净空点云')
-                self.carry = carry
-                self._publish('APPROACH')
-                self.car.backend.navigate(self.ctx.guard, distance=track.LENGTH, approach=True)
-                report.update(self.car.report)
-            finally:
-                self.carry = None
-                carry.close()
-        self.at_start = True
-        self._publish('VERIFY')
-        self.ctx.guard()
-        self.drone.require_disarmed_ground_start()
-        self.journal.flight['start_error'] = start_error(self.car.check())
-        self.journal.save()
-        say('小车已在起点 A 对准并停稳，复核整圈净空，请勿提前解锁')
 
     def _cruise_yaw_ok(self, yaw):
         ref = self.follow.yaw_reference
@@ -183,26 +213,6 @@ class TetherTrackMission(TetherSyncMission):
             self._publish('LANDING')
         else:
             self._publish('VERIFY')
-
-    def _waiting_clearance(self):
-        # Do not retain a green prompt if the occupancy service stops responding.
-        now = time.monotonic()
-        if self.pending is not None:
-            if now - self.checked_at > .5:
-                raise MissionAbort('等待解锁期间净空查询超时')
-            if self.pending:
-                if self.pending[0]['reason']:
-                    raise MissionAbort('等待解锁期间空中净空失效：' + self.pending[0]['reason'])
-                self.pending = None
-        if self.pending is None and now - self.checked_at >= .2:
-            self.checked_at = now
-            self.pending = self.follow._check_async(self.entry_path)
-
-    def _lease_confirmed(self):
-        status = self.car.backend._fresh_status()
-        return (status.get('lease_active') is True and status.get('state') == 'READY'
-                and status.get('lease_id') == self.car.backend.lease_id
-                and status.get('track_id') == track.TRACK_ID and status.get('track_phase') == 'track_lap')
 
     def _prepare_route(self):
         self.lap_lease = None

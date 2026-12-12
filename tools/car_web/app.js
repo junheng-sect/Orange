@@ -68,6 +68,7 @@ const LAYERS = {
   path:      { label: '规划路径', def: true },
   trail:     { label: '轨迹', def: true },
   track:     { label: '系流 test6 跑道', def: true },
+  transfer:  { label: '系留 test7 双站扫码', def: true },
   points:    { label: '导航点', def: true },
   costmap:   { label: '局部代价图', def: false },
   gcost:     { label: '全局代价图', note: '设目标时自动显示', def: false },
@@ -495,7 +496,9 @@ function draw() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   drawMeterGrid();
   drawAxes();
-  if (layers.track && trackVisible()) drawTrack();
+  for (const name of Object.keys(trackSpecs)) {
+    if (layers[name] && trackVisible(name)) drawTrack(name);
+  }
   if (layers.trail) drawPolyline(st.trail, 'rgba(88,166,255,0.55)', 2, 0.5);
   if (layers.path) drawPolyline(st.path, '#3fb950', 2.5);
   if (st.active) drawPlan(st.active, 'rgba(240,136,62,0.55)');
@@ -511,50 +514,62 @@ function draw() {
 }
 
 // Read-only overlay, independent of goal selection and manufacturer navigation.
-let test6Track = null;
+const trackSpecs = { track: null, transfer: null };
 if (location.protocol !== 'file:') {
-  fetch('/api/tether-test6').then(r => r.ok ? r.json() : null).then(track => {
-    test6Track = track;
-    verifyTrackGrid();
-    redraw();
-  }).catch(() => { test6Track = null; });
+  for (const [name, url] of [['track', '/api/tether-test6'], ['transfer', '/api/tether-test7']]) {
+    fetch(url).then(r => r.ok ? r.json() : null).then(track => {
+      trackSpecs[name] = track;
+      verifyTrackGrid();
+      redraw();
+    }).catch(() => { trackSpecs[name] = null; });
+  }
 }
 
 function verifyTrackGrid() {
-  if (!st.map || !test6Track) return;
-  const g = test6Track.grid, i = st.map.info, p = i.origin.position;
-  st.map.matchesTrack = ['map', '/map'].includes(st.map.frame)
-    && i.width === g.width && i.height === g.height && Math.abs(i.resolution - g.resolution) < 1e-8
-    && Math.abs(p.x - g.origin[0]) < 1e-6 && Math.abs(p.y - g.origin[1]) < 1e-6
-    && Math.abs(yawOf(i.origin.orientation)) < 1e-6
-    && st.map.data.length === g.data.length && st.map.data.every((v, i) => v === g.data[i]);
+  if (!st.map) return;
+  const i = st.map.info, p = i.origin.position;
+  st.map.matchesTrack = {};
+  for (const [name, spec] of Object.entries(trackSpecs)) {
+    const g = spec?.grid;
+    st.map.matchesTrack[name] = g && ['map', '/map'].includes(st.map.frame)
+      && i.width === g.width && i.height === g.height && Math.abs(i.resolution - g.resolution) < 1e-8
+      && Math.abs(p.x - g.origin[0]) < 1e-6 && Math.abs(p.y - g.origin[1]) < 1e-6
+      && Math.abs(yawOf(i.origin.orientation)) < 1e-6
+      && st.map.data.length === g.data.length && st.map.data.every((v, i) => v === g.data[i]);
+  }
 }
 
-function trackVisible() {
-  return Boolean(test6Track && !maps.changing && st.map?.matchesTrack
-    && String(st.floor?.floorId) === test6Track.floor_id && String(st.floor?.mapId) === test6Track.map_id);
+function trackVisible(name) {
+  const spec = trackSpecs[name];
+  return Boolean(spec && !maps.changing && st.map?.matchesTrack?.[name]
+    && String(st.floor?.floorId) === spec.floor_id && String(st.floor?.mapId) === spec.map_id);
 }
 
-function drawTrack() {
-  const { points, breaks } = test6Track;
-  drawPolyline(points, '#e5aaff', 3);
-  for (let i = 0; i < 4; ++i) {
-    const [x, y] = w2s(...points[breaks[i]]);
+function drawTrack(name) {
+  const { points, breaks } = trackSpecs[name];
+  const transfer = name === 'transfer';
+  const color = transfer ? '#63efe7' : '#e5aaff';
+  drawPolyline(points, color, 3);
+  for (let i = 0; i < breaks.length - 1; ++i) {
     const [ax, ay] = w2s(...points[Math.floor((breaks[i]+breaks[i+1])/2)]);
     const [bx, by] = w2s(...points[Math.floor((breaks[i]+breaks[i+1])/2)+1]);
     ctx.save();
     ctx.translate(ax, ay);
     ctx.rotate(Math.atan2(by-ay, bx-ax));
-    ctx.fillStyle = '#e5aaff';
+    ctx.fillStyle = color;
     ctx.beginPath();
     ctx.moveTo(7, 0); ctx.lineTo(-5, -5); ctx.lineTo(-5, 5); ctx.closePath();
     ctx.fill();
     ctx.restore();
+  }
+  const labels = transfer ? ['P1 左站', 'P2 右站'] : ['A 起终点', 'B', 'C', 'D'];
+  for (const [i, text] of labels.entries()) {
+    const [x, y] = w2s(...points[breaks[i]]);
     ctx.beginPath();
-    ctx.fillStyle = i ? '#e5aaff' : '#ffcb74';
+    ctx.fillStyle = i ? color : '#ffcb74';
     ctx.arc(x, y, i ? 3 : 5, 0, 2 * Math.PI);
     ctx.fill();
-    if (!i || view.scale >= 55) label(i ? 'ABCD'[i] : 'A 起终点', x + 6, y - 6, ctx.fillStyle);
+    if (transfer || !i || view.scale >= 55) label(text, x + 6, y + (transfer && i ? 16 : -6), ctx.fillStyle);
   }
 }
 

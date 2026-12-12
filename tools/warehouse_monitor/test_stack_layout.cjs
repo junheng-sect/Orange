@@ -88,22 +88,24 @@ test('底座与任务在可用高度内显示，长日志和趟次记录通过�
   }
 });
 
-test('test6 单屏显示、缩略图自适应、窄屏可放大查看整圈跑道', async t => {
+for (const taskId of ['tether_test6','tether_test7']) test(taskId + ' 单屏显示、缩略图自适应、窄屏可放大查看路线', async t => {
   const page = await launch(t);
   const [data, profiles] = catalog();
-  const track = data.tasks.find(t => t.id === 'tether_test6').carTrack;
+  const {carTrack: track, attachProfile} = data.tasks.find(t => t.id === taskId);
   const modules = Object.fromEntries(profiles.flatMap(p => p.modules).map(m => [m, {
     name: m, state: 'RUNNING', lamp: 'ready', lampText: '就绪', detail: '实时状态正常', pids:[1234],
   }]));
-  modules.car_motion.ros = {pose:[.8,.47,.646],mapId:track.map_id};
-  const stack = {enabled:true, online:true, readyProfiles:['tether_test2_base'], profiles, modules, hasActiveTask:true};
-  const active = {id:'trip', taskId:'tether_test6', seq:13, state:'wait_arm', attachBase:true, canStop:true,
+  modules.car_motion.ros = {pose:track.points[0],mapId:track.map_id,
+    trackId:track.track_id, trackPhase:taskId === 'tether_test7' ? 'scan_transfer' : 'track_lap',
+    stopped:true, stopConfirmed:true, state:'READY', driveModeOk:true, online:true};
+  const stack = {enabled:true, online:true, readyProfiles:[attachProfile], profiles, modules, hasActiveTask:true};
+  const active = {id:'trip', taskId, seq:13, state:'wait_arm', attachBase:true, canStop:true,
     armed:false, landed:1, mode:'POSCTL', trackId:track.track_id, trackFreshMs:1800};
   const task = {enabled:true, online:true, board:{active}, logs:[]};
   const maps = Object.entries(data.maps).map(([id,m])=>({id,key:m.key}));
   for (const [url,json] of Object.entries({'/tasks':data,'/maps':maps,'/api/stack':stack,'/task':task,
     '/api/tether/config':{carWsUrls:[]}})) await page.route('**'+url,r=>r.fulfill({json}));
-  await page.goto('http://localhost/stack?task=tether_test6');
+  await page.goto('http://localhost/stack?task='+taskId);
   await page.waitForSelector('#track-notice[data-level="ok"]');
   for (const [width,height] of [[1440,920],[1664,727],[1366,768],[1280,640],[1024,680],[390,760],[340,670]]) {
     await page.setViewportSize({width,height});

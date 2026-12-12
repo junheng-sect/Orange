@@ -9,7 +9,7 @@ import time
 
 import rospy
 
-from vertical_profile import FOLLOW_PARAMETERS, MAP, validate, validate_value
+from vertical_profile import FOLLOW_PARAMETERS, MAP, TETHER_SCAN_SYNC, validate, validate_value
 from .car import CarSkill
 from .drone import DroneSkill
 from .recorder import RecorderSession
@@ -96,7 +96,8 @@ def run_example(args, task_name, mission_cls, *, prepare_mission=None, prepared_
                     tag = '（活动包未封口，延后至下一新包生效）' if rec_info.get('deferred') else '（立即生效）'
                     say('[ OK ] 录包会话切换成功%s：%s / %s' % (tag, out, task_name))
                 gw_info = drone.configure_run(args.height, args.land_vel, str(map_path),
-                                              vertical_test_guard=True, allow_short_goals=True, reset_aborted=True)
+                                              vertical_test_guard=True, allow_short_goals=True, reset_aborted=True,
+                                              scan_run=task_name == TETHER_SCAN_SYNC)
                 say('[ OK ] 网关地面装参与回读通过（run_seq=%d, height=%.2fm, land_vel=%.2fm/s）'
                     % (gw_info['run_seq'], gw_info['takeoff_height'], gw_info['vertical_test_land_vel']))
             winch = WinchSkill(anchor_mode='car', enabled=True, state=drone.s)

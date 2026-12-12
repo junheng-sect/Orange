@@ -10,7 +10,7 @@ import select
 import sys
 
 RUN_ID = re.compile(
-    r"[0-9]{8}_[0-9]{6}_(?P<task>test_indoor[456]|mission_[a-z][a-z0-9_]{0,47}|(?P<tether>tether_test4))"
+    r"[0-9]{8}_[0-9]{6}_(?P<task>test_indoor[456]|mission_[a-z][a-z0-9_]{0,47}|(?P<tether>tether_test[47]))"
     r"(?(tether)_[A-Za-z0-9_]{6,8}|(?:-[A-Za-z0-9_-]+)?)"
 )
 TERMINAL = {"SUCCEEDED", "ABORTED", "INTERRUPTED"}
@@ -37,7 +37,7 @@ def parse_file(path, inode, size, mtime):
                 raise ValueError("相机帧元数据尚不完整") from error
         if path.suffix == ".log":
             # A run can finish its preflight before it creates a goal file.
-            return any("全部记录：" in line or "tether_test4 地面终止：" in line for line in stream)
+            return any("全部记录：" in line or re.search(r"tether_test[47] 地面终止：", line) for line in stream)
         return json.load(stream)
 
 
@@ -109,6 +109,8 @@ def scan_rows(folder, goal, end):
         rows.pop(key, None)
         rows[key] = dict(observation=name, tag=key[1], status=state, qr=source.get("qr"),
                          reason=source.get("reason"), frame=frame)
+        if scan and scan.get("attempts"):
+            rows[key]["attempts"] = len(scan["attempts"])
 
     for batch in batches:
         obs, name = batch["observation"], batch["name"]
