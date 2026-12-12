@@ -11,9 +11,11 @@ import rospy
 from geometry_msgs.msg import PoseStamped
 from mavros_msgs.msg import EstimatorStatus, ExtendedState, State
 from nav_msgs.msg import Odometry
+from std_msgs.msg import Bool
 
-from drone_navigation.gateway import Gateway
-from drone_navigation.srv import ConfigureRunRequest, SetRoofFollowRequest
+from drone_navigation.gateway import Gateway, STOPPED
+from drone_navigation.msg import NavigationCommand
+from drone_navigation.srv import AnchorHoldRequest, ConfigureRunRequest, SetRoofFollowRequest
 
 
 def _sample_config():
@@ -289,6 +291,249 @@ class ConfigureRunAndDecouplingTests(unittest.TestCase):
         self.assertFalse(echoed['vertical_aborted'])
         self.assertAlmostEqual(echoed['vertical_test_height'], 0.85)
         self.assertAlmostEqual(echoed['vertical_test_land_vel'], 0.16)
+
+
+class ScanGatewayTests(unittest.TestCase):
+    """Ground configuration, climb, EGO/follow/EGO handoff using the gateway callbacks."""
+
+    def setUp(self):
+        self.now = 100.
+        for mock in (patch.object(rospy.Time, 'now', side_effect=lambda: rospy.Time.from_sec(self.now)),
+                     patch('time.monotonic', side_effect=lambda: self.now),
+                     patch.object(rospy, 'set_param')):
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.request = ConfigureRunRequest(takeoff_height=.70, vertical_test_land_vel=.10,
+                                           vertical_test_guard=True, allow_short_goals=True,
+                                           reset_aborted=True, map_id='/tmp/test_map')
+
+    def ground(self):
+        g, self.pubs = _make_gateway({'/drone_nav/config': _sample_config()})
+        g.last_path_cancel = rospy.Time(0)
+        g.alignment.r, g.alignment.t = np.eye(3), np.zeros(3)
+        _set_ground_state(g)
+        return g
+
+    def telemetry(self, g, *, airborne=True):
+        stamp = rospy.Time.now()
+        g.input_at = g.owners_at = g.px_at = self.now
+        g.input_ok = g.owners_ok = True
+        g.px = Odometry()
+        g.px.header.stamp = stamp
+        g.px.pose.pose.position.z = .70 if airborne else 0.
+        g.px.pose.pose.orientation.w = 1.
+        g.odom = g.px
+        est = EstimatorStatus(attitude_status_flag=True, velocity_horiz_status_flag=True,
+                              velocity_vert_status_flag=True, pos_horiz_rel_status_flag=True,
+                              pos_vert_abs_status_flag=True)
+        est.header.stamp = stamp
+        g.on_est(est)
+        ext = ExtendedState(landed_state=(ExtendedState.LANDED_STATE_IN_AIR if airborne
+                                          else ExtendedState.LANDED_STATE_ON_GROUND))
+        ext.header.stamp = stamp
+        g.on_ext(ext)
+        g.vertical_permit(Bool(True))
+        g.on_state(State(connected=True, armed=True, mode='OFFBOARD' if g.prepared else 'POSCTL'))
+        g.tick()
+
+    def airborne(self, *, scan=True):
+        g = self.ground()
+        configure = g.configure_scan_run if scan else g.configure_run
+        self.assertTrue(configure(self.request).success)
+        self.telemetry(g, airborne=False)
+        self.assertTrue(g.prepare_takeoff(None).success)
+        self.telemetry(g, airborne=False)
+        self.assertTrue(g.takeoff(None).success)
+        for _ in range(20):
+            self.now += .2
+            self.telemetry(g)
+        self.assertEqual(g.takeoff_state, 'DONE')
+        self.assertTrue(g.ready)
+        return g
+
+    def planner_terminal(self, g, *, terminal=True):
+        self.now += .05
+        goal = PoseStamped()
+        goal.header.stamp = rospy.Time.now()
+        goal.header.seq = g.cancel_count + 1
+        g.on_goal(goal)
+        cmd = NavigationCommand(generation=goal.header.seq, terminal=terminal)
+        cmd.header.frame_id = 'drone_odom'
+        cmd.header.stamp = rospy.Time.now()
+        cmd.position.z = .70
+        g.on_cmd(cmd)
+        g.tick()
+        self.assertTrue(g.running)
+        return goal
+
+    def next_leg(self, g, *, cancel_first=False):
+        old = self.planner_terminal(g)
+        first, second = (g.on_cancel, g.on_arrived) if cancel_first else (g.on_arrived, g.on_cancel)
+        first(None)
+        if g.scan_run:
+            self.assertFalse(g.prepare(None).success)
+        second(None)
+        g.tick()
+        self.assertEqual(g.fault, STOPPED)
+        echoed = json.loads(self.pubs['/drone_nav/gateway_status'].messages[-1].data)
+        self.assertEqual(echoed['scan_arrived'], g.scan_run)
+        # The arrival remains usable while the scanner waits for the QR response.
+        self.now += 3.
+        self.telemetry(g)
+        self.assertTrue(g.prepare(None).success)
+        g.tick()
+        self.assertTrue(g.ready)
+        self.assertFalse(g.scan_arrived)
+        if g.scan_run:
+            g.on_goal(old)
+            self.assertIsNone(g.goal_stamp)
+
+    @staticmethod
+    def follow(g, *, start=True, run=None):
+        return g.set_roof_follow(SetRoofFollowRequest(run_seq=g.run_seq if run is None else run,
+                                                      start=start, profile='shaped-pva')).success
+
+    @staticmethod
+    def anchor(g):
+        return g.anchor_hold(AnchorHoldRequest(run_seq=g.run_seq, anchor_yaw=True, max_offset_m=.06)).success
+
+    def transferred(self):
+        g = self.airborne()
+        self.assertFalse(self.follow(g))
+        self.assertFalse(g.land_start(None).success)
+        self.next_leg(g, cancel_first=True)
+        self.next_leg(g)
+        self.assertFalse(self.anchor(g))
+        self.assertFalse(g.land_start(None).success)
+        self.assertEqual(g.takeoff_state, 'DONE')
+        self.assertFalse(self.follow(g, run=g.run_seq - 1))
+        self.assertTrue(self.follow(g))
+        self.assertFalse(self.follow(g))
+        self.assertFalse(g.prepare(None).success)
+        self.assertFalse(g.land_start(None).success)
+        cmd = NavigationCommand(generation=g.run_seq)
+        cmd.header.frame_id = 'drone_odom'
+        cmd.header.stamp = rospy.Time.now()
+        cmd.position.z = .70
+        g.on_follow_cmd(cmd)
+        self.assertTrue(g.running)
+        self.assertTrue(self.follow(g, start=False))
+        self.assertFalse(self.anchor(g))
+        self.assertFalse(g.land_start(None).success)
+        return g
+
+    def anchor_and_descend(self, g):
+        self.next_leg(g)
+        self.assertFalse(self.follow(g))
+        self.assertFalse(g.land_start(None).success)
+        self.assertTrue(self.anchor(g))
+        self.assertFalse(g.land_start(None).success)
+        self.now += 1.01
+        self.telemetry(g)
+        self.assertTrue(g.land_start(None).success)
+
+    def test_scan_handoff_after_multiple_goals_then_resume_ego(self):
+        g = self.transferred()
+        self.anchor_and_descend(g)
+        # A paused landing may still re-align via EGO, never via another follow.
+        from drone_navigation.srv import PauseLandingRequest
+        pause = PauseLandingRequest(run_seq=g.run_seq, land_session=g.land_session, status_stamp=self.now)
+        self.assertTrue(g.pause_landing(pause).success)
+        self.assertFalse(g.land_start(None).success)
+        self.anchor_and_descend(g)
+
+    def test_scan_anchor_cannot_authorize_descent_after_new_goal_or_loss_of_rest(self):
+        for case in ('pending_goal', 'running', 'wrong_run', 'stale_odom', 'moving', 'lost_permit'):
+            with self.subTest(case=case):
+                g = self.transferred()
+                self.next_leg(g)
+                self.assertTrue(self.anchor(g))
+                self.now += 1.01
+                self.telemetry(g)
+                if case == 'pending_goal':
+                    goal = PoseStamped()
+                    goal.header.stamp = rospy.Time.now()
+                    g.on_goal(goal)
+                    self.assertIsNotNone(g.goal_stamp)
+                elif case == 'running':
+                    self.planner_terminal(g)
+                elif case == 'wrong_run':
+                    g.follow_used_run = g.run_seq - 1
+                elif case == 'stale_odom':
+                    g.odom = Odometry()
+                elif case == 'moving':
+                    g.odom.twist.twist.linear.x = .11
+                elif case == 'lost_permit':
+                    g.vertical_permit(Bool(False))
+                self.assertFalse(g.land_start(None).success)
+                self.assertIsNone(g.land)
+
+    def test_ordinary_run_does_not_require_scan_anchor(self):
+        g = self.airborne(scan=False)
+        self.assertTrue(g.land_start(None).success)
+
+    def test_scan_prepare_rejects_non_arrival_fault_and_stale_pair(self):
+        for case in ('cancel_only', 'old_arrival', 'stale_arrival', 'nonterminal', 'duplicate_cancel',
+                     'fault', 'aborted', 'not_airborne', 'takeover'):
+            with self.subTest(case=case):
+                g = self.airborne()
+                if case == 'old_arrival':
+                    self.next_leg(g)
+                    g.on_arrived(None)
+                self.planner_terminal(g, terminal=case != 'nonterminal')
+                if case not in ('cancel_only', 'old_arrival'):
+                    g.on_arrived(None)
+                if case == 'stale_arrival':
+                    self.now += .31
+                    self.telemetry(g)
+                g.on_cancel(None)
+                if case == 'duplicate_cancel':
+                    g.on_cancel(None)
+                elif case == 'fault':
+                    g.fail('trajectory fault')
+                elif case == 'aborted':
+                    g.vertical_permit(Bool(False))
+                elif case == 'not_airborne':
+                    g.ext.landed_state = ExtendedState.LANDED_STATE_ON_GROUND
+                elif case == 'takeover':
+                    g.on_state(State(connected=True, armed=True, mode='POSCTL'))
+                self.assertFalse(g.prepare(None).success)
+                self.assertFalse(self.follow(g))
+
+    def test_cancel_or_supervisor_loss_at_handoff_revokes_follow(self):
+        for case in ('cancel', 'aborted', 'stale_ext', 'stale_supervisor', 'stale_owner'):
+            with self.subTest(case=case):
+                g = self.airborne()
+                self.next_leg(g)
+                if case == 'cancel':
+                    g.on_cancel(None)
+                elif case == 'aborted':
+                    g.vertical_permit(Bool(False))
+                elif case == 'stale_ext':
+                    g.ext_at -= 2.
+                elif case == 'stale_supervisor':
+                    g.vertical_guard_at -= 1.
+                elif case == 'stale_owner':
+                    g.owners_at -= 2.
+                self.assertFalse(self.follow(g))
+
+    def test_ordinary_runs_do_not_inherit_scan_prepare_privileges(self):
+        g = self.airborne(scan=False)
+        self.next_leg(g)
+        self.assertEqual(g.takeoff_state, '')
+        self.assertFalse(self.follow(g))
+        self.assertFalse(g.configure_scan_run(self.request).success)
+        self.assertFalse(g.scan_run)
+
+        g = self.ground()
+        self.request.allow_short_goals = False
+        self.assertFalse(g.configure_scan_run(self.request).success)
+        self.assertEqual(g.run_seq, 0)
+        self.request.allow_short_goals = True
+        self.assertTrue(g.configure_scan_run(self.request).success)
+        g.scan_arrived = g.scan_follow_ready = True
+        self.assertTrue(g.configure_run(self.request).success)
+        self.assertFalse(g.scan_run or g.scan_arrived or g.scan_follow_ready)
 
 
 if __name__ == '__main__':

@@ -1,5 +1,5 @@
 const byId = id => document.getElementById(id);
-const ATTACH_TASK_ORDER = ["tether_test5", "tether_test4", "tether_test3", "tether_test2", "tether_test1", "continuous_follow", "handfly_winch"];
+const ATTACH_TASK_ORDER = ["tether_test6", "tether_test7", "tether_test5", "tether_test4", "tether_test3", "tether_test2", "tether_test1", "continuous_follow", "handfly_winch"];
 
 function isHistorical(task) {
   return /^test(?:_indoor)?\d/.test(task.id);
@@ -45,11 +45,12 @@ function populateChoices(tasks, current) {
 }
 
 function drawDiagram(canvas, task) {
-  const shelf = task.verticalParameters?.low_z;
+  const transfer = task.id === "tether_test7";
+  const shelf = transfer || task.verticalParameters?.low_z;
   const side = shelf || task.points.every(p => p[1] === 0) && task.points.some(p => p[2] !== 0);
   const lowZ = byId("mparam-low_z")?.valueAsNumber;
   const points = task.points.map((p, i) => [
-    p[0], shelf && task.stops[i]?.name?.endsWith("下") && Number.isFinite(lowZ) ? lowZ : p[side ? 2 : 1],
+    transfer ? -p[0] : p[0], shelf && task.stops[i]?.name?.endsWith("下") && Number.isFinite(lowZ) ? lowZ : p[side ? 2 : 1],
   ]);
   const width = 360, height = 112;
   canvas.width = width;
@@ -64,7 +65,7 @@ function drawDiagram(canvas, task) {
   ctx.strokeStyle = "#dabdff";
   ctx.lineWidth = 2;
   ctx.beginPath();
-  projected.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+  projected.forEach(([x, y], i) => i && !(transfer && i === 2) ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
   ctx.stroke();
   projected.forEach(([x, y], i) => {
     ctx.fillStyle = i === 0 ? "#fff" : "#dabdff";
@@ -74,6 +75,16 @@ function drawDiagram(canvas, task) {
   });
   ctx.font = "13px sans-serif";
   ctx.fillStyle = "#b7c9d7";
+  if (transfer) {
+    ctx.textAlign = "center";
+    ctx.fillText("同步转场 →", width / 2, 30);
+    ctx.fillText("货架正视图 · P1 左站 → P2 右站", width / 2, 102);
+    projected.forEach(([x, y], i) => {
+      ctx.textAlign = i < 2 ? "right" : "left";
+      ctx.fillText(task.stops[i].name + " " + points[i][1].toFixed(2) + " m", x + (i < 2 ? -12 : 12), y + 4);
+    });
+    return;
+  }
   ctx.fillText(shelf ? "货架示意 · 地图 X / Z" : side ? "侧视 · 向右为前方 · 向上为升高" : "俯视 · 向右为机头前方", 12, 102);
 }
 
@@ -135,6 +146,7 @@ export function createMissionForm({ onChange, onPreview }) {
     params.hidden = !params.childElementCount;
     mode.hidden = !task?.attachProfile || task.attachOnly;
     byId("mission-trigger").textContent = !task ? "—" : task.manual ? "全程遥控手飞"
+      : task.carTrack ? "先上锁归位，等页面提示小车已就位后再人工解锁"
       : task.automatic ? "地面遥控解锁后自动切 OFFBOARD 并起飞" : "遥控起飞，悬停后手动切 OFFBOARD";
     byId("mission-map").textContent = task ? taskMapKey(task, catalog) || "无需地图" : "—";
     byId("mission-route").textContent = task?.route || "—";

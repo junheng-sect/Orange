@@ -88,6 +88,7 @@ class Gateway:
         self.first_follow_cancel = None
         self.cancel_count = 0
         self.run_seq = 0
+        self.scan_run = self.scan_arrived = self.scan_follow_ready = self.scan_return_ready = False
         self.roof_follow = False
         # Ground takeoff: prepare_takeoff while armed on the ground, select OFFBOARD, then takeoff climbs takeoff_height
         # above the landed hold point at max_vel_z / max_acc_z and holds there.
@@ -147,6 +148,7 @@ class Gateway:
         self.planner_inflation_error = ''
         rospy.Subscriber('/drone_nav/vertical_test_permit', Bool, self.vertical_permit, queue_size=1)
         rospy.Service('/drone_nav/configure_run', ConfigureRun, self.configure_run)
+        rospy.Service('/drone_nav/configure_scan_run', ConfigureRun, self.configure_scan_run)
         rospy.Service('/drone_nav/prepare',Trigger,self.prepare)
         rospy.Service('/drone_nav/prepare_takeoff',Trigger,self.prepare_takeoff)
         rospy.Service('/drone_nav/takeoff',Trigger,self.takeoff)
@@ -258,6 +260,14 @@ class Gateway:
     def on_cancel(self, message):
         with self.lock:
             following = self.roof_follow
+            if self.scan_run:
+                self.scan_arrived = self.scan_follow_ready = False
+                if following or not self.running:
+                    # A second cancel, a cancel during the handoff, or a follow
+                    # stop cannot be paired with a delayed planner arrival.
+                    self.terminal = None
+                    if self.takeoff_state == 'DONE':
+                        self.fault = self.fault or STOPPED
             self.roof_follow = False
             self.last_path_cancel = rospy.Time.now()
             self.cancel_count += 1
@@ -278,7 +288,10 @@ class Gateway:
             self.running=False
             self.hold_terminal()
     def on_arrived(self,_):
-        with self.lock:self.arrived_at=time.monotonic();self.hold_terminal()
+        with self.lock:
+            if self.scan_run and (self.roof_follow or self.terminal is None or self.goal_stamp is None):
+                return
+            self.arrived_at=time.monotonic();self.hold_terminal()
     def hold_terminal(self):
         # The mission reports a normal arrival with arrived + cancel; either may land first. Then hold the
         # final trajectory point streamed just before, not the braked current pose (that freezes wherever
@@ -286,6 +299,8 @@ class Gateway:
         now=time.monotonic()
         if self.terminal is None or self.running or self.fault!=STOPPED or now-self.arrived_at>.3 or now-self.terminal[2]>.3:return
         self.hold_p,self.hold_v,self.hold_yaw=self.terminal[0].copy(),np.zeros(3),self.terminal[1];self.terminal=None
+        if self.scan_run and self.takeoff_state == 'DONE':
+            self.scan_arrived = True
     def on_path(self, path):
         goal = path_endpoint(path)
         if goal is not None:
@@ -309,11 +324,15 @@ class Gateway:
                 return
             # Inflation lookup may block. Commit the path only if no cancel
             # superseded it while the lock was released.
-            if m.header.seq >= PATH_GENERATION and m.header.stamp <= self.last_path_cancel:
+            if (self.scan_run or m.header.seq >= PATH_GENERATION) and m.header.stamp <= self.last_path_cancel:
                 return
             self.planner_inflation_error = ''
             if (self.prepared and not self.fault and self.land_state not in LAND_ACTIVE and
                     (self.goal_stamp is None or m.header.stamp > self.goal_stamp)):
+                if self.scan_run:
+                    self.arrived_at = -math.inf
+                    self.terminal = None
+                    self.scan_arrived = self.scan_follow_ready = False
                 self.goal_stamp=m.header.stamp;self.expected_gen=m.header.seq
     def on_cmd(self,m):
         if not self.allow_planner_motion:
@@ -324,6 +343,21 @@ class Gateway:
                     self.fail('invalid navigation command');return
                 self.clear_hold_anchor()
                 self.cmd=m;self.cmd_at=time.monotonic();self.running=True
+
+    def _scan_airborne_hold(self):
+        """Test7 only. Verify flight continuity at the planner/follow boundary."""
+        now = time.monotonic()
+        return (self.prepared and self.takeoff_state == 'DONE' and self.ground_z is not None
+                and not self.takeoff_mode and self.climb is None and self.land is None
+                and self.land_state in ('', 'PAUSED') and not self.running and not self.roof_follow
+                and self.was_offboard and self.state is not None and self.state.connected
+                and self.state.armed and self.state.mode == 'OFFBOARD' and now - self.state_at < 2.
+                and fresh(self.ext, self.ext_at, 1.) and self.ext.landed_state == ExtendedState.LANDED_STATE_IN_AIR
+                and self.input_ok and now - self.input_at <= self.odom_age
+                and self.owners_ok and now - self.owners_at <= 1.5 and now - self.clock_at <= .3
+                and not self.vertical_aborted and now - self.vertical_guard_at <= .5
+                and self.alignment.r is not None and fresh(self.px, self.px_at, self.odom_age)
+                and (not self.real or self.estimator_ok()))
 
     def set_roof_follow(self, req):
         if req.start and self.real and not self.require_planner:
@@ -339,10 +373,13 @@ class Gateway:
             if req.start:
                 if self.running or self.goal_stamp is not None or self.follow_used_run == self.run_seq:
                     return SetRoofFollowResponse(False, 'navigation busy or roof follow already used')
+                if self.scan_run and (not self.scan_follow_ready or not self._scan_airborne_hold()):
+                    return SetRoofFollowResponse(False, 'scan transfer requires a settled planner arrival and prepare')
                 profile = req.profile or 'legacy-pva'
                 if profile not in ('legacy-pva', 'legacy-pv', 'shaped-pva'):
                     return SetRoofFollowResponse(False, 'unknown roof follow profile')
                 self.follow_used_run = self.run_seq
+                self.scan_follow_ready = False
                 self.follow_profile = profile
                 self.follow_started_at = time.monotonic()
                 self.roof_follow = True
@@ -397,6 +434,7 @@ class Gateway:
     def clear_hold_anchor(self):
         self.hold_anchored = False
         self.hold_anchor_offset_m = 0.
+        self.hold_anchor_at = None
 
     def capture_hold(self):
         self.clear_hold_anchor()
@@ -407,6 +445,11 @@ class Gateway:
         if self.px is not None:
             self.hold_p=xyz(self.px.pose.pose.position);self.hold_v=rotation(quat(self.px.pose.pose.orientation))@xyz(self.px.twist.twist.linear);self.hold_yaw=yaw(quat(self.px.pose.pose.orientation))
     def fail(self,reason):
+        if self.scan_run:
+            self.scan_arrived = self.scan_follow_ready = False
+            self.terminal = None
+            if self.fault == STOPPED:
+                self.fault = reason
         if not self.fault:
             self.roof_follow = False
             self.fault=reason;self.capture_brake();self.running=False;self.cmd=None;self.cancel.publish(Empty())
@@ -440,7 +483,10 @@ class Gateway:
             vertical_aborted=bool(self.vertical_aborted),
         )
 
-    def configure_run(self, req):
+    def configure_scan_run(self, req):
+        return self.configure_run(req, scan_run=True)
+
+    def configure_run(self, req, *, scan_run=False):
         sync_params = None
         with self.lock:
             wall = time.monotonic()
@@ -461,6 +507,8 @@ class Gateway:
             new_vt = bool(req.vertical_test_guard)
             new_lv = float(req.vertical_test_land_vel)
             new_short = bool(req.allow_short_goals)
+            if scan_run and not (new_vt and new_short and self.allow_planner_motion):
+                return self._configure_reply(False, 'scan run requires supervised takeoff and guarded planner goals')
             if not math.isfinite(new_h) or not .3 <= new_h <= 2.5:
                 return self._configure_reply(False, 'takeoff_height must be in [0.3, 2.5] m')
             if not math.isfinite(new_lv):
@@ -527,6 +575,9 @@ class Gateway:
             self.c['vertical_test_land_vel'] = self.land_v
             self.c['allow_short_goals'] = new_short
             self.run_seq += 1
+            self.scan_run = scan_run
+            self.scan_arrived = self.scan_follow_ready = self.scan_return_ready = False
+            self.arrived_at = -math.inf
             self.follow_profile = None
             self.first_cancel = None
             self.first_follow_cancel = None
@@ -547,11 +598,21 @@ class Gateway:
         with self.lock:
             if self.vertical_aborted:
                 return TriggerResponse(False,'vertical test already aborted')
+            # Normal prepare clears takeoff proof. Only a paired terminal
+            # arrival on this scan run can carry it into the next segment.
+            resume_scan = self.scan_run and self.ground_z is not None
+            if resume_scan and (self.fault != STOPPED or not self.scan_arrived or not self._scan_airborne_hold()):
+                return TriggerResponse(False, 'scan prepare requires a normal airborne planner arrival')
             if self.alignment.r is None or not fresh(self.px,self.px_at,self.odom_age) or not self.input_ok or not self.owners_ok or time.monotonic()-self.owners_at>1.5:
                 return TriggerResponse(False,'alignment, inputs or exclusive ownership not ready')
             self.fault='';self.prepared=True;self.ready=False;self.running=False;self.cmd=None;self.goal_stamp=None;self.expected_gen=None;self.prepared_at=time.monotonic();self.terminal=None;self.capture_hold()
             self.takeoff_transition = None
-            self.takeoff_mode=False;self.climb=None;self.climb_end=None;self.takeoff_state='';self.land=None;self.land_state=''
+            self.takeoff_mode=False;self.climb=None;self.climb_end=None;self.land=None;self.land_state=''
+            self.takeoff_state = 'DONE' if resume_scan else ''
+            self.scan_follow_ready = resume_scan and self.follow_used_run != self.run_seq
+            self.scan_return_ready = resume_scan and self.follow_used_run == self.run_seq
+            self.scan_arrived = False
+            self.arrived_at = -math.inf
             self.land_target_z=None;self.land_limit_z=None;self.land_limit_at=None;self.land_limit_reached=False
             self.land_candidate_at=None;self.land_press_at=None;self.land_touch_at=None;self.land_velocity_only=False
             self.fast_press = self.land_press_source = None
@@ -580,12 +641,24 @@ class Gateway:
                 self.takeoff_transition = TakeoffTransition(self.est)
             self.climb=(time.monotonic(),self.hold_p.copy());self.takeoff_state='CLIMBING'
             return TriggerResponse(True,'climbing %.2f m at %.2f m/s'%(self.takeoff_h,self.takeoff_v))
+    def _scan_return_hold(self):
+        # A completed transfer alone is still at the high observation level.
+        # Require a new planner arrival + prepare after follow, also on retries.
+        return (self.scan_return_ready and self.follow_used_run == self.run_seq
+                and self._scan_airborne_hold() and self.land_state == ''
+                and self.cmd is None and self.goal_stamp is None and self.expected_gen is None
+                and fresh(self.odom, self.px_at, self.odom_age))
+
     def land_start(self,_):
         with self.lock:
             if self.roof_follow:
                 return TriggerResponse(False, 'finish roof follow before descent')
             if not self.ready or not self.prepared or self.fault:return TriggerResponse(False,'not READY in OFFBOARD')
             if self.land is not None or self.land_state in LAND_ACTIVE or self.land_state == 'PAUSED':return TriggerResponse(False,'landing already started; explicit prepare required')
+            if self.scan_run and not (self._scan_return_hold() and self.hold_anchored
+                                      and self.hold_anchor_at is not None and time.monotonic() - self.hold_anchor_at >= 1.
+                                      and np.linalg.norm(xyz(self.odom.twist.twist.linear)) <= .10):
+                return TriggerResponse(False, 'scan descent requires a settled anchored hold after the return leg')
             if self.ground_z is None:return TriggerResponse(False,'no ground reference: prepare a takeoff on the ground first')
             if self.ext is None or time.monotonic()-self.ext_at>=1.:return TriggerResponse(False,'fresh PX4 landed status required')
             if self.on_ground():return TriggerResponse(False,'PX4 already reports landed')
@@ -603,6 +676,8 @@ class Gateway:
             wall = time.monotonic()
             if req.run_seq != self.run_seq:
                 return AnchorHoldResponse(False, 'stale run_seq', 0.)
+            if self.scan_run and not (self._scan_return_hold() and req.anchor_yaw):
+                return AnchorHoldResponse(False, 'scan anchor requires a post-transfer planner hold and heading', 0.)
             if (not self.prepared or not self.ready or self.fault or self.vertical_aborted
                     or self.running or self.takeoff_mode or self.climb is not None
                     or self.land is not None or self.land_state in LAND_ACTIVE or self.land_state == 'PAUSED'
@@ -650,6 +725,7 @@ class Gateway:
             self.hold_v = np.zeros(3)
             self.hold_anchored = True
             self.hold_anchor_offset_m = offset
+            self.hold_anchor_at = wall
             return AnchorHoldResponse(True, 'anchored hold XY (offset=%.1f mm)' % (offset * 1000.), offset)
 
     def pause_landing(self, req):
@@ -814,6 +890,7 @@ class Gateway:
                    land_target_z=self.land_target_z,land_ground_z=self.ground_z,land_limit_z=self.land_limit_z,land_limit_reached=self.land_limit_reached,land_press_source=self.land_press_source,
                    land_z_velocity_only=self.land_velocity_only,land_command_vz=float(self.hold_v[2]),land_disarm_requests=self.land_disarm_count,land_disarm_result=self.land_disarm_result,
                    run_seq=self.run_seq,land_session=self.land_session,vertical_test_guard=self.vertical_test,vertical_aborted=self.vertical_aborted,
+                   scan_run=self.scan_run,scan_arrived=self.scan_arrived,
                    hold_anchored=self.hold_anchored,hold_anchor_offset_m=self.hold_anchor_offset_m,
                    roof_follow=self.roof_follow,roof_follow_streaming=self.roof_follow and self.running,
                    follow_profile=self.follow_profile,

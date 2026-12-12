@@ -36,6 +36,8 @@ rc_bag_recorder:
     - /car/pose
     - /car/twist
     - /car/status
+    - /tether_test6/status                    # 固定跑道阶段、就绪提示和车机偏差
+    - /tether_test7/status                    # 双站扫码阶段、转场偏差、读码统计和降落次数
     - /car_motion/status                      # M65 停车、降落许可、导航状态与故障
     - /drone_reloc/pose
     - /tether_winch_control/endpoints

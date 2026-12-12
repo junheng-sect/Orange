@@ -18,7 +18,7 @@ if _NT_DIR not in sys.path:
 
 from drone_navigation.core import heading  # noqa: E402
 from tether_m65 import TripError, rotate, wrap  # noqa: E402
-from vertical_profile import MAP  # noqa: E402
+from vertical_profile import MAP, TETHER_SCAN_SYNC  # noqa: E402
 
 from .runtime import MissionAbort  # noqa: E402
 
@@ -44,9 +44,11 @@ class CarMotionClient:
             msg = rospy.wait_for_message('/car_motion/status', String, timeout=5.0)
             self._check_map_id(json.loads(msg.data))
         self.lease_id = '%s-%s' % (self.task_id, uuid.uuid4().hex[:12])
+        self._lease_root, self._lease_seq = self.lease_id, 0
         self.lock = threading.RLock()
         self.status = None
         self.status_at = 0.0
+        self._status_stamp = 0.
         self.start = None
         self.goal = None
         self.sent = False
@@ -77,14 +79,27 @@ class CarMotionClient:
         self._hb_thread = threading.Thread(target=self._heartbeat_loop, name='car-motion-hb', daemon=True)
         self._hb_thread.start()
 
+    @property
+    def _scan_client(self):
+        return getattr(self, 'task_id', None) in (TETHER_SCAN_SYNC, TETHER_SCAN_SYNC + '_car')
+
     def _on_status(self, msg):
+        received = time.monotonic()
         try:
             data = json.loads(msg.data)
         except ValueError:
             return
+        if not isinstance(data, dict):
+            return
         with self.lock:
+            if self._scan_client:
+                from car_motion.lease_time import source_age
+                stamp = data.get('stamp')
+                if source_age(stamp, rospy.Time.now().to_sec(), self._status_stamp) is None:
+                    return
+                self._status_stamp = stamp
             self.status = data
-            self.status_at = time.monotonic()
+            self.status_at = received
 
     def _heartbeat_loop(self):
         while not self._stop_hb.wait(HEARTBEAT_PERIOD_S):
@@ -105,8 +120,20 @@ class CarMotionClient:
 
     def _fresh_status(self):
         with self.lock:
-            if self.status is None or time.monotonic() - self.status_at > CAR_STATUS_MAX_AGE:
+            if self.status is None:
                 raise TripError('car_motion 状态缺失或过期')
+            received_age = time.monotonic() - self.status_at
+            if received_age > CAR_STATUS_MAX_AGE:
+                raise TripError('car_motion 状态缺失或过期')
+            if self._scan_client:
+                from car_motion.lease_time import status_age
+                age = status_age(self.status, rospy.Time.now().to_sec(), received_age)
+                if age is None:
+                    raise TripError('扫码车位状态源时间戳或接收时间过期')
+                if self.status.get('lease_active') and self.status.get('lease_id') == self.lease_id:
+                    lease_age = self.status.get('lease_age_s')
+                    if type(lease_age) not in (int, float) or not 0 <= lease_age <= self.heartbeat_timeout_s - age:
+                        raise TripError('扫码车位租约心跳已过期')
             return dict(self.status)
 
     def _check_map_id(self, st):
@@ -117,6 +144,10 @@ class CarMotionClient:
         st = self._fresh_status()
         if st.get('error'):
             raise TripError('M65 故障，禁止自动下降：%s' % st['error'])
+        if self._scan_client and (st.get('lease_id') != self.lease_id or st.get('lease_active') is not True
+                                  or st.get('track_phase') != 'scan_transfer' or st.get('state') != 'STOPPED'
+                                  or not st.get('stopped') or not st.get('stop_confirmed')):
+            raise TripError('未确认本趟 P2 租约和停车状态，禁止自动下降')
         if st.get('state') == 'STOP_UNCONFIRMED' or st.get('allow_landing') is not True:
             raise TripError('小车停车未确认（state=%s），禁止自动下降' % st.get('state'))
         self._check_map_id(st)
@@ -178,25 +209,42 @@ class CarMotionClient:
             pass
         return self.start
 
-    def navigate(self, guard, *, distance=None):
+    def next_lease(self):
+        # A preparation for the start, a preview and an airborne lap are distinct.
+        with self.lock:
+            if self.sent and not self.arrived:
+                raise TripError('上一段小车运动尚未结束')
+            self._hb_enabled = False
+            self._lease_seq += 1
+            self.lease_id = '%s#%d' % (self._lease_root, self._lease_seq)
+            self.sent = self.arrived = False
+            self.parked = None
+            self.report = {}
+            return self.lease_id
+
+    def start_heartbeat(self):
+        with self.lock:
+            self._hb_enabled = True
+        self._hb_pub.publish(String(data=json.dumps(dict(
+            lease_id=self.lease_id, task_id=self.task_id, stamp=time.time(),
+        ))))
+
+    def navigate(self, guard, *, distance=None, approach=False):
         dist = float(self._last_distance if distance is None else distance)
         self._last_distance = dist
         guard()
         with self.lock:
-            self._hb_enabled = True
             self.sent = True
             self.arrived = False
             self.parked = None
-        # Send one immediate heartbeat before dispatching the goal.
-        self._hb_pub.publish(String(data=json.dumps(dict(
-            lease_id=self.lease_id, task_id=self.task_id, stamp=time.time(),
-        ))))
+        self.start_heartbeat()
         goal = self._GoToGoal(
             distance=dist,
             heartbeat_timeout_s=self.heartbeat_timeout_s,
             lease_id=self.lease_id,
         )
         self._action.send_goal(goal)
+        keep_lease = False
         try:
             while not rospy.is_shutdown():
                 guard()
@@ -211,6 +259,8 @@ class CarMotionClient:
                 pass
             if not result.success:
                 raise TripError(result.message or ('car_motion 导航失败（%s）' % result.state))
+            mode = self.report.get('mode')
+            scan = mode in ('scan_start', 'scan_transfer')
             self.arrived = True
             self.parked = np.array(result.parked_xyyaw, dtype=float)
             # Wait briefly for /car_motion/status topic to catch up with the Action result.
@@ -219,10 +269,27 @@ class CarMotionClient:
                 st = self._fresh_status()
                 if st.get('state') == 'STOP_UNCONFIRMED':
                     break
-                if st.get('allow_landing') is True:
+                if scan and (st.get('lease_active') is not True or st.get('lease_id') != self.lease_id
+                             or st.get('track_phase') != mode or st.get('state') != 'STOPPED'):
+                    time.sleep(.02)
+                    continue
+                if approach:
+                    if (st.get('track_phase') == ('scan_start' if scan else 'track_start') and st.get('state') == 'STOPPED'
+                            and st.get('stopped') and st.get('stop_confirmed')):
+                        self.check()
+                        guard()
+                        keep_lease = scan
+                        return self.parked.copy()
+                elif st.get('allow_landing') is True:
                     break
                 time.sleep(0.02)
+            else:
+                if scan:
+                    raise TripError('扫码车位停车状态或本趟租约未确认')
+            if approach:
+                raise TripError('归位后停车状态未确认')
             self.landing_allowed()
+            keep_lease = scan
             return self.parked.copy()
         except BaseException:
             try:
@@ -232,7 +299,7 @@ class CarMotionClient:
             raise
         finally:
             with self.lock:
-                self._hb_enabled = False
+                self._hb_enabled = keep_lease
 
     def stop_and_verify(self):
         with self.lock:

@@ -26,8 +26,10 @@ class TopicTests(unittest.TestCase):
         _, subscribed = self.recorder(topics=topics)
         registry = topic_type_registry()
         for topic, kind in (('/car/twist', TwistStamped), ('/drone_nav/roof_follow_command', NavigationCommand),
-                            ('/drone_nav/cancel', Empty)):
+                            ('/drone_nav/cancel', Empty), ('/tether_test6/status', String),
+                            ('/tether_test7/status', String)):
             self.assertIs(registry[topic], kind)
+            self.assertIn(topic, DEFAULT_TOPICS)
             self.assertEqual(subscribed.count(topic), 1)
 
     def test_landing_feedback_topics_are_registered_and_in_defaults(self):

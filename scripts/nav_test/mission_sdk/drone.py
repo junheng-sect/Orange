@@ -122,10 +122,11 @@ def verify_reloc_ready(expected_map, expected_key, timeout_s=5.0):
 
 
 def configure_gateway_run(takeoff_height, land_vel, map_id, *, vertical_test_guard=True,
-                          allow_short_goals=True, reset_aborted=True, timeout_s=5.0):
-    """Call /drone_nav/configure_run and verify echoed parameters on /drone_nav/gateway_status."""
-    rospy.wait_for_service('/drone_nav/configure_run', timeout=timeout_s)
-    srv = rospy.ServiceProxy('/drone_nav/configure_run', ConfigureRun)
+                          allow_short_goals=True, reset_aborted=True, timeout_s=5.0, scan_run=False):
+    """Configure on the ground and verify the run mode and parameters echoed by the gateway."""
+    endpoint = '/drone_nav/configure_scan_run' if scan_run else '/drone_nav/configure_run'
+    rospy.wait_for_service(endpoint, timeout=timeout_s)
+    srv = rospy.ServiceProxy(endpoint, ConfigureRun)
     req = ConfigureRunRequest(
         takeoff_height=float(takeoff_height),
         vertical_test_land_vel=float(land_vel),
@@ -147,7 +148,7 @@ def configure_gateway_run(takeoff_height, land_vel, map_id, *, vertical_test_gua
             data = json.loads(msg.data)
         except ValueError:
             return
-        if int(data.get('run_seq', -1)) != expected_seq:
+        if int(data.get('run_seq', -1)) != expected_seq or data.get('scan_run', False) is not scan_run:
             return
         if bool(data.get('vertical_aborted', True)) is not False:
             return
@@ -209,6 +210,7 @@ class DroneSkill:
         self._set_mode_srv = set_mode
         self._anchor_hold_srv = anchor_hold
         self.on_gateway_stop = None
+        self.scan_run_seq = None
 
         self.reference = None
         self.ground_z = None
@@ -285,14 +287,16 @@ class DroneSkill:
         return verify_reloc_ready(expected_map, expected_key, timeout_s=timeout_s)
 
     def configure_run(self, takeoff_height, land_vel, map_id, *, vertical_test_guard=True,
-                      allow_short_goals=True, reset_aborted=True, timeout_s=5.0):
+                      allow_short_goals=True, reset_aborted=True, timeout_s=5.0, scan_run=False):
         info = configure_gateway_run(
             takeoff_height, land_vel, map_id,
             vertical_test_guard=vertical_test_guard,
             allow_short_goals=allow_short_goals,
             reset_aborted=reset_aborted,
             timeout_s=timeout_s,
+            scan_run=scan_run,
         )
+        self.scan_run_seq = info['run_seq'] if scan_run else None
         self.cfg['takeoff_height'] = float(takeoff_height)
         self.cfg['vertical_test_land_vel'] = float(land_vel)
         self.cfg['vertical_test_guard'] = bool(vertical_test_guard)
@@ -359,6 +363,9 @@ class DroneSkill:
                 return name + ' 断流'
         if s.get('gateway_status', 'real_output') is not self.real:
             return '网关 real_output 与要求不一致'
+        if self.scan_run_seq is not None and (s.get('gateway_status', 'run_seq') != self.scan_run_seq
+                                              or s.get('gateway_status', 'scan_run') is not True):
+            return '扫码随动任务的网关编号或模式已改变'
         for fn in extra_checks:
             why = fn()
             if why:
@@ -492,14 +499,15 @@ class DroneSkill:
 
     # ------------------------------------------------------------------ Bounded RPC ---
 
-    def service_call(self, name, service, *args, guard=None, stopped=False, preparing=False, **kwargs):
+    def service_call(self, name, service, *args, guard=None, stopped=False, preparing=False,
+                     rpc_timeout_s=None, **kwargs):
         """Bound a stalled RPC without retrying an ambiguously delivered request."""
         check_guard = guard or (lambda **kw: self.guard(**kw))
         check_guard(stopped=stopped, preparing=preparing)
         done, abandoned, result = threading.Event(), threading.Event(), {}
         start = self._clock.monotonic()
         until = min(
-            start + _nav_full.SERVICE_TIMEOUT,
+            start + (_nav_full.SERVICE_TIMEOUT if rpc_timeout_s is None else rpc_timeout_s),
             self.stage_deadline or math.inf,
             self.leg_deadline or math.inf,
             self.map_deadline or math.inf,
@@ -834,6 +842,7 @@ class DroneSkill:
             guard(stopped=True)
             if (self.s.get('gateway_status') == 'FAULT'
                     and self.s.get('gateway_status', 'reason') == STOP_REASON
+                    and (self.scan_run_seq is None or self.s.get('gateway_status', 'scan_arrived') is True)
                     and self.s.get('executor_status') == 'IDLE'):
                 break
             if self._clock.monotonic() >= until:
@@ -931,6 +940,35 @@ class DroneSkill:
         finally:
             self.map_deadline = None
 
+    def _check_leg_departure(self, leg_index, goal, check_segment, guard):
+        # A long EGO leg may settle at 0.10 m/s, but a new short goal
+        # requires <= 0.05 m/s. Recheck the segment after any waiting.
+        deadline = None
+        while True:
+            guard()
+            position, _, speed = self.s.pose()
+            short = self.scan_run_seq is not None and np.linalg.norm(position - goal) < .20
+            if not short or speed <= .05:
+                points = [position, goal] if check_segment or short else [goal]
+                response = self.check_trajectory(points, guard=guard)
+                if not response.valid:
+                    raise MissionAbort('#%d %s检查拒绝：%s' % (
+                        leg_index + 1, '整段路径' if len(points) > 1 else '目标包络',
+                        getattr(response, 'reason', 'unknown/occupied'),
+                    ))
+                guard()
+                if self.scan_run_seq is None:
+                    return
+                current, _, speed = self.s.pose()
+                if np.linalg.norm(current - goal) >= .20 or (short and speed <= .05):
+                    return
+            now = self._clock.monotonic()
+            if deadline is None:
+                deadline = now + 2.
+            if now >= deadline:
+                raise MissionAbort('#%d 短航段起速等待 2 s 未降至 0.05 m/s，取消发令' % (leg_index + 1))
+            self._clock.sleep(min(.04, deadline - now))
+
     def fly_to(self, goal_odom, yaw_odom, *, name, guard, check_segment=False,
                hold_s=0.0, leg_timeout=None, wait_coverage=True, max_map_z=None,
                roof_alignment=False):
@@ -954,16 +992,7 @@ class DroneSkill:
         self.current_yaw = float(yaw_odom)
         self.leg_deadline = self._clock.monotonic() + timeout
         try:
-            guard()
-            points = [self.s.pose()[0], goal] if check_segment else [goal]
-            response = self.service_call('check_trajectory', self._check_srv, path_of(points), guard=guard)
-            if not response.valid:
-                raise MissionAbort('#%d %s检查拒绝：%s' % (
-                    leg_index + 1,
-                    '整段路径' if check_segment else '目标包络',
-                    getattr(response, 'reason', 'unknown/occupied'),
-                ))
-            guard()
+            self._check_leg_departure(leg_index, goal, check_segment, guard)
             ps = PoseStamped()
             ps.header.frame_id = 'drone_map'
             ps.header.stamp = rospy.Time.now()

@@ -82,6 +82,32 @@ class ScanRecordsTest(unittest.TestCase):
         (self.folder / "flight_test_indoor6_fixture.json").write_text(json.dumps(flight))
         self.assertEqual(run_detail(self.root, self.run)["state"], "ABORTED")
 
+    def test_two_station_attempts_are_not_counted_as_separate_tags(self):
+        run = "20261212_135031_tether_test7_a1b2c3d4"
+        folder = self.root / run
+        folder.mkdir()
+        self.assertIn(run, run_ids(self.root))
+        (folder / "nav_test.log").write_text("tether_test7 地面终止：相机未就绪")
+        self.assertEqual(run_detail(self.root, run)["state"], "NO_RECORD")
+        (folder / "nav_test.log").write_text("")
+        (folder / "goal_tether_test7_fixture.json").write_text(json.dumps(dict(
+            end="RUNNING", scans=[dict(observation=1, id=9, status="running",
+                                      attempts=[dict(attempt=1, status="failed")])])))
+        in_progress = run_detail(self.root, run)
+        self.assertEqual((in_progress["failed"], in_progress["rows"][0]["status"]), (0, "running"))
+        (folder / "goal_tether_test7_fixture.json").write_text(json.dumps(dict(
+            end="SUCCEEDED", batches=[
+                dict(observation=1, name="左下", candidates=[dict(id=9, status="planned")]),
+                dict(observation=3, name="右上", candidates=[dict(id=9, status="already_attempted"),
+                                                               dict(id=1, status="planned")])],
+            scans=[dict(observation=1, id=9, status="success", qr="BOX-09", attempts=[
+                       dict(attempt=1, status="failed"), dict(attempt=2, status="success")]),
+                   dict(observation=3, id=1, status="failed", attempts=[
+                       dict(attempt=1, status="failed"), dict(attempt=2, status="failed")])])))
+        detail = run_detail(self.root, run)
+        self.assertEqual((detail["discovered"], detail["success"], detail["failed"]), (2, 1, 1))
+        self.assertEqual([(r["observation"], r["attempts"]) for r in detail["rows"]], [("左下", 2), ("右上", 2)])
+
     def test_tether_scan_run_and_csv_frame_number(self):
         web = "20261211_163000_tether_test4_a1b2c3d4"
         cli = "20261211_163000_tether_test4_QWEr34"

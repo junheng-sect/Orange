@@ -9,6 +9,8 @@ import numpy as np
 from car_bridge.calib import pose_xyyaw
 from car_bridge.node import location_ok
 
+from . import scan_track, track
+
 POSE, ODOM, NAV = '/tracked_pose', '/raw_odom', '/navigation_status'
 GOAL, STOP, PLAN = '/move_base_simple/goal', '/navi_stop', '/get_plan_movebase'
 CUSTOM_PATH = '/custom_path'
@@ -29,10 +31,25 @@ PLAN_LENGTH_RATIO = 1.35
 PLAN_LENGTH_SLACK = 0.35
 PLAN_CHORD_MIN = 0.25
 MIN_DISTANCE_M = 0.20
+APPROACH_MODES = ('track_start', 'scan_start')
+FIXED_MODES = ('track_lap', 'scan_transfer')
+SCAN_MODES = ('scan_start', 'scan_transfer')
+TRACK_MODES = APPROACH_MODES + FIXED_MODES
+LAP_TIMEOUT_S = 90.
+LAP_CROSS_LIMIT = .10
+LAP_YAW_LIMIT = math.radians(30.)
 
 
 class MotionError(RuntimeError):
     pass
+
+
+def track_for_mode(mode):
+    return scan_track if mode in SCAN_MODES else track
+
+
+def prepared_distance(mode):
+    return track_for_mode(mode).LENGTH if mode in TRACK_MODES else 1.
 
 
 def require(ok, reason):
@@ -68,12 +85,12 @@ def straight_path(start, goal):
 
 
 def custom_path_msg(points, yaw):
-    orientation = pose_msg((0., 0., yaw))['pose']['orientation']
+    headings = np.broadcast_to(yaw, (len(points),))
     return dict(poseEntrys=[
-        dict(position=dict(x=float(x), y=float(y), z=0.), orientation=orientation,
+        dict(position=dict(x=float(x), y=float(y), z=0.), orientation=pose_msg((x, y, a))['pose']['orientation'],
              point_id='', session_id='', point_name='',
              point_line_speed=PATH_SPEED_MPS, point_angular_speed=PATH_YAW_RADPS)
-        for x, y in points
+        for (x, y), a in zip(points, headings)
     ])
 
 
@@ -159,6 +176,77 @@ def path_points(reply, start, goal, record=None):
             d = delta[far[0]]
             require(abs(math.atan2(d[1], d[0])) <= YAW_LIMIT, '厂家路径需要明显转向')
     return pts
+
+
+def approach_points(reply, start, goal):
+    """The car may turn en route to A. Keep the vendor's actual path for clearance."""
+    raw = reply.get('path') if isinstance(reply, dict) else None
+    require(isinstance(raw, list) and 2 <= len(raw) <= 512
+            and all(p.get('header', {}).get('frame_id', '').strip('/') in ('', 'map') for p in raw),
+            '厂家未返回到起点的 map 路径')
+    points = np.array([[p['pose']['position'][k] for k in ('x', 'y')] for p in raw], float)
+    require(np.isfinite(points).all() and np.linalg.norm(points[0] - start[:2]) <= .08
+            and np.linalg.norm(points[-1] - goal[:2]) <= .08, '归位规划端点与起终点不匹配')
+    points = np.vstack([start[:2], points, goal[:2]])
+    # Coalesce coincident endpoints before deriving tangents.
+    return points[np.r_[True, np.linalg.norm(np.diff(points, axis=0), axis=1) > 1e-8]]
+
+
+class TrackProgress:
+    """Project only near the last accepted arc length, never from A to the end of DA."""
+
+    def __init__(self, points, lap, route=track):
+        self.points = points
+        self.fixed = route if lap else None
+        self.delta = np.diff(points, axis=0)
+        self.ds = np.linalg.norm(self.delta, axis=1)
+        self.arc = np.r_[0., self.ds.cumsum()]
+        self.length = float(self.arc[-1])
+        self.s = 0.
+
+    @property
+    def segment(self):
+        if not self.fixed:
+            return ''
+        if self.fixed is scan_track:
+            return 'P1P2'
+        boundaries = self.arc[list(track.BREAKS[1:-1])]
+        return ('AB', 'BC', 'CD', 'DA')[np.searchsorted(boundaries, self.s, side='right')]
+
+    @property
+    def progress(self):
+        return self.s / self.length if self.length else 0.
+
+    def update(self, pose):
+        # A same-position approach may consist of turning in place only.
+        if self.length < 1e-8:
+            require(np.linalg.norm(pose[:2] - self.points[0]) <= .05, '原地对向时车身偏移')
+            return
+        # Restrict even the projection onto long straight segments to the local window.
+        back, ahead = (.10, .22) if self.fixed else (.25, .45)
+        lo, hi = max(0., self.s - back), min(self.length, self.s + ahead)
+        indices = np.flatnonzero((self.arc[1:] >= lo) & (self.arc[:-1] <= hi) & (self.ds > 0.))
+        starts, delta = self.points[indices], self.delta[indices]
+        lengths, s0 = self.ds[indices], self.arc[indices]
+        u = np.einsum('ij,ij->i', pose[:2] - starts, delta) / lengths**2
+        fraction = np.clip(u, np.maximum(0., (lo - s0) / lengths), np.minimum(1., (hi - s0) / lengths))
+        distances = np.linalg.norm(pose[:2] - (starts + fraction[:, None] * delta), axis=1)
+        k = int(np.argmin(distances))
+        i = int(indices[k])
+        if self.fixed:
+            angles = self.fixed.POINTS[:, 2]
+            yaw = angles[i] + fraction[k] * wrap(angles[i + 1] - angles[i])
+            require(distances[k] <= LAP_CROSS_LIMIT and abs(wrap(pose[2] - yaw)) <= LAP_YAW_LIMIT,
+                    '小车偏离固定跑道或切向航向超限')
+        else:
+            require(distances[k] <= CORRIDOR_Y_LIMIT, '小车偏离已核验的归位路线')
+        self.s = min(self.length, max(self.s, float(s0[k] + fraction[k] * lengths[k])))
+
+    def remaining(self, pose):
+        # Include the actual body centre and the rest of the curved polyline.
+        i = min(len(self.delta) - 1, max(0, np.searchsorted(self.arc, self.s, side='right') - 1))
+        foot = self.points[i] + self.delta[i] * ((self.s - self.arc[i]) / max(self.ds[i], 1e-12))
+        return np.vstack((pose[:2], foot, self.points[i + 1:]))
 
 
 def map_obstacles(m):
@@ -288,6 +376,10 @@ class M65Link:
         self.peak = 0.0
         self.cancelled = False
         self.stop_unconfirmed = False
+        self.track_phase = ''
+        self.route_progress = None
+        self.track_grid_error = '未收到跑道地图'
+        self.station_since = {}
         self.trip_seq = 0
         self.report = _new_report()
 
@@ -327,6 +419,8 @@ class M65Link:
             self.connected = True
             self.link_error = ''
             self.latest.clear()
+            self.track_grid_error = '未收到跑道地图'
+            self.station_since.clear()
             self.stamps.clear()
             self.offsets.clear()
             self.quiet = self.pose_since = self.last_pose = self.last_odom = self.rest_pose = None
@@ -422,6 +516,11 @@ class M65Link:
             if self.pose_since is None:
                 self.pose_since = now
             self.last_pose = now
+            for station in (track.at_start, scan_track.at_start, scan_track.at_end):
+                if station(m):
+                    self.station_since.setdefault(station, now)
+                else:
+                    self.station_since.pop(station, None)
             if self.start is not None:
                 try:
                     self.check_pose(m)
@@ -437,7 +536,7 @@ class M65Link:
             if self.start is not None and (not self.sent or self.parked is not None) and not still:
                 self.error = '小车在静止阶段发生运动'
             if self.sent:
-                if v > 0.01 and self.motion_at is None:
+                if self.motion_at is None and (v > 0.01 or (self.track_phase in APPROACH_MODES and w > .05)):
                     self.motion_at = now
                 self.peak = max(self.peak, v)
                 self.report['peak_mps'] = self.peak
@@ -450,6 +549,13 @@ class M65Link:
         elif topic == SCAN:
             m = scan_points(m)
         elif topic == GRID:
+            try:
+                track.check_grid(m)
+                self.track_grid_error = ''
+            except ValueError as exc:
+                self.track_grid_error = str(exc) or '跑道地图不匹配'
+                if self.track_phase:
+                    self.error = self.track_grid_error
             m = map_obstacles(m)
         elif topic == FLOOR and FLOOR in self.latest:
             previous = self.latest[FLOOR][1]
@@ -467,7 +573,12 @@ class M65Link:
                     self.active = True
                 elif status == 2:
                     pose = self.latest.get(POSE)
-                    if (self.active and self.motion_at is not None and pose and now - pose[0] <= MAX_GAP
+                    if self.track_phase and (not self.active or self.motion_at is None or not pose
+                                             or now - pose[0] > MAX_GAP
+                                             or np.linalg.norm(pose[1][:2] - self.goal[:2]) > .18
+                                             or self.route_progress.length - self.route_progress.s > .18):
+                        self.error = 'M65 提前报告到达，未完整走过已核验路线'
+                    elif (self.active and self.motion_at is not None and pose and now - pose[0] <= MAX_GAP
                             and np.linalg.norm(pose[1][:2] - self.goal[:2]) <= 0.18
                             and (self.path_command is not None
                                  or math.hypot(m['x'] - self.goal[0], m['y'] - self.goal[1]) <= 0.10)):
@@ -520,13 +631,19 @@ class M65Link:
 
     def check_pose(self, p):
         if self.sent:
-            check_corridor(self.start, p, self.distance)
+            if self.route_progress is not None:
+                self.route_progress.update(p)
+            else:
+                check_corridor(self.start, p, self.distance)
         anchor = self.parked if self.parked is not None else (None if self.sent else self.start)
         if anchor is not None:
             require(
                 np.linalg.norm(p[:2] - anchor[:2]) <= 0.02 and abs(wrap(p[2] - anchor[2])) <= math.radians(2),
                 '小车在静止阶段偏移',
             )
+
+    def stopped_at(self, station):
+        return station in self.station_since and self.stopped(self.station_since[station])
 
     def drive_mode_ok(self):
         with self.lock:
@@ -551,6 +668,10 @@ class M65Link:
                     self.link_error or self.error or ('M65 未连接' if not self.connected else '本趟已中止'))
             map_id = self.get(FLOOR)['mapId']
             require(str(map_id) == self.map_id, 'M65 地图 ID %s 与标定 ID %s 不符' % (map_id, self.map_id))
+            if self.track_phase:
+                require(self.map_id == track.MAP_ID and str(self.get(FLOOR).get('floorId')) == track.FLOOR_ID,
+                        'M65 当前车图或楼层与固定跑道不符')
+                require(not self.track_grid_error, self.track_grid_error)
             require(self.localized(), 'M65 定位未就绪')
             self.get(GRID)
             self.get(ODOM, MAX_GAP)
@@ -560,6 +681,8 @@ class M65Link:
         with self.lock:
             require(not self.stop_unconfirmed, '停车未确认，禁止重置新趟')
             self.start = self.goal = self.parked = None
+            self.track_phase = ''
+            self.route_progress = None
             self.distance = None
             self.plan = self.plan_id = None
             self.sent = self.active = self.arrived = False
@@ -571,14 +694,18 @@ class M65Link:
             self.trip_seq += 1
             self.report = _new_report()
 
+    def _stationary_pose(self, require_drive=True):
+        if require_drive:
+            self.require_drive_mode()
+        p = self.check()
+        require(self.stopped(), '起始车姿及 /raw_odom 尚未连续停稳 2 s')
+        nav = self.latest.get(NAV)
+        require(not nav or nav[1]['status'] != 1 or time.monotonic() - nav[0] > 3.0, '小车已有活动导航')
+        return p
+
     def capture(self, distance, require_drive=True):
         with self.lock:
-            if require_drive:
-                self.require_drive_mode()
-            p = self.check()
-            require(self.stopped(), '起始车姿及 /raw_odom 尚未连续停稳 2 s')
-            nav = self.latest.get(NAV)
-            require(not nav or nav[1]['status'] != 1 or time.monotonic() - nav[0] > 3.0, '小车已有活动导航')
+            p = self._stationary_pose(require_drive)
             self.distance = validate_distance(distance)
             self.start = p.copy()
             self.goal = np.array(forward(p, self.distance))
@@ -607,15 +734,100 @@ class M65Link:
             self.check()
             require(time.monotonic() < deadline, 'M65 直达规划超时')
             time.sleep(0.04)
-        pts = path_points(self.plan, self.start, self.goal, record)
+        if self.track_phase in APPROACH_MODES:
+            pts = approach_points(self.plan, self.start, self.goal)
+            record['path_map_xy'] = pts.tolist()
+        else:
+            pts = path_points(self.plan, self.start, self.goal, record)
         with self.lock:
             clearance(pts, self.get(GRID), self.get(SCAN, MAX_GAP), self.check(), record=self.report)
             if stage == 'preflight':
                 self.plan_id = None
         return pts
 
+    def _prepare_track(self, mode, guard):
+        guard()
+        route = track_for_mode(mode)
+        with self.lock:
+            self.track_phase = mode
+            self.start = self._stationary_pose().copy()
+            self.goal = (scan_track.END if mode == 'scan_transfer' else route.START).copy()
+            near = np.linalg.norm(self.start[:2] - self.goal[:2]) <= track.XY_TOL
+            aligned = route.at_start(self.start)
+            if aligned:
+                require(self.stopped_at(route.at_start), '尚未在固定起点连续对准并停稳 2 s')
+            if mode in FIXED_MODES:
+                require(aligned, '小车不在固定起点或航向未对齐')
+                path = route.POINTS
+            elif near:
+                # A pure rotation may have no vendor plan, but must still be checked
+                # against the circumscribed vehicle footprint.
+                path = np.vstack((self.start, self.goal))
+            else:
+                path = None
+        if path is None:
+            xy = self.checked_plan(guard, stage=mode)
+            tangents = np.diff(xy, axis=0)
+            yaw = np.r_[np.arctan2(tangents[:, 1], tangents[:, 0]), self.goal[2]]
+            path = np.column_stack((xy, yaw))
+        with self.lock:
+            pose = self._stationary_pose()
+            points = path[:, :2]
+            self.route_progress = TrackProgress(points, mode in FIXED_MODES, route)
+            self.distance = self.route_progress.length
+            clearance(np.vstack((pose[:2], points)), self.get(GRID), self.get(SCAN, MAX_GAP),
+                      pose, record=self.report)
+            self.report.update(mode=mode, track_id=route.TRACK_ID, already_at_start=aligned,
+                               start_map=self.start.tolist(), goal_map=self.goal.tolist(),
+                               distance_m=self.distance, plan_xyyaw=path.tolist(), plan_map=points.tolist())
+            return points
+
+    def check_waiting_lap(self):
+        """Watch the parked vehicle, and the entire route until dispatch.
+
+        The one-shot dispatch token can expire while the operator is deciding to
+        arm. A fresh preparation is required before sending, but the watch stays
+        active until dispatch, explicit stop, or replacement by another plan.
+        """
+        record = {}
+        with self.lock:
+            route = self.route_progress
+            phase = self.track_phase
+            parked = self.parked is not None
+            if (phase not in ('track_lap',) + SCAN_MODES or route is None
+                    or (self.sent and (not parked or phase == 'track_lap')) or self.cancelled or self.error):
+                return
+            try:
+                pose = self._stationary_pose()
+                if phase == 'scan_transfer' and parked:
+                    require(scan_track.at_end(pose), '停车后偏离 P2 或朝向')
+                elif phase != 'scan_start' or parked or self.report['already_at_start']:
+                    require(track_for_mode(phase).at_start(pose), '等待发车时偏离固定起点或朝向')
+                grid, scan = self.get(GRID), self.get(SCAN, MAX_GAP)
+            except MotionError as exc:
+                self.error = str(exc)
+                return
+        # Telemetry replaces arrays, never mutates them. Keep the receive and
+        # status locks free while testing each arc against the latest scan.
+        try:
+            points = pose[:2] if parked else route.points
+            clearance(np.vstack((pose[:2], points)), grid, scan, pose, record)
+        except MotionError as exc:
+            with self.lock:
+                if self.route_progress is route and (not self.sent or parked) and not self.cancelled and not self.error:
+                    self.report.update(record)
+                    self.error = str(exc)
+
     def prepare_route(self, mode, distance, guard):
-        self.reset_trip()
+        with self.lock:
+            if mode in FIXED_MODES and self.error and (
+                    (self.track_phase == mode and not self.sent)
+                    or (mode == 'scan_transfer' and self.track_phase in SCAN_MODES)):
+                raise MotionError(self.error)
+            self.reset_trip()
+        if mode in TRACK_MODES:
+            require(distance == prepared_distance(mode), '固定路线长度不符')
+            return self._prepare_track(mode, guard)
         self.capture(distance)
         if mode == 'goal':
             points = self.checked_plan(guard)
@@ -632,7 +844,7 @@ class M65Link:
             mode, points = prepared
             return self._execute_route(mode, points, guard, on_feedback, recheck=True)
         with self.lock:
-            if self.start is None or self.sent or self.parked is not None:
+            if self.track_phase or self.start is None or self.sent or self.parked is not None:
                 self.reset_trip()
                 self.capture(distance, require_drive=True)
             else:
@@ -648,12 +860,23 @@ class M65Link:
             require(self.stopped(), '发目标前小车未停稳')
             if recheck:
                 self.require_drive_mode()
-                clearance(pts, self.get(GRID), self.get(SCAN, MAX_GAP), p, record=self.report)
+                if mode in TRACK_MODES:
+                    route = track_for_mode(mode)
+                    require(mode == self.track_phase and self.route_progress is not None
+                            and not self.sent and np.array_equal(pts, self.route_progress.points),
+                            '固定路线预检不匹配或已使用')
+                    if mode in FIXED_MODES:
+                        require(route.at_start(p) and self.stopped_at(route.at_start), '发车前未在起点对准并停稳 2 s')
+                    else:
+                        require(not self.report['already_at_start'] and not route.at_start(p),
+                                '小车已在起点，不重复发车')
+                clearance(np.vstack((p[:2], pts)), self.get(GRID), self.get(SCAN, MAX_GAP), p, record=self.report)
             guard()
             self.sent, self.sent_at = True, time.monotonic()
             self.report.update(goal_attempts=1, goal_wall=time.time(), plan_map=pts.tolist())
-            if mode == 'path':
-                self.path_command = custom_path_msg(pts, self.start[2])
+            if mode == 'path' or mode in FIXED_MODES:
+                yaw = track_for_mode(mode).POINTS[:, 2] if mode in FIXED_MODES else self.start[2]
+                self.path_command = custom_path_msg(pts, yaw)
                 self._send(dict(op='publish', topic=CUSTOM_PATH, msg=self.path_command))
             else:
                 self._send(dict(op='publish', topic=GOAL, msg=pose_msg(self.goal)))
@@ -663,14 +886,22 @@ class M65Link:
                 p = self.check()
                 odom = self.latest.get(ODOM)
                 speed = float(odom[1][0]) if odom else 0.0
-                require(time.monotonic() - self.sent_at < 40.0, '小车导航或停车确认超时')
+                timeout = LAP_TIMEOUT_S if mode == 'track_lap' else 40.
+                require(time.monotonic() - self.sent_at < timeout, '小车导航或停车确认超时')
                 if recheck:
                     self.require_drive_mode()
                     require(self.active or time.monotonic() - self.sent_at < 3.0,
                             '厂家未确认本趟导航正在运行')
-                remaining = np.array([p[:2], self.goal[:2]])
+                remaining = (self.route_progress.remaining(p) if self.route_progress is not None
+                             else np.array([p[:2], self.goal[:2]]))
                 clearance(remaining, self.get(GRID), self.get(SCAN, MAX_GAP), p, record=self.report)
                 arrived_now = self.arrived and self.stopped(self.sent_at) and self.motion_at is not None
+                if arrived_now and mode in TRACK_MODES:
+                    station = scan_track.at_end if mode == 'scan_transfer' else track_for_mode(mode).at_start
+                    require(station(p), '目标点停车误差超过 5 cm 或 5°')
+                    require(self.route_progress.length - self.route_progress.s <= track.XY_TOL + 1e-6,
+                            '未走完整条路线，禁止确认到达')
+                    arrived_now = self.stopped_at(station)
                 if arrived_now:
                     error = float(np.linalg.norm(p[:2] - self.goal[:2]))
                     self.report.update(
@@ -681,6 +912,9 @@ class M65Link:
                         confirmed_wall=time.time(),
                     )
                     require(error <= 0.10 + 1e-9, '停车位置误差 %.3f m 超过 10 cm' % error)
+                    if self.route_progress is not None:
+                        self.report.update(stop_yaw_error_deg=math.degrees(wrap(p[2] - self.goal[2])),
+                                           progress=1., segment=self.route_progress.segment)
                     self.parked = p.copy()
                     return self.parked.copy()
             if on_feedback is not None:
@@ -703,6 +937,8 @@ class M65Link:
                     require(self.connected and not self.link_error, self.link_error or 'M65 连接已断开')
                     if self.stopped(after):
                         self.stop_unconfirmed = False
+                        self.track_phase = ''
+                        self.route_progress = None
                         self.sent = False
                         self.active = False
                         self.arrived = False
@@ -754,6 +990,8 @@ class M65Link:
                         self.observe(packet['topic'], packet['msg'], time.monotonic())
                         if self.stopped(since):
                             self.stop_unconfirmed = False
+                            self.track_phase = ''
+                            self.route_progress = None
                             self.error = ''
                             self.link_error = ''
                             self.cancelled = False
@@ -780,7 +1018,22 @@ class M65Link:
             drive_ok, drive_reason = self.drive_mode_ok()
             map_id = str(floor_item[1].get('mapId')) if floor_item and isinstance(floor_item[1], dict) else ''
             map_ok = bool(map_id) and map_id == self.map_id
+            if self.track_phase:
+                map_ok = (map_ok and map_id == track.MAP_ID and not self.track_grid_error
+                          and str(floor_item[1].get('floorId')) == track.FLOOR_ID)
+            route = self.route_progress
+            progress = route.progress if route else 0.
+            if route and (self.parked is not None or (not route.fixed and self.report.get('already_at_start'))):
+                progress = 1.
             return dict(
+                track_id=track_for_mode(self.track_phase).TRACK_ID if self.track_phase else '',
+                track_phase=self.track_phase,
+                segment=route.segment if route else '',
+                progress=progress,
+                lap_complete=bool(self.track_phase == 'track_lap' and self.arrived and self.parked is not None
+                                  and pose_fresh and track.at_start(pose_item[1]) and drive_ok),
+                scan_complete=bool(self.track_phase == 'scan_transfer' and self.arrived and self.parked is not None
+                                   and pose_fresh and self.stopped_at(scan_track.at_end) and drive_ok),
                 online=bool(self.connected and not self.link_error),
                 stop_unconfirmed=bool(self.stop_unconfirmed),
                 drive_mode_ok=drive_ok,

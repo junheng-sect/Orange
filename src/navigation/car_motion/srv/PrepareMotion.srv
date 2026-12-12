@@ -1,3 +1,6 @@
+# path/goal use distance=1 m. track_start/track_lap/track_release use
+# the configured full lap length, including for approach and final release.
+# A renewed track_lap lease has the same owner and a larger #sequence.
 string mode
 float64 distance
 string lease_id

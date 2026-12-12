@@ -253,6 +253,10 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
                 elif request.path.startswith("/api/replay/"):
                     if self.tether_origin():
                         replay.get(self, request)
+                elif request.path in ("/api/tether-test6", "/api/tether-test7"):
+                    task_id = request.path.split("/")[-1].replace("-", "_")
+                    track = next((t.get("carTrack") for t in tasks["tasks"] if t["id"] == task_id), None)
+                    self.json_reply(track, 200 if track else 404)
                 elif request.path in CAR_ASSETS:
                     name = CAR_ASSETS[request.path]
                     kind = "text/css" if name.endswith(".css") else "text/javascript"

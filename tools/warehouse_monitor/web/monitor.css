@@ -139,3 +139,11 @@ button[aria-pressed=true] { color: #bdedf2; border-color: #438490; background: #
 #scan-info { padding: 6px 9px; max-height: 26%; overflow-y: auto; overflow-wrap: anywhere; border-radius: 5px; background: var(--inset); }
 #scan-info[data-level=warn] { background: #352f23; color: var(--amber); }
 #scan-info[data-level=bad] { background: #382624; color: var(--red); }
+
+#track-notice {
+  position: sticky; top: 4px; z-index: 3; border: 1px solid currentColor;
+  padding: 8px 10px; border-radius: 6px; font-size: 14px; font-weight: 600;
+  color: var(--cyan); background: #102028;
+}
+#track-notice[data-level=warn] { color: var(--amber); background: #352f23; }
+#track-notice[data-level=ok] { color: var(--green); background: #173026; }
