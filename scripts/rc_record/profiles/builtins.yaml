@@ -1,0 +1,158 @@
+# required 每项都需要，内层列表任选一个。partial 表示缺项时仍可展示部分信号。
+schema_version: 1
+sections:
+  position:
+    name: XYZ 位置与轨迹
+    module: flight
+    groups: [飞行轨迹, 位置与速度]
+    description: 本地位置、三维轨迹与实际下发目标的跟踪误差。
+    hint: 只有反馈时可看轨迹。跟踪误差还需要有效目标与已解锁 OFFBOARD 区间。
+    required: [[/mavros/local_position/pose, /mavros/local_position/odom], /mavros/setpoint_raw/local, /mavros/state]
+    optional: [/drone_nav/setpoint_preview]
+    partial: [/mavros/local_position/pose, /mavros/local_position/odom]
+  velocity:
+    name: Vx / Vy / Vz 速度
+    module: flight
+    groups: [位置与速度]
+    description: ENU 三轴速度、速度前馈与跟踪误差。
+    hint: 只有反馈时仍可看速度，飞控内部目标见 PX4 专题。
+    required: [[/mavros/local_position/velocity_local, /mavros/local_position/odom], /mavros/setpoint_raw/local, /mavros/state]
+    optional: [/drone_nav/setpoint_preview]
+    partial: [/mavros/local_position/velocity_local, /mavros/local_position/odom]
+  attitude:
+    name: 姿态与角速度
+    module: flight
+    groups: [姿态与航向, 姿态与角速度]
+    description: 欧拉角、偏航、飞控姿态与角速度目标。
+    hint: 只有 bag 时可看姿态，配对 ULog 补充角速度与飞控目标。
+    required: [[/mavros/local_position/pose, /mavros/local_position/odom, '@ulog']]
+    optional: [/drone_nav/setpoint_preview, /mavros/setpoint_raw/local]
+    ulog: [rate_ctrl_status, vehicle_angular_velocity, vehicle_attitude, vehicle_attitude_setpoint, vehicle_rates_setpoint]
+  navigation:
+    name: 导航跟踪
+    module: flight
+    groups: [导航跟踪]
+    description: 导航里程计、跟踪指令和参考点误差。
+    hint: 需要导航执行器或车顶跟随指令。
+    required: [/drone_nav/odom, [/drone_nav/command, /drone_nav/roof_follow_command]]
+    partial: [/drone_nav/odom]
+  status:
+    name: 飞行状态与对时
+    module: flight
+    groups: [飞行状态]
+    description: 飞行模式、解锁、着地、网关状态及对时。
+    hint: 确认已录飞控状态和对时消息。
+    required: [/mavros/state, /mavros/extended_state, /mavros/timesync_status]
+    optional: [/drone_nav/executor_status, /drone_nav/gateway_status, /drone_nav/input_status, /drone_nav/planner_status, /drone_nav/setpoint_preview, /mavros/estimator_status, /mavros/setpoint_raw/local]
+    partial: [/mavros/state, /mavros/extended_state, /mavros/timesync_status, /drone_nav/gateway_status]
+  px4:
+    name: PX4 内部目标
+    module: control
+    groups: [PX4 内部目标]
+    description: PX4 本地位置与速度环的内部目标、反馈。
+    hint: 请导入包含本地位置及目标的同趟 ULog，并完成时间配对。
+    required: ['@ulog']
+    ulog: [trajectory_setpoint, vehicle_local_position, vehicle_local_position_setpoint]
+  lambda:
+    name: λ 退化与方向
+    module: degeneracy
+    groups: [FAST-LIO 退化, 方向约束]
+    description: 特征谱、空间方向约束、最弱方向和低值区间。
+    hint: 启用 FAST-LIO 退化诊断，或选取同源的离线回放。
+    required: [/fastlio/degeneracy]
+    optional: [/Odometry, /tf_static]
+  localization:
+    name: 定位源对比
+    module: flight
+    groups: [定位对比]
+    description: 定位源相对差异与重定位状态。
+    hint: 检查定位源和坐标系，按需开启 DLL 旁路。
+    required: [[/Odometry, /fastlio/odom_world, /fastlio/vision_odom, /fastlio/velocity], [/mavros/local_position/pose, /mavros/local_position/odom, /drone_nav/odom, /drone_reloc/pose, /dll_localization/pose]]
+    optional: [/dll_localization/correction, /dll_localization/status, /drone_reloc/status, /mavros/local_position/velocity_local, /mavros/odometry/out, /mavros/vision_pose/pose, /mavros/vision_pose/pose_cov]
+    partial: [/Odometry, /fastlio/odom_world, /fastlio/velocity, /drone_reloc/pose, /dll_localization/pose]
+  ekf:
+    name: EKF 融合
+    module: control
+    groups: [EKF 融合]
+    description: 融合创新、估计器状态、偏置和一致性。
+    hint: 请配对带有估计器诊断的 ULog。
+    required: ['@ulog']
+    ulog: [estimator_aid_src_baro_hgt, estimator_aid_src_ev_hgt, estimator_aid_src_ev_pos, estimator_aid_src_ev_vel, estimator_aid_src_ev_yaw, estimator_baro_bias, estimator_selector_status, estimator_sensor_bias, estimator_status, estimator_status_flags, vehicle_air_data, vehicle_attitude, vehicle_local_position]
+  imu:
+    name: IMU 惯性数据
+    module: control
+    groups: [惯性传感器]
+    description: 比较原始惯性数据及 PX4 传感器状态。
+    hint: 录制 IMU，或配对包含传感器数据的 ULog。
+    required: [[/livox/imu, /mavros/imu/data, '@ulog']]
+    ulog: [estimator_selector_status, estimator_status, sensor_combined, sensors_status_imu, vehicle_imu_status]
+  spectrum:
+    name: 频谱与时频图
+    module: control
+    groups: [频谱与峰值, 时频图]
+    description: 连续窗口的功率谱、频谱峰值和时频图。
+    hint: 需要连续采样，工作段过短时仅能显示部分频谱。
+    required: [[/livox/imu, /mavros/imu/data, /mavros/local_position/pose, /mavros/local_position/odom, /mavros/local_position/velocity_local, '@ulog']]
+    optional: [/mavros/setpoint_raw/local]
+    ulog: [actuator_motors, sensor_combined, vehicle_angular_velocity]
+  response:
+    name: 控制响应
+    module: control
+    groups: [控制响应]
+    description: 角速度和速度环的频率响应及阶跃估计。
+    hint: 优先使用配对 ULog。仅有 bag 时需要有效速度目标和反馈，激励不足时不估计。
+    required: [['@ulog', /mavros/local_position/velocity_local, /mavros/local_position/odom], ['@ulog', /mavros/setpoint_raw/local]]
+    ulog: [vehicle_angular_velocity, vehicle_control_mode, vehicle_land_detected, vehicle_local_position, vehicle_local_position_setpoint, vehicle_rates_setpoint]
+  hold:
+    name: 悬停与摆动
+    module: control
+    groups: [悬停与摆动]
+    description: 保持段的定位离散、摆动方向与椭圆。
+    hint: 还需要至少两秒的稳定保持段。
+    required: [[/mavros/local_position/pose, /mavros/local_position/odom, '@ulog'], [/mavros/setpoint_raw/local, '@ulog']]
+    ulog: [vehicle_control_mode, vehicle_land_detected, vehicle_local_position, vehicle_local_position_setpoint]
+  power:
+    name: 电机与电池
+    module: control
+    groups: [动力与分配]
+    description: 电机输出、电池和控制分配。
+    hint: 请导入含电机或电池数据的配对 ULog。
+    required: ['@ulog']
+    ulog: [actuator_motors, battery_status, control_allocator_status, vehicle_control_mode, vehicle_thrust_setpoint, vehicle_torque_setpoint]
+  mission:
+    name: 任务与扫码
+    module: tether
+    groups: [任务过程]
+    description: 任务阶段、目标点与扫码记录。
+    hint: 从实验库导入同趟任务和航点 JSON。
+    required: [['@flight', '@goal']]
+    optional: [/drone_nav/odom]
+  winch:
+    name: 系留与绞盘
+    module: tether
+    groups: [系留与绞盘]
+    description: 绞盘状态、端点距离、径向速度和档位。
+    hint: 检查绞盘状态发布。移动锚点另需端点数据。
+    required: [/tether_winch_control/status]
+    optional: [/drone_nav/odom, /mavros/local_position/odom, /mavros/local_position/pose, /mavros/local_position/velocity_local, /mavros/setpoint_raw/local, /tether_winch_control/endpoints, '@ulog']
+    partial: [/tether_winch_control/endpoints]
+    ulog: [vehicle_attitude, vehicle_thrust_setpoint]
+  car:
+    name: M65 与车顶跟随
+    module: tether
+    groups: [M65 小车, 车顶跟随]
+    description: 小车运动、车顶跟随与车机偏差。
+    hint: 同趟车包和时钟偏移可补充车端信号，车顶误差需要任务跟随记录。
+    required: [['@car', /car/pose, /raw_odom], ['@flight', /drone_nav/roof_follow_command]]
+    optional: [/car/status, /car/twist, /car_motion/status, /cmd_vel, /drone_nav/odom, /drone_reloc/result, /mavros/setpoint_raw/local, /navi_cmd_vel, /navigation_status, /tf_static, /tracked_pose, '@ulog']
+    partial: [/car/pose, /car/status, /raw_odom, '@car', /car_motion/status, /drone_nav/roof_follow_command]
+    ulog: [vehicle_angular_velocity]
+  landing:
+    name: 降落分析
+    module: tether
+    groups: [降落]
+    description: 降落阶段、锚点偏差与降速。
+    hint: 需要有效降落阶段记录。
+    required: [['@flight', /drone_nav/gateway_status], /mavros/extended_state]
+    optional: [/drone_nav/odom, /mavros/local_position/odom, /mavros/local_position/pose, /mavros/local_position/velocity_local, /mavros/setpoint_raw/local]
+    partial: ['@flight', /drone_nav/gateway_status]
