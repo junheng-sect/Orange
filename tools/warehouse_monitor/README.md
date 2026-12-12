@@ -24,11 +24,15 @@
 2. 打开 [底座与任务](http://127.0.0.1:8765/stack)，点击「开始归档」。进度在新标签页显示，刷新或重新打开 [归档进度](http://127.0.0.1:8765/archive) 不会重复启动。关闭标签页后本机服务仍会继续处理。点击「取消归档」停止当前批次，下次再按「开始归档」会复用已校验的文件。
 3. 完整批次自动进入 [Bag Review](http://127.0.0.1:8769/) 的本批实验列表，勾选专题后再分析。部分成功时可直接复盘已有资料，或用「历史补取」逐趟补齐。建图默认收轻量 RC 包，勾选「含原包」再补取对应的原始点云包。
 
-桌面服务读取本机环境或私有 `.env` 的 `LOG_ANALYSIS_DIR`，指向 KIOXIA 的 `Log analysis` 根目录。写入前检查挂载点、归档标记、Linux 卷 UUID 和可用空间。实验按主包起始北京时间保存到 `log/YYYY-MM-DD/HHMMSS_主包名/`。首次批量操作以前次已配对实验为界，旧记录从历史补取。后续按实验身份跨日增量收集，板端目录为 `~/test_data/nav_test`、`bags` 和 `mapping`。每趟先核验主包和可用附件，再通过常驻 MAVROS 读取飞控 SD 卡历史日志。保留设备原件，不自动修复损坏的 bag。
+桌面服务读取本机环境或私有 `.env` 的 `LOG_ANALYSIS_DIR`，指向 KIOXIA 的 `Log analysis` 根目录。写入前检查挂载点、归档标记、Linux 卷 UUID 和可用空间。实验按主包起始北京时间保存到 `log/YYYY-MM-DD/HHMMSS_主包名/`。首次批量操作以前次已配对实验为界，旧记录从历史补取。后续按实验身份跨日增量收集，板端目录为 `~/test_data/nav_test`、`bags` 和 `mapping`。每趟先核验主包和可用附件，保留设备原件，不自动修复损坏的 bag。
+
+如需直连，在开始归档前把飞控 USB 数据线接到运行 `warehouse-monitor` 的电脑，关闭占用飞控串口的程序。飞机包和车包仍从 Orange Pi 读取。已配对的 ULog 和能通过校验的板端副本会直接复用。需要从飞控 SD 卡补取时，桌面服务优先通过唯一可用的 PX4 FMU USB 串口读取。未检测到飞控、有多个候选端口、串口不可用、缺少本机依赖或未收到初始心跳时，自动改走板端常驻 MAVROS。两种链路共用只读 MAVFTP。连上飞控后本批不再切换链路，中断后用「历史补取」重试。
+
+归档页的「PX4 飞控」显示当前链路及回退原因。新配对的实验在 `manifest.json` 的 `pairing.transport` 记录 `usb`、`mavros` 或 `board_copy`，在历史列表中分别显示「本机 USB」「板端 MAVROS」「板端副本」。旧记录没有来源字段时留空。查看历史不会打开 USB 串口。
 
 归档与 ULog 配对、车包配对、录包质量分别显示。阶段一快照缺失时标为未提供，车包只能从板端已回传的副本补取。飞控离线、解锁或心跳过期时停止飞控传输。先按日志 UTC 文件名筛选起始时间前后 5 秒的候选，再核验设备 CRC32、SHA-256 和原始 TIMESYNC 起止窗口。缺少可靠对时、文件损坏或候选不唯一时不自动配对。单份 ULog 读取上限为 256 MiB。
 
-发布桌面工具时随附仓库的 `scripts/flight_archive/`，桌面 Python 需要 `rosbags`、`pyulog`，板端 Python 需要 `pymavlink`。本机需配置 SSH 公钥和已核验的主机密钥。仅在显式操作时通过 SSH 运行只读采集脚本，无需安装板端常驻归档服务。Bag Review 可独立安装为 `~/.local/bin/bag-review`。离线预览禁用归档。回归测试在仓库根执行 `python3 -B -m unittest discover -s scripts/flight_archive -t .`，网页模拟测试执行 `node --test tools/warehouse_monitor/test_archive_ui.cjs`。
+发布桌面工具时随附仓库的 `scripts/flight_archive/`，桌面 Python 需要 `rosbags`、`pyulog`，USB 直连还需要 `pyserial`、`pymavlink` 和串口访问权限。板端 Python 需要 `pymavlink`。本机需配置 SSH 公钥和已核验的主机密钥。仅在显式操作时通过 SSH 运行只读采集脚本，无需安装板端常驻归档服务。Bag Review 可独立安装为 `~/.local/bin/bag-review`。离线预览禁用归档。回归测试在仓库根执行 `python3 -B -m unittest discover -s scripts/flight_archive -t .`，网页模拟测试执行 `node --test tools/warehouse_monitor/test_archive_ui.cjs`。
 
 ## macOS 直连部署
 

@@ -43,7 +43,7 @@
       </div>
       <dl>
         <div><dt>Orange Pi</dt><dd id="board">待连接</dd></div>
-        <div><dt>PX4 飞控</dt><dd id="px4">待检查</dd></div>
+        <div><dt>PX4 飞控</dt><dd><span id="px4">待检查</span><small id="transport"></small></dd></div>
         <div><dt>归档目录</dt><dd id="root">—</dd></div>
         <div><dt>可用空间</dt><dd id="free">—</dd></div>
       </dl>
@@ -74,7 +74,7 @@
         </table>
         <p id="empty">正在读取…</p>
       </div>
-      <p class="hint">查看历史仅扫描板端和本机实验库。可逐趟勾选原始数据包，归档后保留设备上的原文件。</p>
+      <p class="hint">补取飞控日志时优先使用本机 USB，未连接时通过板端 MAVROS 读取。查看历史仅扫描板端和本机实验库，归档后保留设备上的原文件。</p>
     </section>
   </main>
   <template id="entry">
@@ -82,7 +82,7 @@
       <th scope="row"><strong class="name"></strong><small class="time"></small></th>
       <td data-label="飞机 bag"><span class="bag"></span><small class="size"></small></td>
       <td data-label="M65 车包" class="car"></td>
-      <td data-label="PX4 ULog" class="ulog"></td>
+      <td data-label="PX4 ULog"><span class="ulog"></span><small class="ulog-transport"></small></td>
       <td data-label="录包质量" class="quality"></td>
       <td data-label="归档状态"><strong class="status"></strong><small class="note"></small></td>
       <td class="controls">

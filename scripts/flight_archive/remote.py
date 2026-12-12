@@ -1,4 +1,4 @@
-"""Cancellable, read-only SSH access for a single user-initiated batch."""
+"""Cancellable, read-only SSH and local PX4 access for a user-initiated batch."""
 from contextlib import contextmanager
 import hashlib
 import json
@@ -8,6 +8,7 @@ import re
 import select
 import shlex
 import subprocess
+import sys
 import time
 import zlib
 
@@ -50,15 +51,15 @@ class Stream:
                 data = os.read(self.fd, 256 * 1024)
                 self.buffer.extend(data)
                 return bool(data)
-        raise TimeoutError("等待板端数据超时")
+        raise TimeoutError("等待归档数据超时")
 
     def line(self, timeout=75, limit=1024**2):
         while b"\n" not in self.buffer:
             if len(self.buffer) > limit:
-                raise ValueError("板端清单过大")
+                raise ValueError("归档清单过大")
             if not self.more(timeout):
                 if self.buffer:
-                    raise ValueError("板端响应中断")
+                    raise ValueError("归档响应中断")
                 return None
         line, _, self.buffer = self.buffer.partition(b"\n")
         return json.loads(line)
@@ -90,16 +91,19 @@ class Board:
     def __init__(self, host, check, update):
         self.host, self.check, self.update = host, check, update
 
-    @contextmanager
     def command(self, code, *parameters):
-        self.check()
         command = shlex.join(["python3", "-B", "-c", code, *parameters])
-        with subprocess.Popen([*SSH, "--", self.host, command], stdin=subprocess.DEVNULL,
+        return self.process([*SSH, "--", self.host, command], "Orange Pi 连接中断或源文件不可读")
+
+    @contextmanager
+    def process(self, args, error):
+        self.check()
+        with subprocess.Popen(args, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
             try:
                 yield Stream(proc.stdout, self.check)
                 if proc.wait(timeout=6):
-                    raise OSError("Orange Pi 连接中断或源文件不可读")
+                    raise OSError(error)
             finally:
                 if proc.poll() is None:
                     proc.terminate()
@@ -141,11 +145,29 @@ class Board:
         if sha != item["sha256"]:
             raise ValueError("板端文件在传输期间发生变化 " + item["name"])
 
+    @contextmanager
+    def px4_stream(self, starts):
+        """Only an explicit pre-connection refusal can switch the entire batch to MAVROS."""
+        reader = HERE / "px4_reader.py"
+        payload = json.dumps(starts)
+        self.update(ulog_transport="usb", message="正在检查本机 USB 飞控…")
+        with self.process([sys.executable, "-B", str(reader), "--usb", payload],
+                          "本机 USB 读取器意外退出") as stream:
+            first = stream.line(timeout=135)
+            if not first or first["type"] != "unavailable":
+                yield stream, first, "usb"
+                return
+            reason = first["message"]
+
+        self.update(ulog_transport="mavros", usb_note=reason, message="正在通过板端读取飞控日志目录…")
+        with self.command(reader.read_text(), payload) as stream:
+            yield stream, stream.line(timeout=135), "mavros"
+
     def ulogs(self, starts, folder, space):
         """Yield only verified candidates. A partial list must never break a tie."""
-        with self.command((HERE / "px4_reader.py").read_text(), json.dumps(starts)) as stream:
+        with self.px4_stream(starts) as (stream, message, transport):
             expected = None
-            while (message := stream.line(timeout=135 if expected is None else 75)) is not None:
+            while message is not None:
                 kind = message["type"]
                 if kind == "progress":
                     self.update(px4="传输中", message=message["message"],
@@ -174,8 +196,9 @@ class Board:
                     if crc != message["crc32"]:
                         raise ValueError("飞控文件 CRC32 校验失败")
                     yield dict(name=PurePosixPath(path).name, size=spec["size"], sha256=sha,
-                               source="PX4:" + path, crc32=crc), dest
+                               source="PX4:" + path, crc32=crc, transport=transport), dest
                 else:
                     raise ValueError("飞控读取器响应无效")
+                message = stream.line(timeout=75)
             if expected is None or expected:
                 raise OSError("飞控文件读取不完整")

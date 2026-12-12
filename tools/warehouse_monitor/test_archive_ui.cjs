@@ -60,22 +60,26 @@ async function mockPage(t, resolve) {
 }
 
 test('手动开始，进度与取消，刷新不重复归档，部分成功保留复盘链接', async t => {
-  let latest = {...job, state: 'running', progress: 28, done: 1024, total: 2048};
+  let latest = {...job, state: 'running', progress: 28, done: 1024, total: 2048, ulog_transport: 'usb'};
   const {page, requests} = await mockPage(t, action => action === 'cancel' ? {...job, state: 'cancelled'} : latest);
   await page.goto(url + '#start');
   await page.waitForSelector('#cancel:enabled');
   assert.equal(page.url(), url);
   assert.match(await page.textContent('#bytes'), /1 KiB \/ 2 KiB/);
+  assert.equal(await page.textContent('#transport'), '本机 USB');
   assert.equal(await page.textContent('#percent'), '28%');
   await page.reload();
   await page.click('#cancel');
   await page.waitForSelector('[data-state="cancelled"]');
   assert.deepEqual(requests.filter(r => r[1] === 'POST'), [['start', 'POST', {}], ['cancel', 'POST', {}]]);
-  latest = {...job, state: 'partial', message: '已归档 1 趟，另有 1 趟待补齐', rows: [row,
+  latest = {...job, state: 'partial', message: '已归档 1 趟，另有 1 趟待补齐',
+    ulog_transport: 'mavros', usb_note: '未检测到 USB 飞控', rows: [{...row, ulog_transport: 'mavros'},
     {...second, state: 'partial', ulog: '待补取', note: '存在多个候选，未自动配对', archived: false}]};
   await page.click('#start');
   await page.waitForSelector('.summary[data-state="partial"]');
   await page.waitForSelector('#batch');
+  assert.equal(await page.textContent('#transport'), '板端 MAVROS · 未检测到 USB 飞控');
+  assert.deepEqual(await page.locator('.ulog-transport').allTextContents(), ['板端 MAVROS', '']);
   assert.equal(await page.locator('.open:visible').count(), 1);
   assert.equal(await page.isVisible('#stay'), false);
   assert.match(await page.getAttribute('#batch', 'href'), /#library\/2026-12-11%2F230435_tether_test5_000001$/);

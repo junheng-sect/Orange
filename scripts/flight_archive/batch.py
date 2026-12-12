@@ -33,6 +33,7 @@ def summarize(row, doc):
     missing_car = car.get("expected") and not car.get("method")
     notes = doc.get("archive_notes", "")
     row.update(archived=True, bag="已归档", ulog="已配对" if paired else "待补取", note=notes,
+               ulog_transport=(doc.get("pairing") or {}).get("transport", "") if paired else "",
                car="已配对" if car.get("method") else ("待补取" if missing_car else "—"),
                quality=doc.get("recording_quality_state", "未提供"),
                state="done" if paired and not missing_car and not notes else "partial")
@@ -239,7 +240,8 @@ class Batch:
                             match = checked_match(window, candidate)
                             if match:
                                 exp.add(item, lambda _, dest: shutil.copyfile(candidate, dest))
-                                doc.update(status="paired", pairing=dict(match, ulog=item["name"]))
+                                doc.update(status="paired", pairing=dict(
+                                    match, ulog=item["name"], transport="board_copy"))
                             else:
                                 notes.append("板端已有 ULog 时间不符")
                     except Exception as exc:
@@ -272,10 +274,10 @@ class Batch:
         with self.lib.edit(row["run"]) as exp:
             if exp.doc["status"] != "paired":
                 crc = item["crc32"]
-                exp.add({k: v for k, v in item.items() if k != "crc32"},
+                exp.add({k: v for k, v in item.items() if k not in ("crc32", "transport")},
                         lambda _, dest: shutil.copyfile(file, dest))
                 exp.doc.update(status="paired", pairing=dict(
-                    pair, ulog=item["name"], device_crc32=crc, local_crc32=crc,
+                    pair, ulog=item["name"], transport=item["transport"], device_crc32=crc, local_crc32=crc,
                     device_size_bytes=item["size"], crc32_method="PX4 MAVFTP"))
                 exp.publish()
             summarize(row, exp.doc)

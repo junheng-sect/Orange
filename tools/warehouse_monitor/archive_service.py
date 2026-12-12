@@ -95,7 +95,8 @@ def ensure_review(root):
 
 def initial():
     return dict(state="idle", job="", mode="", rows=[], message="等待手动开始", root="", free=None,
-                board="待连接", px4="待检查", progress=0, done=0, total=0, review=False)
+                board="待连接", px4="待检查", ulog_transport="", usb_note="",
+                progress=0, done=0, total=0, review=False)
 
 
 class ArchiveService:

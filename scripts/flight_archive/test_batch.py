@@ -93,7 +93,8 @@ class Board:
             temp = folder / Path(path).name
             temp.write_bytes(data)
             spec = describe(temp)
-            spec.update(source="PX4:" + path, crc32="%08x" % (zlib.crc32(data, 0xffffffff) ^ 0xffffffff))
+            spec.update(source="PX4:" + path, transport="usb",
+                        crc32="%08x" % (zlib.crc32(data, 0xffffffff) ^ 0xffffffff))
             yield spec, temp
 
 
@@ -143,12 +144,15 @@ class BatchTest(unittest.TestCase):
             doc = self.doc(folder)
             self.assertEqual(doc["status"], "paired")
             self.assertTrue(doc["pairing"]["matches"])
+            self.assertEqual(doc["pairing"]["transport"], "usb")
+            self.assertEqual(doc["pairing"]["device_crc32"], doc["pairing"]["local_crc32"])
             self.assertEqual(doc["window"]["offset_ns"], OFFSET)
             self.assertEqual((folder / bag.name).read_bytes(), bag.read_bytes())
             self.assertTrue(all(storage.verified(folder / i["name"], i) for i in doc["files"]))
         self.board.calls.clear()
         self.assertEqual(self.batch(), ("done", []))
         self.assertEqual(self.board.calls, [])
+        self.assertEqual([r["ulog_transport"] for r in self.batch("history")[1]], ["usb", "usb"])
 
     def test_history_then_retry_does_not_persist_a_moving_date_cutoff(self):
         self.trip()
@@ -246,6 +250,7 @@ class BatchTest(unittest.TestCase):
         self.assertNotIn("PX4", self.board.calls)
         self.assertEqual(self.doc(folder)["board_git_commit"], "archived")
         self.assertEqual(self.doc(folder)["pairing"]["ulog"], log.name)
+        self.assertEqual(rows[0]["ulog_transport"], "board_copy")
 
     def test_missing_required_car_stays_partial_until_recovered(self):
         bag, folder = self.trip(name="tether_test5_000001.bag")

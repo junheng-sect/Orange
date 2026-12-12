@@ -1,6 +1,6 @@
-"""通过 SSH 临时运行的 PX4 历史日志读取器。只依赖板端 pymavlink，兼容 Python 3.8。
+"""PX4 历史日志读取器。桌面 --usb 直连，SSH 在板端运行时默认使用 MAVROS。
 
-唯一参数为原 bag 起始 UNIX 纳秒的 JSON 数组。stdout 先给完整候选清单，
+参数为原 bag 起始 UNIX 纳秒的 JSON 数组。stdout 先给完整候选清单，
 每个 file JSON 行后紧跟 size 字节，传输完成后由本机核验 TIMESYNC 配对。
 """
 import contextlib
@@ -8,8 +8,10 @@ from datetime import datetime, timezone
 import json
 import re
 import secrets
+import shutil
 import signal
 import struct
+import subprocess
 import sys
 import time
 import zlib
@@ -32,6 +34,30 @@ EOF, UNSUPPORTED, NOT_FOUND = b"\x06", b"\x07", b"\x0a"
 
 class FileError(Exception):
     """单个日志有问题，允许继续读取清单中的其余候选。"""
+
+
+class UsbUnavailable(Exception):
+    """尚未与 USB 飞控建立会话，允许改走板端。"""
+
+
+def usb_device():
+    from serial.tools.list_ports import comports
+
+    # 只考虑系统枚举出的 PX4 飞控，绝不遍历打开未知串口试探。
+    ports = [p.device for p in comports() if p.vid is not None and
+             ((p.vid, p.pid) == (0x3185, 0x0038) or (p.product or "").startswith("PX4 FMU"))]
+    if not ports:
+        raise UsbUnavailable("未检测到 USB 飞控")
+    if len(ports) != 1:
+        raise UsbUnavailable("检测到多个 USB 飞控端口")
+    device = ports[0]
+    # pySerial 的 exclusive 是协作锁，先检查没有加锁的串口客户端。
+    probe = ["lsof", "-t", device] if sys.platform == "darwin" else ["fuser", "-s", device]
+    if shutil.which(probe[0]):
+        result = subprocess.run(probe, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        if result.returncode == 0:
+            raise UsbUnavailable("USB 串口已被占用")
+    return device
 
 
 def emit(output, kind, **fields):
@@ -71,10 +97,11 @@ def discover(reader, days):
 
 
 class Reader:
-    def __init__(self, link, mode, output):
+    def __init__(self, link, mode, output, relay=True):
         self.link = link
         self.mode = mode
         self.output = output
+        self.relay = relay
         self.peer = None
         self.last_ping = float("-inf")
         self.last_heartbeat = None
@@ -93,7 +120,7 @@ class Reader:
         while time.monotonic() < end:
             self.check()
             now = time.monotonic()
-            if now - self.last_ping >= 1:
+            if self.relay and now - self.last_ping >= 1:
                 # MAVROS quiet mode 只需 PING 保活，不能发地面站心跳。
                 self.link.mav.ping_send(time.time_ns() // 1000, 0, 0, 0)
                 self.last_ping = now
@@ -264,19 +291,39 @@ class Reader:
         return data
 
 
-def run(days, output):
+def run(days, output, usb=False):
     if not days:
         emit(output, "list", candidates=[])
         return
-    from pymavlink import mavutil
+    try:
+        address = usb_device() if usb else RELAY
+        from pymavlink import mavutil
 
-    mode = mavutil.mavlink
-    link = mavutil.mavlink_connection(RELAY, source_system=255,
-                                      source_component=mode.MAV_COMP_ID_MISSIONPLANNER,
-                                      autoreconnect=False)
+        mode = mavutil.mavlink
+        link = mavutil.mavlink_connection(address, source_system=255,
+                                          source_component=mode.MAV_COMP_ID_MISSIONPLANNER,
+                                          autoreconnect=False)
+    except ImportError as exc:
+        if usb:
+            raise UsbUnavailable("本机缺少 pyserial 或 pymavlink") from exc
+        raise
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        if usb:
+            raise UsbUnavailable("USB 串口不可用，请检查权限或占用") from exc
+        raise
     with contextlib.closing(link):
-        reader = Reader(link, mode, output)
-        reader.connect()
+        if usb:
+            try:
+                link.port.exclusive = True
+            except OSError as exc:
+                raise UsbUnavailable("无法独占 USB 串口") from exc
+        reader = Reader(link, mode, output, relay=not usb)
+        try:
+            reader.connect()
+        except TimeoutError as exc:
+            if usb and not reader.peer:
+                raise UsbUnavailable("USB 未收到 PX4 心跳") from exc
+            raise
         candidates = discover(reader, days)
         emit(output, "list", candidates=candidates)
         errors = []
@@ -300,11 +347,17 @@ def interrupted(signum, frame):
 
 def main(argv, output):
     try:
+        usb = argv[:1] == ["--usb"]
+        if usb:
+            argv = argv[1:]
         if len(argv) != 1:
             raise ValueError("只接受一个 JSON 数组参数")
         days = candidate_days(json.loads(argv[0]))
         with contextlib.redirect_stdout(sys.stderr):  # 隔离 pymavlink 诊断输出
-            run(days, output)
+            run(days, output, usb)
+        return 0
+    except UsbUnavailable as exc:
+        emit(output, "unavailable", message=str(exc))
         return 0
     except (Exception, KeyboardInterrupt) as exc:
         with contextlib.suppress(BrokenPipeError):

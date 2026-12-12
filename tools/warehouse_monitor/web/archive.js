@@ -12,6 +12,7 @@ const labels = {
 const rowLabels = {
   pending: '待处理', working: '处理中', done: '已归档', partial: '待补齐', failed: '失败', skipped: '已跳过',
 };
+const transports = {usb: '本机 USB', mavros: '板端 MAVROS', board_copy: '板端副本'};
 const selectedRaw = new Set();
 let snapshot = {state: 'idle', rows: []};
 let poll, countdown, owner, requestNumber = 0, sending = false;
@@ -101,6 +102,7 @@ function drawRows() {
         field.classList.add('warn');
       }
     }
+    cell('.ulog-transport').textContent = transports[r.ulog_transport] || '';
     cell('.status').textContent = rowLabels[r.state] || '待检查';
     cell('.note').textContent = r.note || '';
     const raw = cell('input');
@@ -140,6 +142,7 @@ function render() {
   $('#free').textContent = size(free);
   $('#board').textContent = board;
   $('#px4').textContent = px4;
+  $('#transport').textContent = [transports[snapshot.ulog_transport], snapshot.usb_note].filter(Boolean).join(' · ');
   drawRows();
   showReview();
 }

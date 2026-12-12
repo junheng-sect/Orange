@@ -38,6 +38,7 @@ class FakeLink:
 
     def __init__(self):
         self.mav = self
+        self.port = SimpleNamespace(exclusive=False)
         self.files = {FILE: DATA}
         self.queue = deque([heartbeat()])
         self.pings = self.now = 0
@@ -173,6 +174,72 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.run_reader([]), [dict(type="list", candidates=[])])
         for starts in (["hi"], [True], [0], [2.0], {}):
             self.run_reader(starts, success=False)
+
+    def test_usb_only_opens_a_unique_free_px4_port(self):
+        generic = SimpleNamespace(device="/dev/ttyACM0", vid=1, pid=2, product=None)
+        px = SimpleNamespace(device="/dev/ttyACM1", vid=0x3185, pid=0x0038, product=None)
+        other = SimpleNamespace(device="/dev/cu.usbmodem1", vid=1, pid=2, product="PX4 FMU v5")
+        ports = SimpleNamespace(comports=lambda: devices)
+        with patch.dict(sys.modules, {"serial.tools.list_ports": ports}), \
+                patch.object(px4.shutil, "which", return_value="probe"), \
+                patch.object(px4.subprocess, "run") as probe:
+            for devices in ([], [generic], [px, other]):
+                with self.assertRaises(px4.UsbUnavailable):
+                    px4.usb_device()
+            probe.assert_not_called()
+            devices = [generic, px]
+            probe.return_value.returncode = 0
+            with self.assertRaisesRegex(px4.UsbUnavailable, "占用"):
+                px4.usb_device()
+            probe.return_value.returncode = 1
+            self.assertEqual(px4.usb_device(), px.device)
+            devices = [other]
+            self.assertEqual(px4.usb_device(), other.device)
+
+    def usb(self):
+        def connect(address, **kw):
+            self.assertEqual(address, "/dev/ttyACM1")
+            self.assertFalse(kw["autoreconnect"])
+            return self.link
+
+        fake = SimpleNamespace(mavutil=SimpleNamespace(mavlink=MODE, mavlink_connection=connect))
+        with patch.dict(sys.modules, pymavlink=fake), \
+                patch.object(px4, "usb_device", return_value="/dev/ttyACM1"), \
+                patch.object(px4.time, "monotonic", lambda: self.link.now):
+            output = BytesIO()
+            code = px4.main(["--usb", json.dumps([START])], output)
+            self.assertTrue(self.link.closed)
+            self.assertTrue(self.link.port.exclusive)
+            self.assertEqual(self.link.pings, 0)
+            return code, output.getvalue()
+
+    def test_usb_direct_same_payload_and_no_relay_ping(self):
+        code, output = self.usb()
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(output.splitlines()[0])["type"], "list")
+        self.assertTrue(output.endswith(DATA))
+
+    def test_usb_unavailable_only_before_connect(self):
+        self.link.queue.clear()
+        code, output = self.usb()
+        self.assertEqual((code, json.loads(output)["type"]), (0, "unavailable"))
+        self.link = FakeLink()
+        self.link.queue = deque([heartbeat(armed=True)])
+        code, output = self.usb()
+        self.assertEqual((code, json.loads(output)["type"]), (1, "error"))
+        self.assertEqual(self.link.commands, [])
+        self.link = FakeLink()
+        self.link.on_request = lambda op: True
+        code, output = self.usb()
+        self.assertEqual((code, json.loads(output)["type"]), (1, "error"))
+        self.assertIn("心跳已过期", json.loads(output)["message"])
+
+    def test_local_dependency_and_permission_failures(self):
+        for error in (ImportError(), PermissionError(), px4.UsbUnavailable("未连接")):
+            with patch.object(px4, "usb_device", side_effect=error):
+                output = BytesIO()
+                code = px4.main(["--usb", json.dumps([START])], output)
+                self.assertEqual((code, json.loads(output.getvalue())["type"]), (0, "unavailable"))
 
     def test_corruption_or_size_change_does_not_emit_file(self):
         for flag in ("bad_crc", "changed"):
