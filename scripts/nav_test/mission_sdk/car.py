@@ -44,6 +44,7 @@ class CarMotionClient:
             msg = rospy.wait_for_message('/car_motion/status', String, timeout=5.0)
             self._check_map_id(json.loads(msg.data))
         self.lease_id = '%s-%s' % (self.task_id, uuid.uuid4().hex[:12])
+        self._lease_root, self._lease_seq = self.lease_id, 0
         self.lock = threading.RLock()
         self.status = None
         self.status_at = 0.0
@@ -178,19 +179,35 @@ class CarMotionClient:
             pass
         return self.start
 
-    def navigate(self, guard, *, distance=None):
+    def next_lease(self):
+        # A preparation for the start, a preview and an airborne lap are distinct.
+        with self.lock:
+            if self.sent and not self.arrived:
+                raise TripError('上一段小车运动尚未结束')
+            self._hb_enabled = False
+            self._lease_seq += 1
+            self.lease_id = '%s#%d' % (self._lease_root, self._lease_seq)
+            self.sent = self.arrived = False
+            self.parked = None
+            self.report = {}
+            return self.lease_id
+
+    def start_heartbeat(self):
+        with self.lock:
+            self._hb_enabled = True
+        self._hb_pub.publish(String(data=json.dumps(dict(
+            lease_id=self.lease_id, task_id=self.task_id, stamp=time.time(),
+        ))))
+
+    def navigate(self, guard, *, distance=None, approach=False):
         dist = float(self._last_distance if distance is None else distance)
         self._last_distance = dist
         guard()
         with self.lock:
-            self._hb_enabled = True
             self.sent = True
             self.arrived = False
             self.parked = None
-        # Send one immediate heartbeat before dispatching the goal.
-        self._hb_pub.publish(String(data=json.dumps(dict(
-            lease_id=self.lease_id, task_id=self.task_id, stamp=time.time(),
-        ))))
+        self.start_heartbeat()
         goal = self._GoToGoal(
             distance=dist,
             heartbeat_timeout_s=self.heartbeat_timeout_s,
@@ -219,9 +236,17 @@ class CarMotionClient:
                 st = self._fresh_status()
                 if st.get('state') == 'STOP_UNCONFIRMED':
                     break
-                if st.get('allow_landing') is True:
+                if approach:
+                    if (st.get('track_phase') == 'track_start' and st.get('state') == 'STOPPED'
+                            and st.get('stopped') and st.get('stop_confirmed')):
+                        self.check()
+                        guard()
+                        return self.parked.copy()
+                elif st.get('allow_landing') is True:
                     break
                 time.sleep(0.02)
+            if approach:
+                raise TripError('归位后停车状态未确认')
             self.landing_allowed()
             return self.parked.copy()
         except BaseException:

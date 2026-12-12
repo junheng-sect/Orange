@@ -251,3 +251,11 @@ button[aria-pressed=true] { color: #bdedf2; border-color: #438490; background: #
 .mini-check[data-state=live], .mini-check[data-state=recording], .mini-check[data-state=pairing] { color:var(--cyan); border-color:#387484; background:#102028; }
 .mini-check[data-state=warn] { color:var(--amber); border-color:#6b5832; background:#221d14; }
 .mini-check[data-state=bad] { color:var(--red); border-color:#8b3d39; background:#261414; }
+
+#track-notice {
+  position: sticky; top: 4px; z-index: 3; border: 1px solid currentColor;
+  padding: 8px 10px; border-radius: 6px; font-size: 14px; font-weight: 600;
+  color: var(--cyan); background: #102028;
+}
+#track-notice[data-level=warn] { color: var(--amber); background: #352f23; }
+#track-notice[data-level=ok] { color: var(--green); background: #173026; }

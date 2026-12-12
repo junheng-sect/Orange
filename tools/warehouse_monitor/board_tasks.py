@@ -35,6 +35,7 @@ from task_dispatch import (
     check_damper,
     check_follow,
     check_scan_save_frames,
+    check_track,
     check_vertical,
     task_for,
     vertical_profile,
@@ -76,12 +77,14 @@ CAR_LANDING_OK = "[ OK ] 本趟小车已复核停车，允许车顶下降"
 BAG_SEQ_RE = re.compile(r"_(\d{6,})\.bag\Z")
 BAG_ACTIVE_RE = re.compile(r"_(\d{6,})\.bag\.active\Z")
 CAR_FOLLOW_TASKS = {vertical_profile.TETHER_FOLLOW, vertical_profile.TETHER_FOUR_POINT,
-                    vertical_profile.TETHER_SCAN, vertical_profile.TETHER_SYNC, CONTINUOUS_FOLLOW}
+                    vertical_profile.TETHER_SCAN, vertical_profile.TETHER_SYNC,
+                    vertical_profile.TETHER_TRACK, CONTINUOUS_FOLLOW}
 ATTACH_BAG_PREFIX = {
     vertical_profile.TETHER_FOLLOW: "tether_test2",
     vertical_profile.TETHER_FOUR_POINT: "tether_test3",
     vertical_profile.TETHER_SCAN: "tether_test4",
     vertical_profile.TETHER_SYNC: "tether_test5",
+    vertical_profile.TETHER_TRACK: "tether_test6",
     vertical_profile.TETHER_TASK: "test_indoor_takeoff_land",
     CONTINUOUS_FOLLOW: "continuous_follow",
     HANDFLY_WINCH: "tether_fixed",
@@ -262,6 +265,8 @@ def _trip_params(value):
             params["scanSaveFrames"] = value["scanSaveFrames"]
         if "carMode" in value:
             params["carMode"] = value["carMode"]
+        if "trackId" in value:
+            params["trackId"] = value["trackId"]
         return params
     if value.get("follow"):
         return dict(value["follow"])
@@ -356,7 +361,13 @@ def snapshot(request_id, error=None):
         req_record["checks"] = checks
     response = dict(boot=BOOT, active=active, request=req_record, recent=list(reversed(recent)))
     if active:
-        is_fresh = time.monotonic() - active.get("healthAt", -100) < 2
+        age = time.monotonic() - active.get("healthAt", -100)
+        is_fresh = age < 2
+        if active.get("taskId") == vertical_profile.TETHER_TRACK:
+            # Keep a monotonic validity budget through SSH and the desktop poll cache.
+            active["trackFreshMs"] = max(0, int((2 - age) * 1000))
+            if active["state"] == "wait_arm" and (not is_fresh or active.get("stopRequested")):
+                active.update(state="preparing", message="请保持上锁，等待本趟起点复核")
         active["canCancel"] = active["state"] == "waiting_fcu"
         active["canStop"] = (is_fresh and active.get("safeGround", False)
                              and active["state"] not in {"waiting_fcu", "stopping"}
@@ -380,6 +391,7 @@ def submit(body):
         raise ValueError("下发请求无效或已过期")
     request_id = body["id"]
     task = task_for(catalog(ROOT, board=True), body["taskId"], body["mapKey"])
+    check_track(body, task)
     if type(body["confirmAuto"]) is not bool or (task["automatic"] and not body["confirmAuto"]):
         raise ValueError("请确认自动起飞任务")
     previous = get_record(request_id)
@@ -388,7 +400,7 @@ def submit(body):
             check_vertical(previous)
             check_scan_save_frames(previous)
         if "taskId" in previous and (
-            any(previous.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "damperDeg", "vertical", "follow", "scanSaveFrames", "carMode"))
+            any(previous.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "damperDeg", "vertical", "follow", "scanSaveFrames", "carMode", "trackId"))
             or bool(previous.get("attachBase", False)) != bool(body.get("attachBase", False))
             or bool(previous.get("skipPrewind", False)) != bool(body.get("skipPrewind", False))
         ):
@@ -564,11 +576,12 @@ def script_command(task, damper_deg=None, vertical=None, attach_base=False, out_
         return command
     if task["id"] == "test12_ywl":
         return [str(SCRIPTS / "nav_test12.sh"), "--ywl"]
-    if task["id"] == vertical_profile.TETHER_SYNC:
+    if task["id"] in (vertical_profile.TETHER_SYNC, vertical_profile.TETHER_TRACK):
         if not attach_base:
-            raise ValueError("系流test5 仅支持附着常驻底座运行")
-        command = [str(SCRIPTS / "nav_tether_test5.sh"), "--car-mode",
-                   vertical_profile.validate_car_mode(car_mode)]
+            raise ValueError(task["id"].replace("tether_", "系流") + " 仅支持附着常驻底座运行")
+        command = [str(SCRIPTS / ("nav_" + task["id"] + ".sh"))]
+        if task["id"] == vertical_profile.TETHER_SYNC:
+            command += ["--car-mode", vertical_profile.validate_car_mode(car_mode)]
         if out_dir:
             command += ["--out", str(out_dir)]
         return command
@@ -666,6 +679,9 @@ class FlightStatus:
             rospy.Subscriber("/ywl/status", DiagnosticArray, self.set, callback_args="ywl", queue_size=1),
             rospy.Subscriber("/ywl/odom", Odometry, self.set, callback_args="ywl_pose", queue_size=1),
         ])
+        if task["id"] == vertical_profile.TETHER_TRACK:
+            self.subscribers.append(rospy.Subscriber("/tether_test6/status", String, self.status,
+                                                     callback_args="track", queue_size=1))
         for topic, name in (("/drone_nav/gateway_status", "gateway"), ("/drone_nav/input_status", "input"),
                             ("/drone_reloc/status", "reloc"), ("/drone_reloc/result", "result"),
                             ("/car_motion/status", "car_motion"), ("/rc_record/session", "rc_session")):
@@ -744,7 +760,7 @@ class FlightStatus:
                             and (est.pos_horiz_rel_status_flag or est.pos_horiz_abs_status_flag)
                             and (est.pos_vert_abs_status_flag or est.pos_vert_agl_status_flag))
             nav, gateway = fresh("input", .6) or {}, fresh("gateway", .6) or {}
-            car_motion = fresh("car_motion", 2.5) or {}
+            car_motion = fresh("car_motion", .65 if task["id"] == vertical_profile.TETHER_TRACK else 2.5) or {}
             rc_status = fresh("rc_status", 3.0) or ""
             rc_session = self.latest.get("rc_session", (0, {}))[1] or {}
             loc = fresh("reloc", 2.5) or {}
@@ -777,7 +793,7 @@ class FlightStatus:
             return dict(connected=connected, mode=mode, armed=armed, landed=landed, ground=ground,
                         ready=ready, stream=stream, estimate=estimate, observer_tracking=observer_tracking, observer_note=observer_note,
                         postflight_mode=gateway.get('postflight_mode', ''),
-                        gateway=gateway, car_motion=car_motion,
+                        gateway=gateway, car_motion=car_motion, track=fresh("track", .65) or {},
                         rc_status=rc_status, rc_session=rc_session)
 
 
@@ -899,7 +915,8 @@ class Progress:
                 if not self.vertical_error:
                     for mark in ("tether_test3 终止：", "tether_test3 地面终止：", "系流test3 中止：",
                                  "tether_test4 终止：", "tether_test4 地面终止：", "系流test4 中止：",
-                                 "tether_test5 终止：", "tether_test5 地面终止："):
+                                 "tether_test5 终止：", "tether_test5 地面终止：",
+                                 "tether_test6 终止：", "tether_test6 地面终止：", "系流test6 中止："):
                         if mark in line:
                             self.vertical_error = line.split(mark, 1)[1]
                             break
@@ -1075,6 +1092,38 @@ class Progress:
             )
             return checks
 
+    def _track_stage(self, task, health):
+        """Never inherit WAIT_ARM from an old trip, a log line, or the base's idle lamp."""
+        status, gw, car = (health.get(key) or {} for key in ("track", "gateway", "car_motion"))
+        spec = task["carTrack"]
+        seq = status.get("run_seq")
+        current = (type(seq) is int and seq > 0 and seq == (self.configure_info or {}).get("runSeq")
+                   and seq == gw.get("run_seq") and status.get("track_id") == spec["track_id"])
+        stage = status.get("stage") if current else None
+        if stage == "ABORTED":
+            return "action_done", "本趟已中止，请确认停车和飞控状态"
+        if self.phase == "WAIT_ARM":
+            ready = (stage == "WAIT_ARM" and status.get("ready") is True
+                     and health["ready"] and can_start_on_ground(health, require_posctl=True)
+                     and gw.get("state") in ("ALIGNING", "PREPARED") and not gw.get("reason")
+                     and not gw.get("vertical_aborted") and not self.car_stop_unconfirmed
+                     and car.get("state") in ("READY", "IDLE", "STOPPED") and not car.get("error")
+                     and str(car.get("map_id")) == spec["map_id"]
+                     and car.get("track_id") == spec["track_id"] and car.get("track_phase") == "track_lap"
+                     and all(car.get(k) is True for k in
+                             ("online", "map_ok", "localized", "stopped", "stop_confirmed", "drive_mode_ok")))
+            if ready:
+                return "wait_arm", "小车已就位，请拨通道 6 录包，可在 POSCTL 人工解锁"
+            return "verify_start", "等待本趟起点与飞控复核，请保持上锁"
+        if stage == "APPROACH":
+            return "approach", "小车正在驶向固定起点 A，请保持飞机上锁"
+        if stage == "VERIFY":
+            return "verify_start", "正在复核起点、朝向与停稳状态，请保持上锁"
+        if stage == "LAP":
+            segment = car.get("segment") if car.get("track_id") == spec["track_id"] else None
+            return "running", "车机随动 · " + (segment if segment in ("AB", "BC", "CD", "DA") else "固定跑道")
+        return None
+
     def stage(self, task, health, has_flown, vertical=None, follow=None):
         with self.lock:
             phase, note, finished = self.phase, self.note, self.finished
@@ -1150,6 +1199,10 @@ class Progress:
                         if (task["id"] in CAR_FOLLOW_TASKS or task["id"] == vertical_profile.TETHER_TASK) and has_flown and not health["ground"]:
                             return "action_done", self.vertical_error + "。请飞手接管"
                         return "action_done", self.vertical_error
+                    if task["id"] == vertical_profile.TETHER_TRACK and phase != "DONE":
+                        step = self._track_stage(task, health)
+                        if step is not None:
+                            return step
                     if task["id"] == vertical_profile.TETHER_TASK and phase == "WAIT_ARM" and not self.fixed_winch_ready:
                         return "preparing", "等待固定锚点绞盘就绪"
                     if phase == "DONE":
@@ -1277,6 +1330,7 @@ def supervise(request_id):
         return
     data = catalog(ROOT, board=True)
     task = task_for(data, value["taskId"], value["mapKey"])
+    check_track(value, task)
     attach_base = bool(value.get("attachBase", False))
     require_posctl = task["id"] in vertical_profile.VERTICAL_TASKS or task["id"] == CONTINUOUS_FOLLOW
     rospy.init_node("warehouse_task", anonymous=True, disable_signals=True)
@@ -1397,7 +1451,11 @@ def supervise(request_id):
             if (next_state, next_message) != last_state_note:
                 last_state_note = (next_state, next_message)
                 with progress.lock:
-                    progress.log_message(next_message)
+                    # The transient authorization belongs only in the live, expiring banner.
+                    if task["id"] == vertical_profile.TETHER_TRACK and next_state == "wait_arm":
+                        progress.log_message("起点、停稳和地面预检通过，以当前就位提示为准")
+                    else:
+                        progress.log_message(next_message)
                     script_logs = list(progress.logs)
             value.update(state=next_state,
                          message=next_message,

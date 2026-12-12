@@ -651,6 +651,13 @@ class Monitor:
                        detail=((winch.get("communicationError") or winch.get("reason") or winch.get("mode") or "")
                                if winch else "等待绞盘")),
             car_motion=dict(ok=cm_ok,
+                            mapId=str(cm.get("map_id", "")) if cm else "",
+                            pose=cm.get("pose_xyyaw") if (cm and cm.get("online") and cm.get("map_ok")
+                                                         and cm.get("localized") and now - self.car_motion_at < .65) else None,
+                            trackId=cm.get("track_id") if cm else None,
+                            trackPhase=cm.get("track_phase") if cm else None,
+                            segment=cm.get("segment") if cm else None,
+                            progress=cm.get("progress") if cm else None,
                             state=cm_state or "WAITING",
                             online=bool(cm and cm.get("online")),
                             stopped=bool(cm and cm.get("stopped")),

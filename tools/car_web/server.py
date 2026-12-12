@@ -42,7 +42,13 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
-        if url.path == "/api/winch/status":
+        if url.path == "/api/tether-test6":
+            try:
+                path = DIRECTORY.parents[1] / "src/navigation/car_motion/config/tether_test6.json"
+                self.reply(200, json.loads(path.read_text()))
+            except (OSError, ValueError):
+                self.reply(404, {"error": "未找到固定跑道配置"})
+        elif url.path == "/api/winch/status":
             force = "1" in parse_qs(url.query).get("probe", [])
             self.reply(200, self.winch.probe(force=force))
         else:

@@ -109,6 +109,7 @@
         <button id="btn-select-profile" type="button" hidden>切至所需 Profile</button>
       </div>
 
+      <p id="track-notice" role="status" hidden></p>
       <div class="mission-form-box">
         <div class="profile-row">
           <label for="mission-choice" class="sr-only">附着底座任务</label>
@@ -118,6 +119,15 @@
           <div><dt>流程</dt><dd id="mission-route">—</dd></div>
           <div><dt>结束</dt><dd id="mission-finish">—</dd></div>
         </dl>
+        <div id="track-map" hidden>
+          <canvas id="track-canvas" width="960" height="556" aria-label="M65 车图与固定跑道 A 到 B 到 C 到 D 回 A"></canvas>
+          <div class="track-legend">
+            <strong>M65 车图 · A → B → C → D → A</strong>
+            <span id="track-start"></span>
+            <span id="track-geometry" class="dim"></span>
+            <span id="track-pose"></span>
+          </div>
+        </div>
         <div id="mission-params" class="param-grid" aria-label="本趟任务参数"></div>
         <div id="mission-car-opts" class="opt-grid" hidden>
           <label for="opt-car-mode">M65 导航方式

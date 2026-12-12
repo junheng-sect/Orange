@@ -3,6 +3,7 @@ from bisect import bisect_right
 from collections import deque
 from copy import copy
 import json
+import math
 import threading
 import time
 
@@ -12,7 +13,7 @@ from geometry_msgs.msg import PoseStamped, TwistStamped
 from std_msgs.msg import Empty, String
 from traj_utils.srv import CheckTrajectory
 
-from drone_navigation.core import check_goal_bounds, wrap
+from drone_navigation.core import check_goal_bounds, heading, wrap
 from drone_navigation.msg import NavigationCommand
 from drone_navigation.ros_common import quat, rotation, xyz
 from drone_navigation.srv import SetRoofFollow
@@ -28,6 +29,11 @@ HEAD_SKEW = .22
 HEAD_SKEW_DURATION = .20
 PERIOD = .02
 CLEARANCE_LEASE = .25
+TRACK_YAW_RATE = math.radians(30.)
+TRACK_YAW_ERROR = math.radians(15.)
+TRACK_XY_ERROR = .20
+TRACK_SAMPLE_COLUMNS = ['car_yaw_odom_rad', 'drone_yaw_odom_rad', 'yaw_reference_rad',
+                        'relative_yaw_error_rad', 'xy_error_m', 'relative_z_m']
 
 
 def step_reference(position, velocity, target, feedforward, vmax, amax, dt=PERIOD):
@@ -37,6 +43,30 @@ def step_reference(position, velocity, target, feedforward, vmax, amax, dt=PERIO
 def roof_velocity(transform, offset, car_yaw, twist):
     body = np.asarray(twist[:2]) + twist[2] * np.array([-offset[1], offset[0]])
     return np.linalg.solve(transform[:2, :2], rotate(body, car_yaw))
+
+
+def odom_heading(transform, car_yaw):
+    """Invert the horizontal projection used by capture_roof_offset, including tilt."""
+    x, y = np.linalg.solve(transform[:2, :2], [math.cos(car_yaw), math.sin(car_yaw)])
+    return math.atan2(y, x)
+
+
+def advance_heading(reference, target, dt):
+    """Keep an unwrapped setpoint across +/-pi, filtering on the shortest arc."""
+    if not all(math.isfinite(v) for v in (reference, target, dt)) or dt < 0.:
+        raise MissionAbort('随动航向或时间无效')
+    step = -math.expm1(-dt / .12) * wrap(target - reference)
+    limit = TRACK_YAW_RATE * dt
+    return reference + max(-limit, min(limit, step))
+
+
+def roof_arc_step(transform, offset, yaw, twist, dt):
+    """Exact roof displacement and final velocity over one constant body-twist step."""
+    turn = twist[2] * dt
+    half = turn / 2.
+    scale = math.sin(half) / half if half else 1.
+    delta = roof_velocity(transform, offset, yaw + half, twist) * (dt * scale)
+    return delta, roof_velocity(transform, offset, yaw + turn, twist)
 
 
 def body_velocity(msg):
@@ -93,6 +123,9 @@ class RoofFollow:
         self.first_fault = None
         self.input_times = {}
         self.last_clearance = None
+        self.track_heading = False
+        self.yaw_reference = self.xy_error_m = None
+        self.parked_yaw = None
         self.parked = None
         self.reference = None
         # Only one request is in flight. Reuse its TCPROS connection for this trip;
@@ -178,7 +211,7 @@ class RoofFollow:
                 raise MissionAbort('车姿含无效数值')
             xy, cursor = local[:2], stamp
             velocity = body_velocity(twists[paired][0])
-            if live:
+            if live or (self.track_heading and when >= stamp):
                 # Anchor at the pose epoch, then hold each observed wheel velocity
                 # until its successor. Braking does not erase travel before the stop.
                 after_pose = bisect_right(twist_stamps, stamp)
@@ -189,8 +222,10 @@ class RoofFollow:
                     cursor, velocity = twist_stamps[i], body_velocity(twists[i][0])
             xy, yaw = propagate_car(xy, yaw, velocity, when - cursor)
             roof = self.car.target_above(np.r_[xy, yaw], home_z, self.height)
-            speed = roof_velocity(self.car.car_from_odom, self.car.roof_offset, yaw, body_velocity(twists[feed][0]))
-            return roof, speed, age, abs(when - twist_stamps[feed])
+            twist = body_velocity(twists[feed][0])
+            speed = roof_velocity(self.car.car_from_odom, self.car.roof_offset, yaw, twist)
+            result = roof, speed, age, abs(when - twist_stamps[feed])
+            return result + (yaw, twist) if self.track_heading else result
 
         return evaluate(now, True), evaluate(odom_stamp, False)
 
@@ -205,6 +240,20 @@ class RoofFollow:
         now = rospy.Time.now().to_sec()
         self._telemetry(now, now, home_z)
 
+    def check_carried(self, home_z):
+        # Compare simultaneous estimates, including the direction of the
+        # measured roof offset. A sliding aircraft must not redefine home.
+        odom = self.drone.s.odom
+        if not is_msg_fresh(odom, self.drone.s.odom_at, MAX_AGE):
+            raise MissionAbort('载机归位期间飞机里程计过期')
+        _, sample = self._telemetry(rospy.Time.now().to_sec(), odom.header.stamp.to_sec(), home_z)
+        measured = xyz(odom.pose.pose.position)
+        yaw = heading(self.car.car_from_odom[:3, :3], yaw_of(odom.pose.pose.orientation))
+        if (np.linalg.norm(measured[:2] - sample[0][:2]) > .05
+                or abs(measured[2] - home_z) > .10
+                or abs(wrap(yaw - sample[4] - self.car.roof_yaw_offset)) > math.radians(5.)):
+            raise MissionAbort('归位期间机车相对位置或航向改变')
+
     def start(self, home_z, yaw, axis, guard):
         self.require_inputs(home_z)
         run_seq = self.drone.s.get('gateway_status', 'run_seq')
@@ -212,6 +261,7 @@ class RoofFollow:
             raise MissionAbort('网关没有本趟 run_seq')
         p, _, _ = self.drone.pose()
         self.reference = (p[:2].copy(), np.zeros(2), np.zeros(2))
+        self.yaw_reference = yaw
         self._mode(run_seq, True, guard)
         self.worker = threading.Thread(target=self._run, args=(run_seq, home_z, yaw, axis),
                                        daemon=True, name='roof-follow')
@@ -277,6 +327,7 @@ class RoofFollow:
         checked = time.monotonic()
         check_at, pending, previous = -np.inf, None, checked - PERIOD
         last_sample = -np.inf
+        last_command_at = None
         vmax = min(.45, self.drone.cfg['max_vel'])
         amax = min(.40, self.drone.cfg['max_acc'])
         z = home_z + self.height
@@ -291,7 +342,9 @@ class RoofFollow:
                                             odom_age_s=stamp.to_sec()-stamp_s if stamp_s is not None else None)
                     raise MissionAbort('飞机里程计过期')
                 now, sample_stamp = stamp.to_sec(), odom.header.stamp.to_sec()
-                (target, feed, age, twist_age), (roof, roof_speed, _, _) = self._telemetry(now, sample_stamp, home_z)
+                live, sampled = self._telemetry(now, sample_stamp, home_z)
+                target, feed, age, twist_age = live[:4]
+                roof, roof_speed = sampled[:2]
                 parked = self.parked
                 if parked is not None:
                     target, feed = parked, np.zeros(2)
@@ -299,6 +352,27 @@ class RoofFollow:
                 velocity = rotation(quat(odom.pose.pose.orientation)) @ xyz(odom.twist.twist.linear)
                 if not np.isfinite(np.r_[p, velocity]).all():
                     raise MissionAbort('飞机里程计含无效数值')
+                if self.track_heading:
+                    # Commands use the live prediction. Guards and error decomposition use
+                    # the car state at the aircraft odometry stamp, never the live heading.
+                    car_yaw, twist = live[4:]
+                    transform = self.car.car_from_odom
+                    offset = self.car.roof_yaw_offset
+                    desired = odom_heading(transform, car_yaw + offset) if parked is None else self.parked_yaw
+                    yaw_dt = 0. if last_command_at is None else max(0., now - last_command_at)
+                    yaw = advance_heading(yaw, desired, yaw_dt)
+                    last_command_at = now
+                    self.yaw_reference = yaw
+                    measured = yaw_of(odom.pose.pose.orientation)
+                    tangent = odom_heading(transform, sampled[4])
+                    axis = (math.cos(tangent), math.sin(tangent))
+                    yaw_error = wrap(heading(transform[:3, :3], measured) - sampled[4] - offset)
+                    self.xy_error_m = float(np.linalg.norm(p[:2] - roof[:2]))
+                    self.input_times.update(relative_yaw_error_rad=yaw_error, xy_error_m=self.xy_error_m)
+                    if abs(yaw_error) > TRACK_YAW_ERROR + 1e-9:
+                        raise MissionAbort('车机相对航向误差 %.2f° 超过 15°' % math.degrees(yaw_error))
+                    if self.xy_error_m > TRACK_XY_ERROR + 1e-9:
+                        raise MissionAbort('车顶水平误差 %.1f mm 超过 200 mm' % (self.xy_error_m * 1000.))
                 dt = max(.001, wall - previous)
                 previous = wall
                 if not shaped:
@@ -329,11 +403,19 @@ class RoofFollow:
                     future = self.reference
                     prediction = copy(estimate)
                     points = [p, stop_actual, p, ref]
+                    future_target, future_feed = target_xy, feed
                     for n in range(1, 8):
-                        future_target = target_xy + feed * (.05 * n)
-                        if shaped and parked is None:
-                            future_target = prediction.update(future_target, feed, pose_stamp, .05)
-                        future = advance(future, future_target, feed, vmax, amax, .05, shaped)
+                        if self.track_heading and parked is None:
+                            delta, future_feed = roof_arc_step(transform, self.car.roof_offset,
+                                                               car_yaw + twist[2] * .05 * (n - 1), twist, .05)
+                            future_target = future_target + delta
+                            if shaped:
+                                future_target = prediction.update(future_target, delta / .05, pose_stamp, .05)
+                        else:
+                            future_target = target_xy + feed * (.05 * n)
+                            if shaped and parked is None:
+                                future_target = prediction.update(future_target, feed, pose_stamp, .05)
+                        future = advance(future, future_target, future_feed, vmax, amax, .05, shaped)
                         points.append(np.r_[future[0], z])
                     if shaped:
                         # GridMap::checkPath accepts at most 2000 poses per request.
@@ -345,8 +427,11 @@ class RoofFollow:
                 if sample_stamp > last_sample:
                     error = p[:2] - roof[:2]
                     along, cross = np.dot(error, axis), np.dot(error, [-axis[1], axis[0]])
-                    self.samples.append([sample_stamp, float(along), float(cross), float(np.linalg.norm(roof_speed)),
-                                         float(np.linalg.norm(vel)), float(np.linalg.norm(velocity[:2])), age, twist_age])
+                    row = [sample_stamp, float(along), float(cross), float(np.linalg.norm(roof_speed)),
+                           float(np.linalg.norm(vel)), float(np.linalg.norm(velocity[:2])), age, twist_age]
+                    if self.track_heading:
+                        row.extend([tangent, measured, yaw, yaw_error, self.xy_error_m, float(p[2] - home_z)])
+                    self.samples.append(row)
                     last_sample = sample_stamp
                 cmd = NavigationCommand()
                 cmd.header.stamp, cmd.header.frame_id, cmd.generation = stamp, 'drone_odom', run_seq

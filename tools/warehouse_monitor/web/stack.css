@@ -264,3 +264,11 @@
 @media (max-width: 640px) {
   .module-grid, .checks-grid, .param-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+#track-map { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+#track-canvas { width: 100%; min-width: 0; flex: 1.5 1 310px; border-radius: 5px; background: #101b26; }
+.track-legend { display: grid; flex: 1 1 180px; gap: 7px; font-size: 13px; }
+.track-legend strong { color: #63efe7; }
+#track-start { color: #ffcb74; }
+#track-geometry { white-space: pre-line; }
+#track-pose[data-live=true] { color: #ff934f; }

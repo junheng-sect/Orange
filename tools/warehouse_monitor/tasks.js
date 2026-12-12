@@ -1,3 +1,4 @@
+import { TRACK, TRACK_CONFIRM, paintTrackHint, stampTrack } from "./tether_track.js";
 import { ConeGeometry, Group, Mesh, MeshBasicMaterial, SphereGeometry, Vector3 } from "three";
 import { CSS2DObject } from "three/addons/renderers/CSS2DRenderer.js";
 import { wideLine } from "./scene_parts.js";
@@ -5,7 +6,7 @@ import { wideLine } from "./scene_parts.js";
 const byId = id => document.getElementById(id);
 const terminal = new Set(["done", "failed", "cancelled", "expired"]);
 const labels = {
-  queued: "等待上电", waiting_fcu: "等待启动", preparing: "定位与预检",
+  approach: "驶向起点 A", verify_start: "起点复核", queued: "等待上电", waiting_fcu: "等待启动", preparing: "定位与预检",
   wait_pilot: "等待遥控起飞", wait_offboard: "等待遥控切 OFFBOARD",
   wait_arm: "等待遥控解锁", running: "执行中", action_done: "动作结束，等待收尾",
   ev_interrupted: "外部里程计中断",
@@ -14,7 +15,7 @@ const labels = {
   sending: "正在派发", unconfirmed: "回执未确认（不重发）",
 };
 const stateLevel = {
-  done: "ok", action_done: "ok",
+  approach: "warn", verify_start: "warn", done: "ok", action_done: "ok",
   failed: "bad", expired: "bad", ev_interrupted: "warn",
   cancelled: "warn", queued: "warn", waiting_fcu: "warn", stopping: "warn",
   running: "live", preparing: "live", wait_pilot: "live", wait_offboard: "live", wait_arm: "live", delivered: "live",
@@ -371,6 +372,7 @@ export function createTasks({ rig, focusRoute, redraw }) {
     const request = status?.request;
     const active = status?.board?.active;
     const current = active ?? request;
+    const label = paintTrackHint(status, stackStatus, data.tasks.find(t => t.id === TRACK), busy, paintStatus);
     paintScan(active);
     const sel = selected();
     const reqProfile = sel?.attachProfile || "";
@@ -438,10 +440,10 @@ export function createTasks({ rig, focusRoute, redraw }) {
     const region = !task?.mapId ? "" : task.id.startsWith("test_indoor") || task.id.startsWith("tether_test") ? "室内 " : "室外 ";
     const taskLabel = task ? (task.mission ? task.title : `${region}${task.label} · ${task.title}`) : "当前任务";
     labelEl.textContent = taskLabel;
-    const phaseText = (labels[current.state] ?? current.state)
+    const phaseText = (label || labels[current.state] || current.state)
       + (active && !status.online ? " · 连接中断" : "");
     phaseEl.textContent = phaseText;
-    phaseEl.dataset.level = active && !status.online ? "warn" : (stateLevel[current.state] || "");
+    phaseEl.dataset.level = label || (active && !status.online) ? "warn" : (stateLevel[current.state] || "");
 
     const mode = status.online && active?.mode ? ` · 飞控 ${active.mode}` : "";
     let fallbackText = ((request?.state === "queued" && active?.id !== request.id)
@@ -485,6 +487,7 @@ export function createTasks({ rig, focusRoute, redraw }) {
     clearTimeout(timer);
     if (document.hidden) return;
     const serial = ++requestSerial;
+    const sent = performance.now();
     try {
       const response = await fetch("/task");
       if (!response.ok) throw Error("读取任务状态失败");
@@ -494,14 +497,14 @@ export function createTasks({ rig, focusRoute, redraw }) {
         const next = sRes.ok ? await sRes.json() : null;
         if (serial === requestSerial) stackStatus = next;
       } catch { if (serial === requestSerial) stackStatus = null; }
-      if (serial === requestSerial) accept(snapshot);
+      if (serial === requestSerial) accept(stampTrack(snapshot, sent));
     } catch (error) {
       if (serial === requestSerial) {
         if (status) accept({ ...status, online: false });
         else report(error.message);
       }
     }
-    if (serial === requestSerial) timer = setTimeout(poll, 1500);
+    if (serial === requestSerial) timer = setTimeout(poll, status?.board?.active?.taskId === TRACK ? 500 : 1500);
   }
 
   async function action(verb, body) {
@@ -547,6 +550,7 @@ export function createTasks({ rig, focusRoute, redraw }) {
   function payload(task, confirmAuto) {
     nextId ??= randomId();
     const body = { id: nextId, taskId: task.id, mapKey: task.mapId === null ? "" : map.key, confirmAuto };
+    if (task.carTrack) body.trackId = task.carTrack.track_id;
     const input = byId("task-damper");
     if (task.id === "test_indoor3_5" && input.value !== "") body.damperDeg = input.valueAsNumber;
     if (task.verticalParameters) {
@@ -606,8 +610,10 @@ export function createTasks({ rig, focusRoute, redraw }) {
       confirmation = body;
       byId("task-delay").textContent = String(body.vertical?.delay ?? task.delay ?? 3);
       const summary = byId("task-vertical-confirm");
-      summary.hidden = !body.vertical && !body.follow;
-      if (body.vertical) {
+      summary.hidden = !body.vertical && !body.follow && !task.carTrack;
+      if (task.carTrack) {
+        summary.textContent = TRACK_CONFIRM + "起飞后在车顶上方 0.70 m 随车跑一圈。";
+      } else if (body.vertical) {
         const prewind = task.id === "tether_test1" ? "保持小车静止，飞控上锁时绞盘会先预收。" : "";
         const distance = body.vertical.distance ?? 1;
         const follow = task.id === "tether_test2" ? `上锁预收，飞机先飞 ${distance} m，停稳后小车跟进 ${distance} m。确认停车并对准车顶后下降。` : "";
@@ -641,7 +647,7 @@ export function createTasks({ rig, focusRoute, redraw }) {
     const task = selected();
     if (task?.fixed) focusRoute(task.points);
   });
-  document.addEventListener("visibilitychange", () => void poll());
+  document.addEventListener("visibilitychange", () => document.hidden ? paintStatus() : void poll());
   ensureEmptyHint();
   fetch("/tasks").then(response => {
     if (!response.ok) throw Error("任务目录不可用");

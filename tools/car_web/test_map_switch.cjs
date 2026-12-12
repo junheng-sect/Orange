@@ -327,3 +327,25 @@ test('绕线器徽章、档位、输入、发送锁、强制探测和切图互�
   await page.clock.fastForward(3100);
   await nextPoll;
 });
+
+test('test6 固定车图匹配后显示，只读叠加，不随点位或同尺寸错图出现', async t => {
+  const page = await consolePage(t);
+  await page.evaluate(() => {
+    test6Track = { floor_id: '100', map_id: '10001',
+      points: [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]], breaks: [0, 1, 2, 3, 4],
+      grid: { width: 2, height: 2, resolution: .05, origin: [0, 0], data: [0, 0, 0, 0] } };
+    car.emit('/map', { ...car.grid(0), header: { frame_id: 'map' } });
+  });
+  assert.equal(await page.evaluate(() => trackVisible()), true);
+  await page.evaluate(() => {
+    drawTrack();
+    car.emit('/map', { ...car.grid(100), header: { frame_id: 'map' } });
+  });
+  assert.equal(await page.evaluate(() => trackVisible()), false);
+  await page.evaluate(() => {
+    car.emit('/map', { ...car.grid(0), header: { frame_id: 'map' } });
+    car.emit('/current_floormap', car.next);
+  });
+  assert.equal(await page.evaluate(() => trackVisible()), false);
+  assert.equal(await page.evaluate(() => car.log.some(m => m.op === 'publish')), false);
+});

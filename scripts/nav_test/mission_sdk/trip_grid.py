@@ -1,4 +1,4 @@
-"""One EGO occupancy map per dispatched test5. The stdin pipe is the ownership lease."""
+"""One EGO occupancy map per dispatched follow mission. The stdin pipe is the ownership lease."""
 from pathlib import Path
 import subprocess
 import time
@@ -13,10 +13,10 @@ from .runtime import MissionAbort, say
 
 
 class TripGrid:
-    def __init__(self, map_id, directory):
+    def __init__(self, map_id, directory, task='tether_test5'):
         self.map_id = map_id
         self.directory = Path(directory)
-        self.name = '/tether_test5_grid_' + uuid.uuid4().hex
+        self.name = '/' + task + '_grid_' + uuid.uuid4().hex
         self.check_name = self.name + '/check_trajectory'
         self.path = rospy.ServiceProxy(self.check_name, CheckTrajectory)
         self.entry = rospy.ServiceProxy(self.name + '/check_entry', CheckTrajectory)

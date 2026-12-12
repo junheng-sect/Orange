@@ -5,12 +5,15 @@ import queue
 import threading
 import time
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import numpy as np
 
+from car_motion import track
 from car_motion.m65_core import (
     ANDROID_LOC, CUSTOM_PATH, DRIVER, FLOOR, GOAL, GRID, LOC, NAV, ODOM, PLAN, POSE, SCAN, STOP,
-    M65Link, MotionError,
+    M65Link, MotionError, TrackProgress, pose_msg,
 )
 
 
@@ -212,6 +215,239 @@ class ParkingLimitTests(unittest.TestCase):
                                        twist=dict(twist=dict(linear=dict(x=v, y=0.), angular=dict(z=w)))), now)
                 self.assertEqual(link.stopped(), still)
                 self.assertEqual(bool(link.error), not still)
+
+
+class TrackMotionTests(unittest.TestCase):
+    """Feed the real preparation and execution loops synthetic map-frame telemetry."""
+
+    def setUp(self):
+        self.link = M65Link('ws://mock', track.MAP_ID)
+        self.link.connected = True
+        self.now = 100.
+        self.published = []
+        self.plans = []
+        self.link._send = self.send
+        self.link.latest.update({
+            FLOOR: (self.now, dict(mapId=track.MAP_ID, floorId=track.FLOOR_ID)),
+            LOC: (self.now, dict(data=3)),
+        })
+        grid = track.GRID
+        info = dict(width=grid['width'], height=grid['height'], resolution=grid['resolution'],
+                    origin=pose_msg([*grid['origin'], 0.])['pose'])
+        self.map_msg = dict(header=dict(frame_id='map'), info=info, data=list(grid['data']))
+        self.link.observe(GRID, self.map_msg, self.now)
+        clock = patch('car_motion.m65_core.time')
+        self.clock = clock.start()
+        self.addCleanup(clock.stop)
+        self.clock.monotonic.side_effect = lambda: self.now
+        self.clock.time.side_effect = lambda: self.now
+        self.clock.sleep.side_effect = lambda dt: self.frame(track.START)
+        self.hold(track.START)
+
+    def send(self, frame):
+        if frame['op'] == 'call_service':
+            self.assertEqual(frame['service'], PLAN)
+            self.plans.append(frame)
+            self.link.plan = {'path': [frame['args']['start'], frame['args']['goal']]}
+            return
+        self.published.append(frame)
+        self.link.observe(frame['topic'], frame['msg'], self.now)
+        if frame['topic'] in (GOAL, CUSTOM_PATH):
+            self.link.observe(NAV, dict(status=1), self.now)
+
+    def frame(self, pose, v=0., w=0.):
+        self.now += .2
+        p = pose_msg(pose)
+        p['header']['stamp'] = dict(secs=int(self.now), nsecs=int(self.now % 1 * 1e9))
+        self.link.observe(POSE, p, self.now)
+        odom = dict(header=p['header'], twist=dict(twist=dict(linear=dict(x=v, y=0.), angular=dict(z=w))))
+        self.link.observe(ODOM, odom, self.now)
+        self.link.observe(DRIVER, dict(MotorEnabled=0), self.now)
+        self.link.latest[SCAN] = (self.now, np.empty((0, 2)))
+
+    def hold(self, pose):
+        for _ in range(13):
+            self.frame(pose)
+
+    def prepare(self, mode):
+        return self.link.prepare_route(mode, track.LENGTH, lambda: None)
+
+    def run_route(self, mode, points, samples, parked=track.START):
+        samples = iter(samples)
+
+        def tick(_dt):
+            item = next(samples, None)
+            if item is not None:
+                self.frame(*item)
+            else:
+                self.frame(parked)
+                if not self.link.arrived:
+                    self.link.observe(NAV, dict(status=2, x=track.START[0], y=track.START[1]), self.now)
+
+        self.clock.sleep.side_effect = tick
+        return self.link.navigate(track.LENGTH, lambda: None, prepared=(mode, points))
+
+    def test_noop_at_start_then_one_lap_with_tangents_and_verified_stop(self):
+        self.prepare('track_start')
+        self.assertTrue(self.link.report['already_at_start'])
+        self.assertFalse(self.published or self.plans)
+        self.assertFalse(self.link.snapshot()['lap_complete'])
+        path = self.prepare('track_lap')
+        np.testing.assert_allclose(self.link.report['plan_xyyaw'], track.POINTS)
+        result = self.run_route('track_lap', path, ((p, .15, 0.) for p in track.POINTS))
+        self.assertTrue(track.at_start(result))
+        self.assertEqual([m['topic'] for m in self.published], [CUSTOM_PATH])
+        entries = self.published[0]['msg']['poseEntrys']
+        self.assertEqual(len(entries), len(track.POINTS))
+        for e, p in zip(entries, track.POINTS):
+            self.assertEqual(e['orientation'], pose_msg(p)['pose']['orientation'])
+            self.assertEqual((e['point_line_speed'], e['point_angular_speed']), (.15, .40))
+        snap = self.link.snapshot()
+        self.assertTrue(snap['lap_complete'] and snap['stopped'])
+        self.assertEqual((snap['track_id'], snap['track_phase'], snap['segment'], snap['progress']),
+                         (track.TRACK_ID, 'track_lap', 'DA', 1.))
+        self.assertGreaterEqual(self.now - self.link.quiet, 2.)
+
+    def test_approach_absolute_goal_or_turn_only(self):
+        for delta in ([.6, -.2, 1.], [0., 0., 1.]):
+            with self.subTest(delta=delta):
+                self.link.reset_trip()
+                start = track.START + delta
+                self.hold(start)
+                path = self.prepare('track_start')
+                self.assertFalse(self.link.report['already_at_start'])
+                samples = ((p, .1 if delta[0] else 0., .2) for p in np.linspace(start, track.START, 30))
+                self.run_route('track_start', path, samples)
+                self.assertEqual(self.published[-1]['topic'], GOAL)
+                self.assertEqual(self.published[-1]['msg'], pose_msg(track.START))
+                self.assertFalse(self.link.snapshot()['lap_complete'])
+        self.assertEqual(len(self.plans), 1)
+        self.assertEqual(self.plans[0]['args']['goal'], pose_msg(track.START))
+
+    def test_near_a_cannot_skip_the_lap_or_leave_the_corridor(self):
+        position = TrackProgress(track.POINTS[:, :2], True)
+        position.update(track.POINTS[-1])
+        self.assertEqual(position.progress, 0.)
+        self.assertEqual(position.segment, 'AB')
+        for p in (track.POINTS[track.BREAKS[2]], track.START + [0., 0., .55], track.START + [-.13, 0., 0.]):
+            with self.assertRaises(MotionError):
+                position.update(p)
+        seen = []
+        for p in track.POINTS:
+            previous = position.progress
+            position.update(p)
+            self.assertGreaterEqual(position.progress, previous)
+            if not seen or position.segment != seen[-1]:
+                seen.append(position.segment)
+        self.assertEqual(seen, ['AB', 'BC', 'CD', 'DA'])
+        self.assertAlmostEqual(position.progress, 1.)
+
+    def test_unexpected_arrival_and_unaligned_park_are_failures(self):
+        path = self.prepare('track_lap')
+        with self.assertRaisesRegex(MotionError, '提前报告到达'):
+            self.run_route('track_lap', path, [(track.START, .02)])
+        self.assertFalse(self.link.snapshot()['lap_complete'])
+        self.link.reset_trip()
+        self.hold(track.START)
+        path = self.prepare('track_lap')
+        with self.assertRaisesRegex(MotionError, '停车误差'):
+            self.run_route('track_lap', path, ((p, .15) for p in track.POINTS), track.START + [0., 0., .1])
+        self.assertFalse(self.link.snapshot()['lap_complete'])
+
+    def test_waiting_lap_keeps_watching_far_bend_and_latches_errors(self):
+        path = self.prepare('track_lap')
+        self.link.check_waiting_lap()
+        self.assertFalse(self.link.error)
+        xy = path[45] - track.START[:2]
+        a = track.START[2]
+        laser = np.array([[math.cos(a), math.sin(a)], [-math.sin(a), math.cos(a)]]) @ xy
+        self.link.latest[SCAN] = (self.now, laser[None])
+        self.link.check_waiting_lap()
+        self.assertIn('实时激光障碍', self.link.snapshot()['error'])
+        self.frame(track.START)
+        self.link.check_waiting_lap()
+        with self.assertRaisesRegex(MotionError, '激光障碍'):
+            self.prepare('track_lap')
+        self.assertFalse(self.published)
+        self.assertTrue(self.link.stop_and_verify()[0])
+        self.assertFalse(self.link.snapshot()['track_phase'])
+        self.prepare('track_lap')
+        self.link.latest[LOC] = (self.now, dict(data=1))
+        self.link.check_waiting_lap()
+        self.assertIn('定位未就绪', self.link.snapshot()['error'])
+
+    def test_waiting_lease_renewal_and_watchdog_with_noetic_adapter(self):
+        try:
+            from car_motion.node import CarMotionNode
+        except ModuleNotFoundError as exc:
+            if exc.name not in ('rospy', 'actionlib'):
+                raise
+            self.skipTest('ROS adapter requires the Noetic test container')
+        node = CarMotionNode.__new__(CarMotionNode)
+        node.link = self.link
+        node.op_lock, node.state_lock = threading.Lock(), threading.RLock()
+        node.shutdown_event = threading.Event()
+        node.default_hb_timeout, node.stop_timeout_s = .8, 4.
+        node.lease_active, node.lease_id, node._abort_reason = False, '', ''
+        node.publish_status = Mock()
+
+        def prepare(lease_id):
+            return node._prepare_motion(SimpleNamespace(mode='track_lap', distance=track.LENGTH, lease_id=lease_id))
+
+        def pulse(lease_id):
+            node._on_heartbeat(SimpleNamespace(data=json.dumps(dict(lease_id=lease_id))))
+
+        with patch('car_motion.node.time', self.clock):
+            self.assertTrue(prepare('mission#1').success)
+            for _ in range(55):  # Dispatch ticket expires while the operator is still deciding.
+                self.frame(track.START)
+                pulse('mission#1')
+                node._watch_waiting_lap()
+            self.assertTrue(prepare('mission#2').success)
+            token = node.prepared_route
+            for stale in ('other#3', 'mission#1', 'mission#2', 'mission', 'mission#bad'):
+                self.assertFalse(prepare(stale).success)
+                self.assertIs(node.prepared_route, token)
+            server = Mock()
+            node._run_action(SimpleNamespace(lease_id='mission#1'), server, use_prepared=True)
+            server.set_aborted.assert_called_once()
+            bad_goal = SimpleNamespace(lease_id='mission#2', distance=track.LENGTH, heartbeat_timeout_s=9.)
+            node._run_action(bad_goal, server, use_prepared=True)
+            self.assertEqual(server.set_aborted.call_count, 2)
+            self.assertIs(node.prepared_route, token)
+            for _ in range(5):
+                self.frame(track.START)
+                pulse('mission#1')
+            pulse('mission#2')  # A late message cannot revive the lease.
+            node._watch_waiting_lap()
+            self.assertFalse(node.lease_active)
+            self.assertIsNone(node.prepared_route)
+            self.assertEqual([m['topic'] for m in self.published], [STOP])
+            self.assertTrue(node.stop_confirmed)
+            self.assertFalse(self.link.snapshot()['track_phase'])
+
+    def test_map_heading_and_new_obstacle_block_dispatch(self):
+        self.link.latest[FLOOR][1]['floorId'] = 'wrong'
+        with self.assertRaisesRegex(MotionError, '楼层'):
+            self.prepare('track_start')
+        self.link.latest[FLOOR][1]['floorId'] = track.FLOOR_ID
+        self.map_msg['data'][0] = 0
+        self.link.observe(GRID, self.map_msg, self.now)
+        with self.assertRaisesRegex(MotionError, '地图栅格'):
+            self.prepare('track_lap')
+        self.map_msg['data'][0] = track.GRID['data'][0]
+        self.link.observe(GRID, self.map_msg, self.now)
+        self.hold(track.START + [0., 0., .11])
+        with self.assertRaisesRegex(MotionError, '起点'):
+            self.prepare('track_lap')
+        self.link.reset_trip()
+        self.hold(track.START)
+        path = self.prepare('track_lap')
+        grid = self.link.latest[GRID][1]
+        self.link.latest[GRID] = (self.now, (path[45:46], grid[1], grid[2]))
+        with self.assertRaisesRegex(MotionError, '净空不足'):
+            self.link.navigate(track.LENGTH, lambda: None, prepared=('track_lap', path))
+        self.assertFalse(self.published)
 
 
 class CarMotionCoreTests(unittest.TestCase):

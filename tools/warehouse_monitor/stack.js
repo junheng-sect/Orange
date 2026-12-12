@@ -1,15 +1,16 @@
+import { TRACK, TRACK_CONFIRM, paintTrackMap, paintTrackHint, stampTrack } from "./tether_track.js";
 import { startDroneStatus } from "./drone-status.js";
 
 const byId = id => document.getElementById(id);
 const TERMINAL = new Set(["done", "failed", "cancelled", "expired"]);
-const ATTACH_TASK_ORDER = ["tether_test5", "tether_test4", "tether_test3", "tether_test2", "tether_test1", "continuous_follow", "handfly_winch"];
+const ATTACH_TASK_ORDER = [TRACK, "tether_test5", "tether_test4", "tether_test3", "tether_test2", "tether_test1", "continuous_follow", "handfly_winch"];
 const MODULE_ORDER = [
   "fusion", "reloc", "car_bridge", "recorder",
   "winch", "car_motion", "drone_gateway", "ego_planner", "camera_scan",
 ];
 
 const TASK_LABELS = {
-  queued: "等待上电", waiting_fcu: "等待飞控", preparing: "装参预收与预检",
+  approach: "驶向起点 A", verify_start: "起点复核", queued: "等待上电", waiting_fcu: "等待飞控", preparing: "装参预收与预检",
   wait_pilot: "等待遥控起飞", wait_offboard: "等待切 OFFBOARD",
   wait_arm: "等待遥控解锁", running: "执行中", action_done: "动作结束",
   stopping: "正在退出本趟", done: "已完成", failed: "任务失败",
@@ -17,7 +18,7 @@ const TASK_LABELS = {
   sending: "正在派发", unconfirmed: "回执未确认（不重发）",
 };
 const TASK_LEVEL = {
-  done: "ok", action_done: "ok",
+  approach: "warn", verify_start: "warn", done: "ok", action_done: "ok",
   failed: "bad", expired: "bad",
   cancelled: "warn", queued: "warn", waiting_fcu: "warn", stopping: "warn",
   running: "live", preparing: "live", wait_pilot: "live", wait_offboard: "live", wait_arm: "live", delivered: "live",
@@ -130,6 +131,7 @@ function formatParamsSummary(params) {
   if (params.land_vel != null) parts.push(`V=${params.land_vel}`);
   if (params.scanSaveFrames != null) parts.push(`存图=${params.scanSaveFrames}`);
   if (params.carMode != null) parts.push(params.carMode === "path" ? "直线路径 0.15 m/s" : "单点导航 厂家自动速度");
+  if (params.trackId) parts.push(params.trackId);
   if (params.skipPrewind) parts.push("跳过预收");
   return parts.join(" · ") || "默认参数";
 }
@@ -451,6 +453,9 @@ function paintMission() {
   } else if (!online) {
     byId("base-gate-text").textContent = "等待板端在线状态；附着任务不会离线排队";
     gateBtn.hidden = true;
+  } else if (taskSnap?.board?.active?.taskId === TRACK) {
+    byId("base-gate-text").textContent = "固定跑道任务已附着底座 · 等待本趟完成";
+    gateBtn.hidden = true;
   } else if (baseReady) {
     byId("base-gate-text").textContent = `底座 ${reqProfile} 已就绪，可连续派发多趟不同参数任务`;
     gateBtn.hidden = true;
@@ -465,6 +470,11 @@ function paintMission() {
   const request = taskSnap?.request;
   const active = taskSnap?.board?.active;
   const recent = taskSnap?.board?.recent || [];
+  const track = (catalogData.tasks || []).find(t => t.id === TRACK);
+  const label = paintTrackHint(taskSnap, stackSnap, track, missionBusy, paintMission);
+  const poseCurrent = online && (active?.taskId !== TRACK || active.trackExpires > performance.now());
+  paintTrackMap(active?.taskId === TRACK ? track?.carTrack : task?.carTrack,
+    poseCurrent ? stackSnap.modules?.car_motion?.ros : null);
   const outstanding = Boolean(active || (request && !TERMINAL.has(request.state)));
   const jobRunning = stackSnap?.job?.state === "running";
 
@@ -494,9 +504,9 @@ function paintMission() {
     const seqTxt = cur.seq ? ` #${cur.seq}` : "";
     const title = (tObj ? `${tObj.label} · ${tObj.title}` : cur.taskId) + seqTxt;
     activeLabel.textContent = title;
-    const stateText = (TASK_LABELS[cur.state] || cur.state) + (active && !taskSnap.online ? " · 连接中断" : "");
+    const stateText = (label || TASK_LABELS[cur.state] || cur.state) + (active && !taskSnap.online ? " · 连接中断" : "");
     phaseEl.textContent = stateText;
-    phaseEl.dataset.level = active && !taskSnap.online ? "warn" : (TASK_LEVEL[cur.state] || "");
+    phaseEl.dataset.level = label || (active && !taskSnap.online) ? "warn" : (TASK_LEVEL[cur.state] || "");
     topSummary.textContent = `当前任务 · ${tObj?.label || cur.taskId}${seqTxt} · ${stateText}`;
 
     byId("btn-mission-cancel").hidden = !(active ? active.canCancel : request?.state === "queued");
@@ -598,6 +608,7 @@ function buildMissionPayload(task) {
     confirmAuto: Boolean(task.automatic),
     attachBase: true,
   };
+  if (task.carTrack) body.trackId = task.carTrack.track_id;
   if (task.verticalParameters) {
     body.vertical = {};
     for (const name of Object.keys(task.verticalParameters)) {
@@ -654,6 +665,7 @@ async function pollAll() {
   clearTimeout(pollTimer);
   if (document.hidden) return;
   const serial = ++pollSerial;
+  const sent = performance.now();
   const stackAt = stackRevision;
   const taskAt = taskRevision;
   async function read(url) {
@@ -668,13 +680,13 @@ async function pollAll() {
       : (stackSnap && { ...stackSnap, online: false });
   }
   if (!missionBusy && taskAt === taskRevision) {
-    taskSnap = taskResult.status === "fulfilled" ? taskResult.value
+    taskSnap = taskResult.status === "fulfilled" ? stampTrack(taskResult.value, sent)
       : (taskSnap && { ...taskSnap, online: false });
   }
   paintStack();
   paintMission();
   const fast = stackSnap?.job?.state === "running" || Boolean(taskSnap?.board?.active);
-  schedulePoll(fast ? 1000 : 1800);
+  schedulePoll(taskSnap?.board?.active?.taskId === TRACK ? 500 : fast ? 1000 : 1800);
 }
 
 function schedulePoll(delayMs) {
@@ -750,6 +762,7 @@ byId("btn-mission-dispatch").addEventListener("click", () => {
         ...task.fixedParameters, ...body.vertical, ...body.follow, scanSaveFrames: body.scanSaveFrames,
         carMode: body.carMode,
       })}`;
+    if (task.carTrack) byId("mission-confirm-summary").textContent += "。" + TRACK_CONFIRM;
     autoDialog.returnValue = "cancel";
     autoDialog.showModal();
   } else {
@@ -792,6 +805,7 @@ byId("mission-log-clear").addEventListener("click", () => {
 
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) void pollAll();
+  else paintMission();
 });
 
 async function init() {

@@ -33,6 +33,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   let online = true;
   let stackJob = null;
   let activeTask = null;
+  const track = data.tasks.find(t => t.id === 'tether_test6').carTrack;
   const recentTrips = [];
   const stackCalls = [];
   const taskSubmits = [];
@@ -57,6 +58,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
         fcuGuarded: GUARDED.has(mod),
       };
     }
+    modules.car_motion.ros = { pose: [.8, .47, .646], mapId: track.map_id };
     const profileStates = {};
     const readyProfiles = [];
     for (const p of profiles) {
@@ -197,9 +199,16 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
     ...profiles.filter(profile => profile.id !== 'tether_scan_base').map(profile => profile.id)]);
   assert.equal(await page.locator('#profile-select').inputValue(), 'tether_scan_base');
   const firstChoices = await page.locator('#mission-choice option').evaluateAll(options =>
-    options.slice(0, 4).map(option => option.value));
-  assert.deepEqual(firstChoices, ['tether_test5', 'tether_test4', 'tether_test3', 'tether_test2']);
-  assert.equal(await page.locator('#mission-choice').inputValue(), 'tether_test5');
+    options.slice(0, 5).map(option => option.value));
+  assert.deepEqual(firstChoices, ['tether_test6', 'tether_test5', 'tether_test4', 'tether_test3', 'tether_test2']);
+  assert.equal(await page.locator('#mission-choice').inputValue(), 'tether_test6');
+  assert.equal(await page.locator('#track-map').isVisible(), true);
+  assert.match(await page.locator('#track-start').innerText(), /0.80, 0.47.*37°/);
+  assert.match(await page.locator('#track-geometry').innerText(), /0\.80.*0\.40.*4\.11/s);
+  assert.match(await page.locator('#track-pose').innerText(), /M65/);
+  assert.equal(await page.locator('#mission-car-opts').isHidden(), true);
+  await page.locator('#mission-choice').selectOption('tether_test5');
+  assert.equal(await page.locator('#track-map').isHidden(), true);
   assert.equal(await page.locator('#opt-car-mode').inputValue(), 'path');
   await page.locator('#mission-choice').selectOption('tether_test4');
   assert.equal(await page.locator('#opt-scan-save-frames').inputValue(), 'off');
@@ -334,6 +343,17 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   assert.equal(taskSubmits[4].taskId, 'tether_test5');
   assert.equal(taskSubmits[4].carMode, 'goal');
 
+  await page.locator('#mission-choice').selectOption('tether_test6');
+  await page.locator('#btn-mission-dispatch').click();
+  assert.match(await page.locator('#mission-confirm-summary').innerText(), /可能立即驶向固定起点 A/);
+  await Promise.all([
+    page.waitForResponse('**/task/submit'),
+    page.locator('#mission-auto-dialog button[value="confirm"]').click(),
+  ]);
+  assert.equal(taskSubmits[5].taskId, 'tether_test6');
+  assert.equal(taskSubmits[5].trackId, track.track_id);
+  assert.equal(taskSubmits[5].carMode, undefined);
+  assert.equal(taskSubmits[5].vertical, undefined);
   // Stop guard block banner renders clearly
   await Promise.all([
     page.waitForResponse('**/api/stack/down'),
@@ -346,7 +366,26 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   online = false;
   await page.waitForFunction(() => document.getElementById('btn-mission-dispatch').disabled);
   await page.locator('#mission-auto-dialog button[value="confirm"]').click();
-  assert.equal(taskSubmits.length, 5);
+  assert.equal(taskSubmits.length, 6);
+
+  online = true;
+  activeTask = { ...taskSubmits[5], state: 'approach', message: '小车正驶向 A',
+    armed: false, mode: 'POSCTL', landed: 1, trackFreshMs: 1700 };
+  const notice = page.locator('#track-notice');
+  await notice.waitFor();
+  assert.equal(await notice.getAttribute('data-level'), 'warn');
+  assert.doesNotMatch(await notice.innerText(), /可在 POSCTL/);
+  activeTask.state = 'wait_arm';
+  await page.waitForSelector('#track-notice[data-level="ok"]');
+  assert.match(await notice.innerText(), /小车已就位.*通道 6.*POSCTL 人工解锁/);
+  activeTask.trackFreshMs = 0;
+  await page.waitForSelector('#track-notice[data-level="warn"]');
+  assert.doesNotMatch(await notice.innerText(), /可在 POSCTL/);
+  activeTask.trackFreshMs = 1700;
+  await page.waitForSelector('#track-notice[data-level="ok"]');
+  online = false;
+  await page.waitForSelector('#track-notice[data-level="warn"]');
+  assert.doesNotMatch(await notice.innerText(), /可在 POSCTL/);
   assert.deepEqual(pageErrors, []);
 });
 

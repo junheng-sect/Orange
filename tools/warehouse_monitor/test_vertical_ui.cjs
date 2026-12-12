@@ -17,6 +17,7 @@ test('系留联合使用统一顶栏，巡检页可按链接打开 test2 并切�
   const page = await browser.newPage();
   const status = { enabled: true, online: true, board: { active: null }, logs: [] };
   const submits = [];
+  let stack = null;
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
     switch (url.pathname) {
@@ -26,6 +27,7 @@ test('系留联合使用统一顶栏，巡检页可按链接打开 test2 并切�
       case '/monitor.css': return route.fulfill({ path: path.join(__dirname, 'web', url.pathname.slice(1)) });
       case '/tasks': return route.fulfill({ json: data });
       case '/task': return route.fulfill({ json: status });
+      case '/api/stack': return route.fulfill({ json: stack });
       case '/task/submit':
         submits.push(route.request().postDataJSON());
         return route.fulfill({ json: status });
@@ -74,4 +76,15 @@ test('系留联合使用统一顶栏，巡检页可按链接打开 test2 并切�
   assert.deepEqual(submits[1].vertical, { height: .85, distance: 1.4, land_vel: .1 });
   await choice.selectOption('test_indoor_takeoff_land');
   assert.deepEqual(await values(), { 'vertical-height': .5, 'vertical-hover': 3, 'vertical-delay': 3, 'vertical-land_vel': .1 });
+  stack = { online: true, canOperate: true, readyProfiles: ['tether_test2_base'] };
+  await choice.selectOption('tether_test6');
+  await page.locator('#task-confirm').click();
+  assert.match(await page.locator('#task-vertical-confirm').innerText(), /可能立即驶向固定起点 A/);
+  await Promise.all([page.waitForResponse('**/task/submit'), page.locator('button[value="confirm"]').click()]);
+  assert.equal(submits[2].trackId, data.tasks.find(t => t.id === 'tether_test6').carTrack.track_id);
+  status.board.active = { ...submits[2], state: 'wait_arm', landed: 1, mode: 'POSCTL', armed: false, trackFreshMs: 1800 };
+  await page.waitForSelector('#track-notice[data-level="ok"]');
+  status.board.active.state = 'running';
+  await page.waitForSelector('#track-notice[data-level="live"]');
+  assert.doesNotMatch(await page.locator('#track-notice').innerText(), /可在 POSCTL/);
 });

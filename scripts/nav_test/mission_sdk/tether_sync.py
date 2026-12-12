@@ -18,6 +18,13 @@ from .runtime import MissionAbort, MissionContext, say
 
 
 class TetherSyncMission:
+    task = TETHER_SYNC
+    distance = 1.
+    destination = 'B'
+    route_label = '直达路径'
+    arm_prompt = '地面预检通过，POSCTL 地面人工解锁'
+    extra_columns = []
+
     def __init__(self, *, drone, car, winch, recorder, journal, height, hover_s, delay_s,
                  land_vel, out_dir, car_mode, follow_profile=DEFAULT_FOLLOW_PROFILE):
         self.drone, self.car, self.winch, self.journal = drone, car, winch, journal
@@ -25,11 +32,11 @@ class TetherSyncMission:
         self.out_dir, self.car_mode = out_dir, car_mode
         self.home = self.home_yaw = self.car_start = None
         self.landing_armed = False
-        self.grid = TripGrid(drone.cfg['map_id'], out_dir)
+        self.grid = TripGrid(drone.cfg['map_id'], out_dir, self.task)
         self.entry_path = None
         self.follow = RoofFollow(drone, car, height, follow_profile, check_service=self.grid.check_name)
         self.drone.on_gateway_stop = self.follow.guard_cancel
-        self.ctx = MissionContext(TETHER_SYNC, drone, journal)
+        self.ctx = MissionContext(self.task, drone, journal)
         self.drone.fc.before_takeoff_airborne = self._on_early_liftoff
         self.ctx.add_input_check(winch.problem)
         self.ctx.add_input_check(car.problem)
@@ -52,6 +59,9 @@ class TetherSyncMission:
             raise MissionAbort('地面预检后飞机起飞位姿已改变')
         return p
 
+    def _cruise_yaw_ok(self, yaw):
+        return abs(wrap(yaw - self.home_yaw)) <= math.radians(8.)
+
     def _guard(self):
         self.follow.guard()
         if self.home is None:
@@ -67,7 +77,7 @@ class TetherSyncMission:
         if phase in ('TAKEOFF', 'HOVER') and np.linalg.norm(p[:2] - self.home[:2]) > .15:
             raise MissionAbort('车顶起飞或起飞悬停期间偏离起飞点')
         if phase == 'ROUTE' and (abs(p[2] - self.home[2] - self.height) > .10
-                                 or abs(wrap(yaw - self.home_yaw)) > math.radians(8.)):
+                                 or not self._cruise_yaw_ok(yaw)):
             raise MissionAbort('随动期间飞机偏离巡航高度或起飞航向')
         if self.landing_armed:
             self.car.landing_allowed()
@@ -95,7 +105,7 @@ class TetherSyncMission:
             except Exception as exc:
                 outcome.append('停车未确认：' + str(exc))
 
-        thread = threading.Thread(target=stop_car, name='test5-stop-car', daemon=True)
+        thread = threading.Thread(target=stop_car, name=self.task + '-stop-car', daemon=True)
         thread.start()
         try:
             self.follow.abort()
@@ -168,7 +178,7 @@ class TetherSyncMission:
         samples = list(self.follow.samples)
         self.journal.flight['follow'] = dict(
             columns=['ros_time', 'along_m', 'cross_m', 'roof_mps', 'reference_mps', 'drone_mps',
-                     'pose_age_s', 'twist_age_s'],
+                     'pose_age_s', 'twist_age_s'] + self.extra_columns,
             samples=samples, metrics=summarize(samples))
 
     def _wait(self, condition, limit, reason):
@@ -180,30 +190,38 @@ class TetherSyncMission:
             time.sleep(.02)
         raise MissionAbort(reason)
 
+    def _before_capture(self):
+        # test5 starts wherever the car is parked.
+        pass
+
+    def _park_heading(self, parked):
+        return self.home_yaw
+
     def _execute(self):
         self.ctx.phase('PREFLIGHT')
         verify_vertical_profile(self.drone, Namespace(height=self.height, land_vel=self.land_vel), self.journal)
         self.drone.require_disarmed_ground_start()
+        self._before_capture()
         self.journal.flight['grid_namespace'] = self.grid.name
         self.grid.start(self.ctx.guard)
         r, t = self.drone.freeze_reference()
         self.car.bind_drone_frame(self.drone.reference)
         self.home, self.home_yaw, _ = self.drone.pose()
-        self.car_start = self.car.capture(1.)
+        self.car_start = self.car.capture(self.distance)
         self.car.capture_roof_offset(self.home, self.home_yaw, self.car_start, max_yaw_diff_deg=5.)
         self.follow.setup()
         self._wait(lambda: self._inputs_ready(), 3., '未获得已对时的车位姿和车速')
         self._ground_check()
         self._prepare_route()
         takeoff = self.home + [0., 0., self.height]
-        say('M65 电机锁已关闭，直达路径及净空通过')
-        self.drone.wait_arm('地面预检通过，POSCTL 地面人工解锁', test_name=TETHER_SYNC,
+        say('M65 电机锁已关闭，%s及净空通过' % self.route_label)
+        self.drone.wait_arm(self.arm_prompt, test_name=self.task,
                             guard=self.ctx.guard, ground_check=self._ground_check)
         self.drone.takeoff(self.height, (r @ takeoff + t)[2], delay_s=self.delay_s,
-                           min_odom_z=self.home[2] + .30, test_name=TETHER_SYNC,
+                           min_odom_z=self.home[2] + .30, test_name=self.task,
                            guard=self.ctx.guard, pre_takeoff_check=self.winch.require_ready,
                            clearance_check=lambda: self.grid.check_entry(self.entry_path, self.drone, self.ctx.guard))
-        self.drone.hover(self.hover_s, test_name=TETHER_SYNC, guard=self.ctx.guard)
+        self.drone.hover(self.hover_s, test_name=self.task, guard=self.ctx.guard)
         self.ctx.phase('ROUTE')
         _, axis = self._prepare_route()
         self.follow.start(self.home[2], self.home_yaw, axis, self.ctx.guard)
@@ -215,41 +233,42 @@ class TetherSyncMission:
         self.drone.wait_settled(self._roof, .05, height_ref_z=self.home[2], target_height=self.height,
                                 yaw_ref=self.home_yaw, seconds=.20, speed_limit=.10,
                                 guard=self.ctx.guard, timeout_s=3., stopped=False)
-        parked = self.car.go_to(self.ctx.guard, distance=1.)
+        parked = self.car.go_to(self.ctx.guard, distance=self.distance)
         self.car.landing_allowed()
-        say('M65 已到达 B 并复核停车，等待飞机对准车顶')
+        say('M65 已到达 %s 并复核停车，等待飞机对准车顶' % self.destination)
         self.journal.flight['m65'] = self.car.report
+        landing_yaw = self._park_heading(parked)
         self.follow.parked = self._roof(parked)
         self._wait(lambda: np.linalg.norm(self.follow.reference[1]) <= .01
                    and np.linalg.norm(self.follow.reference[0] - self.follow.parked[:2]) <= .015,
                    10., '停车后随动参考未对准')
         self.drone.wait_settled(self._roof, .05, height_ref_z=self.home[2], target_height=self.height,
-                                yaw_ref=self.home_yaw, seconds=0., speed_limit=.10,
+                                yaw_ref=landing_yaw, seconds=0., speed_limit=.10,
                                 guard=self.ctx.guard, stopped=False)
         self.follow.finish(self.ctx.guard)
         self._record_follow()
-        self.drone.anchor_hold(self._roof()[:2], self.home_yaw, guard=self.ctx.guard)
+        self.drone.anchor_hold(self._roof()[:2], landing_yaw, guard=self.ctx.guard)
         self.drone.wait_settled(self._roof, .05, height_ref_z=self.home[2], target_height=self.height,
-                                yaw_ref=self.home_yaw, seconds=1., speed_limit=.10,
+                                yaw_ref=landing_yaw, seconds=1., speed_limit=.10,
                                 guard=self.ctx.guard, stopped=False)
         self.landing_armed = True
         say('[ OK ] 本趟小车已复核停车，允许车顶下降')
-        self.drone.land(test_name=TETHER_SYNC, guard=self.ctx.guard,
+        self.drone.land(test_name=self.task, guard=self.ctx.guard,
                         pre_land_check=self.car.landing_allowed, prepare_mode='ready_only')
         self.landing_armed = False
         self._wait(lambda: (self.drone.fc.on_ground() and not self.drone.s.fcu.armed
                             and self.drone.s.fcu.mode == 'POSCTL'), 8., '着地上锁后未确认 POSCTL')
 
-    def _inputs_ready(self):
+    def _inputs_ready(self, z=None):
         try:
-            self.follow.require_inputs(self.home[2])
+            self.follow.require_inputs(self.home[2] if z is None else z)
             return True
         except MissionAbort:
             return False
 
     def _create_records(self):
-        self.journal.create(self.out_dir, TETHER_SYNC, self.drone.cfg['map_id'], self.drone.real,
-                            extra_flight=dict(car_mode=self.car_mode, follow_profile=self.follow.profile, distance_m=1.,
+        self.journal.create(self.out_dir, self.task, self.drone.cfg['map_id'], self.drone.real,
+                            extra_flight=dict(car_mode=self.car_mode, follow_profile=self.follow.profile, distance_m=self.distance,
                                               height_m=self.height, land_vel_mps=self.land_vel))
 
     def run_once(self):
