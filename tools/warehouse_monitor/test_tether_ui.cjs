@@ -106,7 +106,7 @@ print(json.dumps(Authority().command(req['action'],req['token'],req['revision'])
     }
   });
   const errors = [];
-  page.on('pageerror', e => errors.push(e.message));
+  page.on('pageerror', e => {errors.push(e.message); console.error(e.message);});
   page.setDefaultTimeout(7000);
   let boardPoints = null;
   let bridge = null,
@@ -241,7 +241,16 @@ print(json.dumps(Authority().command(req['action'],req['token'],req['revision'])
     status: 503,
     body: ''
   }));
+  const loads = [];
+  page.on('request', req => {
+    if (new URL(req.url()).pathname === '/viewer-map') loads.push(req.url());
+  });
   await page.goto(base + '/tether');
+  assert.equal(new URL(page.url()).pathname, '/');
+  assert.equal(await page.locator('#tabs a').count(), 4);
+  assert.equal(ws, undefined);
+  assert.deepEqual(frames, []);
+  await page.click('#connect-devices');
   await page.waitForFunction(() => document.querySelector('#dx').textContent === '1.00');
   const ticks = setInterval(() => {
     if (ws) carPose();
@@ -250,7 +259,7 @@ print(json.dumps(Authority().command(req['action'],req['token'],req['revision'])
   await page.waitForFunction(() => document.querySelector('#car-native').textContent.includes('1.00'));
   assert.equal(await page.textContent('#cx'), '—');
   assert.match(await page.textContent('#notice'), /未标定/);
-  assert.equal(await page.locator('#viewport canvas').count(), 1);
+  assert.equal(await page.locator('#scene-view #viewport canvas').count(), 1);
   assert.ok(await page.isHidden('#render-error'));
   await page.click('#align-open');
   await page.click('#solve');
@@ -258,15 +267,18 @@ print(json.dumps(Authority().command(req['action'],req['token'],req['revision'])
   assert.equal(await page.textContent('#dist'), '0.27');
   const stored = JSON.parse(await fs.readFile(path.join(cache, 'tether_alignment.json')));
   assert.equal(stored[indoor + '::88'].source, 'colocated');
+  assert.equal(commands.filter(c => c.op === 'publish').length, 0);
+  await page.click('#c-winch');
   assert.equal(await page.isVisible('#auto-warning'), true);
   const controls = await browser.newPage();
+  await controls.routeWebSocket('**', () => {});
   await controls.goto('http://127.0.0.1:'+carPort+'/');
   await page.bringToFront();
   await page.click('#winch-take');
   await page.click('[data-duty="220"]');
   assert.ok(!frames.includes('DUTY=220#'));
   await controls.locator('#winch-probe').evaluate(b=>b.click());
-  await controls.waitForFunction(()=>document.querySelector('#winch-owner').textContent.includes('系留联合页'));
+  await controls.waitForFunction(()=>document.querySelector('#winch-owner').textContent.includes('空地控制台'));
   assert.equal(await controls.isDisabled('#winch-send'),true);
   const send=page.locator('#winch-send');
   await send.focus(); await page.keyboard.down('Space');
@@ -281,6 +293,16 @@ print(json.dumps(Authority().command(req['action'],req['token'],req['revision'])
   await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
   await page.waitForFunction(() => document.querySelector('#winch-last-duty').textContent === '0');
   await page.keyboard.up('Space');
+  // A route change must release the hold without surrendering the desktop session.
+  await send.focus(); await page.keyboard.down('Space');
+  await page.waitForFunction(() => document.querySelector('#winch-last-duty').textContent === '220');
+  await page.locator('#tabs [href="/stack"]').evaluate(link => link.click());
+  await page.keyboard.up('Space');
+  await page.waitForFunction(() => document.querySelector('#winch-last-duty').textContent === '0');
+  assert.equal(await page.isHidden('#winch-drawer'), true);
+  await page.goBack();
+  await page.click('#c-winch');
+  assert.equal(await page.isEnabled('#winch-restore'), true);
   await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
   await controls.bringToFront();
   await controls.click('#winch-probe');
@@ -299,57 +321,55 @@ print(json.dumps(Authority().command(req['action'],req['token'],req['revision'])
   assert.equal(JSON.parse(await fs.readFile(path.join(cache,'board/authority.json'))).mode,'auto');
   assert.equal(frames.filter(Boolean).at(-1),'DUTY=0#');
   assert.ok(frames.includes(''));
-  await page.click('#car-points');
-  await page.click('#car-preview');
-  assert.match(await page.textContent('#car-message'), /1.00 m/);
+  await page.click('#winch-close');
+  await page.click('#tabs [href="/car"]');
+  await page.click('#b-nav');
+  await page.click('#point-list button');
+  assert.match(await page.textContent('#cf-info'), /1.00 m/);
   assert.equal(commands.filter(m => m.service === '/navi_targegoalplan').length, 0);
-  await page.click('#car-confirm');
+  // The synthetic fixture supplies no 2D grid. Confirm the missing-grid warning.
+  await page.click('#cf-go');
+  await page.click('#cf-go');
+  await page.click('#tabs [href="/"]');
+  assert.equal(commands.filter(m => m.topic === '/navi_stop').length, 0);
   await page.click('#car-stop');
-  await new Promise(resolve => setTimeout(resolve, 240));
+  await new Promise(resolve => setTimeout(resolve, 260));
   assert.equal(commands.filter(m => m.topic === '/navi_stop' && m.msg.data === 5).length, 3);
   assert.deepEqual(commands.find(m => m.service === '/navi_targegoalplan').args, {
-    type: 0,
-    floor_id: 12,
-    map_id: 88,
-    point_id: 7
+    type: 0, floor_id: 12, map_id: 88, point_id: 7
   });
-  await page.click('#car-joy');
-  const stick = await page.locator('#stick').boundingBox();
+  await page.click('#tabs [href="/car"]');
+  await page.click('#b-joy');
+  const stick = await page.locator('#joy').boundingBox();
   await page.mouse.move(stick.x + stick.width / 2, stick.y + 10);
   await page.mouse.down();
   await new Promise(resolve => setTimeout(resolve, 180));
+  await page.locator('#tabs [href="/"]').evaluate(link => link.click());
   await page.mouse.up();
   const velocities = commands.filter(m => m.topic === '/cmd_vel').map(m => m.msg.linear.x);
   assert.ok(velocities.some(v => v > 0));
   assert.equal(velocities.at(-1), 0);
-  await page.click('#car-joy');
-  await page.click('#car-points');
+  assert.equal(loads.length, 1, 'returning to scene should reuse the same point cloud');
   await page.click('[data-view="dual"]');
-  if (process.env.TETHER_SCREENSHOT) await page.screenshot({
-    path: process.env.TETHER_SCREENSHOT
-  });
-  for (const [width, height] of [[1440, 900], [1366, 768], [1280, 720], [1280, 640], [1024, 680]]) {
+  if (process.env.TETHER_SCREENSHOT) await page.screenshot({ path: process.env.TETHER_SCREENSHOT });
+  for (const [width, height] of [[1440, 900], [1366, 768], [1280, 720], [1280, 640], [1024, 680], [390, 844]]) {
     await page.setViewportSize({width, height});
     const bounds = await page.evaluate(() => {
       const rect = id => document.getElementById(id).getBoundingClientRect().toJSON();
-      const columns = [...document.querySelectorAll('.col-tether, .col-side')];
-      return {
-        pageWidth: document.documentElement.scrollWidth, pageHeight: document.documentElement.scrollHeight,
-        columnOverflow: columns.some(el => el.scrollHeight > el.clientHeight + 1),
-        map: rect('viewport'), pose: rect('pose-panel'), winch: rect('winch-panel'),
-        camera: rect('camera-panel'), probe: rect('winch-probe')
-      };
+      return { pageWidth: document.documentElement.scrollWidth, pageHeight: document.documentElement.scrollHeight,
+        map: rect('viewport'), pose: rect('pose-panel'), stop: rect('car-stop') };
     });
     const message = JSON.stringify({width, height, bounds});
-    assert.ok(bounds.pageWidth <= width && bounds.pageHeight <= height + 1 && !bounds.columnOverflow, message);
-    assert.ok(bounds.map.height >= 200 && bounds.map.right < bounds.winch.left && bounds.winch.right < bounds.camera.left, message);
-    assert.ok([bounds.pose, bounds.winch, bounds.camera, bounds.probe].every(r => r.bottom <= height), message);
+    assert.ok(bounds.pageWidth <= width && bounds.pageHeight <= height + 1, message);
+    assert.ok(bounds.map.height >= 200 && bounds.stop.bottom <= height, message);
+    if (width >= 960) assert.ok(bounds.map.right < bounds.pose.left, message);
   }
-  // In a short window every control must remain reachable with ordinary page scrolling.
   await page.setViewportSize({width: 1024, height: 460});
+  await page.click('#c-winch');
   await page.locator('#winch-probe').scrollIntoViewIfNeeded();
   const probe = await page.locator('#winch-probe').boundingBox();
-  assert.ok(probe.y >= 0 && probe.y + probe.height <= 460);
+  assert.ok(probe.y >= 0 && probe.y + probe.height <= 461);
+  await page.keyboard.press('Escape');
   await page.setViewportSize({width: 1440, height: 900});
   automatic = false;
   bridge = {
@@ -382,7 +402,7 @@ print(json.dumps(Authority().command(req['action'],req['token'],req['revision'])
   boardPoints = null;
   bridge.status.drone_map = old;
   await page.waitForFunction(() => document.querySelector('#align-open').textContent.includes('本地校准'));
-  await page.selectOption('#display-map', old);
+  await page.selectOption('#display-map', key(old));
   await page.waitForFunction(() => document.querySelector('#cx').textContent === '—' && document.querySelector('#dist').textContent === '—');
   carMap = 1792549441088;
   publish('/current_floormap', {
@@ -395,7 +415,7 @@ print(json.dumps(Authority().command(req['action'],req['token'],req['revision'])
   carPose();
   await page.waitForFunction(() => document.querySelector('#align-open').textContent.includes('离线标定'));
   assert.equal(await page.textContent('#dist'), '—');
-  await page.selectOption('#display-map', indoor);
+  await page.selectOption('#display-map', key(indoor));
   publish('/current_floormap', floor);
   publish('/location_status', {
     data: 3

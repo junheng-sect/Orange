@@ -68,6 +68,55 @@ class StackConsoleHttpTests(unittest.TestCase):
                 opener.open(req, timeout=3)
             self.assertEqual(ctx.exception.code, 403)
 
+    def test_two_desktops_one_trip_and_cross_desktop_finish(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from time import monotonic
+
+        # Independent desktop state, one board-side lock and one mock process.
+        desktops = [Dispatch(self.data, self.cache, host, [], Event()) for host in ("ubuntu", "mac")]
+        ready = dict(online=True, boot=board_tasks.BOOT, canOperate=True,
+                     readyProfiles=["tether_test2_base"])
+        modules = _fake_running_modules("tether_test2_base")
+        barrier = Barrier(2)
+        def submit(index):
+            body = dict(id=str(index+1)*32, taskId=vertical_profile.TETHER_FOLLOW, mapKey=self.map_key,
+                        confirmAuto=True, attachBase=True,
+                        vertical=dict(height=.7, distance=1., land_vel=.1))
+            barrier.wait(timeout=4)
+            desktops[index].submit(body, stack_snapshot=lambda: ready)
+        with ExitStack() as ctx:
+            ctx.enter_context(patch.object(board_stack, "STATE", self.cache / "stack"))
+            ctx.enter_context(patch.object(board_stack, "TRIP_LOCK", self.cache / "trip.lock"))
+            ctx.enter_context(patch.object(board_tasks, "STATE", self.cache / "board"))
+            ctx.enter_context(patch.object(board_tasks, "NAV_OUT_ROOT", self.cache / "nav"))
+            ctx.enter_context(patch.object(board_tasks, "catalog", return_value=self.data))
+            ctx.enter_context(patch.object(board_stack.stack_ctl, "collect_status", return_value=modules))
+            ctx.enter_context(patch.object(board_stack, "session_exists", return_value=False))
+            launch = ctx.enter_context(patch.object(board_tasks, "tmux"))
+            launch.return_value.returncode = 0
+            ctx.enter_context(patch.object(board_tasks, "session_exists", side_effect=lambda: launch.called))
+            for client in desktops:
+                ctx.enter_context(patch.object(client, "remote", side_effect=board_tasks.rpc))
+            with ThreadPoolExecutor(2) as pool:
+                list(pool.map(submit, (0, 1)))
+            self.assertEqual(launch.call_count, 1)
+            self.assertCountEqual([c.request["state"] for c in desktops], ["delivered", "failed"])
+            active = board_tasks.active_record()
+            record_id = active["id"]
+            other = next(c for c in desktops if c.request["id"] != record_id)
+            other.snapshot()
+            other.tick()
+            self.assertEqual(other.snapshot()["board"]["active"]["id"], record_id)
+            self.assertFalse(other.snapshot()["board"]["active"]["canStop"])
+            active.update(state="action_done", safeGround=True, healthAt=monotonic())
+            board_tasks.save(active)
+            other.tick()
+            other.control(dict(id=record_id), "stop")
+            other.tick()
+            self.assertTrue(board_tasks.get_record(record_id)["stopRequested"])
+            self.assertEqual(launch.call_count, 1)
+
     def test_online_stack_health_merge_mutations_and_multi_trip_dispatch(self):
         raw_modules = _fake_running_modules("tether_test2_base")
         _TelemetryStub.stack_health = {

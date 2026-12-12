@@ -19,10 +19,10 @@ async function api(path, body) {
 }
 
 export function createInspection({ rig, viewport, currentPose, redraw, setView, focusRoute }) {
-  const panel = byId("inspection-panel");
+  const panel = byId("manual-preview");
   const form = byId("point-editor");
   const fields = ["x", "y", "z", "yaw", "dwell"].map(key => byId("point-" + key));
-  const list = byId("point-list");
+  const list = byId("inspection-points");
   const status = byId("inspection-status");
   const cruise = byId("cruise-z");
   const markers = new Group();
@@ -33,7 +33,8 @@ export function createInspection({ rig, viewport, currentPose, redraw, setView, 
   let editId = null;
   let picking = false;
   let busy = false;
-  let tab = "live";
+  let visible = false;
+  let selectedMap = null;
   let loadSequence = 0;
   let startClick = null;
 
@@ -43,6 +44,7 @@ export function createInspection({ rig, viewport, currentPose, redraw, setView, 
 
   function stopPicking() {
     picking = false;
+    startClick = null;
     viewport.dataset.picking = "false";
     byId("pick-help").hidden = true;
     byId("pick-point").setAttribute("aria-pressed", "false");
@@ -54,14 +56,14 @@ export function createInspection({ rig, viewport, currentPose, redraw, setView, 
     stopPicking();
   }
 
-  function showTab(next) {
-    tab = next;
-    panel.hidden = tab !== "inspection";
-    byId("live-panel").hidden = !panel.hidden;
-    byId("tab-live").setAttribute("aria-pressed", String(panel.hidden));
-    byId("tab-inspection").setAttribute("aria-pressed", String(!panel.hidden));
-    if (panel.hidden) stopPicking();
-    paintScene();
+  function sync() {
+    const open = visible && panel.open;
+    if (!open) stopPicking();
+    if (selectedMap !== map || (open && !record && !busy && selectedMap)) {
+      void load(open ? selectedMap : null);
+    } else {
+      paintScene();
+    }
   }
 
   function paintScene() {
@@ -73,7 +75,7 @@ export function createInspection({ rig, viewport, currentPose, redraw, setView, 
       });
       group.removeFromParent();
     }
-    const show = tab === "inspection" && byId("manual-preview").open && record;
+    const show = rig && visible && panel.open && record;
     const result = activePreview();
     document.querySelector(".preview-key").hidden = !(show && result?.legs?.length);
     if (show) {
@@ -125,7 +127,7 @@ export function createInspection({ rig, viewport, currentPose, redraw, setView, 
     list.replaceChildren();
     byId("new-point").disabled = !record || busy;
     byId("generate-preview").disabled = !record || busy || chosen < 2;
-    byId("focus-preview").disabled = !activePreview()?.legs.length;
+    byId("focus-preview").disabled = !rig || !activePreview()?.legs.length;
     byId("inspection-empty").hidden = points.length > 0;
     byId("inspection-empty").textContent = !map ? "选择一张缓存地图开始。"
       : record ? "暂无点位。新增后可勾选并调整顺序。" : "正在读取巡检点…";
@@ -145,8 +147,8 @@ export function createInspection({ rig, viewport, currentPose, redraw, setView, 
                  pointButton("↓", "下移 " + point.name, () => move(i, 1), i === points.length - 1));
       list.append(row);
     }
-    byId("point-list").hidden = !points.length;
-    byId("point-list").setAttribute("aria-label", "按巡检顺序排列的点位");
+    byId("inspection-points").hidden = !points.length;
+    byId("inspection-points").setAttribute("aria-label", "按巡检顺序排列的点位");
     byId("pick-point").disabled = !rig || busy;
     cruise.disabled = busy;
     poseChanged();
@@ -176,7 +178,7 @@ export function createInspection({ rig, viewport, currentPose, redraw, setView, 
     const seq = ++loadSequence;
     map = next;
     record = null;
-    busy = false;
+    busy = !!next;
     cancelEdit();
     describe();
     cruise.value = "";
@@ -185,6 +187,7 @@ export function createInspection({ rig, viewport, currentPose, redraw, setView, 
     try {
       const result = await api("/inspection?key=" + encodeURIComponent(next.key));
       if (seq !== loadSequence) return;
+      busy = false;
       record = result;
       const midpoint = (map.bounds[0][2] + map.bounds[1][2]) / 2;
       cruise.value = result.preview?.cruise ?? result.points[0]?.position[2] ?? midpoint.toFixed(2);
@@ -192,7 +195,8 @@ export function createInspection({ rig, viewport, currentPose, redraw, setView, 
       paint();
     } catch (error) {
       if (seq === loadSequence) {
-        byId("inspection-empty").textContent = "巡检点读取失败";
+        busy = false;
+        byId("inspection-empty").textContent = "巡检点读取失败，重新展开后重试。";
         status.textContent = error.message;
       }
     }
@@ -259,15 +263,10 @@ export function createInspection({ rig, viewport, currentPose, redraw, setView, 
   byId("new-point").addEventListener("click", () => edit());
   byId("cancel-point").addEventListener("click", cancelEdit);
   byId("delete-point").addEventListener("click", () => void persist(record.points.filter(p => p.id !== editId), cancelEdit));
-  byId("manual-preview").addEventListener("toggle", event => {
-    if (!event.target.open) stopPicking();
-    paintScene();
-  });
-  byId("tab-live").addEventListener("click", () => showTab("live"));
-  byId("tab-inspection").addEventListener("click", () => showTab("inspection"));
+  panel.addEventListener("toggle", sync);
   function focus() {
     const positions = activePreview()?.legs.flatMap(leg => leg.positions);
-    if (positions?.length) focusRoute(positions);
+    if (visible && panel.open && positions?.length) focusRoute(positions);
   }
 
   cruise.addEventListener("input", () => { describe(); paint(); });
@@ -296,10 +295,11 @@ export function createInspection({ rig, viewport, currentPose, redraw, setView, 
     viewport.dataset.picking = "true";
     byId("pick-help").hidden = false;
     byId("pick-point").setAttribute("aria-pressed", "true");
-    setView("top");
+    setView("top", true);
+    viewport.scrollIntoView({block: "nearest"});
   });
   viewport.addEventListener("pointerdown", event => {
-    if (picking && event.button === 0) startClick = [event.clientX, event.clientY];
+    if (picking && event.target === rig.renderer.domElement && event.button === 0) startClick = [event.clientX, event.clientY];
   });
   viewport.addEventListener("pointerup", event => {
     const start = startClick;
@@ -323,5 +323,9 @@ export function createInspection({ rig, viewport, currentPose, redraw, setView, 
   }
 
   paint();
-  return { load, poseChanged };
+  return {
+    setMap(next) { selectedMap = next; sync(); },
+    setVisible(value) { visible = value; sync(); },
+    poseChanged,
+  };
 }

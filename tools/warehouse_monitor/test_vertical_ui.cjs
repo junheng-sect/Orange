@@ -1,77 +1,249 @@
+'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const path = require('node:path');
-const { execFileSync } = require('node:child_process');
-const { chromium } = require('playwright');
+const {catalog, launch} = require('./stack_fixture.cjs');
 
-test('系留联合使用统一顶栏，巡检页可按链接打开 test2 并切换起降预设', async t => {
-  const data = JSON.parse(execFileSync('python3', ['-B', '-c',
-    'import json, board_tasks as b; print(json.dumps(b.catalog(b.ROOT)))'], { cwd: __dirname }));
+async function setup(t) {
+  const page = await launch(t);
+  const [data, profiles] = catalog();
   const tether = data.tasks.find(task => task.id === 'tether_test1');
-  const key = data.maps[tether.mapId].key;
-  const header = Buffer.from(JSON.stringify({ bounds: [[0, 0, 0], [1, 1, 1]], counts: {} }));
+  const map = {id: tether.mapId, key: data.maps[tether.mapId].key};
+  const mission = {...data.tasks.find(task => task.id === 'test_indoor3'), id: 'mission:shelf:123',
+    mapKey: map.key + '0', mission: 'shelf.yaml', title: '巡检预设测试'};
+  data.tasks.push(mission);
+  const header = Buffer.from(JSON.stringify({bounds: [[0, 0, 0], [1, 1, 1]], counts: {}}));
   const size = Buffer.alloc(4);
   size.writeUInt32LE(header.length);
-  const browser = await chromium.launch({ channel: 'chrome', chromiumSandbox: true });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  const status = { enabled: true, online: true, board: { active: null }, logs: [] };
-  const submits = [];
+  const status = {enabled: true, online: false, board: {active: null}, logs: []};
+  const stack = {enabled: true, online: false, readyProfiles: [], profiles, modules: {}, canOperate: false};
+  const submits = [], controls = [], errors = [];
+  let reads = 0;
+  page.on('pageerror', err => errors.push(err.message));
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
     switch (url.pathname) {
-      case '/': return route.fulfill({ path: path.join(__dirname, 'web/index.html') });
-      case '/tether': return route.fulfill({ path: path.join(__dirname, 'web/tether.html') });
-      case '/monitor.js':
-      case '/monitor.css': return route.fulfill({ path: path.join(__dirname, 'web', url.pathname.slice(1)) });
-      case '/tasks': return route.fulfill({ json: data });
-      case '/task': return route.fulfill({ json: status });
+      case '/tasks':
+        reads++;
+        return route.fulfill({json: data});
+      case '/api/stack': return route.fulfill({json: stack});
+      case '/task': return route.fulfill({json: status});
       case '/task/submit':
         submits.push(route.request().postDataJSON());
-        return route.fulfill({ json: status });
-      case '/maps': return route.fulfill({ json: [{ id: tether.mapId, key }] });
-      case '/map': return route.fulfill({ body: Buffer.concat([size, header]) });
-      case '/telemetry': return route.fulfill({ json: { offline: true } });
-      default: return route.fulfill({ status: 404 });
+        return route.fulfill({json: status});
+      case '/task/cancel':
+      case '/task/stop':
+        controls.push({path: url.pathname, ...route.request().postDataJSON()});
+        status.request = status.board.active = null;
+        return route.fulfill({json: status});
+      case '/maps': return route.fulfill({json: [map, {id: map.id, key: mission.mapKey}]});
+      case '/viewer-map':
+      case '/map': return route.fulfill({body: Buffer.concat([size, header])});
+      default: return route.fallback();
     }
   });
-  await page.goto('http://localhost/');
-  const tabs = page.getByRole('navigation', { name: '控制台视图' });
-  const tabLabels = await tabs.getByRole('link').allTextContents();
-  await tabs.getByRole('link', { name: '系留联合' }).click();
-  assert.deepEqual(await tabs.getByRole('link').allTextContents(), tabLabels);
-  assert.equal(await tabs.locator('[aria-current="page"]').textContent(), '系留联合');
+  const choice = page.locator('#mission-choice');
+  const dispatch = page.locator('#btn-mission-dispatch');
+  const confirm = () => Promise.all([page.waitForResponse('**/task/submit'),
+    page.locator('#mission-auto-dialog button[value="confirm"]').click()]);
+  const submit = () => Promise.all([page.waitForResponse('**/task/submit'), dispatch.click()]);
+  return {page, data, map, mission, stack, status, submits, controls, errors, choice, dispatch,
+    confirm, submit, reads: () => reads};
+}
+
+test('任务旧链接只预选，附着与独立明确切换，起降参数和自动确认按本次选择生成', async t => {
+  const {page, data, map, mission, submits, errors, choice, dispatch, confirm, submit, reads} = await setup(t);
   await page.goto('http://localhost/?task=tether_test2#task-panel');
-  const choice = page.locator('#task-choice');
-  const values = () => page.locator('#task-vertical input').evaluateAll(inputs =>
-    Object.fromEntries(inputs.map(input => [input.id, input.valueAsNumber])));
-  await page.getByLabel('车机共用前进距离（m）').waitFor();
+  await choice.waitFor();
+  assert.equal(new URL(page.url()).pathname, '/stack');
+  const tabs = page.getByRole('navigation', {name: '控制台视图'});
+  assert.deepEqual(await tabs.getByRole('link').allTextContents(), ['实时态势', '底座与任务', '小车控制台', '离线回放']);
+  assert.equal(await tabs.locator('[aria-current="page"]').textContent(), '底座与任务');
   assert.equal(await choice.inputValue(), 'tether_test2');
+  assert.equal(await dispatch.isDisabled(), true);
   assert.equal(submits.length, 0);
+  const values = () => page.locator('#mission-params input').evaluateAll(inputs =>
+    Object.fromEntries(inputs.map(input => [input.id, input.valueAsNumber])));
+  const mode = page.locator('#mission-execution');
   await choice.selectOption('test_indoor_takeoff_land');
   assert.equal(Object.keys(await values()).length, 4);
-  await page.locator('#vertical-height').fill('0.88');
-  await choice.selectOption(tether.id);
-  assert.deepEqual(await values(), { 'vertical-height': .7, 'vertical-land_vel': .1 });
-  await page.locator('#vertical-land_vel').fill('0.15');
-  await page.locator('#task-confirm').click();
-  const summary = await page.locator('#task-vertical-confirm').innerText();
+  await page.fill('#mparam-height', '0.88');
+  await choice.selectOption('tether_test1');
+  assert.deepEqual(await values(), {'mparam-height': .7, 'mparam-land_vel': .1});
+  await mode.selectOption('standalone');
+  await page.fill('#mparam-land_vel', '0.15');
+  await dispatch.click();
+  const summary = await page.innerText('#mission-confirm-summary');
   for (const text of ['预收', '0.7 m', '3 s', '0.15 m/s']) assert.ok(summary.includes(text));
-  await Promise.all([page.waitForResponse('**/task/submit'), page.locator('button[value="confirm"]').click()]);
+  await confirm();
   assert.equal(submits.length, 1);
-  assert.equal(submits[0].taskId, tether.id);
-  assert.deepEqual(submits[0].vertical, { height: .7, land_vel: .15 });
+  assert.equal(submits[0].taskId, 'tether_test1');
+  assert.equal(submits[0].mapKey, map.key);
+  assert.equal(submits[0].attachBase, undefined);
+  assert.deepEqual(submits[0].vertical, {height: .7, land_vel: .15});
   await choice.selectOption('tether_test2');
-  assert.deepEqual(await values(), { 'vertical-height': .7, 'vertical-distance': 1, 'vertical-land_vel': .1 });
-  await page.locator('#vertical-height').fill('0.85');
-  await page.locator('#vertical-distance').fill('1.4');
-  await page.locator('#task-confirm').click();
-  const follow = await page.locator('#task-vertical-confirm').innerText();
+  assert.equal(await mode.inputValue(), 'attached');
+  assert.deepEqual(await values(), {'mparam-height': .7, 'mparam-distance': 1, 'mparam-land_vel': .1});
+  await mode.selectOption('standalone');
+  await page.fill('#mparam-height', '0.85');
+  await page.fill('#mparam-distance', '1.4');
+  await dispatch.click();
+  const follow = await page.innerText('#mission-confirm-summary');
   for (const text of ['起飞高度 0.85 m', '飞机先飞 1.4 m', '小车跟进 1.4 m']) assert.ok(follow.includes(text));
-  await Promise.all([page.waitForResponse('**/task/submit'), page.locator('button[value="confirm"]').click()]);
+  await confirm();
   assert.equal(submits.length, 2);
   assert.equal(submits[1].taskId, 'tether_test2');
-  assert.deepEqual(submits[1].vertical, { height: .85, distance: 1.4, land_vel: .1 });
+  assert.deepEqual(submits[1].vertical, {height: .85, distance: 1.4, land_vel: .1});
   await choice.selectOption('test_indoor_takeoff_land');
-  assert.deepEqual(await values(), { 'vertical-height': .5, 'vertical-hover': 3, 'vertical-delay': 3, 'vertical-land_vel': .1 });
+  assert.deepEqual(await values(), {'mparam-height': .5, 'mparam-hover': 3, 'mparam-delay': 3, 'mparam-land_vel': .1});
+  await page.fill('#mparam-delay', '4');
+  await dispatch.click();
+  assert.match(await page.innerText('#mission-confirm-safety'), /4 秒/);
+  await page.locator('#mission-auto-dialog button[value="cancel"]').click();
+  assert.equal(submits.length, 2);
+  await choice.selectOption('manual_fastlio');
+  await submit();
+  assert.equal(submits.at(-1).mapKey, '');
+  assert.equal(submits.at(-1).confirmAuto, false);
+  assert.equal(submits.at(-1).vertical, undefined);
+
+  // Historical options, route preview and exact YAML map overrides all survive tab changes.
+  assert.equal(await choice.locator('option[value="test1"]').count(), 0);
+  await page.check('#show-history');
+  assert.equal(await choice.locator('option').count(), data.tasks.length);
+  await choice.selectOption('test1');
+  assert.equal(await dispatch.isDisabled(), true);
+  assert.match(await page.innerText('#base-gate'), /同步/);
+  await page.click('#mission-details-open');
+  assert.equal(await page.isVisible('#mission-diagram'), true);
+  await page.click('#mission-details [data-close]');
+  await choice.selectOption('test_indoor3_5');
+  await page.fill('#mission-damper', '101');
+  await dispatch.click();
+  assert.equal(submits.length, 3);
+  await page.fill('#mission-damper', '67');
+  await submit();
+  assert.equal(submits.at(-1).damperDeg, 67);
+  await choice.selectOption(mission.id);
+  await page.click('#mission-preview');
+  await page.locator('#route-preview').waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('map'), mission.mapKey);
+  assert.equal(await page.locator('#scene-view #btn-mission-dispatch').count(), 0);
+  await tabs.getByRole('link', {name: '底座与任务'}).click();
+  assert.equal(await choice.inputValue(), mission.id);
+  assert.equal(reads(), 1);
+  await submit();
+  assert.equal(submits.at(-1).mapKey, mission.mapKey);
+  assert.equal(submits.at(-1).damperDeg, undefined);
+  assert.equal(new Set(submits.map(s => s.id)).size, submits.length);
+  assert.deepEqual(errors, []);
+});
+
+test('历史链接自动展开，本机排队可取消，态势页收尾遵循本趟 canStop', async t => {
+  const {page, map, stack, status, submits, controls, choice, dispatch, errors} = await setup(t);
+  status.request = {id: 'a'.repeat(32), taskId: 'test_indoor3_5', state: 'queued'};
+  await page.goto('http://localhost/stack?task=test_indoor3_5');
+  await page.locator('#btn-mission-cancel').waitFor();
+  assert.equal(await choice.inputValue(), 'test_indoor3_5');
+  assert.equal(await page.isChecked('#show-history'), true);
+  assert.equal(await dispatch.isDisabled(), true);
+  await page.click('#tabs a[href="/"]');
+  await Promise.all([page.waitForResponse('**/task/cancel'), page.click('#trip-cancel')]);
+  assert.deepEqual(controls[0], {path: '/task/cancel', id: 'a'.repeat(32)});
+  stack.online = status.online = true;
+  stack.hasActiveTask = true;
+  status.board.active = {id: 'b'.repeat(32), taskId: 'tether_test2', seq: 2, state: 'action_done',
+    mapKey: map.key, attachBase: true, canStop: false, checks: {recording: {state: 'pairing'}}};
+  await page.waitForSelector('#trip-lamps [data-check="recording"][data-state="pairing"]');
+  assert.equal(await page.isHidden('#trip-stop'), true);
+  status.board.active.canStop = true;
+  await Promise.all([page.waitForResponse('**/task/stop'), page.click('#trip-stop')]);
+  assert.deepEqual(controls[1], {path: '/task/stop', id: 'b'.repeat(32)});
+  assert.equal(submits.length, 0);
+  assert.deepEqual(errors, []);
+});
+
+test('离线预览和窄屏可浏览任务，无权派发或变更底座', async t => {
+  const {page, status, stack, choice, dispatch, submits, controls, errors} = await setup(t);
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const html = fs.readFileSync(path.join(__dirname, 'web/index.html'), 'utf8');
+  await page.route('http://localhost/stack', route => route.fulfill({
+    contentType: 'text/html', body: html.replace('data-mode="online"', 'data-mode="offline"'),
+  }));
+  // Even if an online reply is cached, the desktop offline flag takes precedence.
+  stack.online = status.online = stack.canOperate = true;
+  stack.readyProfiles = ['tether_test2_base'];
+  await page.setViewportSize({width: 390, height: 760});
+  await page.goto('http://localhost/stack');
+  await page.locator('#module-grid .module-card').first().waitFor();
+  await page.click('#jump-mission');
+  assert.equal(await dispatch.isDisabled(), true);
+  assert.equal(await page.isDisabled('#btn-profile-up'), true);
+  await choice.selectOption('manual_fastlio');
+  assert.equal(await dispatch.isDisabled(), true);
+  await page.check('#show-history');
+  await choice.selectOption('test_indoor3_5');
+  assert.equal(await page.isEnabled('#mission-preview'), true);
+  assert.equal(await dispatch.isDisabled(), true);
+  assert.ok(await page.locator('#stack-view').evaluate(el => el.scrollTop === 0 && el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth));
+  assert.deepEqual([submits, controls, errors], [[], [], []]);
+});
+
+test('跨页只开一个相机会话，设备分离，返回后保留读码和视角', async t => {
+  const {page, submits, controls, errors} = await setup(t);
+  const clients = new Set(), writes = [], streams = [], sockets = [];
+  let closed = false;
+  await page.routeWebSocket('ws://car.test:9090/**', socket => {
+    sockets.push(socket);
+    socket.onMessage(text => {
+      const m = JSON.parse(text);
+      if (m.op === 'publish' || m.op === 'call_service') writes.push(m);
+    });
+  });
+  await page.route('**/*', route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.pathname === '/api/tether/config') {
+      return route.fulfill({json: {carWsUrls: ['ws://car.test:9090'], localAlignments: {}, siteCalibrations: {}}});
+    }
+    if (url.pathname === '/camera/watch') {
+      const {client,mode} = req.postDataJSON();
+      clients.add(client);
+      if (mode === 'close') closed = true;
+      return route.fulfill({json: {live: true, fps: 15, mode: 'raw', events: [], source: '测试相机'}});
+    }
+    if (url.pathname === '/camera/stream') {
+      streams.push(url.searchParams.get('client'));
+      return route.fulfill({contentType: 'image/gif',
+        body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64')});
+    }
+    if (url.pathname === '/scan-runs') return route.fulfill({json:{online:true,data:[]}});
+    if (url.pathname === '/api/winch/status') return route.fulfill({json:{
+      available:true, configured:true, online:true, control:'board', remote_manual:true
+    }});
+    return route.fallback();
+  });
+  await page.goto('http://localhost/');
+  await page.waitForSelector('#car-stop:enabled');
+  assert.equal(clients.size, 0);
+  await page.click('[data-view="top"]');
+  await page.click('[data-panel="camera"]');
+  await page.waitForSelector('#camera-image:visible');
+  await page.locator('#scan-panel summary').click();
+  await page.click('#tabs [href="/stack"]');
+  await page.click('#tabs [href="/car"]');
+  await page.waitForSelector('#b-stop');
+  await page.click('#c-winch');
+  assert.equal(await page.isDisabled('#winch-take'),true);
+  assert.match(await page.textContent('#winch-owner'), /其他电脑/);
+  await page.click('#winch-close');
+  await page.click('#tabs [href="/"]');
+  assert.equal(await page.getAttribute('[data-view="top"]', 'aria-pressed'), 'true');
+  assert.equal(await page.isVisible('#scan-run'), true);
+  await page.waitForTimeout(1150);
+  assert.equal(sockets.length, 1);
+  assert.equal(clients.size, 1);
+  assert.deepEqual(streams, [...clients]);
+  assert.equal(closed, false);
+  assert.deepEqual([...writes,...submits,...controls,...errors],[]);
 });

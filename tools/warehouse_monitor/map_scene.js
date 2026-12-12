@@ -32,6 +32,7 @@ export function createMapScene(viewport, colors, redraw) {
   cloud.renderOrder = 1;
   world.add(layers, drone, trail, plan, cloud);
   const observer = new ResizeObserver(() => {
+    if (!viewport.clientWidth || !viewport.clientHeight) return;
     camera.aspect = viewport.clientWidth / Math.max(1, viewport.clientHeight);
     camera.updateProjectionMatrix();
     renderer.setSize(viewport.clientWidth, viewport.clientHeight, false);

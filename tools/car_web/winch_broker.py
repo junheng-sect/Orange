@@ -31,7 +31,10 @@ class BrokerClient:
         config = settings(ROOT/'.env')
         self.args = [host, port, timeout, board_host or config['ORANGE_SSH_HOST'], config['ORANGE_REMOTE_ROOT']]
         key = hashlib.sha256(json.dumps([host, port, *self.args[3:]]).encode()).hexdigest()[:24]
-        self.directory = private_dir(Path(tempfile.gettempdir())/('orange-winch-%d' % os.getuid()))
+        # Darwin can assign a very long per-session TMPDIR. The broker and all
+        # launchers for the same uid must also agree on one short socket name.
+        parent = Path('/tmp') if sys.platform == 'darwin' else Path(tempfile.gettempdir())
+        self.directory = private_dir(parent / ('orange-winch-%d' % os.getuid()))
         self.socket = self.directory/(key+'.sock')
         self.key = key
 
@@ -78,8 +81,8 @@ class BrokerClient:
         except (OSError, ValueError) as error:
             return 503, dict(configured=False, online=None, control='unknown', control_error=str(error))
 
-    def probe(self, force=False):
-        return self.command('status', {'force': force})[1]
+    def probe(self, force=False, *, owner=False):
+        return self.command('status', {'force': force, 'owner': owner})[1]
 
 
 class LocalServer(socketserver.ThreadingUnixStreamServer):
@@ -105,7 +108,7 @@ def serve(args):
                 last_client[0] = time.monotonic()
                 self.connection.settimeout(22)
                 verb, body = json.loads(self.rfile.readline(8192))
-                result = (200,control.probe(body.get('force',False))) if verb == 'status' else control.command(verb,body)
+                result = (200,control.probe(body.get('force', False), owner=body.get('owner', False))) if verb == 'status' else control.command(verb,body)
                 self.wfile.write((json.dumps(result,allow_nan=False)+'\n').encode())
 
         end = threading.Event()

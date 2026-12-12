@@ -1,15 +1,17 @@
-import { startDroneStatus } from "./drone-status.js";
+import { baseDescription, baseName, baseNotice } from "./base_names.js";
+import { createLogPages } from "./log_pages.js";
+import { getMapCatalog } from "./map_layers.js";
+import { createMissionForm, taskLabel, taskMapKey, isAttached } from "./mission_form.js";
 
 const byId = id => document.getElementById(id);
 const TERMINAL = new Set(["done", "failed", "cancelled", "expired"]);
-const ATTACH_TASK_ORDER = ["tether_test5", "tether_test4", "tether_test3", "tether_test2", "tether_test1", "continuous_follow", "handfly_winch"];
 const MODULE_ORDER = [
   "fusion", "reloc", "car_bridge", "recorder",
   "winch", "car_motion", "drone_gateway", "ego_planner", "camera_scan",
 ];
 
 const TASK_LABELS = {
-  queued: "等待上电", waiting_fcu: "等待飞控", preparing: "装参预收与预检",
+  queued: "等待上电", waiting_fcu: "等待飞控", preparing: "准备与预检", ev_interrupted: "外部里程计中断",
   wait_pilot: "等待遥控起飞", wait_offboard: "等待切 OFFBOARD",
   wait_arm: "等待遥控解锁", running: "执行中", action_done: "动作结束",
   stopping: "正在退出本趟", done: "已完成", failed: "任务失败",
@@ -18,7 +20,7 @@ const TASK_LABELS = {
 };
 const TASK_LEVEL = {
   done: "ok", action_done: "ok",
-  failed: "bad", expired: "bad",
+  failed: "bad", expired: "bad", ev_interrupted: "warn", unconfirmed: "warn",
   cancelled: "warn", queued: "warn", waiting_fcu: "warn", stopping: "warn",
   running: "live", preparing: "live", wait_pilot: "live", wait_offboard: "live", wait_arm: "live", delivered: "live",
 };
@@ -40,11 +42,11 @@ const JOB_BADGE = {
   failed: { text: "底座操作失败", level: "bad" },
 };
 
-const timeFmt = new Intl.DateTimeFormat("zh-CN", {
-  hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit",
-});
-const nowStamp = () => timeFmt.format(new Date());
-
+const offline = document.documentElement.dataset.mode === "offline";
+let maps = [];
+let stackFresh = false;
+let taskFresh = false;
+let form, onUpdate;
 let stackSnap = null;
 let taskSnap = null;
 let catalogData = { maps: {}, tasks: [] };
@@ -57,7 +59,8 @@ let pollTimer = null;
 let pollSerial = 0;
 let stackRevision = 0;
 let taskRevision = 0;
-let autoFollowMission = true;
+let stackLog, missionLog;
+let historyPage = 0;
 let renderedStackLogs = "";
 let renderedMissionLogs = "";
 
@@ -65,61 +68,15 @@ function randomId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), v => v.toString(16).padStart(2, "0")).join("");
 }
 
-function attachTasks() {
-  const map = new Map((catalogData.tasks || []).map(t => [t.id, t]));
-  return ATTACH_TASK_ORDER.map(id => map.get(id)).filter(Boolean);
-}
-
 function selectedProfileId() {
   return byId("profile-select").value;
-}
-
-function selectedTask() {
-  const id = byId("mission-choice").value;
-  return (catalogData.tasks || []).find(t => t.id === id) || null;
-}
-
-function renderLogStream(container, entries, emptyText, keepBottomBtn) {
-  if (!entries || !entries.length) {
-    container.replaceChildren();
-    const div = document.createElement("div");
-    div.className = "log-empty";
-    div.textContent = emptyText;
-    container.append(div);
-    if (keepBottomBtn) keepBottomBtn.hidden = true;
-    return;
-  }
-  const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight <= 28;
-  const shouldScroll = keepBottomBtn ? (autoFollowMission || nearBottom) : nearBottom || container.scrollTop === 0;
-  const frag = document.createDocumentFragment();
-  for (const item of entries.slice(-250)) {
-    const row = document.createElement("div");
-    row.className = "log-line";
-    if (item.level) row.dataset.level = item.level;
-    const t = document.createElement("span");
-    t.className = "log-time";
-    t.textContent = item.time || nowStamp();
-    const msg = document.createElement("span");
-    msg.className = "log-text";
-    msg.textContent = item.text || "";
-    row.append(t, msg);
-    frag.append(row);
-  }
-  container.replaceChildren(frag);
-  if (shouldScroll) {
-    container.scrollTop = container.scrollHeight;
-    if (keepBottomBtn) {
-      autoFollowMission = true;
-      keepBottomBtn.hidden = true;
-    }
-  } else if (keepBottomBtn) {
-    keepBottomBtn.hidden = false;
-  }
 }
 
 function formatParamsSummary(params) {
   if (!params || typeof params !== "object") return "默认参数";
   const parts = [];
+  if (params.damperDeg != null) parts.push("硬度=" + params.damperDeg);
+  if (params.delay != null) parts.push("倒计时=" + params.delay + "s");
   if (params.height != null) parts.push(`H=${params.height}m`);
   if (params.distance != null) parts.push(`D=${params.distance}m`);
   if (params.step_distance != null) parts.push(`步距=${params.step_distance}m`);
@@ -146,8 +103,7 @@ function populateProfiles() {
     const prev = select.value;
     select.replaceChildren();
     for (const p of profiles) {
-      const label = p.debug ? `[调试] ${p.id}` : p.id;
-      select.add(new Option(label, p.id));
+      select.add(new Option(baseName(p.id), p.id));
     }
     select.value = profiles.some(p => p.id === prev) ? prev : profiles[0].id;
   }
@@ -156,23 +112,12 @@ function populateProfiles() {
 function paintStack() {
   populateProfiles();
   const online = Boolean(stackSnap?.online);
-  const enabled = stackSnap?.enabled !== false;
-  const conn = byId("connection");
-  conn.dataset.online = String(online);
-  conn.textContent = !enabled ? "离线预览" : online ? "Orange Pi 已连接" : "等待板端连接";
-
-  const readyList = online ? stackSnap.readyProfiles || [] : [];
-  byId("stack-active-profiles").textContent = "就绪底座 · " + (readyList.length ? readyList.join(" / ") : "无");
-  byId("stack-ready-summary").textContent = !enabled
-    ? "离线模式：仅供查看底座结构与参数"
-    : readyList.length
-      ? `底座已就绪：${readyList.join("、")}`
-      : "尚未有完整就绪的底座 Profile";
-
   const job = stackSnap?.job;
+  const target = job?.target;
+  const targetName = target === "all" ? "全部底座" : stackSnap?.modules?.[target]?.label || baseName(target);
   const jobBadge = byId("stack-job-badge");
   if (job && JOB_BADGE[job.state]) {
-    jobBadge.textContent = `${JOB_BADGE[job.state].text} · ${job.target}`;
+    jobBadge.textContent = `${JOB_BADGE[job.state].text} · ${targetName}`;
     jobBadge.dataset.level = JOB_BADGE[job.state].level;
   } else {
     jobBadge.textContent = "底座空闲";
@@ -183,8 +128,10 @@ function paintStack() {
   const profileId = selectedProfileId();
   const profile = (stackSnap?.profiles || []).find(p => p.id === profileId);
   const pState = stackSnap?.profileStates?.[profileId];
-  byId("profile-desc").textContent = profile ? profile.description : "";
-  byId("profile-modules-list").textContent = profile ? `包含模块：${profile.modules.join(" · ")}` : "";
+  byId("profile-options-title").textContent = profile ? `${baseName(profileId)} · 高级设置` : "底座模块与启动选项";
+  byId("advanced-description").textContent = byId("profile-desc").textContent = profile ? baseDescription(profile) : "";
+  const moduleNames = profile?.modules.map(id => stackSnap.modules?.[id]?.label || id);
+  byId("profile-modules-list").textContent = moduleNames?.join(" · ") || "";
   const pBadge = byId("profile-state-badge");
   const pMeta = PROFILE_STATE_META[pState?.state] || PROFILE_STATE_META.stopped;
   pBadge.textContent = pState?.state === "partial"
@@ -192,7 +139,8 @@ function paintStack() {
     : pMeta.text;
   pBadge.dataset.level = pMeta.level;
 
-  const canOp = online && Boolean(stackSnap?.canOperate) && !stackBusy;
+  const canOp = !offline && stackFresh && online && stackSnap.enabled && stackSnap.canOperate &&
+    !stackBusy && !missionBusy && !hasOutstandingTask();
   byId("btn-profile-up").disabled = !canOp || !profile;
   byId("btn-profile-down").disabled = !canOp || !profile || pState?.state === "stopped";
   const anyRunning = MODULE_ORDER.some(m => {
@@ -228,10 +176,10 @@ function paintStack() {
     alertLevel = "warn";
   }
   alertEl.hidden = !alertMsg;
-  alertEl.textContent = alertMsg;
+  alertEl.textContent = baseNotice(alertMsg);
   alertEl.dataset.level = alertLevel;
 
-  // 8-module status lamp grid
+  // Module status lamp grid
   const grid = byId("module-grid");
   const frag = document.createDocumentFragment();
   for (const modName of MODULE_ORDER) {
@@ -248,8 +196,10 @@ function paintStack() {
     card.dataset.lamp = info.lamp || "stopped";
     if (info.quickRestart) card.dataset.quick = "true";
 
-    const head = document.createElement("div");
+    const head = document.createElement("button");
+    head.type = "button";
     head.className = "module-head";
+    head.title = [modName, info.detail, ...(info.pids || [])].filter(Boolean).join(" · ");
     const dot = document.createElement("span");
     dot.className = "lamp-dot";
     const title = document.createElement("span");
@@ -258,10 +208,13 @@ function paintStack() {
     const key = document.createElement("span");
     key.className = "module-key";
     key.textContent = modName;
+    key.hidden = modName === title.textContent;
+    title.title = modName;
     const lampText = document.createElement("span");
     lampText.className = "module-lamp-text";
     lampText.textContent = info.lampText || info.state;
     head.append(dot, title, key, lampText);
+    head.onclick = () => showStatus(title.textContent, head.title);
 
     const detail = document.createElement("div");
     detail.className = "module-detail";
@@ -273,6 +226,7 @@ function paintStack() {
     const pid = document.createElement("span");
     pid.className = "pid-text";
     pid.textContent = info.pids?.length ? `PID ${info.pids.join(",")}` : "PID —";
+    pid.title = pid.textContent;
     foot.append(pid);
 
     if (info.restartable) {
@@ -295,76 +249,19 @@ function paintStack() {
   grid.replaceChildren(frag);
 
   // Stack job logs
-  byId("stack-term-label").textContent = job
-    ? `底座终端 · ${job.action} ${job.target}`
+  const action = {up:"启动", down:"停止", restart:"重启"}[job?.action] || job?.action;
+  byId("stack-term-label").title = byId("stack-term-label").textContent = job
+    ? `底座终端 · ${action}${targetName}`
     : "底座操作终端";
   const logs = job?.logs || [];
   const sig = JSON.stringify(logs);
   if (sig !== renderedStackLogs) {
     renderedStackLogs = sig;
-    renderLogStream(byId("stack-log"), logs, "等待执行底座启停或单模块重启操作…");
+    // Localise the board's operation header without rewriting raw command output.
+    const lines = logs.map(row => /^(启动底座|停止受管底座)/.test(row.text)
+      ? {...row, text:baseNotice(row.text)} : row);
+    stackLog.render(lines, "等待执行底座启停或单模块重启操作…");
   }
-}
-
-function populateTasks() {
-  const select = byId("mission-choice");
-  const tasks = attachTasks();
-  if (!tasks.length) return;
-  const prev = select.value;
-  const requested = new URLSearchParams(location.search).get("task");
-  select.replaceChildren();
-  for (const task of tasks) {
-    select.add(new Option(`${task.label} · ${task.title}`, task.id));
-  }
-  if (requested && tasks.some(t => t.id === requested)) {
-    select.value = requested;
-  } else if (tasks.some(t => t.id === prev)) {
-    select.value = prev;
-  } else {
-    select.value = tasks[0].id;
-  }
-  renderMissionForm();
-}
-
-function renderMissionForm() {
-  const task = selectedTask();
-  byId("mission-route").textContent = task?.route || "—";
-  byId("mission-finish").textContent = task?.finish || "—";
-  const paramsEl = byId("mission-params");
-  const specs = task?.verticalParameters || task?.followParameters || null;
-  byId("mission-handfly-opts").hidden = task?.id !== "handfly_winch";
-  byId("mission-scan-opts").hidden = !task?.scanSaveFramesOptions;
-  byId("mission-car-opts").hidden = !task?.carModes;
-  if (paramsEl.dataset.task !== (task?.id || "")) {
-    paramsEl.replaceChildren();
-    paramsEl.dataset.task = task?.id || "";
-    if (task?.carModes) byId("opt-car-mode").value = task.carModes[0];
-    if (task?.scanSaveFramesOptions) {
-      byId("opt-scan-save-frames").value = task.scanSaveFramesDefault;
-    }
-    if (specs) {
-      for (const [name, spec] of Object.entries(specs)) {
-        const box = document.createElement("div");
-        box.className = "param-field";
-        const label = document.createElement("label");
-        const input = document.createElement("input");
-        input.id = "mparam-" + name;
-        Object.assign(input, {
-          type: "number",
-          min: spec.min,
-          max: spec.max ?? "",
-          step: spec.integer ? "1" : "any",
-          required: true,
-          value: spec.default,
-        });
-        label.htmlFor = input.id;
-        label.textContent = `${spec.label}（${spec.unit}）`;
-        box.append(label, input);
-        paramsEl.append(box);
-      }
-    }
-  }
-  paintMission();
 }
 
 function paintCheckCard(id, data) {
@@ -372,15 +269,24 @@ function paintCheckCard(id, data) {
   const state = data?.state || "pending";
   card.dataset.state = state;
   card.querySelector(".check-badge").textContent = CHECK_BADGE[state] || state;
-  card.querySelector(".check-detail").textContent = data?.detail || "—";
+  const text = data?.detail || "—";
+  card.querySelector(".check-detail").textContent = text;
+  card.title = text;
 }
 
 function paintHistory(recent) {
   const tbody = byId("trip-history-body");
-  const items = Array.isArray(recent) ? recent : [];
-  byId("history-count").textContent = `${items.length} 趟`;
+  const all = Array.isArray(recent) ? recent : [];
+  const pageSize = innerWidth < 680 ? 2 : Math.max(1, Math.min(6, Math.floor((innerHeight - 220) / 100)));
+  const pages = Math.max(1, Math.ceil(all.length / pageSize));
+  historyPage = Math.min(historyPage, pages - 1);
+  const items = all.slice(historyPage * pageSize, (historyPage + 1) * pageSize);
+  byId("history-count").textContent = all.length + " 趟";
+  byId("history-prev").disabled = !historyPage;
+  byId("history-next").disabled = historyPage + 1 >= pages;
+  byId("history-page").textContent = (historyPage + 1) + " / " + pages;
   if (!items.length) {
-    tbody.innerHTML = '<tr class="history-empty"><td colspan="4">尚无派发记录；底座就绪后可连续派发多趟不同参数任务。</td></tr>';
+    tbody.innerHTML = '<tr class="history-empty"><td colspan="4">尚无派发记录。</td></tr>';
     return;
   }
   const frag = document.createDocumentFragment();
@@ -392,7 +298,7 @@ function paintHistory(recent) {
 
     const tdInfo = document.createElement("td");
     const strong = document.createElement("strong");
-    strong.textContent = taskObj ? taskObj.label : item.taskId;
+    strong.textContent = taskObj ? taskLabel(taskObj) : item.taskId;
     const sub = document.createElement("div");
     sub.className = "dim mono-line";
     sub.textContent = formatParamsSummary(item.params);
@@ -423,7 +329,7 @@ function paintHistory(recent) {
     pill.className = "pill";
     pill.dataset.level = TASK_LEVEL[item.state] || "";
     pill.textContent = TASK_LABELS[item.state] || item.state || "—";
-    pill.title = item.message || "";
+    pill.title = baseNotice(item.message) || "";
     tdRes.append(pill);
 
     tr.append(tdSeq, tdInfo, tdChecks, tdRes);
@@ -432,132 +338,148 @@ function paintHistory(recent) {
   tbody.replaceChildren(frag);
 }
 
-function paintMission() {
-  const task = selectedTask();
-  const reqProfile = task?.attachProfile || "";
-  const pState = stackSnap?.profileStates?.[reqProfile];
-  const online = stackSnap?.online && taskSnap?.online;
-  const wrongMap = Boolean(task?.mapId && pState?.mapId && pState.mapId !== task.mapId);
-  const baseReady = Boolean(online && reqProfile && stackSnap?.readyProfiles?.includes(reqProfile) && !wrongMap);
-  const gate = byId("base-gate");
-  const gateBtn = byId("btn-select-profile");
-  gate.dataset.ready = String(baseReady);
-  if (!task) {
-    byId("base-gate-text").textContent = "等待加载任务目录…";
-    gateBtn.hidden = true;
-  } else if (stackSnap?.enabled === false) {
-    byId("base-gate-text").textContent = `离线预览模式（需要底座 ${reqProfile}）`;
-    gateBtn.hidden = true;
-  } else if (!online) {
-    byId("base-gate-text").textContent = "等待板端在线状态；附着任务不会离线排队";
-    gateBtn.hidden = true;
-  } else if (baseReady) {
-    byId("base-gate-text").textContent = `底座 ${reqProfile} 已就绪，可连续派发多趟不同参数任务`;
-    gateBtn.hidden = true;
-  } else {
-    const why = wrongMap ? `底座地图 ${pState.mapId} 与任务地图 ${task.mapId} 不匹配`
-      : pState?.detail || "尚未启动";
-    byId("base-gate-text").textContent = `需先就绪底座 ${reqProfile}（当前：${why}）`;
-    gateBtn.hidden = selectedProfileId() === reqProfile;
-    gateBtn.dataset.profile = reqProfile;
+function hasOutstandingTask() {
+  const request = taskSnap?.request;
+  return Boolean(taskSnap?.board?.active || (request && !TERMINAL.has(request.state)));
+}
+
+function cachedVersion(task) {
+  const key = taskMapKey(task, catalogData);
+  return maps?.find(m => m.id === task.mapId && m.key === key);
+}
+
+function admission(task) {
+  if (!task) return [false, "未找到所选任务，请重新选择。"];
+  if (offline || !taskSnap?.enabled || stackSnap?.enabled === false) {
+    return [false, offline || taskSnap?.enabled === false ? "离线预览模式" : "等待读取任务状态…"];
   }
+  if (task.mapId !== null) {
+    const version = cachedVersion(task);
+    if (!version || version.planning === false) return [false, "本机缺少匹配的地图版本，请同步后刷新。"];
+  }
+  if (!stackSnap || !stackFresh || !taskFresh) return [false, "等待刷新底座与任务状态…"];
+  if (stackBusy || stackSnap.job?.state === "running") return [false, "请等待底座操作完成。"];
+  if (stackSnap.hasActiveTask || hasOutstandingTask()) return [false, "已有任务在运行或等待派发。"];
+  if (!isAttached(task)) {
+    const running = Object.values(stackSnap.modules || {}).some(m => m.state === "RUNNING" || m.state === "DEGRADED");
+    if (running || stackSnap.readyProfiles?.length) return [false, "请先停止常驻底座，再单独运行任务。"];
+    if (stackSnap.online && !stackSnap.canOperate) return [false, "等待底座空闲。"];
+    return [true, "独立运行 · 确认后等待上电，15 分钟内有效，可取消。"];
+  }
+  if (!stackSnap.online || !taskSnap.online) return [false, "等待板端在线，附着任务不会排队。"];
+  const profile = task.attachProfile;
+  const state = stackSnap.profileStates?.[profile];
+  if (task.mapId && state?.mapId && state.mapId !== task.mapId) {
+    return [false, `底座地图 ${state.mapId} 与任务地图不匹配。`, profile];
+  }
+  if (!stackSnap.readyProfiles?.includes(profile)) {
+    return [false, `需要「${baseName(profile)}」底座 · ${state?.detail || "尚未启动"}`, profile];
+  }
+  if (!stackSnap.canOperate) return [false, "等待底座空闲。"];
+  return [true, `「${baseName(profile)}」底座已就绪`];
+}
+
+function canCancel() {
+  const active = taskSnap?.board?.active;
+  return Boolean(!missionBusy && taskFresh && !offline && taskSnap?.enabled &&
+    (active ? taskSnap.online && active.canCancel : taskSnap.request?.state === "queued"));
+}
+
+function canStop() {
+  return Boolean(!missionBusy && taskFresh && !offline && taskSnap?.enabled &&
+    taskSnap.online && taskSnap.board?.active?.canStop);
+}
+
+function paintMission() {
+  const task = form.selected();
+  const [ready, explanation, profile] = admission(task);
+  byId("base-gate").dataset.ready = String(ready);
+  byId("base-gate-text").textContent = explanation;
+  const gateBtn = byId("btn-select-profile");
+  gateBtn.hidden = !profile || selectedProfileId() === profile;
+  gateBtn.dataset.profile = profile || "";
+  const brief = byId("mission-brief");
+  brief.textContent = task?.route || "";
+  brief.title = brief.textContent;
+  const outcome = byId("mission-outcome");
+  outcome.textContent = task?.finish ? "结束 · " + task.finish : "";
+  outcome.title = outcome.textContent;
+  byId("mission-preview").disabled = !task || !cachedVersion(task);
+  const dispatchBtn = byId("btn-mission-dispatch");
+  dispatchBtn.disabled = missionBusy || !ready;
+  dispatchBtn.textContent = offline || taskSnap?.enabled === false ? "离线预览"
+    : hasOutstandingTask() ? "任务进行中…" : isAttached(task) ? "派发本趟任务（附着底座）" : "确认任务，等待上电";
 
   const request = taskSnap?.request;
   const active = taskSnap?.board?.active;
   const recent = taskSnap?.board?.recent || [];
-  const outstanding = Boolean(active || (request && !TERMINAL.has(request.state)));
-  const jobRunning = stackSnap?.job?.state === "running";
-
-  const dispatchBtn = byId("btn-mission-dispatch");
-  dispatchBtn.disabled = missionBusy || !taskSnap?.enabled || !task || !baseReady || !stackSnap?.canOperate || outstanding || jobRunning;
-  dispatchBtn.textContent = taskSnap?.enabled === false
-    ? "离线预览"
-    : outstanding ? "本趟任务进行中…" : "派发本趟任务（附着底座）";
   const nextSeq = recent.reduce((acc, item) => Math.max(acc, Number(item.seq || 0)), 0) + 1;
   byId("mission-next-seq").textContent = `下一趟编号 #${nextSeq}`;
-
-  // Current task summary
-  const phaseEl = byId("mission-phase");
-  const topSummary = byId("stack-task-summary");
+  const current = active || request;
+  const definition = catalogData.tasks.find(t => t.id === current?.taskId);
+  const phase = byId("mission-phase");
+  const label = definition ? taskLabel(definition) : current?.taskId;
+  const seq = current?.seq ? " #" + current.seq : "";
+  const disconnected = active && !taskSnap.online;
+  phase.textContent = !current ? (offline || taskSnap?.enabled === false ? "离线预览" : "待命")
+    : (TASK_LABELS[current.state] || current.state) + (disconnected ? " · 连接中断" : "");
+  phase.dataset.level = disconnected ? "warn" : TASK_LEVEL[current?.state] || "";
+  const summary = current ? `${label}${seq} · ${phase.textContent}` : phase.textContent;
+  const title = definition && !definition.mission ? `${label} · ${definition.title}` : label;
   const activeLabel = byId("mission-active-label");
-  if (!active && !request) {
-    phaseEl.textContent = taskSnap?.enabled === false ? "离线预览" : "待命";
-    phaseEl.dataset.level = "";
-    topSummary.textContent = "当前任务 · 待命";
-    activeLabel.textContent = "任务终端";
-    byId("btn-mission-cancel").hidden = true;
-    byId("btn-mission-stop").hidden = true;
-    byId("mission-finish-hint").hidden = true;
-  } else {
-    const cur = active || request;
-    const tObj = (catalogData.tasks || []).find(t => t.id === cur.taskId);
-    const seqTxt = cur.seq ? ` #${cur.seq}` : "";
-    const title = (tObj ? `${tObj.label} · ${tObj.title}` : cur.taskId) + seqTxt;
-    activeLabel.textContent = title;
-    const stateText = (TASK_LABELS[cur.state] || cur.state) + (active && !taskSnap.online ? " · 连接中断" : "");
-    phaseEl.textContent = stateText;
-    phaseEl.dataset.level = active && !taskSnap.online ? "warn" : (TASK_LEVEL[cur.state] || "");
-    topSummary.textContent = `当前任务 · ${tObj?.label || cur.taskId}${seqTxt} · ${stateText}`;
+  activeLabel.title = activeLabel.textContent = current ? title + seq : "任务终端";
 
-    byId("btn-mission-cancel").hidden = !(active ? active.canCancel : request?.state === "queued");
-    byId("btn-mission-cancel").disabled = missionBusy;
-    const stopBtn = byId("btn-mission-stop");
-    const showStop = Boolean(active && (active.canStop || active.state === "action_done"));
-    stopBtn.hidden = !showStop;
-    stopBtn.disabled = missionBusy || !taskSnap.online || !active?.canStop;
+  const cancelBtn = byId("btn-mission-cancel");
+  cancelBtn.hidden = !(active ? active.canCancel : request?.state === "queued");
+  cancelBtn.disabled = !canCancel();
+  const stopBtn = byId("btn-mission-stop");
+  stopBtn.hidden = !(active?.canStop || active?.state === "action_done");
+  stopBtn.disabled = !canStop();
+  stopBtn.textContent = active?.attachBase ? "结束本趟（保留底座）" : "结束任务并收尾";
+  const hint = byId("mission-finish-hint");
+  hint.hidden = active?.state !== "action_done";
+  hint.textContent = disconnected ? "等待 Orange Pi 重连后再收尾。"
+    : !active?.canStop ? "等待飞控确认着地并上锁。"
+    : definition?.mapId === null && !active.attachBase ? "着地上锁后可结束任务。"
+    : "确认通道 6 已关闭、录包已封口，再结束本趟。";
 
-    const hint = byId("mission-finish-hint");
-    if (active?.state === "action_done") {
-      hint.hidden = false;
-      hint.textContent = active.canStop
-        ? "飞控已着地上锁；关通道 6 后可点「终止本趟（保留底座）」，自动任务完成后会自动释放。"
-        : "等待飞控确认着地并上锁。";
-    } else {
-      hint.hidden = true;
-    }
-  }
-
-  // 4 closure check cards
+  // Never use a previous trip's positive checks while the next request is in flight.
   const receipt = taskSnap?.board?.request;
-  const tripId = submittingTripId ?? request?.id;
-  const latestWithChecks = active
-    || (tripId ? (receipt?.id === tripId ? receipt : recent.find(r => r.id === tripId))
-      : recent.find(r => r.checks));
-  if (latestWithChecks?.checks) {
-    const tObj = (catalogData.tasks || []).find(t => t.id === latestWithChecks.taskId);
-    const seqTag = latestWithChecks.seq ? `#${latestWithChecks.seq} ` : "";
-    byId("checks-trip-tag").textContent = `${seqTag}${tObj ? tObj.label : latestWithChecks.taskId} · ${formatParamsSummary(latestWithChecks.params || latestWithChecks.vertical || latestWithChecks.follow)}`;
-    paintCheckCard("check-configure", latestWithChecks.checks.configureRun);
-    paintCheckCard("check-prewind", latestWithChecks.checks.prewind);
-    paintCheckCard("check-carstop", latestWithChecks.checks.carStop);
-    paintCheckCard("check-recording", latestWithChecks.checks.recording);
-  } else {
-    byId("checks-trip-tag").textContent = "等待派发";
-    paintCheckCard("check-configure", { state: "pending", detail: "等待网关地面装参回读" });
-    paintCheckCard("check-prewind", { state: "pending", detail: "等待绞盘串行预收" });
-    paintCheckCard("check-carstop", { state: "pending", detail: "等待 M65 停车复核状态" });
-    paintCheckCard("check-recording", { state: "pending", detail: "等待录包会话切换" });
+  const tripId = submittingTripId ?? current?.id;
+  const trip = active || (tripId ? (receipt?.id === tripId ? receipt : recent.find(r => r.id === tripId)) : recent[0]);
+  const checks = {...trip?.checks};
+  const tripDef = catalogData.tasks.find(t => t.id === trip?.taskId);
+  const standalone = trip?.attachBase === false || (!trip && !submittingTripId && request && !request.attachBase);
+  const seqTag = trip?.seq ? `#${trip.seq} ` : "";
+  byId("checks-trip-tag").title = byId("checks-trip-tag").textContent = trip
+    ? `${seqTag}${tripDef ? taskLabel(tripDef) : trip.taskId} · ${formatParamsSummary(trip.params || trip.vertical || trip.follow)}`
+    : submittingTripId ? "等待本趟回执" : "等待派发";
+  for (const [id, key, detail] of [
+    ["configure", "configureRun", "等待网关地面装参回读"],
+    ["prewind", "prewind", "等待绞盘串行预收"],
+    ["carstop", "carStop", "等待 M65 停车复核状态"],
+    ["recording", "recording", "等待录包会话切换"],
+  ]) {
+    checks[key] ??= standalone ? {state: "na", detail: "独立任务"} : {state: "pending", detail};
+    paintCheckCard("check-" + id, checks[key]);
   }
 
-  // Mission logs
-  const mLogs = taskSnap?.logs || [];
-  const mSig = JSON.stringify(mLogs);
-  if (mSig !== renderedMissionLogs) {
-    renderedMissionLogs = mSig;
-    renderLogStream(
-      byId("mission-log"), mLogs,
-      "底座就绪后选择任务与参数，点击「派发本趟任务」…",
-      byId("mission-log-bottom"),
-    );
+  const logs = taskSnap?.logs || [];
+  const sig = JSON.stringify([current?.id, current?.message, logs]);
+  if (sig !== renderedMissionLogs) {
+    renderedMissionLogs = sig;
+    missionLog.render(logs, baseNotice(current?.message) || "等待派发任务…");
   }
 
   paintHistory(recent);
+  onUpdate({ stack: stackSnap, task: taskSnap, catalog: catalogData, summary, checks: current ? checks : {},
+             canCancel: canCancel(), canStop: canStop() });
 }
 
 function reportMissionError(msg = "") {
   const el = byId("mission-error");
   el.hidden = !msg;
-  el.textContent = msg;
+  el.textContent = baseNotice(msg);
 }
 
 async function postJson(url, body) {
@@ -572,9 +494,10 @@ async function postJson(url, body) {
 }
 
 async function runStackAction(endpoint, body) {
-  if (stackBusy) return;
+  if (offline || !stackFresh || stackBusy || missionBusy || !stackSnap?.canOperate || !stackSnap?.online || hasOutstandingTask()) return;
   stackBusy = true;
   paintStack();
+  paintMission();
   try {
     stackSnap = await postJson(`/api/stack/${endpoint}`, body);
   } catch (err) {
@@ -590,14 +513,19 @@ async function runStackAction(endpoint, body) {
 
 function buildMissionPayload(task) {
   nextRequestId ??= randomId();
-  const mapKey = task.mapId === null ? "" : (catalogData.maps?.[task.mapId]?.key || "");
+  const mapKey = taskMapKey(task, catalogData);
   const body = {
     id: nextRequestId,
     taskId: task.id,
     mapKey,
     confirmAuto: Boolean(task.automatic),
-    attachBase: true,
   };
+  if (isAttached(task)) body.attachBase = true;
+  if (task.id === "test_indoor3_5") {
+    const field = byId("mission-damper");
+    if (!field.reportValidity()) return null;
+    if (field.value !== "") body.damperDeg = field.valueAsNumber;
+  }
   if (task.verticalParameters) {
     body.vertical = {};
     for (const name of Object.keys(task.verticalParameters)) {
@@ -631,20 +559,25 @@ function buildMissionPayload(task) {
 }
 
 async function runMissionAction(verb, body) {
-  if (missionBusy) return;
+  if (offline || missionBusy) return;
   missionBusy = true;
   if (verb === "submit") submittingTripId = body.id;
   reportMissionError("");
+  paintStack();
   paintMission();
   try {
     taskSnap = await postJson(`/task/${verb}`, body);
-    if (verb === "submit") nextRequestId = null;
+    if (verb === "submit") {
+      nextRequestId = null;
+      byId("mission-damper").value = "";
+    }
   } catch (err) {
     reportMissionError(err.message);
   } finally {
     taskRevision++;
     submittingTripId = null;
     missionBusy = false;
+    paintStack();
     paintMission();
     schedulePoll(400);
   }
@@ -657,18 +590,20 @@ async function pollAll() {
   const stackAt = stackRevision;
   const taskAt = taskRevision;
   async function read(url) {
-    const res = await fetch(url);
+    const res = await fetch(url, {signal: AbortSignal.timeout(4500)});
     if (!res.ok) throw Error("读取板端状态失败");
     return res.json();
   }
   const [stackResult, taskResult] = await Promise.allSettled([read("/api/stack"), read("/task")]);
   if (serial !== pollSerial) return;
   if (!stackBusy && stackAt === stackRevision) {
-    stackSnap = stackResult.status === "fulfilled" ? stackResult.value
+    stackFresh = stackResult.status === "fulfilled";
+    stackSnap = stackFresh ? stackResult.value
       : (stackSnap && { ...stackSnap, online: false });
   }
   if (!missionBusy && taskAt === taskRevision) {
-    taskSnap = taskResult.status === "fulfilled" ? taskResult.value
+    taskFresh = taskResult.status === "fulfilled";
+    taskSnap = taskFresh ? taskResult.value
       : (taskSnap && { ...taskSnap, online: false });
   }
   paintStack();
@@ -682,136 +617,214 @@ function schedulePoll(delayMs) {
   if (!document.hidden) pollTimer = setTimeout(pollAll, delayMs);
 }
 
-// Event bindings
-byId("profile-select").addEventListener("change", () => {
-  paintStack();
-  paintMission();
-});
-
-byId("btn-profile-up").addEventListener("click", () => {
-  const profile = selectedProfileId();
-  if (!profile) return;
-  const options = {};
-  if (byId("opt-live-grid").checked) options.liveGridOnly = true;
-  if (byId("opt-no-car-bag").checked) options.noCarBag = true;
-  void runStackAction("up", { profile, options });
-});
-
-byId("btn-profile-down").addEventListener("click", () => {
-  const target = selectedProfileId();
-  if (target) void runStackAction("down", { target });
-});
-
-byId("btn-stack-down-all").addEventListener("click", () => {
-  void runStackAction("down", { target: "all" });
-});
-
-byId("base-panel").addEventListener("click", event => {
-  const btn = event.target.closest("[data-restart-module]");
-  if (!btn || btn.disabled) return;
-  void runStackAction("restart", { module: btn.dataset.restartModule });
-});
-
-byId("stack-log-clear").addEventListener("click", () => {
-  renderedStackLogs = "__cleared__";
-  renderLogStream(byId("stack-log"), [], "已清空显示，等待新的底座日志…");
-});
-
-byId("btn-select-profile").addEventListener("click", event => {
-  const target = event.currentTarget.dataset.profile;
-  if (target) {
-    byId("profile-select").value = target;
-    paintStack();
-    paintMission();
-  }
-});
-
-byId("mission-choice").addEventListener("change", () => {
-  nextRequestId = null;
-  reportMissionError("");
-  renderMissionForm();
-});
-
-byId("mission-params").addEventListener("input", () => { nextRequestId = null; });
-byId("opt-skip-prewind").addEventListener("change", () => { nextRequestId = null; });
-byId("opt-scan-save-frames").addEventListener("change", () => { nextRequestId = null; });
-byId("opt-car-mode").addEventListener("change", () => { nextRequestId = null; });
-
-const autoDialog = byId("mission-auto-dialog");
-byId("btn-mission-dispatch").addEventListener("click", () => {
-  const task = selectedTask();
-  if (!task) return;
-  const body = buildMissionPayload(task);
-  if (!body) return;
-  if (task.automatic) {
-    pendingConfirm = body;
-    byId("mission-confirm-summary").textContent =
-      `${task.label}（${task.title}）· ${formatParamsSummary({
-        ...task.fixedParameters, ...body.vertical, ...body.follow, scanSaveFrames: body.scanSaveFrames,
-        carMode: body.carMode,
-      })}`;
-    autoDialog.returnValue = "cancel";
-    autoDialog.showModal();
-  } else {
-    void runMissionAction("submit", body);
-  }
-});
-
-autoDialog.addEventListener("close", () => {
-  if (autoDialog.returnValue === "confirm" && pendingConfirm && !byId("btn-mission-dispatch").disabled) {
-    void runMissionAction("submit", pendingConfirm);
-  }
-  pendingConfirm = null;
-});
-
-byId("btn-mission-cancel").addEventListener("click", () => {
-  const id = taskSnap?.board?.active?.id || taskSnap?.request?.id;
-  if (id) void runMissionAction("cancel", { id });
-});
-
-byId("btn-mission-stop").addEventListener("click", () => {
-  const id = taskSnap?.board?.active?.id;
-  if (id) void runMissionAction("stop", { id });
-});
-
-const missionLog = byId("mission-log");
-const bottomBtn = byId("mission-log-bottom");
-missionLog.addEventListener("scroll", () => {
-  autoFollowMission = missionLog.scrollHeight - missionLog.scrollTop - missionLog.clientHeight <= 28;
-  bottomBtn.hidden = autoFollowMission;
-});
-bottomBtn.addEventListener("click", () => {
-  autoFollowMission = true;
-  missionLog.scrollTop = missionLog.scrollHeight;
-  bottomBtn.hidden = true;
-});
-byId("mission-log-clear").addEventListener("click", () => {
-  renderedMissionLogs = "__cleared__";
-  renderLogStream(missionLog, [], "已清空当前日志，等待新输出…", bottomBtn);
-});
-
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) void pollAll();
-});
-
 async function init() {
   if (location.protocol === "file:") return;
   const detail = byId("stack-startup-detail");
+  // Status and permitted ground controls must survive a missing catalog or map.
+  void pollAll();
   detail.textContent = "正在读取任务目录…";
   try {
-    const res = await fetch("/tasks");
+    const [res, versions] = await Promise.all([fetch("/tasks"), getMapCatalog().catch(() => null)]);
+    maps = versions;
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    catalogData = await res.json();
-    if (!Array.isArray(catalogData?.tasks)) throw new Error("返回的任务目录格式无效");
-    populateTasks();
+    const catalog = await res.json();
+    if (!Array.isArray(catalog?.tasks)) throw new Error("返回的任务目录格式无效");
+    catalogData = catalog;
+    form.load(catalogData);
   } catch (err) {
     detail.textContent = "读取任务目录失败：" + err.message;
     return;
   }
   byId("stack-startup").hidden = true;
   byId("stack-console").hidden = false;
-  startDroneStatus();
-  await pollAll();
 }
 
-void init();
+function cancel() {
+  if (!canCancel()) return;
+  const id = taskSnap.board?.active?.id || taskSnap.request?.id;
+  if (id) return runMissionAction("cancel", { id });
+}
+
+function stop() {
+  if (!canStop()) return;
+  const id = taskSnap.board.active.id;
+  if (id) return runMissionAction("stop", { id });
+}
+
+function selectPane(name) {
+  byId("stack-console").dataset.pane = name;
+  for (const button of document.querySelectorAll(".stack-switch button")) {
+    button.setAttribute("aria-pressed", String(button.id === "jump-" + name));
+  }
+}
+
+function showStatus(label, text) {
+  byId("status-label").textContent = label;
+  byId("status-content").textContent = text;
+  byId("status-detail").showModal();
+}
+
+function setupLayout() {
+  if (new URLSearchParams(location.search).has("task")) selectPane("mission");
+  for (const pane of ["base", "mission", "logs"]) {
+    byId("jump-" + pane).onclick = () => selectPane(pane);
+  }
+  const redrawHistory = () => paintHistory(taskSnap?.board?.recent);
+  byId("history-prev").onclick = () => { historyPage--; redrawHistory(); };
+  byId("history-next").onclick = () => { historyPage++; redrawHistory(); };
+  window.addEventListener("resize", redrawHistory);
+  for (const button of document.querySelectorAll("#stack-console [data-sheet]")) {
+    button.onclick = () => {
+      if (button.id === "history-open") { historyPage = 0; redrawHistory(); }
+      byId(button.dataset.sheet).showModal();
+    };
+  }
+  for (const close of document.querySelectorAll(".stack-sheet [data-close]")) {
+    close.onclick = () => close.closest("dialog").close();
+  }
+  for (const input of byId("profile-options").querySelectorAll("input")) {
+    input.onchange = () => {
+      byId("advanced-state").textContent = [
+        byId("opt-live-grid").checked && "仅实时栅格",
+        byId("opt-no-car-bag").checked && "车包关闭",
+      ].filter(Boolean).join(" · ");
+    };
+  }
+  for (const card of byId("trip-checks").children) {
+    card.tabIndex = 0;
+    card.setAttribute("role", "button");
+    card.onclick = () => showStatus(card.querySelector("strong").textContent, card.title);
+    card.onkeydown = e => {
+      if (["Enter", " "].includes(e.key)) { e.preventDefault(); card.click(); }
+    };
+  }
+}
+
+// A single instance services all three views, even when the form is hidden.
+export function createStack({ onUpdate: publish, onPreview }) {
+  onUpdate = publish;
+  stackLog = createLogPages(byId("stack-log"));
+  missionLog = createLogPages(byId("mission-log"));
+  setupLayout();
+  form = createMissionForm({
+    onPreview,
+    onChange() {
+      nextRequestId = null;
+      pendingConfirm = null;
+      reportMissionError("");
+      paintMission();
+    },
+  });
+  byId("profile-select").addEventListener("change", () => {
+    paintStack();
+    paintMission();
+  });
+
+  byId("btn-profile-up").addEventListener("click", () => {
+    const profile = selectedProfileId();
+    if (!profile) return;
+    const options = {};
+    if (byId("opt-live-grid").checked) options.liveGridOnly = true;
+    if (byId("opt-no-car-bag").checked) options.noCarBag = true;
+    void runStackAction("up", { profile, options });
+  });
+
+  byId("btn-profile-down").addEventListener("click", () => {
+    const target = selectedProfileId();
+    if (target) void runStackAction("down", { target });
+  });
+
+  byId("btn-stack-down-all").addEventListener("click", () => {
+    void runStackAction("down", { target: "all" });
+  });
+
+  byId("base-panel").addEventListener("click", event => {
+    const btn = event.target.closest("[data-restart-module]");
+    if (!btn || btn.disabled) return;
+    void runStackAction("restart", { module: btn.dataset.restartModule });
+  });
+
+  byId("stack-log-clear").addEventListener("click", () => {
+    stackLog.clear();
+  });
+
+  byId("btn-select-profile").addEventListener("click", event => {
+    const target = event.currentTarget.dataset.profile;
+    if (target) {
+      byId("profile-select").value = target;
+      selectPane("base");
+      paintStack();
+      paintMission();
+    }
+  });
+
+  const autoDialog = byId("mission-auto-dialog");
+  byId("btn-mission-dispatch").addEventListener("click", () => {
+    const task = form.selected();
+    if (missionBusy || !admission(task)[0]) return;
+    const body = buildMissionPayload(task);
+    if (!body) return;
+    if (!task.automatic) {
+      void runMissionAction("submit", body);
+      return;
+    }
+    pendingConfirm = { body, boot: stackSnap.boot };
+    byId("mission-confirm-mode").textContent = body.attachBase
+      ? `使用「${baseName(task.attachProfile)}」底座，结束后底座保持运行。`
+      : "独立运行，确认后等待上电，15 分钟内有效。";
+    const details = [task.mission ? task.title : `${taskLabel(task)} · ${task.title}`];
+    if (task.id === "tether_test1") details.push("保持小车静止，上锁后先预收");
+    if (task.id === "tether_test2") {
+      details.push(`飞机先飞 ${body.vertical.distance} m，小车跟进 ${body.vertical.distance} m`);
+    }
+    if (body.vertical) {
+      const v = body.vertical;
+      details.push(`起飞高度 ${v.height} m，悬停 ${v.hover ?? task.hover} s，降速 ${v.land_vel} m/s`);
+      if (v.hold != null) details.push(`下排高度 ${v.low_z} m，停留 ${v.hold} s`);
+    }
+    if (task.fixedParameters || body.follow || body.scanSaveFrames) {
+      details.push(formatParamsSummary({ ...task.fixedParameters, ...body.follow,
+        scanSaveFrames: body.scanSaveFrames, carMode: body.carMode }));
+    }
+    byId("mission-confirm-summary").textContent = details.join(" · ");
+    const checks = task.attachProfile ? "预检和预收通过、拨通道 6 录包" : "预检通过";
+    byId("mission-confirm-safety").textContent =
+      `保持飞机在 POSCTL 地面上锁，确认${checks}后再遥控解锁。解锁 ${body.vertical?.delay ?? task.delay ?? 3} 秒后自动切 OFFBOARD 并起飞。`;
+    autoDialog.returnValue = "cancel";
+    autoDialog.showModal();
+  });
+
+  autoDialog.addEventListener("close", () => {
+    const pending = pendingConfirm;
+    pendingConfirm = null;
+    if (autoDialog.returnValue !== "confirm" || !pending) return;
+    const task = form.selected();
+    const body = pending.body;
+    if (missionBusy || !admission(task)[0] || task.id !== body.taskId || nextRequestId !== body.id
+        || body.mapKey !== taskMapKey(task, catalogData) || Boolean(body.attachBase) !== isAttached(task)
+        || (body.attachBase && pending.boot !== stackSnap.boot)) {
+      reportMissionError("任务参数或运行条件已变化，请重新确认。");
+      return;
+    }
+    void runMissionAction("submit", body);
+  });
+
+  byId("btn-mission-cancel").addEventListener("click", cancel);
+  byId("btn-mission-stop").addEventListener("click", stop);
+
+  byId("mission-log-clear").onclick = () => missionLog.clear();
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      clearTimeout(pollTimer);
+      pollSerial++;
+      stackFresh = taskFresh = false;
+      if (autoDialog.open) autoDialog.close("cancel");
+      paintStack();
+      paintMission();
+    } else void pollAll();
+  });
+
+  void init();
+  return { select(id) { form.select(id); selectPane("mission"); }, cancel, stop };
+}

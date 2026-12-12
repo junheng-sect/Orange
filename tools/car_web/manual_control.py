@@ -53,6 +53,8 @@ class ManualControl:
         self.zero_pending = self.phase == 'manual'
         self.note = ''
         self.last_write = 0.
+        self.remote_until = self.next_check = 0.
+        self.checking = False
         self.stop = threading.Event()
         self.worker = threading.Thread(target=self._watch, daemon=True)
         self.worker.start()
@@ -62,7 +64,8 @@ class ManualControl:
         self.phase, self.revision = phase, revision
 
     def _snapshot(self, error=''):
-        return dict(self.device.status(), control=self.phase, owner_page=self.page,
+        remote = self.phase != 'manual' and self.clock() < self.remote_until
+        return dict(self.device.status(), control=self.phase, owner_page=self.page, remote_manual=remote,
                     requested_duty=self.requested, zero_pending=self.zero_pending,
                     control_error=error or self.note, hardware_feedback_valid=False)
 
@@ -95,18 +98,37 @@ class ManualControl:
             if self.phase == 'manual':
                 self._zero()
 
-    def probe(self, force=False):
+    def _check_owner(self, revision):
+        # Only /status. Never suspend the local watchdog for a network round trip.
+        try:
+            result = self.board('status', self.token, revision)
+            with self.lock:
+                if self.phase != 'manual' and self.revision == revision:
+                    other = result['mode'] in ('manual', 'restoring') and not result['mine']
+                    self.remote_until = self.clock() + 7 if other else 0.
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            pass  # Unreachable is not evidence of automatic operation.
+        finally:
+            with self.lock:
+                self.checking = False
+
+    def probe(self, force=False, *, owner=False):
         with self.lock:
             self._expire(self.clock())
             if not self.press_id and not self.zero_pending:
                 self.device.probe(force)
+            if (owner and self.phase != 'manual' and self.board and not self.checking
+                    and self.clock() >= self.next_check and self.device.status()['configured']):
+                self.checking = True
+                self.next_check = self.clock() + 4
+                threading.Thread(target=self._check_owner, args=(self.revision,), daemon=True).start()
             return self._snapshot()
 
     def _request_take(self, body):
         if self.session:
             raise Rejected('已有页面持有手动控制权')
         page = body.get('page')
-        if page not in ('系留联合页', '小车控制台'):
+        if page not in ('系留联合页', '小车控制台', '空地控制台'):
             raise ValueError('接管页面无效')
         if not self.device.probe(True)['online']:
             raise OSError('电脑到绞盘的 TCP 探测失败')
@@ -116,7 +138,12 @@ class ManualControl:
             if state['mode'] == 'auto':
                 state = self.board('take', self.token, state['revision'])
             if state['mode'] != 'manual' or not state['mine']:
+                if not state['mine'] and state['mode'] in ('manual', 'restoring'):
+                    self.remote_until = self.clock() + 7
+                    self._persist('board', state['revision'])
+                    raise Rejected('其他电脑已接管，请由原电脑先归还板端')
                 raise Rejected('板端未向本机让权')
+            self.remote_until = 0.
             self._persist('manual', state['revision'])
         self._zero()
         if self.zero_pending:

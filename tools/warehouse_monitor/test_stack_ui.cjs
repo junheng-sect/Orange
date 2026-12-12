@@ -3,18 +3,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { execFileSync } = require('node:child_process');
-const { chromium } = require('playwright');
+const {catalog, launch} = require('./stack_fixture.cjs');
 
 test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重启 ego_planner/reloc、多趟不同参数派发与四项闭环状态', async t => {
-  const data = JSON.parse(execFileSync('python3', ['-B', '-c',
-    'import json, board_tasks as b; print(json.dumps(b.catalog(b.ROOT)))'], { cwd: __dirname }));
-  const profiles = JSON.parse(execFileSync('python3', ['-B', '-c',
-    'import json, board_stack as s; print(json.dumps(s.profile_catalog()))'], { cwd: __dirname }));
-
-  const browser = await chromium.launch({ channel: 'chrome', chromiumSandbox: true });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
+  const [data, profiles] = catalog();
+  const page = await launch(t);
   const pageErrors = [];
   page.on('pageerror', err => pageErrors.push(err.message));
 
@@ -102,14 +95,11 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
     switch (url.pathname) {
-      case '/stack': return route.fulfill({ path: path.join(__dirname, 'web/stack.html') });
-      case '/stack.js': return route.fulfill({ path: path.join(__dirname, 'web/stack.js') });
-      case '/stack.css': return route.fulfill({ path: path.join(__dirname, 'web/stack.css') });
-      case '/monitor.css': return route.fulfill({ path: path.join(__dirname, 'web/monitor.css') });
+      case '/maps': return route.fulfill({json: Object.entries(data.maps).map(([id, map]) => ({id, key: map.key}))});
       case '/tasks': return route.fulfill({ json: data });
       case '/api/stack': return route.fulfill({ json: buildStackSnapshot() });
       case '/task': return route.fulfill({ json: buildTaskSnapshot() });
-      case '/drone-status': return route.fulfill({ json: { connected: true, mode: 'POSCTL', armed: false, battery: { voltage: 23.4, percent: 88 }, checks: [] } });
+
       case '/api/stack/up': {
         const body = route.request().postDataJSON();
         stackCalls.push({ action: 'up', body });
@@ -118,7 +108,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
         stackJob = {
           action: 'up', target: body.profile, state: 'done',
           message: `底座 ${body.profile} 已就绪`,
-          logs: [{ time: '14:00:01', text: `[ UP  ] ${body.profile} 已启动`, level: 'ok' }],
+          logs: [{ time: '14:00:01', text: `启动底座 Profile：${body.profile}`, level: 'ok' }],
         };
         return route.fulfill({ status: 202, json: buildStackSnapshot() });
       }
@@ -137,7 +127,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
         stackCalls.push({ action: 'down', body });
         stackJob = {
           action: 'down', target: body.target, state: 'blocked',
-          message: '安全守卫拦截：飞控已解锁（mode=OFFBOARD），禁止停止 drone_gateway',
+          message: '安全守卫拦截：飞控已解锁（mode=OFFBOARD），禁止停止底座 tether_scan_base',
           logs: [{ time: '14:05:00', text: '[BLOCK] 飞控已解锁，禁止停止 drone_gateway', level: 'error' }],
         };
         return route.fulfill({ status: 202, json: buildStackSnapshot() });
@@ -183,7 +173,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
         activeTask = null;
         return route.fulfill({ status: 202, json: buildTaskSnapshot() });
       }
-      default: return route.fulfill({ status: 404 });
+      default: return route.fallback();
     }
   });
 
@@ -196,6 +186,13 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
     options.map(option => option.value)), ['tether_scan_base',
     ...profiles.filter(profile => profile.id !== 'tether_scan_base').map(profile => profile.id)]);
   assert.equal(await page.locator('#profile-select').inputValue(), 'tether_scan_base');
+  assert.deepEqual(await page.locator('#profile-select option').allTextContents(), [
+    '车机协同（扫码）', '车机协同（标准）', '固定系留（自动）', '固定系留（手飞）', '小车与绞盘调试', '手持雷达调试',
+  ]);
+  await page.click('#advanced-open');
+  assert.match(await page.innerText('#profile-options-title'), /车机协同（扫码）/);
+  assert.match(await page.innerText('#profile-modules-list'), /相机与扫码/);
+  await page.click('#profile-options [data-close]');
   const firstChoices = await page.locator('#mission-choice option').evaluateAll(options =>
     options.slice(0, 4).map(option => option.value));
   assert.deepEqual(firstChoices, ['tether_test5', 'tether_test4', 'tether_test3', 'tether_test2']);
@@ -207,6 +204,8 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   // Before base up: dispatch button is disabled
   assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
 
+  assert.match(await page.innerText('#base-gate-text'), /车机协同（扫码）/);
+
   // 1. Start tether_test2_base Profile
   await page.locator('#profile-select').selectOption('tether_test2_base');
   await Promise.all([
@@ -215,12 +214,22 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   ]);
   assert.equal(stackCalls[0].action, 'up');
   assert.equal(stackCalls[0].body.profile, 'tether_test2_base');
+  assert.match(await page.innerText('#stack-job-badge'), /车机协同（标准）/);
+  assert.match(await page.innerText('#stack-term-label'), /启动车机协同（标准）/);
+  assert.match(await page.innerText('#stack-log'), /启动底座：车机协同（标准）/);
+  assert.equal(await page.getAttribute('#base-chip', 'title'), '车机协同（标准）');
   assert.equal(await page.locator('#profile-select').inputValue(), 'tether_test2_base');
   assert.equal(await page.locator('#module-grid .module-card[data-lamp="ready"]').count(), 8);
   assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
   await page.locator('#mission-choice').selectOption('tether_test2');
   assert.equal(await page.locator('#base-gate').getAttribute('data-ready'), 'true');
+  assert.match(await page.innerText('#base-gate-text'), /车机协同（标准）.*已就绪/);
   assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), false);
+
+  await page.locator('#mission-execution').selectOption('standalone');
+  assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
+  assert.match(await page.innerText('#base-gate'), /先停止常驻底座/);
+  await page.locator('#mission-execution').selectOption('attached');
 
   // 2. Restart ego_planner & reloc individually
   await Promise.all([
@@ -236,12 +245,15 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   // 3. Dispatch Trip #1: tether_test2 (H=0.70, D=1.0, V=0.10)
   await page.locator('#mission-choice').selectOption('tether_test2');
   await page.locator('#btn-mission-dispatch').click();
+  assert.match(await page.innerText('#mission-confirm-mode'), /车机协同（标准）/);
   await Promise.all([
     page.waitForResponse('**/task/submit'),
     page.locator('#mission-auto-dialog button[value="confirm"]').click(),
   ]);
   assert.equal(taskSubmits.length, 1);
   assert.equal(taskSubmits[0].attachBase, true);
+  assert.equal(taskSubmits[0].confirmAuto, true);
+  assert.equal(taskSubmits[0].mapKey, data.maps[data.tasks.find(t => t.id === 'tether_test2').mapId].key);
   assert.deepEqual(taskSubmits[0].vertical, { height: 0.7, distance: 1, land_vel: 0.1 });
   assert.equal(await page.locator('#check-configure').getAttribute('data-state'), 'ok');
   assert.equal(await page.locator('#check-prewind').getAttribute('data-state'), 'ok');
@@ -284,20 +296,31 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   await page.locator('#mission-choice').selectOption('tether_test3');
   assert.equal(await page.locator('#mparam-low_z').inputValue(), '0.95');
   assert.equal(await page.locator('#mparam-hold').inputValue(), '3');
+  await page.click('#mission-details-open');
+  assert.equal(await page.isVisible('#mission-diagram'), true);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.isVisible('#mission-execution'), false);
   await page.locator('#mparam-height').fill('0.55');
   await page.locator('#mparam-low_z').fill('0.90');
   await page.locator('#mparam-hold').fill('2.5');
+  await page.click('#mission-details-open');
+  assert.match(await page.innerText('#mission-stops'), /左下 · 2.5 s/);
+  await page.click('#mission-details [data-close]');
   await page.locator('#mparam-land_vel').fill('0.12');
   await page.locator('#btn-mission-dispatch').click();
   await Promise.all([
     page.waitForResponse('**/task/submit'),
     page.locator('#mission-auto-dialog button[value="confirm"]').click(),
   ]);
+  await page.click('#history-open');
   await page.waitForSelector('#trip-history-body tr:nth-child(3)');
+  await page.click('#trip-history [data-close]');
   assert.equal(taskSubmits[2].taskId, 'tether_test3');
   assert.equal(taskSubmits[2].attachBase, true);
   assert.deepEqual(taskSubmits[2].vertical, { height: 0.55, low_z: 0.9, hold: 2.5, land_vel: 0.12 });
+  await page.click('#history-open');
   assert.match(await page.locator('#trip-history-body tr').first().innerText(), /底Z=0.9m.*点停=2.5s/);
+  await page.click('#trip-history [data-close]');
   for (const card of ['configure', 'prewind', 'carstop', 'recording']) {
     assert.equal(await page.locator('#check-' + card).getAttribute('data-state'), 'ok');
   }
@@ -312,14 +335,20 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   await page.locator('#opt-scan-save-frames').selectOption('failed');
   await page.locator('#btn-mission-dispatch').click();
   assert.match(await page.locator('#mission-confirm-summary').innerText(), /存图=failed/);
+  assert.match(await page.innerText('#mission-confirm-mode'), /车机协同（扫码）/);
+  assert.equal(await page.getAttribute('#base-chip', 'title'), '车机协同（标准） / 车机协同（扫码）');
   await Promise.all([
     page.waitForResponse('**/task/submit'),
     page.locator('#mission-auto-dialog button[value="confirm"]').click(),
   ]);
+  await page.click('#history-open');
   await page.waitForSelector('#trip-history-body tr:nth-child(4)');
+  await page.click('#trip-history [data-close]');
   assert.equal(taskSubmits[3].taskId, 'tether_test4');
   assert.equal(taskSubmits[3].scanSaveFrames, 'failed');
+  await page.click('#history-open');
   assert.match(await page.locator('#trip-history-body tr').first().innerText(), /存图=failed/);
+  await page.click('#trip-history [data-close]');
 
   await page.locator('#mission-choice').selectOption('tether_test5');
   assert.equal(await page.locator('#opt-car-mode').inputValue(), 'path');
@@ -330,7 +359,9 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
     page.waitForResponse('**/task/submit'),
     page.locator('#mission-auto-dialog button[value="confirm"]').click(),
   ]);
+  await page.click('#history-open');
   await page.waitForSelector('#trip-history-body tr:nth-child(5)');
+  await page.click('#trip-history [data-close]');
   assert.equal(taskSubmits[4].taskId, 'tether_test5');
   assert.equal(taskSubmits[4].carMode, 'goal');
 
@@ -340,7 +371,8 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
     page.locator('#btn-profile-down').click(),
   ]);
   assert.equal(await page.locator('#stack-alert').isVisible(), true);
-  assert.match(await page.locator('#stack-alert').innerText(), /安全守卫拦截/);
+  assert.match(await page.locator('#stack-alert').innerText(), /安全守卫拦截.*车机协同（扫码）/);
+  assert.equal(stackCalls.at(-1).body.target, 'tether_scan_base');
   // A cached ready profile is not an authorization to dispatch after SSH drops.
   await page.locator('#btn-mission-dispatch').click();
   online = false;
@@ -351,26 +383,21 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
 });
 
 test('控制台从文件直接打开或任务接口不可用时显示服务入口', async t => {
-  const browser = await chromium.launch({ channel: 'chrome', chromiumSandbox: true });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  const failed = [];
-  page.on('requestfailed', request => failed.push(request.url()));
-  await page.goto(pathToFileURL(path.join(__dirname, 'web/stack.html')).href);
+  const page = await launch(t);
+  await page.goto(pathToFileURL(path.join(__dirname, 'web/index.html')).href);
   assert.equal(await page.locator('#stack-console').isHidden(), true);
   assert.equal(await page.locator('#stack-startup').isVisible(), true);
   assert.equal(await page.locator('#stack-startup a').getAttribute('href'), 'http://127.0.0.1:8765/stack');
-  assert.deepEqual(failed, []);
 
-  await page.route('http://localhost/**', async route => {
-    const pathname = new URL(route.request().url()).pathname;
-    const files = {'/stack': 'stack.html', '/stack.js': 'stack.js',
-      '/stack.css': 'stack.css', '/monitor.css': 'monitor.css'};
-    if (files[pathname]) return route.fulfill({ path: path.join(__dirname, 'web', files[pathname]) });
-    return route.fulfill({ status: 404 });
-  });
+  await page.route('**/task', route => route.fulfill({json: {
+    enabled: true, online: true, board: {active: {id: 'c'.repeat(32),
+      taskId: 'tether_test1', state: 'action_done', canStop: true}},
+  }}));
   await page.goto('http://localhost/stack');
   await page.waitForFunction(() => document.getElementById('stack-startup-detail').textContent.includes('HTTP 404'));
   assert.equal(await page.locator('#stack-console').isHidden(), true);
   assert.equal(await page.locator('#stack-startup a').isVisible(), true);
+  await page.click('#tabs a[href="/"]');
+  await page.locator('#trip-stop').waitFor();
+  assert.match(await page.innerText('#current-trip'), /tether_test1/);
 });

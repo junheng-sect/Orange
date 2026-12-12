@@ -4,7 +4,9 @@
   const el = id => document.getElementById('winch-' + id);
   const panel = el('panel');
   const http = ['http:', 'https:'].includes(location.protocol);
-  const page = location.pathname === '/tether' ? '系留联合页' : '小车控制台';
+  const integrated = !!document.getElementById('winch-drawer');
+  const page = integrated ? '空地控制台' : '小车控制台';
+  let started = false, automatic = false, boardDuty;
   const presets = [[0,'零力矩'],[10,'放线'],[100,'默认'],[220,'收线'],[300,'强收']];
   const slider = el('slider'), input = el('input'), send = el('send');
   let state = {}, session = '', held = null, seq = 0, change = false, feedback = '';
@@ -14,7 +16,7 @@
   function render() {
     const manual = state.control === 'manual';
     const mine = manual && Boolean(session);
-    el('owner').textContent = ({board:'板端 · 本机未接管', unknown:'接管未确认',
+    el('owner').textContent = state.remote_manual ? '手动 · 其他电脑已接管' : ({board:'板端 · 本机未接管', unknown:'接管未确认',
       manual:state.owner_page ? '手动 · ' + state.owner_page : '手动 · 等待页面接管'})[state.control] || '待核对';
     el('request').textContent = manual ? String(state.requested_duty ?? 0) : '—';
     el('last-duty').textContent = state.last_sent_duty ?? '—';
@@ -26,9 +28,18 @@
     const chip = document.getElementById('c-winch');
     el('badge').dataset.level = chip.dataset.level = state.online ? 'ok' : state.online === false ? 'bad' : 'muted';
     chip.lastElementChild.textContent = badge + (state.online && state.rtt_ms != null ? ' · ' + state.rtt_ms + ' ms' : '');
+    if (integrated) {
+      const mode = state.remote_manual ? '其他端手动' : state.control === 'unknown' ? '待核对' :
+        manual ? (mine ? '本页手动' : '本机手动') : automatic ? '自动' : badge;
+      const last = manual ? state.last_sent_duty : automatic && !state.remote_manual ? boardDuty : null;
+      const pending = state.zero_pending ? ' · 回零未确认' : state.online === false && mode !== badge ? ' · 离线' : '';
+      chip.lastElementChild.textContent = mode + (last == null ? '' : ' · ' + last) + pending;
+      chip.title = '最近写出 DUTY，无设备执行回执';
+      if (state.zero_pending) chip.dataset.level = 'bad';
+    }
     el('take').hidden = mine;
     el('restore').hidden = !mine;
-    el('take').disabled = !http || !state.configured || change || Boolean(state.owner_page && manual);
+    el('take').disabled = !http || !state.configured || change || Boolean(state.remote_manual || (state.owner_page && manual));
     el('restore').disabled = !mine || change || Boolean(held);
     const locked = !mine || change || state.zero_pending;
     slider.disabled = input.disabled = locked || Boolean(held);
@@ -58,18 +69,19 @@
 
   async function poll(force=false) {
     clearTimeout(timer);
-    if (!http || document.hidden) return;
+    if (!started || !http || document.hidden) return;
     try {
       if (session && !force) {
         const current = session;
         const data = await request('presence', {session:current});
         if (session === current && data.control !== 'manual') session = '';
-      } else await request('status' + (force ? '?probe=1' : ''), null);
+      } else await request('status' + (force ? '?probe=1' : '?owner=1'), null);
     } catch (e) {
       feedback = e.message;
       if (session && (!state.owner_page || state.control !== 'manual' || e.message.includes('没有手动控制权'))) session = '';
     } finally {
       render();
+      clearTimeout(timer);
       if (!document.hidden) timer = setTimeout(() => poll(), 2000);
     }
   }
@@ -164,5 +176,20 @@
   });
   el('probe').onclick = () => { feedback = ''; void poll(true); };
   render();
-  if (http && panel) void poll();
+  function start() {
+    if (started || !http || !panel) return;
+    started = true;
+    void poll();
+  }
+  if (integrated) {
+    window.consoleWinch = {
+      start, release: () => stopHold(),
+      telemetry(enabled, duty) {
+        if (automatic === enabled && boardDuty === duty) return;
+        automatic = enabled;
+        boardDuty = duty;
+        render();
+      },
+    };
+  } else start();
 })();

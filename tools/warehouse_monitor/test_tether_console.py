@@ -92,6 +92,19 @@ class TetherConfigTests(unittest.TestCase):
             for url in ["https://bad.local", "ws://*","ws://user@robot.local","ws://ok.local;"]:
                 with self.assertRaises(ValueError): csp_connect_sources([url])
 
+    def test_desktop_car_env_and_darwin_socket(self):
+        from winch_broker import BrokerClient
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
+            root = Path(tmp)
+            (root / ".env").write_text('CAR_ROSBRIDGE_URL="ws://car.test:9090"\n')
+            self.assertEqual(resolve_car_ws_urls(None, root), ["ws://car.test:9090"])
+            with patch("winch_broker.sys.platform", "darwin"), \
+                    patch("winch_broker.tempfile.gettempdir", return_value="/private/" + "a" * 110), \
+                    patch("winch_broker.private_dir", side_effect=lambda path: path):
+                client = BrokerClient("winch.test", 8080, .5)
+                self.assertLess(len(os.fsencode(client.socket)), 104)
+                self.assertEqual(client.socket.parent.parent, Path("/tmp"))
+
     def test_atomic_per_pair_and_validation(self):
         with TemporaryDirectory() as tmp:
             path=Path(tmp)/"state.json"; store=AlignmentStore(path,temporary_path); data=sample()
@@ -127,7 +140,14 @@ class TetherConfigTests(unittest.TestCase):
                 try:
                     root=req("/")[1]["Content-Security-Policy"]
                     joint=req("/tether")[1]["Content-Security-Policy"]
-                    self.assertIn("connect-src 'self';",root);self.assertIn("connect-src 'self' ws://car.test:9090;",joint)
+                    self.assertIn("connect-src 'self' ws://car.test:9090;", joint)
+                    for route in ("/", "/car", "/stack", "/map-viewer"):
+                        self.assertEqual(req(route)[1]["Content-Security-Policy"], joint)
+                        self.assertIn(b'data-mode="offline"', req(route)[2])
+                    for route in ("/car.css", "/app.js", "/maps.js", "/winch.js", "/rosbridge.js"):
+                        self.assertEqual(req(route)[0], 200)
+                    for route in ("/config.local.js", "/winch.local.json", "/.env", "/server.py"):
+                        self.assertEqual(req(route)[0], 404)
                     self.assertEqual(json.loads(req("/api/tether/config")[2])["defaults"],DEFAULTS)
                     url="/api/tether/alignment"; key="indoor::1792549441088"; data=sample()
                     self.assertEqual(req(url,"POST",data,origin="http://wrong.local")[0],403)

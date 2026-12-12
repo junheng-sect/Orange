@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { before, after, test } = require('node:test');
 const { pathToFileURL } = require('node:url');
 const { join } = require('node:path');
+const { readFile } = require('node:fs/promises');
 const { chromium } = require('playwright');
 
 let browser;
@@ -32,10 +33,21 @@ function mockCar() {
       if (this.socket.readyState === 1 && this.socket.topics.has(topic)) this.socket.deliver({ op: 'publish', topic, msg });
     },
   };
+  // 从 2D 画布实际绘制的栅格读取地图和坐标变换，不依赖组件内部的局部变量。
+  window.$ = id => (document.getElementById('car-view')?.shadowRoot || document).getElementById(id);
+  const draw = CanvasRenderingContext2D.prototype.drawImage;
+  CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
+    if (this.canvas.id === 'map' && source.width === 2) {
+      car.gridColor = source.getContext('2d').getImageData(0, 0, 1, 1).data[0];
+      car.transform = this.getTransform().scale(1 / 0.05);
+    }
+    return draw.call(this, source, ...args);
+  };
   window.WebSocket = class {
     static OPEN = 1;
     constructor(url) {
       this.url = url;
+      car.connections = (car.connections || 0) + 1;
       this.topics = new Set();
       car.socket = this;
       setTimeout(() => { this.readyState = 1; this.onopen(); }, 0);
@@ -56,7 +68,8 @@ function mockCar() {
         queueMicrotask(() => reply({ success: true, message: JSON.stringify({ floors }) }));
       }
       if (m.service === '/publish_map') queueMicrotask(() => reply({}));
-      if (m.service === '/get_plan_movebase') car.finishPlan = () => reply({ path: [] });
+      if (m.service === '/get_plan_movebase') car.finishPlan = (path = []) => reply({ path });
+      if (m.service === '/navi_targegoalplan') queueMicrotask(() => reply({ status: 0 }));
       if (m.service === '/list_navi_points') {
         const id = latched['/current_floormap'].mapId;
         const answer = () => reply({ list_navi_points: [{ point_name: '点' + id, point_id: id, x: 1, y: 0, z: 0 }] });
@@ -70,6 +83,7 @@ function mockCar() {
 
 async function consolePage(t, viewport = { width: 1280, height: 800 }, configureHttp) {
   const page = await browser.newPage({ viewport });
+  page.setDefaultTimeout(7000);
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   t.after(async () => { await page.close(); assert.deepEqual(errors, []); });
@@ -77,7 +91,7 @@ async function consolePage(t, viewport = { width: 1280, height: 800 }, configure
   if (configureHttp) await configureHttp(page);
   const url = configureHttp ? 'http://console.test/' : pathToFileURL(join(__dirname, 'index.html')).href;
   await page.goto(url + '?ws=ws://mock.invalid');
-  await page.waitForFunction(() => st.points.length && st.vel);
+  await page.waitForFunction(() => car.gridColor === 245 && $('m-vel').textContent === '0.00');
   return page;
 }
 
@@ -91,7 +105,7 @@ const switchCount = page => page.evaluate(() => car.log.filter(m => m.service ==
 
 test('跨楼层同名同尺寸地图、瞬时 61、重复点击和旧点位响应', async t => {
   const page = await consolePage(t);
-  await page.evaluate(() => { car.holdPoints = true; loadPoints(); car.holdPoints = false; });
+  await page.evaluate(() => { car.holdPoints = true; $('b-points').click(); car.holdPoints = false; });
   await selectMap(page);
   assert.equal(await page.locator('option[value="100/10001"]').isDisabled(), true);
   assert.match(await page.textContent('#map-info'), /一层.*二层.*默认地图/);
@@ -109,7 +123,9 @@ test('跨楼层同名同尺寸地图、瞬时 61、重复点击和旧点位响�
   assert.equal(await page.isDisabled('#b-nav'), true);
   await page.evaluate(() => { car.emit('/androidmsg_mapstatus', { data: 60 }); car.heldPoints[0](); });
   assert.match(await page.textContent('#map-info'), /已切换至「二层 \/ 室内」/);
-  assert.deepEqual(await page.evaluate(() => [st.map.data[0], st.points.map(p => p.id), st.trail]), [100, [20002], []]);
+  await page.waitForFunction(() => car.gridColor === 30);
+  await page.click('#b-nav');
+  assert.deepEqual(await page.locator('#point-list button').allTextContents(), ['点20002　(1.00, 0.00, 0°)']);
 });
 
 test('App 切图能清除旧点位菜单，支持栅格先到和 ID 先到', async t => {
@@ -123,7 +139,7 @@ test('App 切图能清除旧点位菜单，支持栅格先到和 ID 先到', asy
   });
   assert.equal(await page.locator('#point-list button').count(), 0);
   assert.equal(await page.isVisible('#points'), false);
-  assert.equal(await page.evaluate(() => st.map.data[0]), 100);
+  await page.waitForFunction(() => car.gridColor === 30);
   await page.evaluate(() => {
     car.emit('/current_floormap', car.first);
     car.emit('/androidmsg_mapstatus', { data: 60 });
@@ -150,7 +166,7 @@ test('App 切图撤销未确认的导航，迟到的规划应答不能恢复旧�
     $('cf-go').click();
   });
   assert.equal(await page.isVisible('#confirm'), false);
-  assert.equal(await page.evaluate(() => pending), null);
+  assert.equal(await page.isDisabled('#cf-go'), true);
   assert.equal(await page.evaluate(() => car.log.some(m => m.service === '/navi_targegoalplan' || m.op === 'publish')), false);
 });
 
@@ -187,7 +203,7 @@ test('断线后按重新订阅的地图核对，拒绝旧栅格且不重发切�
     car.emit('/current_floormap', car.next);
     car.emit('/map', car.grid(90));
   });
-  await page.waitForFunction(() => !mapChange && st.map?.data[0] === 90);
+  await page.waitForFunction(() => !$('b-nav').disabled && car.gridColor === 245 - Math.round(90 * 2.15));
   assert.equal(await switchCount(page), 1);
   assert.match(await page.textContent('#map-info'), /已切换至「二层/);
 });
@@ -209,7 +225,7 @@ test('桌面工作区与视区坐标：图层、滚轮锚点、拖拽目标、�
   const page = await consolePage(t);
   for (const [width, height] of [[1440, 900], [1280, 800]]) {
     await page.setViewportSize({ width, height });
-    await page.waitForFunction(() => W === $('viewport').clientWidth && H === $('viewport').clientHeight);
+    await page.waitForFunction(() => $('map').width === $('viewport').clientWidth && $('map').height === $('viewport').clientHeight);
     const bounds = await page.evaluate(() => {
       const rect = id => $(id).getBoundingClientRect().toJSON();
       return { map: rect('viewport'), pose: rect('pose-panel'), ctl: rect('ctl'), winch: rect('winch-panel') };
@@ -220,32 +236,39 @@ test('桌面工作区与视区坐标：图层、滚轮锚点、拖拽目标、�
   }
   assert.match(await page.textContent('#winch-msg'), /serve.sh/);
   assert.equal(await page.isDisabled('#winch-send'), true);
-  const oldHeight = await page.evaluate(() => H);
+  const oldHeight = await page.evaluate(() => $('map').height);
   await page.click('#b-layers');
-  await page.waitForFunction(previous => H < previous && H === $('viewport').clientHeight, oldHeight);
+  await page.waitForFunction(previous => $('map').height < previous && $('map').height === $('viewport').clientHeight, oldHeight);
   assert.equal(await page.getAttribute('#b-layers', 'aria-pressed'), 'true');
   await page.evaluate(() => {
-    view.scale = 80;
-    centerOn(0, 0);
     car.emit('/tracked_pose', { pose: { position: { x: 0.25, y: -0.5 }, orientation: { x: 0, y: 0, z: 0, w: 1 } } });
   });
   assert.equal(await page.textContent('#m-y'), '-0.50');
   const box = await page.locator('#map').boundingBox();
   // Chrome 的滚轮事件使用整像素 clientX/clientY，面板边界可以是小数。
   const px = Math.round(box.x + 140) - box.x, py = Math.round(box.y + 120) - box.y;
-  const world = await page.evaluate(([x, y]) => s2w(x, y), [px, py]);
-  const scale = await page.evaluate(() => view.scale);
+  const world = await page.evaluate(([x, y]) => {
+    const w = car.transform.inverse().transformPoint({ x, y });
+    return [w.x, w.y];
+  }, [px, py]);
+  const scale = await page.evaluate(() => car.transform.a);
   await page.mouse.move(box.x + px, box.y + py);
   await page.mouse.wheel(0, -80);
-  await page.waitForFunction(old => view.scale !== old, scale);
-  const anchored = await page.evaluate(([x, y]) => w2s(x, y), world);
+  await page.waitForFunction(old => car.transform.a !== old, scale);
+  const anchored = await page.evaluate(([x, y]) => {
+    const a = car.transform.transformPoint({ x, y });
+    return [a.x, a.y];
+  }, world);
   assert.ok(Math.hypot(anchored[0] - px, anchored[1] - py) < 0.01, JSON.stringify({ anchored, px, py }));
   await page.click('#b-goal');
   await page.mouse.move(box.x + px, box.y + py);
   await page.mouse.down();
   await page.mouse.move(box.x + px + 30, box.y + py);
   await page.mouse.up();
-  const goal = await page.evaluate(() => ({ x: pending.x, y: pending.y, yaw: pending.yaw }));
+  const goal = await page.evaluate(() => {
+    const pose = car.log.find(m => m.service === '/get_plan_movebase').args.goal.pose;
+    return { x: pose.position.x, y: pose.position.y, yaw: 2 * Math.atan2(pose.orientation.z, pose.orientation.w) };
+  });
   assert.ok(Math.hypot(goal.x - world[0], goal.y - world[1]) < 0.01 && Math.abs(goal.yaw) < 0.01);
 });
 
@@ -283,6 +306,7 @@ test('绕线器徽章、档位、输入、发送锁、强制探测和切图互�
   });
   await page.waitForFunction(() => $('winch-badge').textContent === '在线');
   assert.match(await page.textContent('#c-winch'), /在线 · 8.4 ms/);
+  assert.equal(gets[0], '?owner=1');
   await selectMap(page);
   await page.click('#map-switch');
   assert.equal(await page.isDisabled('#b-nav'), true);
@@ -316,14 +340,159 @@ test('绕线器徽章、档位、输入、发送锁、强制探测和切图互�
   });
   await page.clock.fastForward(6000);
   assert.equal(gets.length, before);
-  const visiblePoll = page.waitForResponse(r => r.url().endsWith('/api/winch/status'));
+  const visiblePoll = page.waitForResponse(r => new URL(r.url()).pathname === '/api/winch/status');
   await page.evaluate(() => {
     delete document.hidden;
     document.dispatchEvent(new Event('visibilitychange'));
   });
   await visiblePoll;
   await page.waitForFunction(() => !$('winch-probe').disabled);
-  const nextPoll = page.waitForResponse(r => r.url().endsWith('/api/winch/status'));
+  const nextPoll = page.waitForResponse(r => new URL(r.url()).pathname === '/api/winch/status');
   await page.clock.fastForward(3100);
   await nextPoll;
+});
+
+
+async function embeddedPage(t) {
+  const page = await browser.newPage({viewport: {width: 1280, height: 720}});
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  t.after(async () => { await page.close(); assert.deepEqual(errors, []); });
+  await page.addInitScript(mockCar);
+  const html = await readFile(join(__dirname, 'index.html'), 'utf8');
+  const panel = html.split('<!-- CAR_BEGIN -->')[1].split('<!-- CAR_END -->')[0];
+  await page.route('**/*', async route => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === '/') return route.fulfill({contentType: 'text/html', body: `
+      <!doctype html><meta charset="utf-8"><div id="viewport">主图</div>
+      <section id="car-view" hidden><template>${panel}</template></section>
+      <script src="/rosbridge.js"></script><script src="/maps.js"></script><script src="/app.js"></script>`});
+    if (pathname === '/car.css') return route.fulfill({path: join(__dirname, 'style.css')});
+    if (['/rosbridge.js', '/maps.js', '/app.js'].includes(pathname)) return route.fulfill({path: join(__dirname, pathname)});
+    return route.fulfill({status: 404});
+  });
+  await page.goto('http://console.test/');
+  assert.equal(await page.evaluate(() => car.connections || 0), 0);
+  await page.evaluate(() => {
+    const host = document.getElementById('car-view');
+    host.style.height = '640px';
+    host.style.overflow = 'auto';
+    const ui = window.mountCar(host, ['ws://mock.invalid'], state => { window.carStatus = state; });
+    window.showCar = value => { host.hidden = !value; ui.setVisible(value); };
+    window.stopCar = ui.stop;
+  });
+  await page.waitForFunction(() => window.carStatus?.points.length === 1);
+  return page;
+}
+
+test('联合控制台共用 M65 连接，隐藏 2D 时只收轻量状态，首页可停止', async t => {
+  const page = await embeddedPage(t);
+  assert.equal(await page.textContent('#viewport'), '主图');
+  assert.equal(await page.locator('#winch-panel').count(), 0);
+  assert.equal(await page.evaluate(() => car.socket.topics.has('/map') || car.socket.topics.has('/scan')), false);
+  const state = await page.evaluate(() => {
+    car.emit('/tracked_pose', {pose: {position: {x: 2, y: 1}, orientation: {x: 0, y: 0, z: 1, w: 0}}});
+    car.emit('/power_report', {data: 75});
+    car.emit('/location_status', {data: 3});
+    car.emit('/androidmsg_locationstatus', {data: 10});
+    const { pose, battery, session, points, floor, fresh, localized, locLost } = carStatus;
+    return [pose.yawDeg, battery, session, points[0].yawDeg, floor.mapId, fresh(), localized(), locLost()];
+  });
+  assert.deepEqual(state, [180, 75, 1, 0, 10001, true, true, false]);
+  await page.evaluate(() => {
+    car.emit('/current_floormap', car.next);
+    showCar(true);
+  });
+  await page.waitForFunction(() => car.gridColor === 245 && car.socket.topics.has('/scan'));
+  assert.deepEqual(await page.evaluate(() => [carStatus.session, carStatus.fresh(), carStatus.points[0].id]), [2, false, 20002]);
+  assert.equal(await page.isVisible('#c-batt'), false);
+  assert.equal(await page.isVisible('#c-map'), true);
+  await page.evaluate(() => { showCar(false); showCar(true); showCar(false); });
+  const result = await page.evaluate(() => [
+    car.connections, car.socket.topics.has('/scan'), car.socket.topics.has('/map'),
+    car.log.filter(m => m.op === 'subscribe' && m.topic === '/tracked_pose').length,
+    car.log.some(m => m.op === 'publish' || m.service && m.service !== '/list_navi_points'),
+  ]);
+  assert.deepEqual(result, [1, false, false, 1, false]);
+  assert.equal(await page.evaluate(() => stopCar()), true);
+  await page.waitForFunction(() => car.log.filter(m => m.topic === '/navi_stop' && m.msg?.data === 5).length === 3);
+});
+
+test('联合控制台离开小车页或失焦即释放摇杆，切图核对留到完成', async t => {
+  const page = await embeddedPage(t);
+  await page.evaluate(() => showCar(true));
+  await page.waitForFunction(() => car.gridColor === 245);
+  await page.click('#b-joy');
+  for (const leave of [false, true]) {
+    const stick = await page.locator('#joy').boundingBox();
+    await page.mouse.move(stick.x + stick.width / 2, stick.y + 10);
+    await page.mouse.down();
+    assert.ok(await page.evaluate(() => car.log.at(-1).msg.linear.x > 0));
+    await page.evaluate(leave => leave ? showCar(false) : window.dispatchEvent(new Event('blur')), leave);
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => car.log.filter(m => m.topic === '/cmd_vel').at(-1).msg.linear.x), 0);
+  }
+  await page.evaluate(() => { showCar(true); car.emit('/raw_odom', car.stopped); });
+  await selectMap(page);
+  await page.click('#map-switch');
+  await page.evaluate(() => showCar(false));
+  assert.equal(await page.evaluate(() => car.socket.topics.has('/map')), true);
+  await page.evaluate(() => {
+    car.emit('/current_floormap', car.next);
+    car.emit('/androidmsg_mapstatus', {data: 60});
+    car.emit('/map', car.grid(100));
+  });
+  assert.equal(await page.evaluate(() => car.socket.topics.has('/map')), false);
+  await page.evaluate(() => showCar(true));
+  assert.equal(await page.isEnabled('#b-nav'), true);
+  assert.equal(await switchCount(page), 1);
+  assert.equal(await page.evaluate(() => car.log.some(m => m.topic === '/navi_stop' && m.op === 'publish')), false);
+});
+
+test('嵌入小车页的急停在桌面和窄屏中可见，断线清空旧状态且不重发控制', async t => {
+  const page = await embeddedPage(t);
+  await page.evaluate(() => showCar(true));
+  await page.waitForFunction(() => car.gridColor === 245);
+  for (const [width, height] of [[1366, 768], [1024, 660], [380, 640]]) {
+    await page.setViewportSize({ width, height });
+    const stop = await page.locator('#b-stop').boundingBox();
+    assert.ok(stop.x >= 0 && stop.y >= 0 && stop.x + stop.width <= width && stop.y + stop.height <= height);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+  }
+  await page.evaluate(() => {
+    car.emit('/power_report', {data: 37});
+    car.socket.close();
+  });
+  assert.equal(await page.isDisabled('#b-stop'), true);
+  assert.deepEqual(await page.evaluate(() => [carStatus.online, carStatus.battery, carStatus.points.length, stopCar()]),
+    [false, null, 0, false]);
+  await page.waitForFunction(() => carStatus.online && car.connections === 2);
+  assert.equal(await page.isEnabled('#b-stop'), true);
+  assert.equal(await page.evaluate(() => car.log.some(m => m.op === 'publish')), false);
+});
+
+test('切换页签撤销待确认的点位预览，已发的导航既不取消也不重发', async t => {
+  const page = await embeddedPage(t);
+  await page.evaluate(() => {
+    showCar(true);
+    car.emit('/tracked_pose', {pose: {position: {x: 0, y: 0}, orientation: {x: 0, y: 0, z: 0, w: 1}}});
+  });
+  await page.waitForFunction(() => car.gridColor === 245);
+  const previewPoint = async () => {
+    await page.click('#b-nav');
+    await page.click('#point-list button');
+    await page.evaluate(() => car.finishPlan([0, 1].map(x => ({pose: {position: {x, y: 0}}}))));
+    await page.waitForFunction(() => !$('cf-go').disabled);
+  };
+  await previewPoint();
+  await page.evaluate(() => { showCar(false); showCar(true); });
+  assert.equal(await page.isVisible('#confirm'), false);
+  assert.equal(await page.evaluate(() => car.log.some(m => m.service === '/navi_targegoalplan')), false);
+  await previewPoint();
+  await page.click('#cf-go');
+  await page.evaluate(() => { showCar(false); showCar(true); });
+  assert.deepEqual(await page.evaluate(() => car.log.filter(m => m.service === '/navi_targegoalplan').map(m => m.args)),
+    [{type: 0, floor_id: 100, map_id: 10001, point_id: 10001}]);
+  assert.equal(await page.evaluate(() => car.log.some(m => m.op === 'publish')), false);
 });

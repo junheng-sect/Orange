@@ -1,0 +1,211 @@
+<section class="scene" aria-label="三维点云">
+  <div class="scene-bar">
+    <label class="map-select">显示地图
+      <select id="display-map" disabled><option value="">读取本机地图…</option></select>
+    </label>
+    <div class="group" aria-label="视角">
+      <button data-view="room" type="button" aria-pressed="true">全图</button>
+      <button data-view="dual" type="button" aria-pressed="false">空地双焦</button>
+      <button data-view="close" type="button" aria-pressed="false">无人机近景</button>
+      <button data-view="top" type="button" aria-pressed="false">正上方</button>
+    </div>
+  </div>
+  <div id="viewport" aria-label="可旋转的点云、无人机、小车和轨迹">
+    <div class="scene-help">拖动旋转 · Shift + 拖动平移 · 滚轮缩放</div>
+    <div id="pick-help" hidden>单击地图填写 XY · Esc 退出</div>
+    <div id="notice" role="status">等待定位地图</div>
+    <div id="route-preview" hidden>
+      <span id="route-name"></span>
+      <button type="button" id="route-focus">聚焦航线</button>
+      <button type="button" id="route-close" aria-label="关闭航线预览">×</button>
+    </div>
+    <div class="legend">
+      <span class="track" title="保留最近 4,800 个采样点"><i></i>飞迹</span>
+      <span class="plan"><i></i>EGO 规划</span>
+      <span class="task-key" hidden><i></i>任务航线</span>
+      <span class="preview-key" hidden><i></i>巡检路线预览</span>
+      <span class="scan-key" hidden><i></i>扫码顺序</span>
+      <span class="car-key" hidden><i></i>车迹</span>
+      <span class="line-key" hidden><i></i>系留连线</span>
+      <span class="live"><i></i>实时点云</span>
+    </div>
+    <div id="render-error" role="status" hidden></div>
+  </div>
+  <div class="scene-status dim">
+    <span id="loc-status">定位 · 等待</span>
+    <span id="cloud-status">点云 · 等待</span>
+    <span id="plan-status">规划 · 等待</span>
+    <span id="point-count"></span>
+  </div>
+</section>
+<aside class="scene-side">
+  <div class="scene-panels" role="group" aria-label="态势侧栏">
+    <button type="button" data-panel="monitor" aria-pressed="true">监控与系留</button>
+    <button type="button" data-panel="camera" aria-pressed="false">相机与读码</button>
+    <button type="button" data-panel="layers" aria-pressed="false">图层</button>
+  </div>
+  <div data-content="monitor">
+    <section id="pose-panel">
+      <div class="pose-title"><h2>无人机</h2><span id="phase">等待导航位姿</span></div>
+      <dl class="metrics">
+        <div><dt>X / m</dt><dd id="dx">—</dd></div>
+        <div><dt>Y / m</dt><dd id="dy">—</dd></div>
+        <div><dt>Z / m</dt><dd id="dz">—</dd></div>
+        <div><dt>航向 / °</dt><dd id="dyaw">—</dd></div>
+      </dl>
+        <div id="dll-comparison" hidden>
+          <div class="pose-title"><h3>DLL 对照差</h3><span id="dll-state" role="status"></span><span class="dim">DLL − FAST-LIO2</span></div>
+          <dl class="metrics">
+            <div><dt>水平 / cm</dt><dd id="dll-xy">—</dd></div>
+            <div><dt>高度 / cm</dt><dd id="dll-z">—</dd></div>
+            <div><dt>航向 / °</dt><dd id="dll-yaw">—</dd></div>
+          </dl>
+        </div>
+    </section>
+    <section class="scene-card">
+      <div class="pose-title"><h2>M65 小车</h2><button type="button" id="align-open" disabled>坐标对齐</button></div>
+      <dl class="metrics">
+        <div><dt>X / m</dt><dd id="cx">—</dd></div>
+        <div><dt>Y / m</dt><dd id="cy">—</dd></div>
+        <div><dt>航向 / °</dt><dd id="cyaw">—</dd></div>
+        <div><dt>速度 / m/s</dt><dd id="cspeed">—</dd></div>
+      </dl>
+      <p class="dim" id="car-native"></p>
+    </section>
+    <section class="scene-card">
+      <div class="pose-title"><h2 title="无人机挂线点相对小车出线点">空地相对位姿</h2><span id="trend">等待数据</span></div>
+      <dl class="metrics" id="relative-metrics">
+        <div><dt>三维距离 / m</dt><dd id="dist">—</dd></div>
+        <div><dt>水平距离 / m</dt><dd id="horiz">—</dd></div>
+        <div><dt>高度差 / m</dt><dd id="height">—</dd></div>
+        <div><dt>径向速度 / m/s</dt><dd id="vr">—</dd></div>
+      </dl>
+      <p class="dim" id="deltas"></p>
+      <p class="dim" id="car-frame"></p>
+      <p class="dim" id="auto-state"></p>
+      <p class="dim" id="auto-detail"></p>
+    </section>
+  </div>
+  <div class="col-vision" data-content="camera" hidden>
+      <section id="camera-panel">
+        <div class="pose-title">
+          <h2>OV13855 相机</h2>
+          <select id="camera-mode" aria-label="相机画面模式">
+            <option value="auto">自动 · 任务优先</option><option value="raw">原始画面</option>
+            <option value="task">任务标注</option><option value="local">本地识别</option>
+          </select>
+        </div>
+        <p id="camera-status" role="status"></p>
+        <div class="camera-space">
+          <div class="camera-stage">
+            <span id="camera-placeholder">正在连接相机…</span>
+            <img id="camera-image" hidden alt="OV13855 实时画面">
+          </div>
+        </div>
+        <div id="camera-events" aria-label="相机识别事件"></div>
+      </section>
+      <details id="scan-panel">
+        <summary><h2 id="scan-heading">读码情况</h2><span id="scan-state"></span></summary>
+        <select id="scan-run" aria-label="选择扫码实验"><option value="">跟随最新</option></select>
+        <p id="scan-identity"></p>
+        <dl id="scan-summary" aria-label="读码统计">
+          <div><dt>发现</dt><dd id="scan-discovered">—</dd></div>
+          <div><dt>成功</dt><dd id="scan-success">—</dd></div>
+          <div><dt>失败</dt><dd id="scan-failed">—</dd></div>
+        </dl>
+        <ol id="scan-rows" aria-label="逐标签读码结果"></ol>
+        <p id="scan-info" class="dim" role="status"></p>
+      </details>
+  </div>
+  <div data-content="layers" hidden>
+    <section class="scene-card">
+      <h2>地图版本</h2>
+      <p id="map-identity" class="dim">—</p>
+      <div class="pose-title dim"><span id="map-status"></span><button type="button" id="focus-room" hidden>室内范围</button></div>
+      <p class="dim">定位地图 <span id="map-id">—</span></p>
+    </section>
+    <section id="inspection-panel" class="scene-card" hidden>
+      <details id="manual-preview">
+        <summary>巡检点与路线</summary>
+        <section>
+          <div class="pose-title"><h2>巡检点</h2><button id="new-point" type="button">新增点位</button></div>
+          <p id="inspection-empty" class="dim">选择一张缓存地图开始。</p>
+          <ol id="inspection-points"></ol>
+          <form id="point-editor" hidden>
+            <label>名称<input id="point-name" maxlength="60" required></label>
+            <div class="coordinates">
+              <label>X (m)<input id="point-x" type="number" step="any" required></label>
+              <label>Y (m)<input id="point-y" type="number" step="any" required></label>
+              <label>Z (m)<input id="point-z" type="number" step="any" required></label>
+            </div>
+            <div class="coordinates two">
+              <label>观察航向 (°)<input id="point-yaw" type="number" min="-180" max="180" step="any" value="0" required></label>
+              <label>停留 (s)<input id="point-dwell" type="number" min="0" max="3600" step="any" value="2" required></label>
+            </div>
+            <p class="dim">航向 0° 指向 +X，逆时针为正。Z 为地图坐标。</p>
+            <div class="group">
+              <button id="pick-point" type="button" aria-pressed="false">地图点选 XY</button>
+              <button id="use-position" type="button">使用当前位姿</button>
+            </div>
+            <div class="group">
+              <button type="submit" class="primary">保存点位</button>
+              <button id="cancel-point" type="button">取消</button>
+              <button id="delete-point" type="button" hidden>删除</button>
+            </div>
+          </form>
+        </section>
+        <section class="preview-panel">
+          <h2>路线预览</h2>
+          <p class="dim">从首个勾选点出发，按列表顺序，经巡航高度连接各点。</p>
+          <label>巡航 Z (m)<input id="cruise-z" type="number" step="any"></label>
+          <div class="group"><button id="generate-preview" type="button" class="primary">生成路线</button>
+          <button id="focus-preview" type="button">查看路线</button></div>
+          <p id="inspection-status" role="status"></p>
+          <ul id="preview-errors" aria-label="无法规划的点位或航段"></ul>
+          <p class="dim">仅保存在本机。静态点云预览不会派发任务。</p>
+        </section>
+      </details>
+    </section>
+    <section class="scene-card" id="map-layers" hidden>
+      <div class="pose-title"><h2>地图图层</h2><button type="button" id="show-all">全部显示</button></div>
+      <div id="map-regions" class="layers"></div>
+      <div id="map-layer-list" class="layers" role="group" aria-label="地图显示图层"></div>
+      <label><input type="checkbox" id="show-points" checked>车点位</label>
+    </section>
+    <section id="scene-walls" class="scene-card" hidden>
+      <h2>逐面显示</h2>
+      <div id="wall-list" class="layers" role="group" aria-label="墙面开关"></div>
+      <p id="wall-note" class="dim"></p>
+    </section>
+  </div>
+</aside>
+<dialog id="align">
+  <form id="align-form">
+    <div class="pose-title"><h2>坐标对齐</h2><button type="button" id="align-close">关闭</button></div><p id="align-pair"></p><p class="dim" id="align-source"></p>
+    <fieldset><legend>车图在无人机图中的外参</legend>
+      <label>X / m<input type="number" required step="any" id="a-x" value="0"></label>
+      <label>Y / m<input type="number" required step="any" id="a-y" value="0"></label>
+      <label>Z / m<input type="number" required step="any" id="a-z" value="0"></label>
+      <label>航向 / °<input type="number" required step="any" id="a-yawDeg" value="0"></label>
+    </fieldset>
+
+    <fieldset><legend>线端偏移 · 各自车体系 / m</legend>
+      <label>车体基准离地高度<input type="number" required step="any" id="a-height" value="0.2"></label>
+      <label>出线点 X<input type="number" required step="any" id="anchor-x" value="0"></label>
+      <label>出线点 Y<input type="number" required step="any" id="anchor-y" value="0"></label>
+      <label>出线点 Z<input type="number" required step="any" id="anchor-z" value="0"></label>
+      <label>挂线点 X<input type="number" required step="any" id="attach-x" value="0"></label>
+      <label>挂线点 Y<input type="number" required step="any" id="attach-y" value="0"></label>
+      <label>挂线点 Z<input type="number" required step="any" id="attach-z" value="0"></label>
+    </fieldset>
+
+    <fieldset><legend>同位校准 · 无人机相对车体的实测位姿</legend>
+      <label>前 / m<input type="number" required step="any" id="co-x" value="0"></label>
+      <label>左 / m<input type="number" required step="any" id="co-y" value="0"></label>
+      <label>上 / m<input type="number" required step="any" id="co-z" value="0.35"></label>
+      <label>相对航向 / °<input type="number" required step="any" id="co-yaw" value="0"></label>
+    </fieldset>
+    <button type="button" id="solve" title="使用当前两路位姿计算并保存本地外参">机车同位校准并保存</button><p id="align-msg" role="status"></p>
+    <div class="pose-title"><button type="button" id="restore">恢复默认</button><button class="primary" id="save">保存本地校准</button></div>
+  </form>
+</dialog>

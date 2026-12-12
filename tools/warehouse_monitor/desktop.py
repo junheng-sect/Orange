@@ -16,9 +16,10 @@ import tempfile
 from threading import Event, Lock, Thread
 import time
 from urllib.error import URLError
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
+from replay_service import Replay, archive_root
 from board_connection import DEFAULT_ROOT, fingerprint, in_checkout, remote_path, settings
 from camera_view import Camera, MODES
 from map_cloud import display_map
@@ -40,22 +41,29 @@ MAP_ID = re.compile(r"[A-Za-z0-9_-]{1,160}")
 MAP_KEY = re.compile(r"([A-Za-z0-9_-]{1,160})-(\d{1,24})-(\d{1,15})")
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
 HTTP = build_opener(ProxyHandler({}))
+PAGES = {"/", "/stack", "/car"}
 STATIC = {
-    "/": ("index.html", "text/html; charset=utf-8"),
-    "/stack": ("stack.html", "text/html; charset=utf-8"),
-    "/stack.js": ("stack.js", "text/javascript; charset=utf-8"),
-    "/stack.css": ("stack.css", "text/css; charset=utf-8"),
-    "/map-viewer": ("map_viewer.html", "text/html; charset=utf-8"),
-    "/map-viewer.js": ("map_viewer.js", "text/javascript; charset=utf-8"),
-    "/map-viewer.css": ("map_viewer.css", "text/css; charset=utf-8"),
-    "/tether": ("tether.html", "text/html; charset=utf-8"),
-    "/tether.js": ("tether.js", "text/javascript; charset=utf-8"),
-    "/tether.css": ("tether.css", "text/css; charset=utf-8"),
-    "/scans.js": ("scans.js", "text/javascript; charset=utf-8"),
-    "/camera.js": ("camera.js", "text/javascript; charset=utf-8"),
+    **{path: ("index.html", "text/html; charset=utf-8") for path in PAGES},
+    "/replay": ("replay.html", "text/html; charset=utf-8"),
+    "/replay.js": ("replay.js", "text/javascript; charset=utf-8"),
     "/monitor.js": ("monitor.js", "text/javascript; charset=utf-8"),
-    "/monitor.css": ("monitor.css", "text/css; charset=utf-8"),
+    **{f"/{name}.css": (f"{name}.css", "text/css; charset=utf-8")
+       for name in ("monitor", "stack", "scene", "console", "log_pages", "replay")},
 }
+CAR_ASSETS = {"/car.css": "style.css", "/rosbridge.js": "rosbridge.js",
+              "/maps.js": "maps.js", "/app.js": "app.js", "/winch.js": "winch.js"}
+
+
+def legacy_link(request):
+    query = parse_qs(request.query)
+    if request.path == "/" and query.get("task"):
+        return "/stack?" + urlencode({"task": query["task"][0]})
+    if request.path in {"/tether", "/map-viewer"}:
+        params = {"panel": "layers" if request.path == "/map-viewer" else "monitor"}
+        if query.get("map"):
+            params["map"] = query["map"][0]
+        return "/?" + urlencode(params)
+    return None
 
 
 def read_identity(host, map_id):
@@ -166,6 +174,7 @@ class Telemetry:
 
 def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=None, camera=None, scans=None, tether=None, stack=None):
     tether = tether or TetherConfig(cache, temporary_path)
+    replay = Replay(cache, archive_root(ROOT.parents[1] / ".env"))
     inspection = Inspection(cache, RVIZ_MAPS, MAP_KEY, fingerprint, temporary_path)
     tasks = dispatch.data if dispatch else catalog(ROOT, cache)
     health_lock = Lock()
@@ -209,7 +218,7 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             origins = ""
-            if urlsplit(self.path).path == "/tether":
+            if urlsplit(self.path).path in PAGES:
                 origins = " " + " ".join(csp_connect_sources(tether.urls))
             self.send_header("Content-Security-Policy", f"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'{origins}; img-src 'self' data:; frame-ancestors 'none'")
             self.end_headers()
@@ -228,18 +237,35 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
                 return
             request = urlsplit(self.path)
             try:
+                redirect = legacy_link(request)
+                if redirect:
+                    self.send_response(302)
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Location", redirect)
+                    self.end_headers()
+                    return
                 if request.path in STATIC:
                     name, kind = STATIC[request.path]
-                    self.reply((ROOT / "web" / name).read_bytes(), kind)
-                elif request.path in ("/winch.js", "/rosbridge.js"):
-                    self.reply((ROOT.parent / "car_web" / request.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
+                    payload = (ROOT / "web" / name).read_bytes()
+                    if request.path in PAGES and upstream is None:
+                        payload = payload.replace(b'data-mode="online"', b'data-mode="offline"', 1)
+                    self.reply(payload, kind)
+                elif request.path.startswith("/api/replay/"):
+                    if self.tether_origin():
+                        replay.get(self, request)
+                elif request.path in CAR_ASSETS:
+                    name = CAR_ASSETS[request.path]
+                    kind = "text/css" if name.endswith(".css") else "text/javascript"
+                    self.reply((ROOT.parent / "car_web" / name).read_bytes(), kind + "; charset=utf-8")
                 elif request.path in ("/api/tether/config", "/api/winch/status"):
                     if not self.tether_origin():
                         return
                     if request.path == "/api/tether/config":
                         self.json_reply(tether.snapshot())
                     else:
-                        self.json_reply(tether.winch.probe(force=parse_qs(request.query).get("probe") == ["1"]))
+                        query = parse_qs(request.query)
+                        self.json_reply(tether.winch.probe(force=query.get("probe") == ["1"],
+                                                          owner=query.get("owner") == ["1"]))
                 elif request.path == "/camera/stream":
                     client = parse_qs(request.query).get("client", [""])[0]
                     if not camera or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin") or not re.fullmatch(r"[a-f0-9-]{36}", client):
@@ -369,6 +395,16 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
             origin = self.headers.get("Origin")
             if not self.allowed_host() or (origin and origin != "http://" + host):
                 self.send_error(403)
+                return
+            if self.path.startswith("/api/replay/"):
+                if not self.tether_origin(require=True):
+                    return
+                try:
+                    replay.post(self, urlsplit(self.path))
+                except (ValueError, RecursionError) as error:
+                    self.json_reply({"error": str(error)}, 400)
+                except OSError:
+                    self.json_reply({"error": "无法读取录包或写入本机缓存"}, 500)
                 return
             winch_action = self.path.rsplit("/", 1)[-1]
             if self.path == "/api/tether/alignment" or (self.path == "/api/winch/" + winch_action and winch_action in WINCH_ACTIONS):
@@ -522,7 +558,7 @@ def main():
     parser.add_argument("--tunnel-port", type=int, default=8766)
     parser.add_argument("--board-port", type=int, default=8767 if sys.platform == "darwin" else 8765)
     parser.add_argument("--sync", metavar="MAP_ID", nargs="+")
-    parser.add_argument("--offline", action="store_true", help="只打开电脑本地地图和路线预览")
+    parser.add_argument("--offline", action="store_true", help="只打开本地地图、路线预览和录包回放")
     parser.add_argument("--board-status", action="store_true", default=sys.platform == "darwin",
                         help="从板端遥测隧道读取飞控状态（macOS 默认）")
     parser.add_argument("--car-ws", action="append", help="小车 WebSocket 地址，可重复或以逗号分隔")
