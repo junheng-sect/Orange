@@ -19,6 +19,7 @@ from urllib.error import URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
+from replay_service import Replay, archive_root
 from board_connection import DEFAULT_ROOT, fingerprint, in_checkout, remote_path, settings
 from camera_view import Camera, MODES
 from map_cloud import display_map
@@ -43,9 +44,11 @@ HTTP = build_opener(ProxyHandler({}))
 PAGES = {"/", "/stack", "/car"}
 STATIC = {
     **{path: ("index.html", "text/html; charset=utf-8") for path in PAGES},
+    "/replay": ("replay.html", "text/html; charset=utf-8"),
+    "/replay.js": ("replay.js", "text/javascript; charset=utf-8"),
     "/monitor.js": ("monitor.js", "text/javascript; charset=utf-8"),
     **{f"/{name}.css": (f"{name}.css", "text/css; charset=utf-8")
-       for name in ("monitor", "stack", "scene", "console", "log_pages")},
+       for name in ("monitor", "stack", "scene", "console", "log_pages", "replay")},
 }
 CAR_ASSETS = {"/car.css": "style.css", "/rosbridge.js": "rosbridge.js",
               "/maps.js": "maps.js", "/app.js": "app.js", "/winch.js": "winch.js"}
@@ -171,6 +174,7 @@ class Telemetry:
 
 def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=None, camera=None, scans=None, tether=None, stack=None):
     tether = tether or TetherConfig(cache, temporary_path)
+    replay = Replay(cache, archive_root(ROOT.parents[1] / ".env"))
     inspection = Inspection(cache, RVIZ_MAPS, MAP_KEY, fingerprint, temporary_path)
     tasks = dispatch.data if dispatch else catalog(ROOT, cache)
     health_lock = Lock()
@@ -246,6 +250,9 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
                     if request.path in PAGES and upstream is None:
                         payload = payload.replace(b'data-mode="online"', b'data-mode="offline"', 1)
                     self.reply(payload, kind)
+                elif request.path.startswith("/api/replay/"):
+                    if self.tether_origin():
+                        replay.get(self, request)
                 elif request.path == "/api/tether-test6":
                     track = next((t["carTrack"] for t in tasks["tasks"] if t.get("carTrack")), None)
                     self.json_reply(track, 200 if track else 404)
@@ -391,6 +398,16 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
             origin = self.headers.get("Origin")
             if not self.allowed_host() or (origin and origin != "http://" + host):
                 self.send_error(403)
+                return
+            if self.path.startswith("/api/replay/"):
+                if not self.tether_origin(require=True):
+                    return
+                try:
+                    replay.post(self, urlsplit(self.path))
+                except (ValueError, RecursionError) as error:
+                    self.json_reply({"error": str(error)}, 400)
+                except OSError:
+                    self.json_reply({"error": "无法读取录包或写入本机缓存"}, 500)
                 return
             winch_action = self.path.rsplit("/", 1)[-1]
             if self.path == "/api/tether/alignment" or (self.path == "/api/winch/" + winch_action and winch_action in WINCH_ACTIONS):
@@ -544,7 +561,7 @@ def main():
     parser.add_argument("--tunnel-port", type=int, default=8766)
     parser.add_argument("--board-port", type=int, default=8767 if sys.platform == "darwin" else 8765)
     parser.add_argument("--sync", metavar="MAP_ID", nargs="+")
-    parser.add_argument("--offline", action="store_true", help="只打开电脑本地地图和路线预览")
+    parser.add_argument("--offline", action="store_true", help="只打开本地地图、路线预览和录包回放")
     parser.add_argument("--board-status", action="store_true", default=sys.platform == "darwin",
                         help="从板端遥测隧道读取飞控状态（macOS 默认）")
     parser.add_argument("--car-ws", action="append", help="小车 WebSocket 地址，可重复或以逗号分隔")

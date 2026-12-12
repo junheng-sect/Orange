@@ -1,25 +1,14 @@
 import { BufferGeometry, Float32BufferAttribute, Quaternion, Vector3 } from "three";
 import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import { createMapScene } from "./map_scene.js";
-import { decodeMap, asFloats, getMapCatalog } from "./map_layers.js";
+import { decodeMap, asFloats, getMapCatalog, indoorMap, previousIndoorMap, mapNames } from "./map_layers.js";
 import { createLayers } from "./map_viewer.js";
 import { createInspection } from "./inspection.js";
 import { createRoutes } from "./tasks.js";
 import { createTether } from "./tether.js";
 import mixedMapRooms from "./mixed_map_rooms.json";
 
-const indoorMap = "20261114_101654_indoor_fly_raw_000001";
-const previousIndoorMap = "20261021_110311_indoor";
 const byId = id => document.getElementById(id);
-const mapNames = {
-  [indoorMap]: "室内图 · 11.14",
-  [previousIndoorMap]: "旧室内图 · 10.21",
-  "20261105_114605_outdoor": "室外图 · 11.05",
-  "20261126_204546_indoor_outdoor_clean_air": "室内+室外图 · 11.26",
-  "20261204_132118_hall1": "hall1 · 12.04 手持建图",
-  "20261204_131729_hall2": "hall2 · 12.04 建图",
-  "20261204_134126_hall4": "hall4 · 12.04 建图",
-};
 
 export function createScene({onCamera, onTelemetry, onMap}) {
   const root = byId("scene-view");

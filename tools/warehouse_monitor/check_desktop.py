@@ -31,6 +31,7 @@ def check_assets():
         if not data or data.startswith(b"version https://git-lfs.github.com/"):
             return False
     return ((web / "index.html").read_text() == build_web.page()
+            and (web / "replay.html").read_text() == build_web.replay_page()
             and b"mountCar" in (web / "monitor.js").read_bytes())
 
 
@@ -96,6 +97,7 @@ def main():
     check("Python 3.11+", lambda: sys.version_info >= (3, 11))
     check("NumPy", lambda: import_module("numpy"))
     check("PyYAML", lambda: import_module("yaml"))
+    check("ROS1 录包回放", lambda: import_module("rosbags.highlevel") and import_module("replay_bag"))
     check("SSH 客户端", lambda: shutil.which("ssh"))
     if check("桌面入口及依赖", check_entry):
         check("已构建的网页与小车资源", check_assets)

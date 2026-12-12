@@ -20,9 +20,22 @@ def page():
     return content
 
 
-if __name__ == "__main__":
-    html = page()
-    subprocess.run(["./node_modules/.bin/esbuild", "monitor.js", "--bundle", "--format=iife",
+def replay_page():
+    # Keep navigation in sync without importing any device scripts into replay.
+    console = (ROOT / "console.html").read_text()
+    nav = console[console.index("<h1>"):console.index("</nav>") + 6]
+    nav = nav.replace(" data-route", "").replace('href="/replay"', 'href="/replay" aria-current="page"')
+    return (ROOT / "replay.html").read_text().replace("<!-- nav -->", nav)
+
+
+def bundle(entry):
+    subprocess.run(["./node_modules/.bin/esbuild", entry, "--bundle", "--format=iife",
                     "--minify", "--target=es2020", "--supported:template-literal=false",
-                    "--outfile=web/monitor.js"], check=True, cwd=ROOT)
-    (ROOT / "web/index.html").write_text(html)
+                    f"--outfile=web/{entry}"], check=True, cwd=ROOT)
+
+
+if __name__ == "__main__":
+    bundle("monitor.js")
+    bundle("replay.js")
+    (ROOT / "web/index.html").write_text(page())
+    (ROOT / "web/replay.html").write_text(replay_page())

@@ -56,7 +56,7 @@ test('任务旧链接只预选，附着与独立明确切换，起降参数和�
   await choice.waitFor();
   assert.equal(new URL(page.url()).pathname, '/stack');
   const tabs = page.getByRole('navigation', {name: '控制台视图'});
-  assert.deepEqual(await tabs.getByRole('link').allTextContents(), ['实时态势', '底座与任务', '小车控制台']);
+  assert.deepEqual(await tabs.getByRole('link').allTextContents(), ['实时态势', '底座与任务', '小车控制台', '离线回放']);
   assert.equal(await tabs.locator('[aria-current="page"]').textContent(), '底座与任务');
   assert.equal(await choice.inputValue(), 'tether_test2');
   assert.equal(await dispatch.isDisabled(), true);

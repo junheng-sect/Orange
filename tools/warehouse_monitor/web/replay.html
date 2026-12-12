@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN" data-mode="replay">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b1117">
+<title>离线回放 · 空地控制台</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/monitor.css">
+<link rel="stylesheet" href="/console.css">
+<link rel="stylesheet" href="/replay.css">
+<script defer src="/replay.js"></script>
+</head>
+<body>
+<main id="console">
+  <header class="masthead">
+    <h1><svg viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"><path d="M3 10 16 3l13 7-13 7zM3 16l13 7 13-7M3 22l13 7 13-7"/><path d="M16 11V9" stroke-width="5"/></svg>空地控制台</h1>
+    <nav aria-label="控制台视图" id="tabs">
+      <a href="/">实时态势</a>
+      <a href="/stack">底座与任务</a>
+      <a href="/car">小车控制台</a>
+      <a href="/replay" aria-current="page">离线回放</a>
+    </nav>
+    <span class="history-badge"><i></i>历史数据 · 离线</span>
+  </header>
+  <input type="file" id="file" accept=".bag" hidden>
+  <div id="home">
+    <div id="drop">
+      <svg viewBox="0 0 120 92" fill="none" stroke="currentColor" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 60 60 31l56 29-56 29Z" opacity=".3" stroke-dasharray="3 3"/>
+        <path d="m4 49 56 29 56-29M4 38l56 29 56-29" opacity=".6"/>
+        <path d="M4 26 60 2l56 24-56 27Z" fill="#153847"/>
+        <path d="m52 17 23 10-23 11Z" fill="currentColor"/>
+      </svg>
+      <h2>空地轨迹回放</h2>
+      <p class="dim">拖入主 .bag 文件，或从本机实验库选择一趟记录</p>
+      <div class="row">
+        <button type="button" data-file class="accent">打开 BAG 文件</button>
+        <button type="button" data-catalog>选择实验</button>
+      </div>
+    </div>
+    <div id="recent"><header><h3>近期实验</h3><button class="plain" data-catalog>全部实验 →</button></header>
+      <div id="recents"></div>
+    </div>
+  </div>
+  <div id="player" hidden>
+    <div id="source-row" class="row">
+      <button data-catalog>选择实验</button><button data-file>打开 BAG</button>
+      <strong id="source"></strong>
+      <button id="notes" class="plain">数据来源</button>
+      <button id="panel-open" aria-expanded="false">信息与图层</button>
+    </div>
+    <div id="stage">
+      <div class="scene">
+        <div id="view-bar" class="row">
+          <div class="row">
+            <select id="map" aria-label="回放地图"></select>
+            <span id="verification"></span>
+          </div>
+          <div class="row" aria-label="视角">
+            <button data-view="room" aria-pressed="true">全图</button>
+            <button data-view="dual" aria-pressed="false">空地双焦</button>
+            <button data-view="close" aria-pressed="false">近景</button>
+            <button data-view="top" aria-pressed="false">俯视</button>
+          </div>
+        </div>
+        <div id="viewport" aria-label="历史点云及空地轨迹">
+          <p id="render-error" role="status" hidden></p>
+          <div id="legend" class="legend">
+            <span class="air"><i></i>无人机</span><span class="ground"><i></i>M65</span>
+            <span class="cable"><i></i>系留</span><span class="reference"><i></i>目标参考</span>
+          </div>
+        </div>
+      </div>
+      <aside id="inspector">
+        <div id="panels" class="row">
+          <button data-panel="info" aria-pressed="true">回放信息</button>
+          <button data-panel="layers" aria-pressed="false">图层</button>
+          <button data-panel="events" aria-pressed="false">事件</button>
+          <button id="panel-close" class="plain" aria-label="关闭侧栏">×</button>
+        </div>
+        <div id="info" data-pane="info">
+          <div class="row phase-row">任务阶段 <b id="phase">—</b></div>
+          <article class="air"><h3>无人机 <small id="air-state"></small></h3>
+            <div class="numbers" id="air-values"></div>
+          </article>
+          <article class="ground"><h3>M65 小车 <small id="ground-state"></small></h3>
+            <div class="numbers" id="ground-values"></div>
+          </article>
+          <article class="cable"><h3>空地相对位置 <small>系留端点为直线距离</small></h3>
+            <div class="numbers" id="relative"></div>
+          </article>
+        </div>
+        <div id="layers" data-pane="layers" hidden>
+          <h3>轨迹与标记</h3>
+          <div id="overlays" class="checks">
+            <label><input type="checkbox" data-layer="drone" checked>无人机</label>
+            <label><input type="checkbox" data-layer="car" checked>M65 小车</label>
+            <label><input type="checkbox" data-layer="tether" checked>系留连线</label>
+            <label><input type="checkbox" data-layer="goals" checked>目标航线</label>
+            <label><input type="checkbox" data-layer="events" checked>起降标记</label>
+            <label><input type="checkbox" data-layer="future">未来轨迹</label>
+          </div>
+          <div id="map-layers" hidden>
+            <header><h3>点云 <small id="point-count"></small></h3><button id="show-all" class="plain">全部显示</button></header>
+            <div id="map-regions" class="checks"></div><div id="map-layer-list" class="checks"></div>
+          </div>
+          <div id="scene-walls" hidden>
+            <h3>墙面</h3><p class="dim" id="wall-note"></p><div class="checks" id="wall-list"></div>
+          </div>
+        </div>
+        <div id="events" data-pane="events" hidden>
+          <div id="event-list"></div>
+          <div class="pager"><button data-back>上一页</button><span></span><button data-next>下一页</button></div>
+        </div>
+      </aside>
+    </div>
+    <div id="transport">
+      <div id="ruler" aria-label="阶段与起降标记"></div>
+      <input id="seek" type="range" min="0" step="any" value="0" aria-label="回放进度">
+      <div class="row" id="controls">
+        <div id="buttons" class="row">
+          <button id="start" aria-label="回到起点" title="回到起点"><svg viewBox="0 0 24 24"><path d="M4 5h2v14H4zM19 5 8 12l11 7z"/></svg></button>
+          <button id="prev" aria-label="上一帧" title="上一帧 ←"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM18 5 9 12l9 7z"/></svg></button>
+          <button id="play" aria-label="播放" title="播放 / 暂停 · 空格" class="accent"><svg viewBox="0 0 24 24"><path d="M6 3 21 12 6 21z" id="play-icon"/></svg></button>
+          <button id="next" aria-label="下一帧" title="下一帧 →"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM6 5l9 7-9 7z"/></svg></button>
+        </div>
+        <div id="time"><b id="elapsed"></b> / <span id="duration"></span></div>
+        <span id="phase-mini"></span>
+        <div class="row" id="rate">
+          <select id="speed" aria-label="播放倍速">
+            <option value=".1">0.1×</option><option value=".25">0.25×</option><option value=".5">0.5×</option>
+            <option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option>
+          </select>
+          <label><input id="loop" type="checkbox">循环</label>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p id="drop-hint" hidden>松开以打开主 .bag 文件</p>
+  <p id="error" role="alert" hidden><span></span><button class="plain" aria-label="关闭提示">×</button></p>
+</main>
+<dialog id="library">
+  <header><h2>选择实验</h2><button data-dismiss>关闭</button></header>
+  <div class="row" id="filters">
+    <select id="date" aria-label="实验日期"></select>
+    <input id="search" type="search" placeholder="搜索任务、时间或文件名" aria-label="搜索实验">
+    <button id="refresh">刷新</button>
+  </div>
+  <div id="runs"></div>
+  <div class="pager"><button data-back>上一页</button><span></span><button data-next>下一页</button></div>
+</dialog>
+<dialog id="details">
+  <header><h2>回放数据来源</h2><button data-dismiss>关闭</button></header>
+  <div id="detail-rows"></div>
+  <div class="pager"><button data-back>上一页</button><span></span><button data-next>下一页</button></div>
+</dialog>
+<dialog id="loading"><h2 id="progress-label"></h2><progress max="100"></progress></dialog>
+</body>
+</html>
