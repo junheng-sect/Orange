@@ -21,11 +21,12 @@ offboard_bag_recorder 一致），不 fork rosbag record 进程；bag 名用六�
         平时也缓存最新一条，开包时先补写当前值
   发布  ~/bag_path (latched)   std_msgs/String          "OPEN <path>" / "CLOSED <path>"
         ~/status                std_msgs/String          状态（开关电平、是否在录）
+        /rc_record/health       std_msgs/String          接收、写入与封包验收 JSON
 
 参数（rospy 私有参数，命令行可直接 _name:=value 覆盖）：
   rc_topic, rc_channel(1-based), rc_threshold, active_high, confirm_samples,
   release_tail_s, rc_warn_timeout_s, stop_on_rc_loss, bag_directory, bag_prefix,
-  topics, latched_topics, record_raw_cloud, record_registered_cloud, record_nav_cloud, status_topic, bag_path_topic, status_rate
+  topics, record_sections, latched_topics, record_raw_cloud, record_registered_cloud, record_nav_cloud, status_topic, bag_path_topic, status_rate
 """
 
 import json
@@ -34,21 +35,19 @@ import re
 import sys
 import threading
 import time
+from pathlib import Path
 
 import rosbag
 import rospy
-from std_msgs.msg import Empty, String
-from diagnostic_msgs.msg import DiagnosticArray
-from geometry_msgs.msg import TransformStamped
-from geometry_msgs.msg import (PoseArray, PoseStamped, PoseWithCovarianceStamped, TwistStamped,
-                               Vector3Stamped)
-from nav_msgs.msg import Odometry, Path
-from sensor_msgs.msg import Imu, PointCloud2
+import yaml
+from mavros_msgs.msg import RCIn
+from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
-from mavros_msgs.msg import EstimatorStatus, ExtendedState, PositionTarget, RCIn, State, TimesyncStatus
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rc_record_policy import RcRecordSession  # noqa: E402
+from recording_health import Health, add_storage  # noqa: E402
+from recording_registry import FINGERPRINT, TOPICS, recording_topics  # noqa: E402
 from sequence_allocator import SequenceAllocator  # noqa: E402
 try:
     from recorder_msgs.srv import SetRecorderSession, SetRecorderSessionResponse
@@ -58,116 +57,67 @@ except ImportError:
 
 TICK_PERIOD = 0.2            # 5 Hz 心跳：保证尾巴到期有人关包
 VALID_PREFIX_RE = re.compile(r'^[A-Za-z0-9._-]+$')
-DEFAULT_TOPICS = [
-    '/mavros/state',
-    '/mavros/extended_state',
-    '/mavros/estimator_status',
-    '/mavros/timesync_status',
-    '/mavros/local_position/pose',
-    '/mavros/local_position/odom',
-    '/mavros/local_position/velocity_local',
-    '/mavros/vision_pose/pose_cov',
-    '/mavros/odometry/out',
-    '/fastlio/vision_odom',
-    '/fastlio/odom_world',
-    '/fastlio/degeneracy',
-    '/tether_winch_control/status', '/tether_winch_control/endpoints',
-    '/car/pose', '/car/twist', '/car/status', '/car_motion/status',
-    '/drone_nav/roof_follow_command', '/drone_nav/cancel',
-    '/drone_reloc/pose', '/drone_reloc/status', '/drone_reloc/result', '/tf', '/tf_static',
-    '/Odometry',
-    '/livox/imu',
-    '/front_marker_control/control_mode',
-    '/front_marker_control/status',
-    '/front_marker_control/position_error',
-    '/mavros/setpoint_raw/local',
-]
-# 只在变化时发布的 latch 话题：开包前收到的最新一条要在开包时补写，否则包里要等下一次变化才有。
+DEFAULT_TOPICS = recording_topics()
+DEFAULT_LATCHED_TOPICS = [t for t in DEFAULT_TOPICS if TOPICS[t]['latched']]
 DLL_MODE = '/nav_test/observer'
 DLL_TOPICS = ('/drone_reloc/pose', '/dll_localization/pose', '/dll_localization/correction',
               '/dll_localization/status', DLL_MODE)
-DEFAULT_LATCHED_TOPICS = ['/front_marker_control/control_mode', '/car/status', '/drone_reloc/result', '/tf_static']
+CLOUD_FLAGS = {'record_raw_cloud': '/livox/lidar', 'record_registered_cloud': '/cloud_registered',
+               'record_nav_cloud': '/drone_nav/cloud'}
+BRANCH_TOPICS = {'/tether_test6/status', '/tether_test7/status'}
 
 
 def topic_type_registry():
-    registry = {
-        '/mavros/state': State,
-        '/mavros/extended_state': ExtendedState,
-        '/mavros/estimator_status': EstimatorStatus,
-        '/mavros/timesync_status': TimesyncStatus,
-        '/mavros/local_position/pose': PoseStamped,
-        '/mavros/local_position/odom': Odometry,
-        '/mavros/local_position/velocity_local': TwistStamped,
-        '/mavros/vision_pose/pose_cov': PoseWithCovarianceStamped,
-        '/fastlio/vision_pose_cov': PoseWithCovarianceStamped,
-        # ev_mode=odom 时实际送飞控的位姿 + 机体系速度（及本地回显）
-        '/mavros/odometry/out': Odometry,
-        '/fastlio/vision_odom': Odometry,
-        '/fastlio/odom_world': Odometry,
-        '/fastlio/velocity': Vector3Stamped,
-        '/cloud_registered': PointCloud2,
-        '/drone_nav/cloud': PointCloud2,
-        '/Odometry': Odometry,
-        '/livox/imu': Imu,
-        '/tf': TFMessage,
-        '/car/pose': PoseStamped, '/car/twist': TwistStamped, '/car/status': String,
-        '/drone_nav/cancel': Empty,
-        '/car_motion/status': String,
-        '/tether_winch_control/endpoints': PoseArray,
-        '/drone_reloc/status': String, '/drone_reloc/result': String,
-        '/tf_static': TFMessage,
-        '/drone_reloc/pose': PoseStamped,
-        '/dll_localization/pose': PoseStamped,
-        '/dll_localization/correction': TransformStamped,
-        '/dll_localization/status': DiagnosticArray,
-        DLL_MODE: String,
-        # front_marker_control：状态机阶段（latch，只在变化时发布）、状态文本、视觉位置误差、实际 setpoint
-        '/front_marker_control/control_mode': String,
-        '/front_marker_control/status': String,
-        '/front_marker_control/position_error': Vector3Stamped,
-        '/mavros/setpoint_raw/local': PositionTarget,
-    }
-    try:
-        from fast_lio.msg import DegeneracyStatus
-        registry['/fastlio/degeneracy'] = DegeneracyStatus
-    except ImportError:
-        pass
-    try:
-        from tether_winch_control.msg import WinchStatus
-        registry['/tether_winch_control/status'] = WinchStatus
-    except ImportError:
-        rospy.logwarn('无法导入 tether_winch_control/WinchStatus；'
-                      '请构建 orange 工作空间并 source devel/setup.bash')
-    try:
-        from livox_ros_driver2.msg import CustomMsg
-        registry['/livox/lidar'] = CustomMsg
-    except Exception:
-        pass
-    try:
-        from traj_utils.msg import Bspline
-        from drone_navigation.msg import NavigationCommand
-        registry.update({
-            '/drone_nav/odom': Odometry,
-            '/drone_nav/sensor_odom': Odometry,
-            '/drone_nav/planner_goal': PoseStamped,
-            '/drone_nav/planner_path': Path,
-            '/drone_nav/bspline': Bspline,
-            '/drone_nav/command': NavigationCommand,
-            '/drone_nav/roof_follow_command': NavigationCommand,
-            '/drone_nav/setpoint_preview': PositionTarget,
-            '/drone_nav/input_status': String,
-            '/drone_nav/planner_status': String,
-            '/drone_nav/executor_status': String,
-            '/drone_nav/gateway_status': String,
-        })
-    except ImportError:
-        rospy.logwarn('navigation recording types not built; existing recorder topics remain available')
-    try:
-        from traj_utils.msg import PathTrajectory
-        registry['/drone_nav/path_trajectory'] = PathTrajectory
-    except ImportError:
-        pass
+    """Resolve local generated classes only from the trusted recording registry."""
+    registry = {}
+    for topic, spec in TOPICS.items():
+        if spec['source'] != 'bag':
+            continue
+        package, name = spec['type'].split('/')
+        try:
+            module = __import__(package + '.msg', fromlist=(name,))
+            registry[topic] = getattr(module, name)
+        except (ImportError, AttributeError):
+            # Optional packages on older boards may be absent. Report only types
+            # which this recorder was actually asked to subscribe to.
+            continue
     return registry
+
+
+def _selection():
+    """A custom topics list is authoritative. A shipped list is a legacy baseline."""
+    topics = rospy.get_param('~topics', None)
+    latched = rospy.get_param('~latched_topics', None)
+    base = {}
+    custom = bool(os.environ.get('RC_RECORD_CONFIG'))
+    if not custom:
+        # The historical YAML must stay usable by older launchers. Keep branch-
+        # specific additions for a full session, never for an explicit subset.
+        with Path(__file__).with_name('rc_record.yaml').open(encoding='utf-8') as stream:
+            base = yaml.safe_load(stream)['rc_bag_recorder']
+        custom = topics is not None and topics != base.get('topics')
+    sections = None
+    if custom and topics is not None:
+        if not isinstance(topics, list):
+            raise ValueError('~topics 必须是 ROS 话题列表')
+        wanted = topics
+        mode = 'topics'
+    else:
+        selected = os.environ.get('RC_RECORD_SECTIONS') or rospy.get_param('~record_sections', '')
+        if selected != '':
+            sections = [s.strip() for s in selected.split(',')] if isinstance(selected, str) else selected
+            if not isinstance(sections, list) or not all(isinstance(s, str) for s in sections):
+                raise ValueError('record_sections 需要专题列表或逗号分隔的专题名')
+            sections = list(dict.fromkeys(sections))
+        wanted = list(recording_topics(sections))
+        mode = 'sections' if sections is not None else 'default'
+        if sections is None:
+            wanted.extend(t for t in base.get('topics', ()) if t in BRANCH_TOPICS)
+        # A section can never silently opt in to a high-bandwidth cloud stream.
+        wanted = [t for t in wanted if t not in CLOUD_FLAGS.values()]
+    if latched is None or (not custom and latched == base.get('latched_topics')):
+        latched = [t for t in wanted if TOPICS.get(t, {}).get('latched')]
+    return list(dict.fromkeys(wanted)), list(latched), mode, sections
 
 
 def message_stamp(message):
@@ -207,25 +157,22 @@ class RcBagRecorder(object):
             confirm_samples=int(rospy.get_param('~confirm_samples', 3)),
             release_tail_s=float(rospy.get_param('~release_tail_s', 1.0)))
 
+        # Subscribe to the full static union once. Prefix changes alter the
+        # validation profile at a bag boundary without disconnecting publishers.
+        wanted, latched, selection, sections = _selection()
         registry = topic_type_registry()
-        wanted = list(dict.fromkeys(rospy.get_param('~topics', DEFAULT_TOPICS)))
         self._dll_task = os.environ.get('NAV_TEST_DLL_TASK', '')
         self._dll_publisher = None
         if self._dll_task:
             wanted.extend(topic for topic in DLL_TOPICS if topic not in wanted)
             self._dll_publisher = rospy.Publisher(DLL_MODE, String, queue_size=1, latch=True)
-        if bool(rospy.get_param('~record_raw_cloud', False)):
-            if '/livox/lidar' in registry:
-                if '/livox/lidar' not in wanted:
-                    wanted.append('/livox/lidar')
-            else:
-                rospy.logerr('record_raw_cloud=true 但导入不到 livox_ros_driver2/CustomMsg'
-                             '（需要 source devel/setup.bash），已忽略')
-        if bool(rospy.get_param('~record_registered_cloud', False)):
-            if '/cloud_registered' not in wanted:
-                wanted.append('/cloud_registered')
-        if rospy.get_param('~record_nav_cloud', False) and '/drone_nav/cloud' not in wanted:
-            wanted.append('/drone_nav/cloud')
+        cloud_flags = {k: rospy.get_param('~'+k, False) for k in CLOUD_FLAGS}
+        for flag, topic in CLOUD_FLAGS.items():
+            if cloud_flags[flag] not in (True, False):
+                raise ValueError('~%s 必须是布尔值或 0/1' % flag)
+            cloud_flags[flag] = bool(cloud_flags[flag])
+            if cloud_flags[flag] and topic not in wanted:
+                wanted.append(topic)
         self._topics = []
         for topic in wanted:
             if topic == '/fastlio/degeneracy' and topic not in registry:
@@ -241,13 +188,22 @@ class RcBagRecorder(object):
             rospy.signal_shutdown('no topics to record')
             return
         recorded = set(t for t, _ in self._topics)
-        latched = list(rospy.get_param('~latched_topics', DEFAULT_LATCHED_TOPICS))
         if self._dll_task and DLL_MODE not in latched:
             latched.append(DLL_MODE)
         for topic in latched:
             if topic not in recorded:
                 rospy.logwarn('latched_topics 里的 %s 不在录制话题里，已忽略', topic)
         self._latched = dict((t, None) for t in latched if t in recorded)
+        self._health = Health(recorded, wanted, sections=sections)
+        self._settings = dict(
+            registry_sha256=FINGERPRINT, selection=selection, record_sections=sections,
+            dll_observer=bool(self._dll_task), **cloud_flags,
+            topics=sorted(recorded), skipped_topics=sorted(set(wanted) - recorded),
+            latched_topics=sorted(self._latched), rc_channel=self._rc_channel,
+            rc_topic=self._rc_topic, rc_threshold=self._rc_threshold, active_high=self._active_high,
+            confirm_samples=self._session.confirm_samples, release_tail_s=self._session.release_tail_s,
+            rc_warn_timeout_s=self._rc_warn_timeout, stop_on_rc_loss=self._stop_on_rc_loss)
+        self._health_publisher = rospy.Publisher('/rc_record/health', String, queue_size=1)
 
         self._path_publisher = rospy.Publisher(
             rospy.get_param('~bag_path_topic', '/rc_record/bag_path'),
@@ -282,6 +238,7 @@ class RcBagRecorder(object):
             self._rc_topic, RCIn, self._rc_callback, queue_size=20,
             tcp_nodelay=True)
         self._timer = rospy.Timer(rospy.Duration(TICK_PERIOD), self._tick)
+        self._health_timer = rospy.Timer(rospy.Duration(1.0), self._publish_health)
         rospy.on_shutdown(self.close)
 
         rospy.loginfo('RC 触发录包就绪：%s 的通道 %d，阈值 %d us，active_high=%s，'
@@ -329,6 +286,7 @@ class RcBagRecorder(object):
         new_dir, new_prefix = self._pending_session
         self._bag_directory = new_dir
         self._bag_prefix = new_prefix
+        self._health.switch()
         self._pending_session = None
         rospy.loginfo('录包会话已生效：dir=%s prefix=%s', self._bag_directory, self._bag_prefix)
         self._publish_session()
@@ -364,6 +322,7 @@ class RcBagRecorder(object):
                 return (True, '当前存在活动录包，下一新包启用新会话', True, self._session_payload())
             self._bag_directory = clean_dir
             self._bag_prefix = prefix
+            self._health.switch()
             self._pending_session = None
             self._publish_session()
             self._publish_status()
@@ -453,6 +412,7 @@ class RcBagRecorder(object):
             rospy.signal_shutdown('cannot open bag')
             return
         self._bag_count += 1
+        self._health.begin(self._bag_path, self._bag_prefix, self._settings)
         self._write_latched()
         self._path_publisher.publish(String(data='OPEN ' + self._bag_path))
         rospy.logwarn('开关已拨到触发位：开始录包 %s', self._bag_path)
@@ -473,6 +433,7 @@ class RcBagRecorder(object):
             self._bag = None
             self._bag_path = ''
         if close_failed:
+            self._health.finish('写入 bag 索引失败')
             self._session.fail()
             self._path_publisher.publish(String(data='CLOSE_FAILED ' + path))
             self._apply_pending_session()
@@ -480,6 +441,7 @@ class RcBagRecorder(object):
             self._publish_status()
             return
         self._session.bag_closed()
+        self._health.finish()
         self._path_publisher.publish(String(data='CLOSED ' + path))
         rospy.logwarn('开关已离开触发位：已收尾 %s', path)
         if not self._apply_pending_session():
@@ -495,11 +457,15 @@ class RcBagRecorder(object):
                 continue
             try:
                 self._bag.write(topic, message, t=now)
+                self._health.written[topic] += 1
+                self._health.latched[topic] += 1
             except Exception as exception:
+                self._health.errors.append('补写 %s 失败' % topic)
                 rospy.logerr('补写 latch 话题 %s 失败：%s', topic, exception)
 
     def _data_callback(self, message, topic):
         with self._lock:
+            self._health.receive(topic, message, time.monotonic())
             if topic == '/tf_static' and topic in self._latched:
                 previous = self._latched[topic]
                 edges = {t.child_frame_id:t for t in previous.transforms} if previous else {}
@@ -511,6 +477,7 @@ class RcBagRecorder(object):
                 return
             try:
                 self._bag.write(topic, message, t=message_stamp(message))
+                self._health.written[topic] += 1
             except Exception as exception:
                 rospy.logerr('写 bag 失败（%s）：%s', topic, exception)
                 path = self._bag_path
@@ -521,8 +488,33 @@ class RcBagRecorder(object):
                 self._bag = None
                 self._bag_path = ''
                 self._session.fail()
+                self._health.finish('写入 %s 失败' % topic)
+                self._path_publisher.publish(String(data='CLOSE_FAILED ' + path))
+                self._publish_session()
                 self._publish_status()
                 rospy.signal_shutdown('bag write failed')
+
+    def _publish_health(self, _event):
+        try:
+            connections = {topic: sub.get_num_connections()
+                           for (topic, _), sub in zip(self._topics, self._subscribers)}
+            with self._lock:
+                report = self._health.snapshot(self._bag_directory, self._bag_prefix,
+                                               connections, time.monotonic())
+                finished = [job for job in self._health.jobs if job.done.is_set()]
+                for job in finished:
+                    self._health.jobs.remove(job)
+                if not self._session.healthy():
+                    report.update(state='bad', detail=report['detail'] if self._health.errors else '录包器故障')
+                elif self._rc_warned and report['state'] != 'bad':
+                    report.update(state='warn', detail='遥控器信号超时，请核对录包状态')
+            for job in finished:
+                log = rospy.loginfo if job.result['state'] == 'ok' else rospy.logwarn
+                log('封包检查 %s：%s', job.path, job.result['detail'])
+            add_storage(report)
+            self._health_publisher.publish(String(data=json.dumps(report, ensure_ascii=False, allow_nan=False)))
+        except Exception as exc:
+            rospy.logwarn_throttle(10, '录包健康信息暂不可用：%s' % exc)
 
     def _publish_status(self):
         if self._dll_publisher is not None:
@@ -538,7 +530,7 @@ class RcBagRecorder(object):
         self._status_publisher.publish(String(data=(
             'state=%s bags=%d last=%s rc_valid=%s healthy=%s'
             % (state, self._bag_count, self._bag_path or '-',
-               self._session.rc_valid, self._session.healthy()))))
+               self._session.rc_valid and not self._rc_warned, self._session.healthy()))))
 
     def close(self):
         with self._lock:
@@ -551,6 +543,8 @@ class RcBagRecorder(object):
                 self._session_service = None
             rospy.loginfo('RC 触发录包节点退出，本次共生成 %d 个包，目录 %s',
                           self._bag_count, self._bag_directory)
+        if not self._health.shutdown():
+            rospy.logwarn('未确认封包检查任务已接收写入计数，请复核录包检查结果')
 
 
 def main():

@@ -19,7 +19,11 @@ rc_bag_recorder:
   record_nav_cloud: false         # true 额外录 /drone_nav/cloud，用于避障复盘
   status_rate: 2.0           # /rc_record/status 发布频率
 
-  # ---- 录制话题（必须都在 bag_recorder_node.py 的类型登记表里）----
+  # ---- 录制专题，使用 profiles 中定义的 ID ----
+  # 空字符串保留默认录制范围。可设置为 [position, velocity] 或 RC_RECORD_SECTIONS=position,velocity。
+  # RC_RECORD_CONFIG 自定义文件提供 topics 时优先使用原清单。专题不会打开三种点云。
+  record_sections: ""
+  # 兼容旧启动器和其他任务分支的原录制清单。新版默认同时订阅 profiles 中的新增默认话题。
   topics:
     - /mavros/state
     - /mavros/extended_state                 # 原始着地状态，核对 TOUCHED 与真实接触

@@ -37,6 +37,7 @@ except ImportError:
 from drone_navigation.core import Spline, rotation
 
 from map_cloud import display_map, sample
+from recording_status import module_quality
 import dll_drift
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
@@ -143,6 +144,8 @@ class Monitor:
         self.car_motion_at = 0.
         self.rc_status = None
         self.rc_status_at = 0.
+        self.rc_quality = None
+        self.rc_quality_at = 0.
         self.rc_bag_path = ""
         self.rc_session = None
         self.rc_session_at = 0.
@@ -179,6 +182,7 @@ class Monitor:
         topics.append(("/drone_nav/prior_grid_ready", Bool, self.on_prior_grid_ready, {}))
         topics.append(("/car_motion/status", String, self.on_car_motion_status, {}))
         topics.append(("/rc_record/status", String, self.on_rc_status, {}))
+        topics.append(("/rc_record/health", String, self.on_rc_health, {}))
         topics.append(("/rc_record/bag_path", String, self.on_rc_bag_path, {}))
         topics.append(("/rc_record/session", String, self.on_rc_session, {}))
         if WinchStatus is not None:
@@ -577,6 +581,14 @@ class Monitor:
         with self.lock:
             self.rc_bag_path = str(msg.data or "").strip()
 
+    def on_rc_health(self, msg):
+        try:
+            quality = module_quality(json.loads(msg.data))
+        except (ValueError, OverflowError, TypeError, RecursionError):
+            return
+        with self.lock:
+            self.rc_quality, self.rc_quality_at = quality, time.monotonic()
+
     def on_rc_session(self, msg):
         try:
             value = json.loads(msg.data)
@@ -599,6 +611,17 @@ class Monitor:
         rc_sess = self.rc_session if self.rc_session is not None else {}
         rc_healthy = None if rc_st is None else (rc_st.get("healthy") == "True")
         rc_state = rc_st.get("state", "") if rc_st else ""
+        quality = self.rc_quality if now - self.rc_quality_at < 3 else None
+        active_path = rc_sess.get("active_bag_path", "") if rc_state == "REC" else ""
+        if rc_state == "REC" and not active_path and self.rc_bag_path.startswith("OPEN "):
+            candidate = self.rc_bag_path[5:]
+            if candidate == rc_st.get("last"):
+                active_path = candidate
+        if quality and (not rc_st or quality["directory"] != rc_sess.get("bag_dir")
+                        or quality["prefix"] != rc_sess.get("bag_prefix")
+                        or (quality["audit"] == "writing") != (rc_state == "REC")
+                        or (active_path and quality["path"] != active_path)):
+            quality = None
         try:
             rc_bags = int(rc_st.get("bags", "0")) if rc_st else 0
         except ValueError:
@@ -640,7 +663,8 @@ class Monitor:
                           bagDir=rc_sess.get("bag_dir", ""),
                           bagPrefix=rc_sess.get("bag_prefix", ""),
                           pendingBagDir=rc_sess.get("pending_bag_dir", ""),
-                          activeBagPath=rc_sess.get("active_bag_path", "") or self.rc_bag_path,
+                          activeBagPath=active_path,
+                          recordingQuality=quality,
                           detail=(f"{rc_state} · {rc_bags} 包" if rc_st else "等待录包器")),
             winch=dict(ok=winch_ok,
                        mode=winch.get("mode", "") if winch else "",

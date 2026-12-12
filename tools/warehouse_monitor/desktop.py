@@ -29,6 +29,7 @@ from tether_config import TetherConfig, csp_connect_sources
 from manual_control import ACTIONS as WINCH_ACTIONS
 from stack_dispatch import StackManager, offline_snapshot
 from task_dispatch import Dispatch, TaskConflict, catalog
+import archive_service
 
 
 ROOT = Path(__file__).resolve().parent
@@ -41,6 +42,7 @@ MAP_KEY = re.compile(r"([A-Za-z0-9_-]{1,160})-(\d{1,24})-(\d{1,15})")
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
 HTTP = build_opener(ProxyHandler({}))
 STATIC = {
+    **archive_service.STATIC,
     "/": ("index.html", "text/html; charset=utf-8"),
     "/stack": ("stack.html", "text/html; charset=utf-8"),
     "/stack.js": ("stack.js", "text/javascript; charset=utf-8"),
@@ -166,6 +168,7 @@ class Telemetry:
 
 def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=None, camera=None, scans=None, tether=None, stack=None):
     tether = tether or TetherConfig(cache, temporary_path)
+    archive = archive_service.for_console(dispatch) if upstream else None
     inspection = Inspection(cache, RVIZ_MAPS, MAP_KEY, fingerprint, temporary_path)
     tasks = dispatch.data if dispatch else catalog(ROOT, cache)
     health_lock = Lock()
@@ -228,9 +231,17 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
                 return
             request = urlsplit(self.path)
             try:
-                if request.path in STATIC:
+                if request.path == "/api/archive/status":
+                    if self.tether_origin():
+                        self.json_reply(archive.snapshot() if archive else archive_service.initial())
+                elif request.path in STATIC:
+                    if request.path == "/archive" and not self.tether_origin():
+                        return
                     name, kind = STATIC[request.path]
-                    self.reply((ROOT / "web" / name).read_bytes(), kind)
+                    payload = (ROOT / "web" / name).read_bytes()
+                    if archive and request.path in ("/", "/stack", "/car"):
+                        payload = archive_service.with_links(payload)
+                    self.reply(payload, kind)
                 elif request.path in ("/winch.js", "/rosbridge.js"):
                     self.reply((ROOT.parent / "car_web" / request.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
                 elif request.path in ("/api/tether/config", "/api/winch/status"):
@@ -370,6 +381,9 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
             if not self.allowed_host() or (origin and origin != "http://" + host):
                 self.send_error(403)
                 return
+            if self.path.startswith("/api/archive/"):
+                archive_service.post(self, archive)
+                return
             winch_action = self.path.rsplit("/", 1)[-1]
             if self.path == "/api/tether/alignment" or (self.path == "/api/winch/" + winch_action and winch_action in WINCH_ACTIONS):
                 if not self.tether_origin(require=True):
@@ -483,7 +497,13 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
         def log_message(self, *_):
             pass
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    class ConsoleServer(ThreadingHTTPServer):
+        def server_close(self):
+            if archive:
+                archive.close()
+            super().server_close()
+
+    return ConsoleServer(("127.0.0.1", port), Handler)
 
 
 @contextmanager

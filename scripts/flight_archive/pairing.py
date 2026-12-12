@@ -66,7 +66,7 @@ def bag_window(path, native=False):
 
 
 def run_identity(bag, window):
-    stamp = datetime.fromtimestamp(window["start_ns"] / 1e9, LOCAL_TZ)
+    stamp = datetime.fromtimestamp(window["start_ns"] // 1_000_000_000, LOCAL_TZ)
     return stamp.strftime("%Y-%m-%d/%H%M%S_") + Path(bag).stem
 
 
@@ -79,7 +79,8 @@ def start_delta(window, boot_us):
 def verify_pair(window, ulg_path):
     from pyulog import ULog
 
-    ulg = ULog(str(ulg_path))
+    with Path(ulg_path).open("rb") as source:
+        ulg = ULog(source)
     if ulg.file_corruption or not ulg.data_list:
         raise ValueError("ULog 文件损坏或没有数据")
     start = start_delta(window, ulg.start_timestamp)

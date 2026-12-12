@@ -29,7 +29,9 @@ class SequenceAllocator(object):
             last = self._read_last_sequence()
             sequence = max(last, self._highest_existing_sequence()) + 1
             candidate = self._candidate_path(sequence)
-            while os.path.exists(candidate) or os.path.exists(candidate + '.active'):
+            # 保留已经移走原包的旧序号与验收记录。
+            while any(os.path.lexists(candidate[:-4] + suffix) for suffix in (
+                    '.bag', '.bag.active', '.recording_quality.json', '.experiment_config.json')):
                 sequence += 1
                 candidate = self._candidate_path(sequence)
             self._write_last_sequence(sequence)

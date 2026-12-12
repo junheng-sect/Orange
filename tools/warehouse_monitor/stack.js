@@ -1,3 +1,4 @@
+import { paintRecording, recordingView, paintRecorderModule } from "./recording.js";
 import { startDroneStatus } from "./drone-status.js";
 
 const byId = id => document.getElementById(id);
@@ -262,6 +263,7 @@ function paintStack() {
     lampText.className = "module-lamp-text";
     lampText.textContent = info.lampText || info.state;
     head.append(dot, title, key, lampText);
+    if (modName === "recorder") paintRecorderModule(head, info, online);
 
     const detail = document.createElement("div");
     detail.className = "module-detail";
@@ -410,7 +412,7 @@ function paintHistory(recent) {
     ]) {
       const b = document.createElement("span");
       b.className = "mini-badge";
-      const st = checks[k]?.state || "na";
+      const st = (k === "recording" ? recordingView(checks[k], taskSnap?.online) : checks[k])?.state || "na";
       b.dataset.state = st;
       b.title = checks[k]?.detail || "";
       b.textContent = `${shortName}:${CHECK_BADGE[st] || st}`;
@@ -523,6 +525,8 @@ function paintMission() {
   const latestWithChecks = active
     || (tripId ? (receipt?.id === tripId ? receipt : recent.find(r => r.id === tripId))
       : recent.find(r => r.checks));
+  const recording = recordingView(latestWithChecks?.checks?.recording, taskSnap?.online);
+  paintRecording(byId("check-recording"), recording, latestWithChecks?.id);
   if (latestWithChecks?.checks) {
     const tObj = (catalogData.tasks || []).find(t => t.id === latestWithChecks.taskId);
     const seqTag = latestWithChecks.seq ? `#${latestWithChecks.seq} ` : "";
@@ -530,7 +534,7 @@ function paintMission() {
     paintCheckCard("check-configure", latestWithChecks.checks.configureRun);
     paintCheckCard("check-prewind", latestWithChecks.checks.prewind);
     paintCheckCard("check-carstop", latestWithChecks.checks.carStop);
-    paintCheckCard("check-recording", latestWithChecks.checks.recording);
+    paintCheckCard("check-recording", recording);
   } else {
     byId("checks-trip-tag").textContent = "等待派发";
     paintCheckCard("check-configure", { state: "pending", detail: "等待网关地面装参回读" });

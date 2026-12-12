@@ -10,6 +10,7 @@ from threading import Event, Lock, Thread
 import time
 from types import SimpleNamespace as NS
 import unittest
+from test_recording_status import write_index_header
 from unittest.mock import Mock, patch
 
 import board_stack as stack
@@ -203,7 +204,7 @@ class Stage4Guards(unittest.TestCase):
             trip = snap['request']
             self.assertFalse(trip['expectCarBag'])
             out = Path(trip['outDir']); out.mkdir(parents=True)
-            (out / 'tether_test2_000001.bag').touch()
+            write_index_header(out / 'tether_test2_000001.bag')
             rec = tasks.rpc('status', {'id': trip['id']})['recent'][0]['checks']['recording']
             self.assertEqual((rec['state'], rec['carBag']), ('ok', ''))
 

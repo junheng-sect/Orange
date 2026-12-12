@@ -1,3 +1,4 @@
+import { paintRecording, recordingView } from "./recording.js";
 import { ConeGeometry, Group, Mesh, MeshBasicMaterial, SphereGeometry, Vector3 } from "three";
 import { CSS2DObject } from "three/addons/renderers/CSS2DRenderer.js";
 import { wideLine } from "./scene_parts.js";
@@ -391,9 +392,10 @@ export function createTasks({ rig, focusRoute, redraw }) {
     }
     const checksBar = byId("task-checks-bar");
     const receipt = status?.board?.request;
-    const activeChecks = active ? active.checks
-      : (request ? (receipt?.id === request.id ? receipt.checks : null)
-        : status?.board?.recent?.[0]?.checks);
+    const trip = active || (request ? (receipt?.id === request.id ? receipt : null) : status?.board?.recent?.[0]);
+    const activeChecks = trip?.checks;
+    const recording = recordingView(activeChecks?.recording, status?.online);
+    paintRecording(byId("tcheck-recording"), recording, trip?.id);
     if (checksBar) {
       checksBar.hidden = !activeChecks;
       if (activeChecks) {
@@ -404,8 +406,9 @@ export function createTasks({ rig, focusRoute, redraw }) {
           ["tcheck-carstop", "carStop", "停车"],
           ["tcheck-recording", "recording", "录包"],
         ]) {
-          const item = activeChecks[key] || {};
+          const item = (key === "recording" ? recording : activeChecks[key]) || {};
           const el = byId(elId);
+          el.hidden = !activeChecks[key];
           el.dataset.state = item.state || "pending";
           el.title = item.detail || "";
           el.textContent = `${title}：${mapBadge[item.state] || item.state || "—"}`;

@@ -41,6 +41,9 @@ check bash scripts/nav_test/tests/test_dll_defaults.sh
 check python3 scripts/rc_record/test_rc_record_policy.py
 check python3 -m unittest discover -s scripts/rc_record -p test_recorder_topics.py
 check python3 -m unittest discover -s scripts/rc_record -p test_recorder_session.py
+check python3 -m unittest discover -s scripts/rc_record -p 'test_recording_*.py'
+check bash scripts/rc_record/test_rc_record_e2e.sh
+check python3 -m unittest discover -s tools/warehouse_monitor -p test_recording_status.py
 check python3 scripts/rc_record/test_raw_bag_recorder_e2e.py
 check python3 scripts/nav_test/tests/test_indoor3_4_video.py
 check python3 scripts/nav_test/tests/test_indoor3_4_video.py --dual

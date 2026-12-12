@@ -13,6 +13,12 @@ source /opt/ros/noetic/setup.bash
 workspace="$(cd -- "$(dirname -- "$(realpath -e -- "${BASH_SOURCE[0]}")")/../.." && pwd -P)"
 source "$workspace/devel/setup.bash"
 set -u
+[[ "$ROS_MASTER_URI" == "http://127.0.0.1:${PORT}" && "$PORT" != 11311 ]] || exit 2
+python3 - "$PORT" <<'PORT_CHECK' || exit 2
+import socket, sys
+with socket.socket() as s:
+    s.bind(('127.0.0.1', int(sys.argv[1])))
+PORT_CHECK
 
 BAGDIR="$(mktemp -d /tmp/rc_record_e2e.XXXXXX)"
 CORE_PID=""; NODE_PID=""; PUB_PID=""
@@ -31,6 +37,7 @@ echo "== 隔离 Master 127.0.0.1:$PORT，bag 目录 $BAGDIR =="
 roscore -p "$PORT" >"$BAGDIR/roscore.log" 2>&1 &
 CORE_PID=$!
 sleep 4
+kill -0 "$CORE_PID" 2>/dev/null || { echo "[FAIL] 隔离 Master 未启动"; exit 1; }
 
 sed "s|__BAGDIR__|$BAGDIR|" >"$BAGDIR/config.yaml" <<'YAML'
 rc_bag_recorder:
@@ -46,6 +53,9 @@ rc_bag_recorder:
   latched_topics: [/front_marker_control/control_mode]
 YAML
 rosparam load "$BAGDIR/config.yaml" || { echo "[FAIL] rosparam load 失败"; exit 1; }
+rosparam set /drone_nav/config/takeoff_height 0.81
+rosparam set /tether_winch_control/controller/mid_duty 127
+rosparam set /mavros/param/MPC_XY_P 0.93
 
 RC_RECORD_CONFIG="$BAGDIR/config.yaml" bash "$DIR/start_rc_record.sh" __name:=rc_bag_recorder >"$BAGDIR/node.log" 2>&1 &
 NODE_PID=$!
@@ -63,6 +73,10 @@ from tether_winch_control.msg import WinchStatus
 
 rospy.init_node('fake_rc_and_pose', anonymous=True, disable_signals=True)
 bagdir = sys.argv[1]
+def save_health(msg):
+    with open(bagdir + '/health.jsonl', 'a') as f:
+        f.write(msg.data + '\n')
+health_sub = rospy.Subscriber('/rc_record/health', String, save_health)
 pose_pub = rospy.Publisher('/mavros/local_position/pose', PoseStamped, queue_size=10)
 rc_pub = rospy.Publisher('/test/rc_in', RCIn, queue_size=10)
 winch_pub = rospy.Publisher('/tether_winch_control/status', WinchStatus, queue_size=10)
@@ -172,11 +186,12 @@ for name in ('/front_marker_control/control_mode', '/front_marker_control/status
 assert topic in DEFAULT_LATCHED_TOPICS
 with open(os.path.join(os.environ['RC_RECORD_TEST_DIR'], 'rc_record.yaml')) as stream:
     config = yaml.safe_load(stream)['rc_bag_recorder']
-assert set(DEFAULT_TOPICS) <= set(config['topics'])
+# A profile may add lightweight subscriptions without changing the legacy YAML.
+assert set(config['topics']) - {'/tether_test6/status', '/tether_test7/status'} <= set(DEFAULT_TOPICS)
 assert set(config['topics']) <= set(registry)
 assert '/cloud_registered' not in config['topics']
 assert config['record_registered_cloud'] is False
-assert set(DEFAULT_LATCHED_TOPICS) <= set(config['latched_topics'])
+assert set(config['latched_topics']) <= set(DEFAULT_LATCHED_TOPICS)
 assert set(config['latched_topics']) <= set(config['topics'])
 # 两次变化都发生在开包前：每个包里只有开包时补写的那一条，内容是开包时刻的当前值。
 expected = ['ALIGN', 'POS_HOLD']
@@ -188,6 +203,33 @@ for path, want in zip(paths, expected):
     assert rows == [want], (path, rows)
     print('[PASS] latched control_mode replayed at open:', path, rows)
 CHECK_LATCHED
+python3 - "$BAGDIR" <<'CHECK_AUDIT' || FAILED=1
+from pathlib import Path
+import json, hashlib, sys
+folder = Path(sys.argv[1])
+health = [json.loads(s) for s in (folder / 'health.jsonl').read_text().splitlines()]
+pose = '/mavros/local_position/pose'
+for path in sorted(folder.glob('e2e_*.bag')):
+    live = [h for h in health if h['recording'] and h['bag_path'] == str(path)]
+    assert any(row['topic'] == pose and row['written'] > 0 and row['connected']
+               for h in live for row in h['topics']), live
+    a = json.loads(path.with_suffix('.recording_quality.json').read_text())
+    cfg = json.loads(path.with_suffix('.experiment_config.json').read_text())
+    assert a['bag_sha256'] == cfg['bag_sha256'] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert a['bag_size'] == cfg['bag_size'] == path.stat().st_size
+    assert a['backend'] == 'rosbag' and a['message_count'] == sum(a['write_counts'].values()), a
+    assert a['selection'] == cfg['recorder']['selection'] == 'topics'
+    assert a['registry_sha256'] == cfg['recorder']['registry_sha256'] == cfg['registry_sha256']
+    assert len(a['registry_sha256']) == 64
+    assert set(cfg['recorder']['topics']) == {pose, '/tether_winch_control/status', '/front_marker_control/control_mode'}
+    # Intentional omissions in this fixture must be flagged despite a valid index.
+    assert a['state'] == 'bad' and any(row['topic'] == '/livox/imu' and row['state'] == 'bad'
+                                      for row in a['topics'])
+    assert cfg['parameters']['/drone_nav/config']['takeoff_height'] == 0.81
+    assert cfg['parameters']['/tether_winch_control/controller']['mid_duty'] == 127
+    assert cfg['parameters']['/mavros/param']['MPC_XY_P'] == 0.93
+    print('[PASS] receipt, write counts, configuration, missing data and hash', path.name)
+CHECK_AUDIT
 echo
 if [ "$FAILED" -eq 0 ]; then echo "=== E2E 通过 ==="; else echo "=== E2E 失败 ==="; fi
 echo "（bag 留在 $BAGDIR，便于人工检查）"
