@@ -1120,8 +1120,19 @@ class Progress:
         if stage == "VERIFY":
             return "verify_start", "正在复核起点、朝向与停稳状态，请保持上锁"
         if stage == "LAP":
-            segment = car.get("segment") if car.get("track_id") == spec["track_id"] else None
-            return "running", "车机随动 · " + (segment if segment in ("AB", "BC", "CD", "DA") else "固定跑道")
+            details = ["车机随动"]
+            if car.get("track_id") == spec["track_id"] and car.get("track_phase") == "track_lap":
+                segment, fraction = car.get("segment"), car.get("progress")
+                if segment in ("AB", "BC", "CD", "DA"):
+                    details.append(segment)
+                if type(fraction) in (float, int) and 0 <= fraction <= 1:
+                    details.append(f"{fraction:.0%}")
+            error = status.get("xy_error_m")
+            if type(error) in (float, int) and math.isfinite(error) and error >= 0:
+                details.append(f"车机水平偏差 {error * 1000:.0f} mm")
+            return "running", " · ".join(details)
+        if stage == "LANDING":
+            return "running", "小车已回到 A 并停稳，飞机正在车顶慢降"
         return None
 
     def stage(self, task, health, has_flown, vertical=None, follow=None):
@@ -1448,8 +1459,12 @@ def supervise(request_id):
                     message = "收尾前飞控状态已变化，等待着地上锁"
             next_state = "stopping" if stopping else state
             next_message = ("正在退出本趟（底座保持运行）" if attach_base else "正在收尾与写盘") if stopping else message
-            if (next_state, next_message) != last_state_note:
-                last_state_note = (next_state, next_message)
+            # Per-sample telemetry is already recorded. Keep the task log readable.
+            note = next_message
+            if task["id"] == vertical_profile.TETHER_TRACK and next_message.startswith("车机随动 · "):
+                note = "车机随动 · " + str(health["car_motion"].get("segment") or "固定跑道")
+            if (next_state, note) != last_state_note:
+                last_state_note = (next_state, note)
                 with progress.lock:
                     # The transient authorization belongs only in the live, expiring banner.
                     if task["id"] == vertical_profile.TETHER_TRACK and next_state == "wait_arm":
