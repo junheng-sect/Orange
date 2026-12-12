@@ -1,5 +1,17 @@
 import mixedMapRooms from "./mixed_map_rooms.json";
 
+export const indoorMap = "20261114_101654_indoor_fly_raw_000001";
+export const previousIndoorMap = "20261021_110311_indoor";
+export const mapNames = {
+  [indoorMap]: "室内图 · 11.14",
+  [previousIndoorMap]: "旧室内图 · 10.21",
+  "20261105_114605_outdoor": "室外图 · 11.05",
+  "20261126_204546_indoor_outdoor_clean_air": "室内+室外图 · 11.26",
+  "20261204_132118_hall1": "hall1 · 12.04 手持建图",
+  "20261204_131729_hall2": "hall2 · 12.04 建图",
+  "20261204_134126_hall4": "hall4 · 12.04 建图",
+};
+
 const outdoorMap = "20261105_114605_outdoor";
 export const styles = {
   floor: [0x648796, 2.5, .62],
