@@ -4,6 +4,7 @@
 Run under Noetic against a new, empty loopback roscore on a non-default port.
 The simulated aircraft follows the previous preview, with no flight dynamics or hardware.
 """
+from contextlib import contextmanager
 import json
 import math
 import os
@@ -53,17 +54,21 @@ def publish(sock, topic, msg):
 class TrackServer(_MockM65Server):
     """Follow the actual poseEntrys on the in-memory socket, including their tangent headings."""
 
+    def __init__(self, map_id, route_spec=track):
+        self.route_spec = route_spec
+        super().__init__(map_id=map_id)
+
     def _push_static(self, sock):
-        publish(sock, FLOOR, dict(floorId=track.FLOOR_ID, mapId=self.map_id))
+        publish(sock, FLOOR, dict(floorId=self.route_spec.FLOOR_ID, mapId=self.map_id))
         publish(sock, LOC, dict(data=3))
-        grid = track.GRID
+        grid = self.route_spec.GRID
         origin = pose_msg([*grid['origin'], 0.])['pose']
         info = dict(width=grid['width'], height=grid['height'], resolution=grid['resolution'], origin=origin)
         publish(sock, GRID, dict(header=dict(frame_id='map'), info=info, data=grid['data']))
 
     def _tick_loop(self):
-        self.yaw = track.START[2]
-        self.x, self.y = track.START[:2] - rotate([.24, 0.], self.yaw)
+        self.yaw = self.route_spec.START[2]
+        self.x, self.y = self.route_spec.START[:2] - rotate([.24, 0.], self.yaw)
         self.omega = 0.
         route = None
         previous = time.monotonic()
@@ -117,19 +122,9 @@ def call(_name, fn, **kwargs):
     return fn(**kwargs)
 
 
-def simulate(fake, car):
-    client = car.backend
-    wait(lambda: client.status and client.status['stopped'])
-    start, report = prepare_track(car, 'track_start', call)
-    assert not track.at_start(start) and not report['already_at_start']
-    initial_lease = client.lease_id
-    parked = client.navigate(lambda: None, distance=track.LENGTH, approach=True)
-    assert track.at_start(parked) and not client.status['allow_landing']
-    assert fake.goal_count == 1 and not fake.paths
-    _, report = prepare_track(car, 'track_start', call)
-    assert report['already_at_start'] and initial_lease != client.lease_id
-    print('Approach stopped at A, second approach skipped', flush=True)
-
+@contextmanager
+def preview_aircraft(fake, car, initial, yaw, telemetry=None):
+    """Preview-only gateway and synthetic telemetry shared by both fixed routes."""
     cfg = dict(max_vel=.5, max_acc=.5, bounds_min=[-3., -3., -.2], bounds_max=[3., 3., 2.5],
                vertical_test_guard=True)
     rospy.set_param('/drone_nav/config', cfg)
@@ -137,26 +132,22 @@ def simulate(fake, car):
     with patch('drone_navigation.gateway.loop'):
         gateway = Gateway()
     assert not gateway.real and gateway.output is None
-    home = np.r_[parked[:2] + rotate([.08, -.05], parked[2]), 0.]
-    yaw = parked[2] + math.radians(3.)
-    car.bind_drone_frame((np.eye(3), np.zeros(3)))
-    car.capture_roof_offset(home, yaw, parked)
     status = {}
     state = SimpleNamespace(phase='ROUTE', odom=None, odom_at=0., preview=None,
                             get=lambda topic, key: status.get(key))
     drone = SimpleNamespace(cfg=cfg, s=state, reference=(np.eye(3), np.zeros(3)),
-                            pose=lambda: (home + [0., 0., .7], yaw, 0.),
+                            pose=lambda: (initial, yaw, 0.),
                             service_call=lambda name, fn, guard, **kwargs: fn(**kwargs))
-    rospy.Subscriber('/drone_nav/gateway_status', String, lambda m: status.update(json.loads(m.data)))
+    rospy.Subscriber('/drone_nav/gateway_status', String, lambda m: status.update(json.loads(m.data), _at=time.monotonic()))
     rospy.Subscriber('/drone_nav/setpoint_preview', PositionTarget, lambda m: setattr(state, 'preview', m))
     pos = rospy.Publisher('/car/pose', PoseStamped, queue_size=2)
     twist = rospy.Publisher('/car/twist', TwistStamped, queue_size=2)
     bridge = rospy.Publisher('/car/status', String, queue_size=1, latch=True)
     car_status = String(data=json.dumps(dict(valid=True, drone_map_ok=True, clock=dict(offset_s=0.),
                                              calibration=signature(car.site))))
-    obstacle = False
+    state.obstacle = False
     rospy.Service('/drone_nav/check_trajectory', CheckTrajectory,
-                  lambda _: CheckTrajectoryResponse(valid=not obstacle, reason='fixture obstacle'))
+                  lambda _: CheckTrajectoryResponse(valid=not state.obstacle, reason='fixture obstacle'))
 
     def tick(_):
         stamp = rospy.Time.now()
@@ -174,7 +165,7 @@ def simulate(fake, car):
         od.header.stamp = stamp
         preview = state.preview
         if preview is None:
-            od.pose.pose.position.x, od.pose.pose.position.y, od.pose.pose.position.z = drone.pose()[0]
+            od.pose.pose.position.x, od.pose.pose.position.y, od.pose.pose.position.z = initial
             a = yaw
         else:
             od.pose.pose.position = preview.position
@@ -186,14 +177,42 @@ def simulate(fake, car):
             gateway.px, gateway.px_at = od, state.odom_at
             gateway.owners_ok = gateway.input_ok = True
             gateway.owners_at = gateway.input_at = state.odom_at
+            if telemetry is not None:
+                telemetry(gateway, state)
             gateway.tick()
 
     with gateway.lock:
-        gateway.prepared = gateway.was_offboard = True
         gateway.alignment.r, gateway.alignment.t = drone.reference
-        gateway.takeoff_state, gateway.hold_p, gateway.hold_yaw = 'DONE', drone.pose()[0], yaw
+        if telemetry is None:
+            gateway.prepared = gateway.was_offboard = True
+            gateway.takeoff_state, gateway.hold_p, gateway.hold_yaw = 'DONE', initial, yaw
     timer = rospy.Timer(rospy.Duration(.02), tick)
     try:
+        yield drone, gateway, status
+    finally:
+        timer.shutdown()
+        timer.join(1.)
+
+
+def simulate(fake, car):
+    client = car.backend
+    wait(lambda: client.status and client.status['stopped'])
+    start, report = prepare_track(car, 'track_start', call)
+    assert not track.at_start(start) and not report['already_at_start']
+    initial_lease = client.lease_id
+    parked = client.navigate(lambda: None, distance=track.LENGTH, approach=True)
+    assert track.at_start(parked) and not client.status['allow_landing']
+    assert fake.goal_count == 1 and not fake.paths
+    _, report = prepare_track(car, 'track_start', call)
+    assert report['already_at_start'] and initial_lease != client.lease_id
+    print('Approach stopped at A, second approach skipped', flush=True)
+
+    home = np.r_[parked[:2] + rotate([.08, -.05], parked[2]), 0.]
+    yaw = parked[2] + math.radians(3.)
+    car.bind_drone_frame((np.eye(3), np.zeros(3)))
+    car.capture_roof_offset(home, yaw, parked)
+    with preview_aircraft(fake, car, home + [0., 0., .7], yaw) as (drone, gateway, status):
+        state = drone.s
         for seq in (1, 2):
             previous = client.lease_id
             start, report = prepare_track(car, 'track_lap', call)
@@ -213,7 +232,6 @@ def simulate(fake, car):
                 assert gateway.follow_profile == 'shaped-pva' and len(fake.paths) == seq - 1
 
                 def guard():
-                    nonlocal obstacle
                     follow.guard()
                     if gateway.fault:
                         raise AssertionError(gateway.fault)
@@ -222,7 +240,7 @@ def simulate(fake, car):
                         if not segments or segments[-1] != segment:
                             segments.append(segment)
                         if seq == 2:
-                            obstacle = True
+                            state.obstacle = True
 
                 try:
                     parked = car.go_to(guard, distance=track.LENGTH)
@@ -264,12 +282,9 @@ def simulate(fake, car):
                       (segments, len(rows), rows[:, 12].max(), math.degrees(rows[-1, 10] - yaw)), flush=True)
             finally:
                 follow.close()
-    finally:
-        timer.shutdown()
-        timer.join(1.)
 
 
-def main():
+def run_fixture(simulation, task, route_spec):
     uri = urlsplit(os.environ.get('ROS_MASTER_URI', ''))
     if uri.hostname != '127.0.0.1' or uri.port in (None, 11311):
         raise RuntimeError('use a private loopback roscore on a non-default port')
@@ -277,15 +292,15 @@ def main():
            for _, nodes in group for node in nodes):
         raise RuntimeError('fixture requires an empty master')
     rospy.init_node('track_fixture')
-    fake = TrackServer(map_id=track.MAP_ID)
-    vehicle = CarMotionNode(url='ws://mock', map_id=track.MAP_ID, connect=fake.connect)
+    fake = TrackServer(map_id=route_spec.MAP_ID, route_spec=route_spec)
+    vehicle = CarMotionNode(url='ws://mock', map_id=route_spec.MAP_ID, connect=fake.connect)
     client = None
     try:
         wait(lambda: vehicle.link.snapshot()["stopped"] and vehicle.link.snapshot()["map_ok"])
-        client = CarMotionClient(task_id='tether_test6', expected_map_id=fake.map_id, prepared_motion=True)
+        client = CarMotionClient(task_id=task, expected_map_id=fake.map_id, prepared_motion=True)
         site = dict(drone_map='fixture', car_map_id=int(fake.map_id), height=.2,
                     map_car=np.eye(4), map_drone=np.eye(4), car_drone=np.eye(4))
-        simulate(fake, CarSkill(client, site))
+        simulation(fake, CarSkill(client, site))
     finally:
         if client:
             client.close()
@@ -300,6 +315,10 @@ def main():
                 timer.join(1.)
                 assert not timer.is_alive()
         rospy.signal_shutdown('fixture complete')
+
+
+def main():
+    run_fixture(simulate, 'tether_test6', track)
 
 
 if __name__ == '__main__':

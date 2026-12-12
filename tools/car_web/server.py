@@ -5,6 +5,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import sys
 from urllib.parse import parse_qs, urlsplit
 
 from winch import resolve_winch_config
@@ -12,6 +13,9 @@ from manual_control import ACTIONS
 from winch_broker import BrokerClient
 
 DIRECTORY = Path(__file__).resolve().parent
+sys.path.insert(0, str(DIRECTORY.parent / "warehouse_monitor"))
+from tether_tracks import load_track
+
 ASSETS = {"index.html", "app.js", "config.local.js", "maps.js", "rosbridge.js", "winch.js", "style.css"}
 
 
@@ -42,12 +46,12 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
-        if url.path == "/api/tether-test6":
+        if url.path in ("/api/tether-test6", "/api/tether-test7"):
             try:
-                path = DIRECTORY.parents[1] / "src/navigation/car_motion/config/tether_test6.json"
-                self.reply(200, json.loads(path.read_text()))
-            except (OSError, ValueError):
-                self.reply(404, {"error": "未找到固定跑道配置"})
+                task_id = url.path.split("/")[-1].replace("-", "_")
+                self.reply(200, load_track(DIRECTORY.parents[1], task_id))
+            except (OSError, ValueError, KeyError, TypeError):
+                self.reply(404, {"error": "车机路线或关联车图不可用"})
         elif url.path == "/api/winch/status":
             force = "1" in parse_qs(url.query).get("probe", [])
             self.reply(200, self.winch.probe(force=force))

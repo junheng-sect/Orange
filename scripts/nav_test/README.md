@@ -2,13 +2,41 @@
 
 在当前 Orange 检出中执行 `export ORANGE_ROOT="$(git rev-parse --show-toplevel)"`，下文命令以此定位仓库。
 
-## 系流 test4 的车顶降落重试
+## 系留 test4 和 test7 的车顶降落重试
 
-仅 `tether_test4` 在确认慢降后允许因水平偏差重试。首次慢降前记录飞机在 `drone_odom` 下的实测 XYZ 与航向。若车顶水平误差超过 80 mm，任务会在仍处于 `DESCENDING`、飞控与地图估计均高于车顶 20 cm、飞机保持 OFFBOARD 且各项守卫正常时请求 `/drone_nav/pause_landing`。网关核对本趟和本次下降的编号，锁定当前实测位置。任务等到收到 `PAUSED` 且飞机停稳，再检查回程路径并通过规划器回到首次慢降起点。
+`tether_test4` 和 `tether_test7` 在确认慢降后允许因水平偏差重试。首次慢降前记录飞机在 `drone_odom` 下的实测 XYZ 与航向。若车顶水平误差超过 80 mm，任务会在仍处于 `DESCENDING`、飞控与地图估计均高于车顶 20 cm、飞机保持 OFFBOARD 且各项守卫正常时请求 `/drone_nav/pause_landing`。网关核对本趟和本次下降的编号，锁定当前实测位置。任务等到收到 `PAUSED` 且飞机停稳，再检查回程路径并通过规划器回到首次慢降起点。
 
 回位后，飞机相对首次起点的水平和高度偏差均须在 5 cm 内，相对实时车顶落点的水平误差也须在 5 cm 内，航向差不超过 5°、速度不超过 0.10 m/s，连续满足 1 s 才重新慢降。首次下降外最多重试 3 次，重试不会重复扫码、解锁或切入 OFFBOARD。若已开始下压或接触、净空不足、暂停未确认、回程受阻、飞手接管或其他守卫失败，按原流程中止。test3 仍在超差时直接中止。
 
-`tether_test2`、`tether_test3` 和 `tether_test4` 在 `prepare` 清除返航结束状态后调用 `/drone_nav/anchor_hold`，以实时车姿和本趟起飞时记录的 `roof_offset` 计算慢降水平靶心。网关核对本趟编号、静止悬停状态、定位和坐标边界，并将水平及航向修正分别限制在 60 mm 和 8° 内，保持原 Z 设定值。任务在锚定后检查连续 1 s 停稳，再沿该水平靶心慢降。`tether_test4` 每次重试回位后也执行这一步，锚定被拒时本趟中止。
+`tether_test2`、`tether_test3`、`tether_test4` 和 `tether_test7` 在 `prepare` 清除返航结束状态后调用 `/drone_nav/anchor_hold`，以实时车姿和本趟起飞时记录的 `roof_offset` 计算慢降水平靶心。网关核对本趟编号、静止悬停状态、定位和坐标边界，并将水平及航向修正分别限制在 60 mm 和 8° 内，保持原 Z 设定值。任务在锚定后检查连续 1 s 停稳，再沿该水平靶心慢降。两项精扫任务每次重试回位后也执行这一步，锚定被拒时本趟中止。
+
+### 系留 test7 双车位精扫
+
+在 `/stack?task=tether_test7` 选择带相机的 `tether_scan_base`。需要包含 test7 的网关和车端节点。旧底座升级后须重新启动相应模块。CLI 沿用 test6 的入口形式。先在仓库根目录离线核对，以下两条命令都不会连接设备。
+
+```bash
+./scripts/nav_tether_test7.sh --dry-run
+./scripts/nav_tether_test7.sh --dry-run --car-only
+```
+
+| M65 工位 | X (m) | Y (m) | 车头方向 | 无人机动作 |
+|---|---:|---:|---:|---|
+| P1 左站 | 1.3204 | 0.6447 | 179.19° | 起飞、左下、左上、回车顶上方 |
+| P2 右站 | 0.4205 | 0.6574 | 179.19° | 右上、右下、返回本车位降落 |
+
+车位固定在 10.21 车图，绑定栅格、车机标定与飞行地图指纹。`src/navigation/car_motion/config/tether_test7.json` 的 `shelf_edge_xy` 是历史点云估计的连续横梁前沿，车中心到这条线的垂距为 1.00 m。现场须复核前沿和低位突出物、载机归位路径、整条系留线及急停条件。若有出入，停止本次验收，重新标定并更新路线版本。禁止按当前车姿临时平移路线。
+
+**以下入口会实际动车。** 经现场确认后先移开无人机和系留线，在板端启动 `car_motion` 后用 `./scripts/nav_tether_test7.sh --car-only` 验证空车自动归位和 P1 → P2 停车。每条命令只跑一趟，分别核对三趟 `car_track.json` 的起终点误差。再做载机上锁归位检查。失联不能保证车辆自行停止。
+
+正式任务通过网页派发，或在同一底座上执行 `./scripts/nav_tether_test7.sh`，两者只选一个。允许 `--scan-save-frames off|failed|all`，默认关闭。飞机和车头同向，保持着地上锁和 POSCTL，确认后小车可能立即归位。两站均要求位置误差 ≤5 cm、航向误差 ≤5° 并停稳 2 s。只有本趟网页就绪时才拨通道 6 录包、人工解锁。解锁 3 s 后升至车顶上方 0.70 m，再悬停 3 s。
+
+- 两站停车时由 EGO 飞往固定观察点。地图下排 Z=0.95 m、上排 Z=1.35 m，朝货架 −89.5°，每点观察 3 s。沿用 test4 全视野标签规划及 0.80 m 光心停距。按家族和 ID 全程去重，普通失败在原地取新帧补一次。空观察点也记录到访。任务完成与成功读码数分别统计。
+- 左上精扫后退出读码位，回实测车顶上方。地面预览票不能发车。重新核验直线和实时空中栅格、确认网关随动指令流并对准后，按 31 个点直行 0.900 m，速度字段 0.15 m/s、0.40 rad/s。50 Hz `shaped-pva` 按实测车顶移动，机头朝架，地图高度维持 1.35 m。转场期间车体横偏超过 10 cm、切向误差超过 30°、车顶水平跟随误差超过 20 cm、机头朝架误差超过 15° 或高度误差超过 10 cm 触发中止。
+- P2 停车并退出随动后重新交给 EGO。右下完成后等高回 P2 车顶、恢复起飞相对航向，锚定停稳 1 s 后以 0.10 m/s 慢降。偏移重试也使用 P2 的首次下降位置。着地上锁并确认 POSCTL 后释放停车占用，不返回 P1。
+
+板端地面装参使用 `/drone_nav/configure_scan_run`，复用 `ConfigureRun`。同一趟只允许一次随动。车端 `PrepareMotion` 增加 `scan_start`、`scan_transfer`、`scan_release`，执行仍走 `/car_motion/execute_prepared`。通道 6 录入 `/tether_test7/status`，趟次目录保存 `flight_*.json`、`goal_*.json` 和 `barcode/`。每个标签的 `attempts` 保存各次解码结果。
+
+离线验收用 `test_tether_scan_sync.py` 和 `test_tether_scan_retry.py` 覆盖完整模拟任务与补扫。在空的回环私有 ROS Master 上运行 `scripts/nav_test/tests/integration_tether_scan_sync.py`，使用模拟 M65、合成飞控状态和预览网关检查转场、降落交接和遇障双停。此测试不验证实际飞行动力学、物理线缆或相机成像。
 
 ### 系留 test6 固定跑道随动
 

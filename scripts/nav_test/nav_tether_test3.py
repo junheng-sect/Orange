@@ -54,7 +54,7 @@ class TetherFourPointMission:
         from mission_sdk import MissionContext, say
 
         params = dict(height=height, low_z=low_z, hold=hold_s, land_vel=land_vel)
-        self.params = validate_web(self.task_name, params)
+        self.params = self._parameters(params, hover_s, delay_s)
         self.route = load_tether_four_point_route(low_z)
         self.drone, self.car, self.winch = drone, car, winch
         self.journal = journal if journal is not None else drone.journal
@@ -77,6 +77,9 @@ class TetherFourPointMission:
         if recorder is not None:
             self.ctx.add_cleanup_hook(recorder.close)
 
+    def _parameters(self, params, hover_s, delay_s):
+        return validate_web(self.task_name, params)
+
     def _on_early_liftoff(self):
         if self.drone.s.phase in ('COUNTDOWN', 'OFFBOARD_ENTRY', 'TAKEOFF'):
             self.drone.s.stop('发出起飞请求前已离地')
@@ -91,12 +94,13 @@ class TetherFourPointMission:
             raise MissionAbort('地面预检后飞机未停稳或起飞位姿已改变')
         return p
 
-    def _roof_map(self, car_pose):
+    def _roof_map(self, car_pose, map_z=None):
         r, t = self.drone.reference
         roof = r @ self.car.target_above(car_pose, self.home[2], 0.) + t
         # The gateway descends vertically in odom. Preserve the roof's odom XY
         # even if the frozen map axes have a small tilt.
-        return roof + r[:, 2] * ((self.params['low_z'] - roof[2]) / r[2, 2])
+        z = self.params['low_z'] if map_z is None else map_z
+        return roof + r[:, 2] * ((z - roof[2]) / r[2, 2])
 
     def _roof_odom(self):
         r, t = self.drone.reference
@@ -217,11 +221,12 @@ class TetherFourPointMission:
         self.journal.save()
         return takeoff_map[2], targets[-1]
 
-    def _wait_roof_settled(self, seconds):
+    def _wait_roof_settled(self, seconds, yaw=None):
         roof = self._roof_odom()
         self.drone.wait_settled(
             self._roof_odom, ROOF_XY_TOL, height_ref_z=roof[2], target_height=0.,
-            yaw_ref=self.home_yaw, seconds=seconds, speed_limit=.10, guard=self.ctx.guard, stopped=seconds == 0.,
+            yaw_ref=self.home_yaw if yaw is None else yaw, seconds=seconds, speed_limit=.10,
+            guard=self.ctx.guard, stopped=seconds == 0.,
         )
 
     def _confirm_ground_mode(self):
@@ -272,9 +277,13 @@ class TetherFourPointMission:
         self.drone.hover(self.hover_s, test_name=self.task_name, guard=self.ctx.guard)
         self.ctx.phase('ROUTE')
         self.fly_route_waypoints()
+        self._return_and_land(return_goal, self.home_yaw)
+        self.journal.record.update(end='SUCCEEDED', end_wall=self._clock.time())
+        self.journal.save()
 
+    def _return_and_land(self, return_goal, landing_yaw):
         self.drone.reprepare(guard=self.ctx.guard)
-        self.drone.fly_to(return_goal, self.home_yaw, name='车顶等高返航', guard=self.ctx.guard,
+        self.drone.fly_to(return_goal, landing_yaw, name='车顶等高返航', guard=self.ctx.guard,
                           max_map_z=MAX_MAP_Z)
         self.roof_approach = True
         self._say('车顶对准，等待水平误差 50 mm 内连续停稳 1 s')
@@ -282,16 +291,14 @@ class TetherFourPointMission:
         roof = self._roof_odom()
         if np.linalg.norm(self.drone.pose()[0][:2] - roof[:2]) > ROOF_XY_TOL + 1e-9:
             self.drone.reprepare(guard=self.ctx.guard)
-            self.drone.fly_to(roof, self.home_yaw, name='车顶落点微调', guard=self.ctx.guard,
+            self.drone.fly_to(roof, landing_yaw, name='车顶落点微调', guard=self.ctx.guard,
                               check_segment=True, max_map_z=MAX_MAP_Z)
-        self._wait_roof_settled(0.)
+        self._wait_roof_settled(0., landing_yaw)
         self.drone.reprepare(guard=self.ctx.guard)
-        self.drone.anchor_hold(self._roof_odom()[:2], self.home_yaw, guard=self.ctx.guard)
-        self._wait_roof_settled(ROOF_SETTLE_S)
+        self.drone.anchor_hold(self._roof_odom()[:2], landing_yaw, guard=self.ctx.guard)
+        self._wait_roof_settled(ROOF_SETTLE_S, landing_yaw)
         self._land_on_roof()
         self._confirm_ground_mode()
-        self.journal.record.update(end='SUCCEEDED', end_wall=self._clock.time())
-        self.journal.save()
 
     def run_once(self):
         return self.ctx.run_once(self._execute, create_records=self._create_records)

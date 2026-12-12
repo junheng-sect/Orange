@@ -274,6 +274,30 @@ class StackConsoleHttpTests(unittest.TestCase):
             expired = dispatch.snapshot()["board"]["active"]
             self.assertEqual(expired["trackFreshMs"], 0)
             self.assertNotEqual(expired["state"], "wait_arm")
+            with board_tasks.locked():
+                stored.update(state="done")
+                board_tasks.save(stored)
+                board_tasks.update_recent(stored)
+            dispatch.tick()
+            stack_mgr.tick()
+            task = next(t for t in self.data["tasks"] if t["id"] == "tether_test7")
+            scan = dict(id="7"*32, taskId=task["id"], mapKey=self.map_key, attachBase=True, confirmAuto=True,
+                        trackId=task["carTrack"]["track_id"], scanSaveFrames="all")
+            for invalid in (dict(trackId=track["trackId"]), dict(scanSaveFrames="invalid"), dict(carMode="path"),
+                            dict(attachBase=False), dict(vertical=dict(task["fixedParameters"], hold=9))):
+                with self.subTest(invalid=invalid):
+                    self.assertEqual(post("/task/submit", dict(scan, **invalid))[0], 400)
+            code, response = post("/task/submit", scan)
+            self.assertEqual(code, 202, response)
+            stored = board_tasks.get_record(scan["id"])
+            self.assertEqual(stored["bagPrefix"], "tether_test7")
+            self.assertTrue(stored["expectCarBag"])
+            self.assertEqual(stored["vertical"], task["fixedParameters"])
+            self.assertEqual(stored["trackId"], scan["trackId"])
+            self.assertEqual(stored["scanSaveFrames"], "all")
+            dispatch.board["active"] = dict(stored, state="wait_arm", trackFreshMs=2000)
+            dispatch.board_at -= 3
+            self.assertNotEqual(dispatch.snapshot()["board"]["active"]["state"], "wait_arm")
 
 
 if __name__ == "__main__":

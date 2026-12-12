@@ -17,7 +17,75 @@ from .trip_grid import TripGrid
 from .runtime import MissionAbort, MissionContext, say
 
 
-class TetherSyncMission:
+class FollowSupport:
+    """Shared telemetry checks, fault reporting and concurrent stop for moving-roof missions."""
+
+    def _abort(self, reason):
+        flight = self.journal.flight
+        if flight is not None:
+            flight['first_fault'] = self.follow.first_fault or dict(
+                source='mission_guard', reason=reason, phase=self.drone.s.phase,
+                ros=flight.get('end_ros'), monotonic=time.monotonic())
+        if (self.drone.s.phase in ('PREFLIGHT', 'WAIT_ARM') and not self.car.sent
+                and self.drone.fc.on_ground() and self.drone.s.fcu is not None
+                and not self.drone.s.fcu.armed):
+            return
+        outcome = []
+
+        def stop_car():
+            try:
+                outcome.append(self.car.stop_and_verify())
+            except Exception as exc:
+                outcome.append('停车未确认：' + str(exc))
+
+        thread = threading.Thread(target=stop_car, name=self.task + '-stop-car', daemon=True)
+        thread.start()
+        try:
+            self.follow.abort()
+        finally:
+            self.winch.publish_permit(False)
+        thread.join(12.)
+        g = self.drone.s.st.get('gateway_status', {})
+        cancel = g.get('first_follow_cancel') or g.get('first_cancel')
+        if flight is not None and cancel:
+            flight['gateway_first_cancel'] = g['first_cancel']
+            flight['gateway_first_follow_cancel'] = g.get('first_follow_cancel')
+            flight['gateway_cancel_count'] = g.get('cancel_count')
+            if (cancel.get('during_follow') and cancel['ros'] <= (flight.get('end_ros') or 0.)
+                    and cancel['monotonic'] < flight['first_fault']['monotonic']):
+                flight['first_fault'] = dict(cancel, source='gateway_cancel', phase=self.drone.s.phase,
+                                             reason=cancel.get('gateway_fault') or '收到随动取消')
+        self.journal.flight['car_abort_stop'] = outcome[0] if outcome else '停车复核超时'
+        self.journal.flight['drone_abort_stop'] = dict(requested=True, state=g.get('state'),
+                                                       reason=g.get('reason'), roof_follow=g.get('roof_follow'))
+        self._record_follow()
+        say(self.journal.flight['car_abort_stop'])
+
+    def _record_follow(self):
+        samples = list(self.follow.samples)
+        self.journal.flight['follow'] = dict(
+            columns=['ros_time', 'along_m', 'cross_m', 'roof_mps', 'reference_mps', 'drone_mps',
+                     'pose_age_s', 'twist_age_s'] + self.extra_columns,
+            samples=samples, metrics=summarize(samples))
+
+    def _wait(self, condition, limit, reason):
+        deadline = time.monotonic() + limit
+        while time.monotonic() < deadline:
+            self.ctx.guard()
+            if condition():
+                return
+            time.sleep(.02)
+        raise MissionAbort(reason)
+
+    def _inputs_ready(self, z=None):
+        try:
+            self.follow.require_inputs(self.home[2] if z is None else z)
+            return True
+        except MissionAbort:
+            return False
+
+
+class TetherSyncMission(FollowSupport):
     task = TETHER_SYNC
     distance = 1.
     destination = 'B'
@@ -87,47 +155,6 @@ class TetherSyncMission:
                 raise MissionAbort('车顶降落偏差 %.1f mm，超过 %.0f mm' % (1e3 * error, 1e3 * limit))
         self.winch.guard()
 
-    def _abort(self, reason):
-        flight = self.journal.flight
-        if flight is not None:
-            flight['first_fault'] = self.follow.first_fault or dict(
-                source='mission_guard', reason=reason, phase=self.drone.s.phase,
-                ros=flight.get('end_ros'), monotonic=time.monotonic())
-        if (self.drone.s.phase in ('PREFLIGHT', 'WAIT_ARM') and not self.car.sent
-                and self.drone.fc.on_ground() and self.drone.s.fcu is not None
-                and not self.drone.s.fcu.armed):
-            return
-        outcome = []
-
-        def stop_car():
-            try:
-                outcome.append(self.car.stop_and_verify())
-            except Exception as exc:
-                outcome.append('停车未确认：' + str(exc))
-
-        thread = threading.Thread(target=stop_car, name=self.task + '-stop-car', daemon=True)
-        thread.start()
-        try:
-            self.follow.abort()
-        finally:
-            self.winch.publish_permit(False)
-        thread.join(12.)
-        g = self.drone.s.st.get('gateway_status', {})
-        cancel = g.get('first_follow_cancel') or g.get('first_cancel')
-        if flight is not None and cancel:
-            flight['gateway_first_cancel'] = g['first_cancel']
-            flight['gateway_first_follow_cancel'] = g.get('first_follow_cancel')
-            flight['gateway_cancel_count'] = g.get('cancel_count')
-            if (cancel.get('during_follow') and cancel['ros'] <= (flight.get('end_ros') or 0.)
-                    and cancel['monotonic'] < flight['first_fault']['monotonic']):
-                flight['first_fault'] = dict(cancel, source='gateway_cancel', phase=self.drone.s.phase,
-                                             reason=cancel.get('gateway_fault') or '收到随动取消')
-        self.journal.flight['car_abort_stop'] = outcome[0] if outcome else '停车复核超时'
-        self.journal.flight['drone_abort_stop'] = dict(requested=True, state=g.get('state'),
-                                                       reason=g.get('reason'), roof_follow=g.get('roof_follow'))
-        self._record_follow()
-        say(self.journal.flight['car_abort_stop'])
-
     def _prepare_route(self):
         from .car import rotate
 
@@ -173,22 +200,6 @@ class TetherSyncMission:
             corridor_odom=[p.tolist() for p in path]))
         self.journal.save()
         return start, axis / np.linalg.norm(axis)
-
-    def _record_follow(self):
-        samples = list(self.follow.samples)
-        self.journal.flight['follow'] = dict(
-            columns=['ros_time', 'along_m', 'cross_m', 'roof_mps', 'reference_mps', 'drone_mps',
-                     'pose_age_s', 'twist_age_s'] + self.extra_columns,
-            samples=samples, metrics=summarize(samples))
-
-    def _wait(self, condition, limit, reason):
-        deadline = time.monotonic() + limit
-        while time.monotonic() < deadline:
-            self.ctx.guard()
-            if condition():
-                return
-            time.sleep(.02)
-        raise MissionAbort(reason)
 
     def _before_capture(self):
         # test5 starts wherever the car is parked.
@@ -258,13 +269,6 @@ class TetherSyncMission:
         self.landing_armed = False
         self._wait(lambda: (self.drone.fc.on_ground() and not self.drone.s.fcu.armed
                             and self.drone.s.fcu.mode == 'POSCTL'), 8., '着地上锁后未确认 POSCTL')
-
-    def _inputs_ready(self, z=None):
-        try:
-            self.follow.require_inputs(self.home[2] if z is None else z)
-            return True
-        except MissionAbort:
-            return False
 
     def _create_records(self):
         self.journal.create(self.out_dir, self.task, self.drone.cfg['map_id'], self.drone.real,

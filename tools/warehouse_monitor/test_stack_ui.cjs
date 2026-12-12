@@ -34,6 +34,8 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   let stackJob = null;
   let activeTask = null;
   const track = data.tasks.find(t => t.id === 'tether_test6').carTrack;
+  const transfer = data.tasks.find(t => t.id === 'tether_test7').carTrack;
+  const car = { pose: [.8, .47, .646], mapId: track.map_id };
   const recentTrips = [];
   const stackCalls = [];
   const taskSubmits = [];
@@ -58,7 +60,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
         fcuGuarded: GUARDED.has(mod),
       };
     }
-    modules.car_motion.ros = { pose: [.8, .47, .646], mapId: track.map_id };
+    modules.car_motion.ros = car;
     const profileStates = {};
     const readyProfiles = [];
     for (const p of profiles) {
@@ -199,9 +201,16 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
     ...profiles.filter(profile => profile.id !== 'tether_scan_base').map(profile => profile.id)]);
   assert.equal(await page.locator('#profile-select').inputValue(), 'tether_scan_base');
   const firstChoices = await page.locator('#mission-choice option').evaluateAll(options =>
-    options.slice(0, 5).map(option => option.value));
-  assert.deepEqual(firstChoices, ['tether_test6', 'tether_test5', 'tether_test4', 'tether_test3', 'tether_test2']);
-  assert.equal(await page.locator('#mission-choice').inputValue(), 'tether_test6');
+    options.slice(0, 6).map(option => option.value));
+  assert.deepEqual(firstChoices, ['tether_test7', 'tether_test6', 'tether_test5', 'tether_test4', 'tether_test3', 'tether_test2']);
+  assert.equal(await page.locator('#mission-choice').inputValue(), 'tether_test7');
+  assert.equal(await page.locator('#track-map').isVisible(), true);
+  assert.match(await page.locator('#track-title').innerText(), /P1 → P2/);
+  assert.match(await page.locator('#track-start').innerText(), /P1.*1.32, 0.64/);
+  assert.match(await page.locator('#track-geometry').innerText(), /P2.*0.42, 0.66.*0.90 m/s);
+  assert.match(await page.locator('#mission-route').innerText(), /左下、左上.*P2.*右上、右下/);
+  assert.equal(await page.locator('#opt-scan-save-frames').inputValue(), 'off');
+  await page.locator('#mission-choice').selectOption('tether_test6');
   assert.equal(await page.locator('#track-map').isVisible(), true);
   assert.match(await page.locator('#track-start').innerText(), /0.80, 0.47.*37°/);
   assert.match(await page.locator('#track-geometry').innerText(), /0\.80.*0\.40.*4\.11/s);
@@ -354,6 +363,20 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   assert.equal(taskSubmits[5].trackId, track.track_id);
   assert.equal(taskSubmits[5].carMode, undefined);
   assert.equal(taskSubmits[5].vertical, undefined);
+  await page.locator('#mission-choice').selectOption('tether_test7');
+  await page.locator('#opt-scan-save-frames').selectOption('all');
+  await page.locator('#btn-mission-dispatch').click();
+  const confirm7 = await page.locator('#mission-confirm-summary').innerText();
+  assert.match(confirm7, /存图=all.*立即驶向左站 P1.*P2 车顶降落/);
+  assert.doesNotMatch(confirm7, /跑一圈/);
+  await Promise.all([
+    page.waitForResponse('**/task/submit'),
+    page.locator('#mission-auto-dialog button[value="confirm"]').click(),
+  ]);
+  assert.equal(taskSubmits[6].taskId, 'tether_test7');
+  assert.equal(taskSubmits[6].trackId, transfer.track_id);
+  assert.equal(taskSubmits[6].scanSaveFrames, 'all');
+  assert.equal(taskSubmits[6].vertical, undefined);
   // Stop guard block banner renders clearly
   await Promise.all([
     page.waitForResponse('**/api/stack/down'),
@@ -366,7 +389,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   online = false;
   await page.waitForFunction(() => document.getElementById('btn-mission-dispatch').disabled);
   await page.locator('#mission-auto-dialog button[value="confirm"]').click();
-  assert.equal(taskSubmits.length, 6);
+  assert.equal(taskSubmits.length, 7);
 
   online = true;
   activeTask = { ...taskSubmits[5], state: 'approach', message: '小车正驶向 A',
@@ -386,6 +409,28 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   online = false;
   await page.waitForSelector('#track-notice[data-level="warn"]');
   assert.doesNotMatch(await notice.innerText(), /可在 POSCTL/);
+  online = true;
+  activeTask = { ...taskSubmits[6], state: 'wait_arm', armed: false, mode: 'POSCTL', landed: 1, trackFreshMs: 1700 };
+  Object.assign(car, { trackId: transfer.track_id, trackPhase: 'scan_transfer', stopped: true,
+    stopConfirmed: true, state: 'READY', driveModeOk: true, online: true });
+  await page.waitForSelector('#track-notice[data-level="ok"]');
+  assert.match(await page.locator('#track-title').innerText(), /P1 → P2/);
+  car.stopped = false;
+  await page.waitForSelector('#track-notice[data-level="warn"]');
+  assert.doesNotMatch(await notice.innerText(), /可在 POSCTL/);
+  car.stopped = true;
+  car.mapId = 'wrong';
+  await page.waitForSelector('#track-map', {state: 'hidden'});
+  assert.equal(await notice.getAttribute('data-level'), 'warn');
+  car.mapId = transfer.map_id;
+  await page.waitForSelector('#track-notice[data-level="ok"]');
+  activeTask.trackFreshMs = 0;
+  await page.waitForSelector('#track-notice[data-level="warn"]');
+  Object.assign(activeTask, { trackFreshMs: 1700, state: 'running', message: 'P1 → P2 车机同步转场' });
+  Object.assign(car, { stopped: false, segment: 'P1P2', progress: .55 });
+  await page.waitForSelector('#track-notice[data-level="live"]');
+  assert.match(await page.locator('#track-pose').innerText(), /55%/);
+  assert.match(await notice.innerText(), /同步转场/);
   assert.deepEqual(pageErrors, []);
 });
 

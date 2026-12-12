@@ -1,4 +1,4 @@
-import { TRACK, TRACK_CONFIRM, paintTrackHint, stampTrack } from "./tether_track.js";
+import { SCAN_SYNC, isTrack, trackConfirm, paintTrackHint, stampTrack } from "./tether_track.js";
 import { ConeGeometry, Group, Mesh, MeshBasicMaterial, SphereGeometry, Vector3 } from "three";
 import { CSS2DObject } from "three/addons/renderers/CSS2DRenderer.js";
 import { wideLine } from "./scene_parts.js";
@@ -6,7 +6,7 @@ import { wideLine } from "./scene_parts.js";
 const byId = id => document.getElementById(id);
 const terminal = new Set(["done", "failed", "cancelled", "expired"]);
 const labels = {
-  approach: "驶向起点 A", verify_start: "起点复核", queued: "等待上电", waiting_fcu: "等待启动", preparing: "定位与预检",
+  approach: "驶向起点", verify_start: "起点复核", queued: "等待上电", waiting_fcu: "等待启动", preparing: "定位与预检",
   wait_pilot: "等待遥控起飞", wait_offboard: "等待遥控切 OFFBOARD",
   wait_arm: "等待遥控解锁", running: "执行中", action_done: "动作结束，等待收尾",
   ev_interrupted: "外部里程计中断",
@@ -69,12 +69,14 @@ function stopLabels(task, closes) {
 }
 
 function drawRelative(canvas, task) {
+  const shelf = task.id === SCAN_SYNC;
   const side = task.points.every(p => p[1] === 0) && task.points.some(p => p[2] !== 0);
-  const points = task.points.map(p => [p[0], p[side ? 2 : 1]]);
+  const points = task.points.map(p => shelf ? [task.points[0][0] - p[0], p[2]] : [p[0], p[side ? 2 : 1]]);
   const width = 360, height = 112;
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d");
+  ctx.font = "13px sans-serif";
   const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
   const spanX = Math.max(...xs) - Math.min(...xs), spanY = Math.max(...ys) - Math.min(...ys);
   const centerX = (Math.max(...xs) + Math.min(...xs)) / 2;
@@ -84,17 +86,26 @@ function drawRelative(canvas, task) {
   ctx.strokeStyle = purple;
   ctx.lineWidth = 2;
   ctx.beginPath();
-  projected.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+  projected.forEach(([x, y], i) => i && (!shelf || i !== 2) ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
   ctx.stroke();
   projected.forEach(([x, y], i) => {
     ctx.fillStyle = i === 0 ? "#fff" : purple;
     ctx.beginPath();
     ctx.arc(x, y, i === 0 ? 5 : 3.5, 0, 2 * Math.PI);
     ctx.fill();
+    if (shelf) {
+      ctx.textAlign = i < 2 ? "right" : "left";
+      ctx.fillText(`${i + 1} ${task.stops[i].name} ${task.points[i][2].toFixed(2)} m`, x + (i < 2 ? -12 : 12), y + 4);
+    }
   });
-  ctx.font = "13px sans-serif";
   ctx.fillStyle = "#b7c9d7";
-  ctx.fillText(side ? "侧视 · 向右为前方 · 向上为升高" : "俯视 · 向右为机头前方", 12, 102);
+  if (shelf) {
+    ctx.textAlign = "center";
+    ctx.fillText("同步转场 →", width / 2, 30);
+    ctx.fillText("货架正视图 · P1 左站 → P2 右站", width / 2, 102);
+  } else {
+    ctx.fillText(side ? "侧视 · 向右为前方 · 向上为升高" : "俯视 · 向右为机头前方", 12, 102);
+  }
 }
 
 export function createTasks({ rig, focusRoute, redraw }) {
@@ -262,10 +273,12 @@ export function createTasks({ rig, focusRoute, redraw }) {
     byId("task-damper-row").hidden = task?.id !== "test_indoor3_5";
     const fields = byId("task-vertical");
     const paramSpec = task?.verticalParameters || task?.followParameters || null;
+    byId("task-scan-row").hidden = !task?.scanSaveFramesOptions;
     fields.hidden = !paramSpec;
     if (fields.dataset.task !== (task?.id ?? "")) {
       fields.replaceChildren();
       fields.dataset.task = task?.id ?? "";
+      if (task?.scanSaveFramesOptions) byId("task-scan-save").value = task.scanSaveFramesDefault;
     }
     if (!fields.hidden && !fields.childElementCount) {
       for (const [name, spec] of Object.entries(paramSpec)) {
@@ -372,7 +385,8 @@ export function createTasks({ rig, focusRoute, redraw }) {
     const request = status?.request;
     const active = status?.board?.active;
     const current = active ?? request;
-    const label = paintTrackHint(status, stackStatus, data.tasks.find(t => t.id === TRACK), busy, paintStatus);
+    const activeTask = data.tasks.find(t => t.id === active?.taskId);
+    const label = paintTrackHint(status, stackStatus, matchesMap(activeTask) ? activeTask : null, busy, paintStatus);
     paintScan(active);
     const sel = selected();
     const reqProfile = sel?.attachProfile || "";
@@ -449,7 +463,9 @@ export function createTasks({ rig, focusRoute, redraw }) {
     let fallbackText = ((request?.state === "queued" && active?.id !== request.id)
       ? request.message : status?.board?.error ?? active?.message ?? request?.message ?? "") + mode;
     const scan = active?.scan;
-    if (scan && current.state === "running") {
+    if (isTrack(current.taskId) && current.state === "wait_arm") {
+      fallbackText = "起点复核以本趟实时提示为准";
+    } else if (scan && current.state === "running") {
       const tag = scan.tagId != null ? ` · Tag ${scan.tagId}` : "";
       const order = scan.route?.ids?.length ? ` · 顺序 ${scan.route.ids.join(" → ")}` : "";
       fallbackText =
@@ -504,7 +520,7 @@ export function createTasks({ rig, focusRoute, redraw }) {
         else report(error.message);
       }
     }
-    if (serial === requestSerial) timer = setTimeout(poll, status?.board?.active?.taskId === TRACK ? 500 : 1500);
+    if (serial === requestSerial) timer = setTimeout(poll, isTrack(status?.board?.active?.taskId) ? 500 : 1500);
   }
 
   async function action(verb, body) {
@@ -551,6 +567,7 @@ export function createTasks({ rig, focusRoute, redraw }) {
     nextId ??= randomId();
     const body = { id: nextId, taskId: task.id, mapKey: task.mapId === null ? "" : map.key, confirmAuto };
     if (task.carTrack) body.trackId = task.carTrack.track_id;
+    if (task.scanSaveFramesOptions) body.scanSaveFrames = byId("task-scan-save").value;
     const input = byId("task-damper");
     if (task.id === "test_indoor3_5" && input.value !== "") body.damperDeg = input.valueAsNumber;
     if (task.verticalParameters) {
@@ -592,6 +609,7 @@ export function createTasks({ rig, focusRoute, redraw }) {
   });
 
   byId("task-vertical").addEventListener("input", () => { nextId = null; });
+  byId("task-scan-save").addEventListener("change", () => { nextId = null; });
   byId("task-damper").addEventListener("input", () => { nextId = null; });
   selector.addEventListener("change", () => {
     requestedTask = null;
@@ -612,7 +630,7 @@ export function createTasks({ rig, focusRoute, redraw }) {
       const summary = byId("task-vertical-confirm");
       summary.hidden = !body.vertical && !body.follow && !task.carTrack;
       if (task.carTrack) {
-        summary.textContent = TRACK_CONFIRM + "起飞后在车顶上方 0.70 m 随车跑一圈。";
+        summary.textContent = trackConfirm(task.id);
       } else if (body.vertical) {
         const prewind = task.id === "tether_test1" ? "保持小车静止，飞控上锁时绞盘会先预收。" : "";
         const distance = body.vertical.distance ?? 1;

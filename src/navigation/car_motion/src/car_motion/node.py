@@ -12,8 +12,10 @@ from car_bridge import calib
 from car_motion.msg import GoToAction, GoToFeedback, GoToResult
 from car_motion.srv import PlanCheck, PlanCheckResponse, PrepareMotion, PrepareMotionResponse
 
-from . import track
-from .m65_core import M65Link, MotionError, TRACK_MODES, validate_distance
+from . import scan_track, track
+from .lease_time import source_age
+from .m65_core import (APPROACH_MODES, SCAN_MODES, TRACK_MODES, M65Link, MotionError,
+                       prepared_distance, validate_distance)
 
 DEFAULT_HEARTBEAT_TIMEOUT_S = 0.8
 MIN_HEARTBEAT_TIMEOUT_S = 0.2
@@ -83,6 +85,7 @@ class CarMotionNode:
         self.lease_active = False
         self.lease_id = ''
         self.lease_last_at = 0.0
+        self._scan_heartbeat_stamp = None
         self.lease_timeout_s = self.default_hb_timeout
         self._abort_reason = ''
         self._last_status_key = None
@@ -130,27 +133,37 @@ class CarMotionNode:
             return
         lease_id = str(data.get('lease_id') or '').strip()
         with self.state_lock:
-            if not self.lease_active:
+            if (not self.lease_active or (self.lease_id and lease_id != self.lease_id)
+                    or now - self.lease_last_at > self.lease_timeout_s):
                 return
-            if ((not self.lease_id or lease_id == self.lease_id)
-                    and now - self.lease_last_at <= self.lease_timeout_s):
+            if self._scan_heartbeat_stamp is None:
                 self.lease_last_at = now
+                return
+            # The client stamps heartbeats with time.time(). Retain the source
+            # age in the monotonic watchdog so a queue cannot buy more time.
+            age = source_age(data.get('stamp'), time.time(), self._scan_heartbeat_stamp)
+            if age is None or age > self.lease_timeout_s or self._abort_reason:
+                return
+            self._scan_heartbeat_stamp = data['stamp']
+            self.lease_last_at = max(self.lease_last_at, now - age)
 
     def _release_lease(self):
         with self.state_lock:
             self.lease_active = False
             self.lease_id = ''
+            self._scan_heartbeat_stamp = None
             self._abort_reason = ''
 
-    def _reserve_lap(self, lease_id):
-        # The caller owns op_lock. A live lease here can only be the parked
-        # preflight watch. Replace its ID atomically when renewing after takeoff.
+    def _reserve_track(self, lease_id):
+        # The caller owns op_lock. Replace a parked watch atomically when
+        # renewing the same trip for its next phase.
         with self.state_lock:
             now = time.monotonic()
             if self.lease_active and (self._abort_reason or now - self.lease_last_at > self.lease_timeout_s):
-                raise MotionError(self._abort_reason or '跑道预检心跳超时')
+                raise MotionError(self._abort_reason or '预检心跳超时')
             self.lease_active = True
             self.lease_id = lease_id
+            self._scan_heartbeat_stamp = time.time() if self.link.track_phase in SCAN_MODES else None
             self.lease_last_at = now
             self.lease_timeout_s = self.default_hb_timeout
 
@@ -166,6 +179,7 @@ class CarMotionNode:
 
     def _compute_status_dict(self):
         now = time.monotonic()
+        stamp = rospy.Time.now().to_sec() if not rospy.is_shutdown() else time.time()
         snap = self.link.snapshot()
         with self.state_lock:
             state = self.state
@@ -192,8 +206,10 @@ class CarMotionNode:
                     state = 'IDLE'
                 stop_confirmed = self.stop_confirmed
                 if state in ('IDLE', 'READY', 'STOPPED'):
+                    scan_parked = (snap['scan_complete'] and self.lease_active and state == 'STOPPED'
+                                   and not self._abort_reason and now - self.lease_last_at <= self.lease_timeout_s)
                     allow_landing = bool(stop_confirmed and snap['stopped'] and snap['map_ok'] and snap['localized']
-                                         and (not snap['track_phase'] or snap['lap_complete']))
+                                         and (not snap['track_phase'] or snap['lap_complete'] or scan_parked))
                     if allow_landing and state == 'IDLE':
                         state = 'READY'
                 else:
@@ -220,7 +236,7 @@ class CarMotionNode:
                 localized=snap['localized'],
                 error=snap['error'],
                 reason=reason,
-                stamp=rospy.Time.now().to_sec() if not rospy.is_shutdown() else time.time(),
+                stamp=stamp,
             )
 
     def publish_status(self, force=False):
@@ -331,23 +347,67 @@ class CarMotionNode:
         self._set_state('IDLE', '本趟跑道已结束', stop_confirmed=True)
         return PrepareMotionResponse(success=True, message='已释放本趟车顶锚点')
 
+    def _release_parked_scan(self, req):
+        # P2 belongs to the flight through the last scan and landing. The
+        # caller sends release only after confirming touchdown and disarm.
+        with self.link.lock, self.state_lock:
+            snap = self.link.snapshot()
+            if (req.distance != scan_track.LENGTH or not self.lease_active or not req.lease_id
+                    or req.lease_id != self.lease_id or self._abort_reason
+                    or time.monotonic() - self.lease_last_at > self.lease_timeout_s
+                    or self.state != 'STOPPED' or not self.stop_confirmed or not snap['scan_complete']
+                    or not snap['stopped'] or not snap['localized'] or not snap['map_ok'] or snap['error']):
+                return PrepareMotionResponse(success=False, message='未确认本趟 P2 停车或租约，拒绝释放')
+            self.link.reset_trip()
+            self._release_lease()
+        self._set_state('IDLE', '本趟扫码已结束', stop_confirmed=True)
+        return PrepareMotionResponse(success=True, message='已释放本趟 P2 车顶锚点')
+
+    def _scan_preparation(self, req):
+        """Return (error, preview_only). A scan transfer cannot start a new trip."""
+        root, seq = _lease_parts(req.lease_id)
+        if not root or seq < 1:
+            return '扫码租约格式错误', False
+        if req.mode == 'scan_start':
+            return ('小车已有活动租约' if self.lease_active else ''), False
+        with self.link.lock, self.state_lock:
+            owner, old_seq = _lease_parts(self.lease_id)
+            if (not self.lease_active or root != owner or seq <= old_seq or self._abort_reason
+                    or time.monotonic() - self.lease_last_at > self.lease_timeout_s):
+                return 'P1 租约无效或续备序号不匹配', False
+            phase = self.link.track_phase
+            if (phase not in SCAN_MODES or self.link.error or not self.stop_confirmed
+                    or self.state not in ('READY', 'STOPPED') or not self.link.stopped_at(scan_track.at_start)
+                    or (phase == 'scan_start' and not self.link.report.get('already_at_start')
+                        and self.link.parked is None)
+                    or (phase == 'scan_transfer' and self.link.sent)):
+                return '未确认本趟 P1 已停稳或转场已执行', False
+            return '', phase == 'scan_start'
+
     def _prepare_motion(self, req):
         if not self.op_lock.acquire(blocking=False):
             return PrepareMotionResponse(success=False, message='小车运动控制器正忙')
         try:
             if req.mode == 'track_release':
                 return self._release_parked_lap(req)
+            if req.mode == 'scan_release':
+                return self._release_parked_scan(req)
             if (not req.lease_id.strip() or req.lease_id.strip() != req.lease_id
                     or req.mode not in ('path', 'goal') + TRACK_MODES
-                    or req.distance != (track.LENGTH if req.mode in TRACK_MODES else 1.)):
+                    or req.distance != prepared_distance(req.mode)):
                 return PrepareMotionResponse(success=False, message='小车预检模式、距离或租约不匹配')
-            if req.mode == 'track_lap':
+            preview = False
+            if req.mode in SCAN_MODES:
+                error, preview = self._scan_preparation(req)
+                if error:
+                    return PrepareMotionResponse(success=False, message=error)
+            elif req.mode == 'track_lap':
                 root, seq = _lease_parts(req.lease_id)
                 if not root:
                     return PrepareMotionResponse(success=False, message='跑道租约格式错误')
                 if self.lease_active:
                     owner, old_seq = _lease_parts(self.lease_id)
-                    if owner != root or seq <= old_seq:
+                    if self.link.track_phase != 'track_lap' or owner != root or seq <= old_seq:
                         return PrepareMotionResponse(success=False, message='跑道租约归属或续备序号不匹配')
             elif self.lease_active:
                 return PrepareMotionResponse(success=False, message='小车正在等待跑道发车')
@@ -361,9 +421,11 @@ class CarMotionNode:
                     raise MotionError('节点正在退出')
 
             points = self.link.prepare_route(req.mode, req.distance, guard)
-            if req.mode == 'track_lap':
-                self._reserve_lap(req.lease_id)
-            if req.mode != 'track_start' or not self.link.report['already_at_start']:
+            if req.mode == 'track_lap' or req.mode in SCAN_MODES:
+                self._reserve_track(req.lease_id)
+            if req.mode in SCAN_MODES:
+                self.link.report['preview_only'] = preview
+            if not preview and (req.mode not in APPROACH_MODES or not self.link.report['already_at_start']):
                 self.prepared_route = (req.lease_id, time.monotonic() + 10., req.mode, points)
             self._set_state('READY', '行车走廊已校验', stop_confirmed=True)
             return PrepareMotionResponse(True, '行车走廊已校验', self.link.start.tolist(),
@@ -397,7 +459,7 @@ class CarMotionNode:
                 parked_xyyaw=[0.0, 0.0, 0.0], report_json='{}',
             ))
             return
-        executing = False
+        release_lease = False
         try:
             prepared = self.prepared_route
             if self.lease_active and (not use_prepared or goal.lease_id != self.lease_id):
@@ -405,7 +467,7 @@ class CarMotionNode:
                 return
             if use_prepared and (prepared is None or prepared[0] != goal.lease_id
                                  or time.monotonic() > prepared[1]
-                                 or goal.distance != (track.LENGTH if prepared[2] in TRACK_MODES else 1.)
+                                 or goal.distance != prepared_distance(prepared[2])
                                  or not self.link.connected):
                 server.set_aborted(GoToResult(success=False, state='ABORTED', message='本趟路线预检缺失或过期'))
                 return
@@ -424,23 +486,25 @@ class CarMotionNode:
                 return
             self.prepared_route = None
             lease_id = str(goal.lease_id or '').strip()
-            executing = True
+            release_lease = True
             with self.state_lock:
-                if use_prepared and prepared[2] == 'track_lap':
+                if use_prepared and (prepared[2] == 'track_lap' or prepared[2] in SCAN_MODES):
                     if (not self.lease_active or self._abort_reason
                             or time.monotonic() - self.lease_last_at > self.lease_timeout_s):
-                        raise MotionError(self._abort_reason or '跑道预检心跳超时，禁止发车')
+                        raise MotionError(self._abort_reason or '预检心跳超时，禁止发车')
                 self.lease_active = True
                 self.lease_id = lease_id
                 self.lease_timeout_s = hb_timeout
-                self.lease_last_at = time.monotonic()
+                if self._scan_heartbeat_stamp is None:
+                    self.lease_last_at = time.monotonic()
                 self._abort_reason = ''
 
             if not self.link.connected:
                 self.link.connect(timeout=1.0)
 
             mode = prepared[2] if use_prepared else ''
-            reason = {'track_start': '小车正前往固定起点', 'track_lap': '小车正沿固定跑道行驶'}.get(
+            reason = {'track_start': '小车正前往固定起点', 'track_lap': '小车正沿固定跑道行驶',
+                      'scan_start': '小车正前往 P1', 'scan_transfer': '小车正从 P1 驶向 P2'}.get(
                 mode, '小车单目标跟进中（%.2f m）' % distance)
             self._set_state('MOVING', reason, stop_confirmed=False, allow_landing=False)
 
@@ -466,10 +530,12 @@ class CarMotionNode:
 
             kwargs = dict(prepared=prepared[2:]) if use_prepared else {}
             parked = self.link.navigate(distance, _guard, on_feedback=_feedback, **kwargs)
+            if mode in SCAN_MODES:
+                _guard()
             if mode == 'track_lap':
                 self.link.report['lap_owner'] = lease_id
             self._set_state('STOPPED', '小车已到达并复核停稳', stop_confirmed=True,
-                            allow_landing=mode != 'track_start')
+                            allow_landing=mode not in APPROACH_MODES)
             server.set_succeeded(GoToResult(
                 success=True,
                 state='ARRIVED',
@@ -477,11 +543,14 @@ class CarMotionNode:
                 parked_xyyaw=[float(parked[0]), float(parked[1]), float(parked[2])],
                 report_json=json.dumps(self.link.report, ensure_ascii=False),
             ))
+            if mode in SCAN_MODES:
+                # The same client must keep sending heartbeats at P1 and P2.
+                release_lease = False
         except Exception as exc:
             err_msg = str(exc)
             rospy.logwarn('car_motion go_to 中止：%s，立即执行停车复核', err_msg)
             preempted = server.is_preempt_requested()
-            executing = True  # Release the lease even for failures before activation.
+            release_lease = True  # Release the lease even for failures before activation.
             confirmed, stop_msg = self._perform_stop_locked(err_msg)
             rospy.logwarn('car_motion 停车复核结果（confirmed=%s）：%s', confirmed, stop_msg)
             final_state = 'STOPPED' if confirmed else 'STOP_UNCONFIRMED'
@@ -497,7 +566,7 @@ class CarMotionNode:
             else:
                 server.set_aborted(result)
         finally:
-            if executing:
+            if release_lease:
                 self._release_lease()
             self.op_lock.release()
 

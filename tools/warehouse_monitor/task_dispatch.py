@@ -11,6 +11,7 @@ from threading import Event, Lock, Thread
 import time
 
 from board_connection import DEFAULT_ROOT, in_checkout
+from tether_tracks import load_track
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/nav_test'))
 import vertical_profile
@@ -23,11 +24,12 @@ MAX_LOGS = 250
 MANUAL_FASTLIO = "manual_fastlio"
 HANDFLY_WINCH = "handfly_winch"
 CONTINUOUS_FOLLOW = "continuous_follow"
+TRACK_TASKS = (vertical_profile.TETHER_TRACK, vertical_profile.TETHER_SCAN_SYNC)
 ATTACH_TASKS = (vertical_profile.TETHER_FOLLOW, vertical_profile.TETHER_FOUR_POINT,
-                vertical_profile.TETHER_SCAN, vertical_profile.TETHER_SYNC, vertical_profile.TETHER_TRACK,
+                vertical_profile.TETHER_SCAN, vertical_profile.TETHER_SYNC, *TRACK_TASKS,
                 vertical_profile.TETHER_TASK, CONTINUOUS_FOLLOW, HANDFLY_WINCH)
 ATTACH_ONLY_TASKS = (vertical_profile.TETHER_FOUR_POINT, vertical_profile.TETHER_SCAN, vertical_profile.TETHER_SYNC,
-                     vertical_profile.TETHER_TRACK, CONTINUOUS_FOLLOW, HANDFLY_WINCH)
+                     *TRACK_TASKS, CONTINUOUS_FOLLOW, HANDFLY_WINCH)
 CONTINUOUS_FOLLOW_PARAMETERS = {
     'height': dict(vertical_profile.FOLLOW_PARAMETERS['height']),
     'step_distance': dict(default=.60, min=.20, label='单段前进距离', unit='m'),
@@ -110,7 +112,7 @@ def catalog(root, cache=None, board=False):
                               route='车顶起飞 0.70 m，悬停 3 s，按实测车顶位置同步前进 1 m',
                               finish='车停稳、飞机对准车顶连续 1 s 后以 0.10 m/s 慢降'))
     try:
-        track = json.loads((root.parents[1] / 'src/navigation/car_motion/config/tether_test6.json').read_text())
+        track = load_track(root.parents[1], vertical_profile.TETHER_TRACK)
     except (OSError, ValueError) as error:
         print(f'跳过系流test6，固定跑道读取失败：{error}', file=sys.stderr)
     else:
@@ -120,6 +122,23 @@ def catalog(root, cache=None, board=False):
                                   carTrack=track, fixedParameters=vertical_profile.TETHER_TRACK_VALUES,
                                   route='上锁驶到 A，人工解锁后升至车顶上方 0.70 m，悬停 3 s 后随车跑一圈',
                                   finish='回到 A 并复核停车，对准车顶后慢降上锁'))
+    try:
+        transfer = load_track(root.parents[1], vertical_profile.TETHER_SCAN_SYNC)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f'跳过系留 test7，扫码路线读取失败：{error}', file=sys.stderr)
+    else:
+        values = vertical_profile.TETHER_SCAN_SYNC_VALUES
+        data['tasks'].append(dict(id=vertical_profile.TETHER_SCAN_SYNC, label='系留 test7', title='双站精扫与车机同步转场',
+                                  mapId=vertical_profile.MAP, automatic=True, fixed=False,
+                                  points=[list(xyz) for _, xyz in shelf],
+                                  stops=[dict(index=i, name=name, seconds=values['hold'])
+                                         for i, (name, _) in enumerate(shelf)],
+                                  attachProfile='tether_scan_base', attachOnly=True, hover=values['hover'], delay=values['delay'],
+                                  carTrack=transfer, fixedParameters=values,
+                                  scanSaveFramesOptions=list(vertical_profile.SCAN_SAVE_FRAMES_VALUES),
+                                  scanSaveFramesDefault='off',
+                                  route='上锁随车到 P1，人工解锁起飞 0.70 m。停车精扫左下、左上，回车顶上方以地图高度 1.35 m 随车直移至 P2，停稳后精扫右上、右下。',
+                                  finish='全程按标签去重，读码失败原位补扫一次。回 P2 车顶对准后慢降，偏离且满足重试条件时最多再降 3 次。着地上锁后回 POSCTL。'))
     data['tasks'].append(dict(id=CONTINUOUS_FOLLOW, label='连续跟随', title='多段车机连续跟随',
                               mapId=vertical_profile.MAP, automatic=True, fixed=False, points=[], stops=[],
                               attachProfile='tether_test2_base', attachOnly=True,
@@ -151,11 +170,11 @@ def task_for(data, task_id, map_key):
 
 
 def check_track(body, task):
-    if task['id'] == vertical_profile.TETHER_TRACK:
+    if task['id'] in TRACK_TASKS:
         if body.get('trackId') != task['carTrack']['track_id']:
-            raise ValueError('系流test6 跑道版本不匹配，请核对车图和任务配置')
+            raise ValueError(task['label'] + ' 路线版本不匹配，请核对车图和任务配置')
     elif 'trackId' in body:
-        raise ValueError('仅系流test6 接受跑道编号')
+        raise ValueError('仅系留 test6、test7 接受路线编号')
 
 
 def check_damper(body):
@@ -173,10 +192,10 @@ def check_vertical(body):
 
 
 def check_scan_save_frames(body):
-    if body.get('taskId') == vertical_profile.TETHER_SCAN:
+    if body.get('taskId') in (vertical_profile.TETHER_SCAN, vertical_profile.TETHER_SCAN_SYNC):
         body['scanSaveFrames'] = vertical_profile.validate_scan_save_frames(body.get('scanSaveFrames', 'off'))
     elif 'scanSaveFrames' in body:
-        raise ValueError('存图模式仅适用于系流test4')
+        raise ValueError('存图模式仅适用于系留 test4、test7')
 
 
 def check_car_mode(body):
@@ -282,7 +301,9 @@ class Dispatch:
             else:
                 mode = f" · 飞控 {record['mode']}" if record.get("mode") else ""
                 scan = record.get("scan")
-                if scan and record.get("state") == "running":
+                if record.get("taskId") in TRACK_TASKS and record.get("state") == "wait_arm":
+                    msg = "起点复核以本趟实时提示为准"
+                elif scan and record.get("state") == "running":
                     tag = f" · Tag {scan['tagId']}" if scan.get("tagId") is not None else ""
                     ids = (scan.get("route") or {}).get("ids")
                     order = f" · 顺序 {' → '.join(map(str, ids))}" if ids else ""
@@ -316,7 +337,7 @@ class Dispatch:
             logs = [dict(time=item["time"], text=item["text"], level=item["level"])
                     for item in self.history.get(current_id, [])]
             board = self.board
-            if active and active.get("taskId") == vertical_profile.TETHER_TRACK:
+            if active and active.get("taskId") in TRACK_TASKS:
                 age_ms = int(1000 * (time.monotonic() - self.board_at)) if math.isfinite(self.board_at) else 2000
                 pending_stop = self.request and self.request.get("command") == "stop"
                 budget = max(0, active.get("trackFreshMs", 0) - age_ms) if self.online and not pending_stop else 0
@@ -527,7 +548,7 @@ class Dispatch:
                             self._record_log(request["id"], request["message"], "warn")
             with self.lock:
                 active = (self.board or {}).get("active") or {}
-                tracking = active.get("taskId") == vertical_profile.TETHER_TRACK
+                tracking = active.get("taskId") in TRACK_TASKS
             self.wake.wait((.5 if tracking else 2.0) if self.online else 3.0)
             self.wake.clear()
 

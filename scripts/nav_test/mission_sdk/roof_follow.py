@@ -124,6 +124,9 @@ class RoofFollow:
         self.input_times = {}
         self.last_clearance = None
         self.track_heading = False
+        # A shelf transfer tracks roof XY but keeps the supplied yaw and a
+        # constant drone_map Z, including when drone_odom is slightly tilted.
+        self.shelf_map_z = None
         self.yaw_reference = self.xy_error_m = None
         self.parked_yaw = None
         self.parked = None
@@ -330,8 +333,21 @@ class RoofFollow:
         last_command_at = None
         vmax = min(.45, self.drone.cfg['max_vel'])
         amax = min(.40, self.drone.cfg['max_acc'])
-        z = home_z + self.height
         try:
+            r, t = self.drone.reference
+            z, slope = home_z + self.height, np.zeros(2)
+            if self.shelf_map_z is not None:
+                if not self.track_heading or r[2, 2] <= 0:
+                    raise MissionAbort('货架转场缺少车姿守卫或地图竖直方向无效')
+                z = (self.shelf_map_z - t[2]) / r[2, 2]
+                slope = -r[2, :2] / r[2, 2]
+                # Keep the 3D velocity/acceleration inside the gateway limits.
+                vmax *= r[2, 2]
+                amax *= r[2, 2]
+
+            def on_plane(xy):
+                return np.r_[xy, z + slope @ xy]
+
             while not self.stop.is_set() and not rospy.is_shutdown():
                 wall = time.monotonic()
                 stamp = rospy.Time.now()
@@ -358,19 +374,25 @@ class RoofFollow:
                     car_yaw, twist = live[4:]
                     transform = self.car.car_from_odom
                     offset = self.car.roof_yaw_offset
-                    desired = odom_heading(transform, car_yaw + offset) if parked is None else self.parked_yaw
-                    yaw_dt = 0. if last_command_at is None else max(0., now - last_command_at)
-                    yaw = advance_heading(yaw, desired, yaw_dt)
-                    last_command_at = now
-                    self.yaw_reference = yaw
                     measured = yaw_of(odom.pose.pose.orientation)
                     tangent = odom_heading(transform, sampled[4])
-                    axis = (math.cos(tangent), math.sin(tangent))
-                    yaw_error = wrap(heading(transform[:3, :3], measured) - sampled[4] - offset)
+                    if self.shelf_map_z is None:
+                        desired = odom_heading(transform, car_yaw + offset) if parked is None else self.parked_yaw
+                        yaw_dt = 0. if last_command_at is None else max(0., now - last_command_at)
+                        yaw = advance_heading(yaw, desired, yaw_dt)
+                        last_command_at = now
+                        axis = (math.cos(tangent), math.sin(tangent))
+                        yaw_error = wrap(heading(transform[:3, :3], measured) - sampled[4] - offset)
+                    else:
+                        yaw_error = wrap(measured - yaw)
+                        if abs((r @ p + t)[2] - self.shelf_map_z) > .10:
+                            raise MissionAbort('转场期间偏离上排地图高度超过 10 cm')
+                    self.yaw_reference = yaw
                     self.xy_error_m = float(np.linalg.norm(p[:2] - roof[:2]))
                     self.input_times.update(relative_yaw_error_rad=yaw_error, xy_error_m=self.xy_error_m)
                     if abs(yaw_error) > TRACK_YAW_ERROR + 1e-9:
-                        raise MissionAbort('车机相对航向误差 %.2f° 超过 15°' % math.degrees(yaw_error))
+                        label = '货架' if self.shelf_map_z is not None else '车机相对'
+                        raise MissionAbort('%s航向误差 %.2f° 超过 15°' % (label, math.degrees(yaw_error)))
                     if self.xy_error_m > TRACK_XY_ERROR + 1e-9:
                         raise MissionAbort('车顶水平误差 %.1f mm 超过 200 mm' % (self.xy_error_m * 1000.))
                 dt = max(.001, wall - previous)
@@ -391,8 +413,7 @@ class RoofFollow:
                     self.clearance_ready.set()
                 if wall - checked > CLEARANCE_LEASE:
                     raise MissionAbort('空中净空检查超时')
-                r, t = self.drone.reference
-                ref = np.r_[pos, z]
+                ref = on_plane(pos)
                 check_goal_bounds([ref], self.drone.cfg, ['roof follow'])
                 if (r @ ref + t)[2] > MAX_MAP_Z:
                     raise MissionAbort('随动参考超过室内地图限高')
@@ -416,13 +437,13 @@ class RoofFollow:
                             if shaped and parked is None:
                                 future_target = prediction.update(future_target, feed, pose_stamp, .05)
                         future = advance(future, future_target, future_feed, vmax, amax, .05, shaped)
-                        points.append(np.r_[future[0], z])
+                        points.append(on_plane(future[0]))
                     if shaped:
                         # GridMap::checkPath accepts at most 2000 poses per request.
-                        points.extend(np.r_[xy, z] for xy in stopping_points(future, amax, 2000 - len(points)))
+                        points.extend(on_plane(xy) for xy in stopping_points(future, amax, 2000 - len(points)))
                     else:
                         fp, fv, _ = future
-                        points.append(np.r_[fp + fv * np.linalg.norm(fv) / (2. * amax), z])
+                        points.append(on_plane(fp + fv * np.linalg.norm(fv) / (2. * amax)))
                     pending, check_at = self._check_async(points), wall
                 if sample_stamp > last_sample:
                     error = p[:2] - roof[:2]
@@ -438,6 +459,8 @@ class RoofFollow:
                 cmd.position.x, cmd.position.y, cmd.position.z = ref
                 cmd.velocity.x, cmd.velocity.y = vel
                 cmd.acceleration.x, cmd.acceleration.y = accel
+                cmd.velocity.z = float(slope @ vel)
+                cmd.acceleration.z = float(slope @ accel)
                 cmd.yaw = yaw
                 self.command.publish(cmd)
                 self.stop.wait(max(0., PERIOD - (time.monotonic() - wall)))

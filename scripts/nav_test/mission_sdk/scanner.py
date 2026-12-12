@@ -168,7 +168,8 @@ class ShelfScannerSkill:
             dict(observation=batch['observation'], name=batch['name'], action=action, **fields),
             ensure_ascii=False, allow_nan=False, separators=(',', ':')))
 
-    def scan_waypoint(self, index, name, xyz_map, next_xyz_map, *, hold_s, min_map_z, max_map_z, ctx, journal):
+    def scan_waypoint(self, index, name, xyz_map, next_xyz_map, *, hold_s, min_map_z, max_map_z,
+                      ctx, journal, retry_failed=False):
         from drone_inspection.geometry import shortest_order
 
         vision = self.tracker.vision
@@ -235,17 +236,38 @@ class ShelfScannerSkill:
             scan = dict(family=key[0], id=key[1], observation=index + 1, goal_map=goal.tolist(),
                         started_ns=rospy.Time.now().to_nsec(), status='running')
             journal.record['scans'].append(scan)
-            self._event(batch, '读取 QR', tagId=key[1])
+            self._read_tag(key, scan, batch, ctx, journal, retry_failed)
+        return moved
+
+    def _read_tag(self, key, scan, batch, ctx, journal, retry_failed):
+        """Stay at one settled read pose. Count a tag once, regardless of the number of attempts."""
+        if retry_failed:
+            scan['attempts'] = []
+        for number in range(1, 3 if retry_failed else 2):
+            attempt = dict(attempt=number, started_ns=rospy.Time.now().to_nsec(), status='running')
+            if retry_failed:
+                scan['attempts'].append(attempt)
+            self._event(batch, '读取 QR', tagId=key[1], attempt=number)
             self._save(journal)
             try:
-                scan.update(self._decode_once(key, ctx))
+                # Each call resets the selected tag's pose buffer and requires
+                # a full-resolution QR frame captured after its own start.
+                result = self._decode_once(key, ctx)
+                if retry_failed and result.get('reason') in ('busy', 'cancelled', 'disabled', 'no_formats'):
+                    raise MissionAbort('读码服务不可用：' + result['reason'])
+                attempt.update(result)
+                retry = retry_failed and number == 1 and result['status'] == 'failed'
+                if not retry:
+                    scan.update(result)
             except BaseException as error:
+                attempt.update(status='aborted', reason=str(error))
                 scan.update(status='aborted', reason=str(error))
                 raise
             finally:
                 self._save(journal)
-            self._event(batch, '读码结束', tagId=key[1], status=scan['status'])
-        return moved
+            self._event(batch, '读码结束', tagId=key[1], status=result['status'], attempt=number, willRetry=retry)
+            if not retry:
+                break
 
     def _decode_once(self, key, ctx):
         vision = self.tracker.vision

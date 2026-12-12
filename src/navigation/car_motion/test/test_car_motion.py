@@ -10,10 +10,11 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from car_motion import track
+from car_motion import scan_track, track
+from car_motion.lease_time import status_age
 from car_motion.m65_core import (
     ANDROID_LOC, CUSTOM_PATH, DRIVER, FLOOR, GOAL, GRID, LOC, NAV, ODOM, PLAN, POSE, SCAN, STOP,
-    M65Link, MotionError, TrackProgress, pose_msg,
+    M65Link, MotionError, TrackProgress, pose_msg, prepared_distance,
 )
 
 
@@ -202,6 +203,14 @@ class _MockM65Server:
 
 
 class ParkingLimitTests(unittest.TestCase):
+    def test_scan_status_needs_fresh_source_and_receipt(self):
+        self.assertAlmostEqual(status_age(dict(stamp=100.), 100.2, .1), .2)
+        self.assertAlmostEqual(status_age(dict(stamp=100.), 100., .4), .4)
+        for age in (.501, -.01):
+            self.assertIsNone(status_age(dict(stamp=100.), 100., age))
+        for stamp in (None, 0., True, float('nan'), float('inf'), '100', 99.49, 100.06):
+            self.assertIsNone(status_age(dict(stamp=stamp), 100., .01))
+
     def test_raw_odom_parking_limits(self):
         for v, w, still in ((0., .039, True), (.01, -.05, True), (0., .05, True),
                             (0., .0501, False), (0., -.058, False), (.0101, 0., False)):
@@ -270,7 +279,7 @@ class TrackMotionTests(unittest.TestCase):
             self.frame(pose)
 
     def prepare(self, mode):
-        return self.link.prepare_route(mode, track.LENGTH, lambda: None)
+        return self.link.prepare_route(mode, prepared_distance(mode), lambda: None)
 
     def run_route(self, mode, points, samples, parked=track.START):
         samples = iter(samples)
@@ -282,10 +291,78 @@ class TrackMotionTests(unittest.TestCase):
             else:
                 self.frame(parked)
                 if not self.link.arrived:
-                    self.link.observe(NAV, dict(status=2, x=track.START[0], y=track.START[1]), self.now)
+                    self.link.observe(NAV, dict(status=2, x=parked[0], y=parked[1]), self.now)
 
         self.clock.sleep.side_effect = tick
-        return self.link.navigate(track.LENGTH, lambda: None, prepared=(mode, points))
+        return self.link.navigate(prepared_distance(mode), lambda: None, prepared=(mode, points))
+
+    def test_scan_route_approach_p1_and_transfer_once_to_p2(self):
+        self.assertIs(scan_track.GRID, track.GRID)
+        self.assertEqual(scan_track.BREAKS, (0, 30))
+        self.assertAlmostEqual(scan_track.LENGTH, .90002722)
+        self.assertFalse(scan_track.POINTS.flags.writeable)
+        np.testing.assert_allclose(scan_track.START[:2], [1.32040234, .64473419])
+        np.testing.assert_allclose(scan_track.END[:2], [.42046471, .65743327])
+        np.testing.assert_allclose(np.degrees(scan_track.POINTS[:, 2]), 179.19154881)
+        a, b = scan_track.START, scan_track.END
+        path = self.prepare('scan_start')
+        self.assertFalse(self.link.report['already_at_start'])
+        self.assertEqual(self.link.report['track_id'], scan_track.TRACK_ID)
+        self.run_route('scan_start', path, ((p, .1, .2) for p in np.linspace(track.START, a, 30)), a)
+        self.assertEqual(self.published[0]['msg'], pose_msg(a))
+        self.assertFalse(self.link.snapshot()['scan_complete'])
+        path = self.prepare('scan_transfer')
+        self.assertTrue(self.link.report['already_at_start'])
+        np.testing.assert_array_equal(self.link.report['goal_map'], b)
+        self.assertEqual(self.link.snapshot()['progress'], 0.)
+        self.assertFalse(self.link.snapshot()['scan_complete'])
+        np.testing.assert_array_equal(self.link.report['plan_xyyaw'], scan_track.POINTS)
+        self.run_route('scan_transfer', path, ((p, .15) for p in scan_track.POINTS), b)
+        self.assertEqual([m['topic'] for m in self.published], [GOAL, CUSTOM_PATH])
+        entries = self.published[1]['msg']['poseEntrys']
+        self.assertEqual(len(entries), 31)
+        for e, p in zip(entries, scan_track.POINTS):
+            self.assertEqual(e['orientation'], pose_msg(p)['pose']['orientation'])
+            self.assertEqual((e['point_line_speed'], e['point_angular_speed']), (.15, .40))
+        snap = self.link.snapshot()
+        self.assertTrue(snap['scan_complete'] and snap['stopped'])
+        self.assertFalse(snap['lap_complete'])
+        self.assertEqual((snap['track_id'], snap['track_phase'], snap['segment'], snap['progress']),
+                         (scan_track.TRACK_ID, 'scan_transfer', 'P1P2', 1.))
+        self.frame(b + [.03, 0., 0.])
+        self.assertIn('静止阶段偏移', self.link.error)
+        self.assertFalse(self.link.snapshot()['scan_complete'])
+
+    def test_scan_only_yaw_approach_and_no_reuse_of_lap_or_partial_arrival(self):
+        a = scan_track.START
+        start = a + [0., 0., -.4]
+        self.hold(start)
+        path = self.prepare('scan_start')
+        self.run_route('scan_start', path, ((p, 0., .2) for p in np.linspace(start, a, 10)), a)
+        self.assertFalse(self.plans)
+        with self.assertRaisesRegex(MotionError, '长度不符'):
+            self.link.prepare_route('scan_transfer', track.LENGTH, lambda: None)
+        path = self.prepare('scan_transfer')
+        with self.assertRaisesRegex(MotionError, '预检不匹配'):
+            self.link.navigate(track.LENGTH, lambda: None, prepared=('track_lap', path))
+        with self.assertRaisesRegex(MotionError, '提前报告到达'):
+            self.run_route('scan_transfer', path, [(a, .02)], a)
+        self.assertFalse(self.link.snapshot()['scan_complete'])
+
+    def test_scan_waiting_blocks_dispatch_after_obstacle_or_heading_error(self):
+        self.hold(scan_track.START)
+        self.prepare('scan_start')
+        self.assertTrue(self.link.report['already_at_start'])
+        path = self.prepare('scan_transfer')
+        self.link.latest[SCAN] = (self.now, np.array([[.8, 0.]]))
+        self.link.check_waiting_lap()
+        self.frame(scan_track.START)
+        with self.assertRaisesRegex(MotionError, '激光障碍'):
+            self.prepare('scan_transfer')
+        self.assertFalse(self.published)
+        for pose in (scan_track.START + [0., .12, 0.], scan_track.START + [0., 0., .6], scan_track.END):
+            with self.assertRaises(MotionError):
+                TrackProgress(path, True, scan_track).update(pose)
 
     def test_noop_at_start_then_one_lap_with_tangents_and_verified_stop(self):
         self.prepare('track_start')
@@ -376,7 +453,7 @@ class TrackMotionTests(unittest.TestCase):
         self.link.check_waiting_lap()
         self.assertIn('定位未就绪', self.link.snapshot()['error'])
 
-    def test_waiting_lease_renewal_and_watchdog_with_noetic_adapter(self):
+    def make_node(self):
         try:
             from car_motion.node import CarMotionNode
         except ModuleNotFoundError as exc:
@@ -390,6 +467,115 @@ class TrackMotionTests(unittest.TestCase):
         node.default_hb_timeout, node.stop_timeout_s = .8, 4.
         node.lease_active, node.lease_id, node._abort_reason = False, '', ''
         node.publish_status = Mock()
+        return node
+
+    def test_scan_heartbeat_rejects_old_replayed_and_foreign_pulses(self):
+        node = self.make_node()
+        self.hold(scan_track.START)
+
+        def pulse(stamp, lease_id='job#1'):
+            node._on_heartbeat(SimpleNamespace(data=json.dumps(dict(lease_id=lease_id, stamp=stamp))))
+
+        with patch('car_motion.node.time', self.clock), patch('car_motion.node.rospy') as ros:
+            ros.is_shutdown.return_value = False
+            req = SimpleNamespace(mode='scan_start', distance=scan_track.LENGTH, lease_id='job#1')
+            self.assertTrue(node._prepare_motion(req).success)
+            start = self.now
+            for _ in range(3):
+                self.frame(scan_track.START)
+            for bad in (None, True, 'nan', float('nan'), start, start + .01, self.now + .06):
+                pulse(bad)
+            pulse(self.now, 'other#1')
+            self.assertEqual(node.lease_last_at, start)
+            pulse(start + .4)
+            self.assertAlmostEqual(node.lease_last_at, start + .4)
+            self.frame(scan_track.START)
+            pulse(start + .4)
+            pulse(start + .36)
+            self.assertAlmostEqual(node.lease_last_at, start + .4)
+            for _ in range(3):
+                self.frame(scan_track.START)
+            pulse(self.now)
+            self.clock.sleep.side_effect = lambda _: self.frame(scan_track.START)
+            node._watch_waiting_lap()
+            self.assertFalse(node.lease_active)
+            self.assertEqual([frame['topic'] for frame in self.published], [STOP])
+
+    def test_scan_preview_expiry_exclusive_p1_p2_and_owner_release(self):
+        node = self.make_node()
+        server = Mock()
+        server.is_preempt_requested.return_value = False
+        a, b = scan_track.START, scan_track.END
+        self.hold(a)
+
+        def prepare(mode, lease_id):
+            return node._prepare_motion(SimpleNamespace(mode=mode, distance=scan_track.LENGTH, lease_id=lease_id))
+
+        def pulse(lease_id):
+            node._on_heartbeat(SimpleNamespace(data=json.dumps(dict(lease_id=lease_id, stamp=self.now))))
+            node._watch_waiting_lap()
+
+        def execute(lease_id):
+            goal = SimpleNamespace(lease_id=lease_id, distance=scan_track.LENGTH, heartbeat_timeout_s=.8)
+            node._run_action(goal, server, use_prepared=True)
+
+        with patch('car_motion.node.time', self.clock), patch('car_motion.node.rospy') as ros:
+            ros.is_shutdown.return_value = False
+            self.assertFalse(prepare('scan_transfer', 'job#1').success)
+            self.assertTrue(prepare('scan_start', 'job#1').success)
+            self.assertTrue(node.lease_active)
+            self.assertFalse(node._compute_status_dict()['allow_landing'])
+            self.assertFalse(prepare('scan_start', 'other#1').success)
+            self.assertFalse(prepare('scan_transfer', 'other#2').success)
+            self.assertTrue(prepare('scan_transfer', 'job#2').success)
+            self.assertIsNone(node.prepared_route)
+            execute('job#2')
+            server.set_aborted.assert_called_once()
+            self.assertFalse(node._compute_status_dict()['allow_landing'])
+            for seq in (2, 3):
+                for _ in range(55):
+                    self.frame(a)
+                    pulse('job#%s' % seq)
+                if seq == 3:
+                    execute('job#3')  # Late dispatch after 10 s must not consume a new ticket.
+                    self.assertEqual(server.set_aborted.call_count, 2)
+                self.assertTrue(prepare('scan_transfer', 'job#%s' % (seq + 1)).success)
+            self.assertFalse(prepare('scan_transfer', 'job#3').success)
+            self.assertFalse(node._prepare_motion(SimpleNamespace(mode='track_lap', distance=track.LENGTH,
+                                                                 lease_id='job#5')).success)
+            self.assertFalse(self.published)
+            samples = iter(scan_track.POINTS)
+
+            def tick(_dt):
+                p = next(samples, None)
+                self.frame(b if p is None else p, 0. if p is None else .15)
+                if p is None and not self.link.arrived:
+                    self.link.observe(NAV, dict(status=2), self.now)
+                pulse('job#4')
+
+            self.clock.sleep.side_effect = tick
+            execute('job#4')
+            server.set_succeeded.assert_called_once()
+            for _ in range(55):
+                self.frame(b)
+                pulse('job#4')
+            status = node._compute_status_dict()
+            self.assertTrue(status['allow_landing'] and status['lease_active'])
+            self.assertEqual((status['state'], status['lease_id']), ('STOPPED', 'job#4'))
+            self.assertFalse(prepare('scan_transfer', 'job#5').success)
+            self.assertFalse(prepare('scan_release', 'job#3').success)
+            self.assertFalse(prepare('scan_release', 'other#4').success)
+            self.assertFalse(node._on_plan_check(SimpleNamespace()).success)
+            with patch.object(node, 'lease_last_at', self.now - 1.):
+                self.assertFalse(node._compute_status_dict()['allow_landing'])
+                self.assertFalse(prepare('scan_release', 'job#4').success)
+            self.assertTrue(prepare('scan_release', 'job#4').success)
+            self.assertFalse(node.lease_active)
+            self.assertFalse(self.link.snapshot()['track_phase'])
+            self.assertFalse(prepare('scan_release', 'job#4').success)
+
+    def test_waiting_lease_renewal_and_watchdog_with_noetic_adapter(self):
+        node = self.make_node()
 
         def prepare(lease_id):
             return node._prepare_motion(SimpleNamespace(mode='track_lap', distance=track.LENGTH, lease_id=lease_id))

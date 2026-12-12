@@ -104,6 +104,43 @@ class TrackWorkerTests(unittest.TestCase):
                 patch.object(self.follow.stop, 'wait', side_effect=tick):
             self.follow._run(4, 0., yaw, np.array([1., 0.]))
 
+    def test_shelf_transfer_stays_in_map_plane_despite_odom_tilt_and_car_steering(self):
+        f = self.follow
+        f.shelf_map_z = 1.35
+        tilt = .04
+        c, s = math.cos(tilt), math.sin(tilt)
+        r = np.array([[c, 0., s], [0., 1., 0.], [-s, 0., c]])
+        t = np.array([0., 0., .45])
+        f.drone.reference = r, t
+        self.odom.pose.pose.position.z = .90 / c
+        self.observations(car_yaw=.16, speed=.15, turn=.18)
+        yaw = math.radians(-89.5)
+        set_yaw(self.odom.pose.pose, yaw)
+        self.run_ticks(3, yaw)
+        self.assertFalse(f.error, f.error)
+        for call in f.command.publish.call_args_list:
+            msg = call.args[0]
+            self.assertAlmostEqual(msg.yaw, yaw)
+            for v, goal_z in [(msg.position, .9), (msg.velocity, 0.), (msg.acceleration, 0.)]:
+                self.assertAlmostEqual(r[2] @ [v.x, v.y, v.z], goal_z)
+        predicted = f._check_async.call_args[0][0][3:]
+        for p in predicted:
+            self.assertAlmostEqual((r @ p + t)[2], 1.35)
+
+    def test_shelf_guard_measures_aircraft_against_shelf(self):
+        self.follow.shelf_map_z = .7
+        self.observations(car_yaw=.2)
+        self.run_ticks(yaw=math.pi / 2.)
+        self.assertIn('货架航向', self.follow.error)
+        self.follow.cancel.publish.assert_called_once()
+
+    def test_shelf_guard_rejects_altitude_excursion(self):
+        self.follow.shelf_map_z = 1.35
+        self.observations()
+        self.run_ticks()
+        self.assertIn('地图高度', self.follow.error)
+        self.follow.cancel.publish.assert_called_once()
+
     def test_same_stamp_guard_and_error_axes_use_actual_heading(self):
         self.observations(math.pi / 2., math.radians(-14.), lag=.2, turn=.4)
         self.odom.pose.pose.position.x, self.odom.pose.pose.position.y = .08, -.06

@@ -52,7 +52,7 @@
       const el = document.createElement("li");
       const label = row.status === "success" ? (row.frame === 1 ? "首帧读出" :
         row.frame ? `第 ${row.frame} 帧读出` : "成功 · 帧号 —") : rowNames[row.status] || row.status;
-      const state = cell(label, "scan-result");
+      const state = cell(row.attempts > 1 ? "补扫 · " + label : label, "scan-result");
       state.dataset.status = row.status;
       el.append(cell(`${row.observation} · Tag ${row.tag}`, "scan-tag"), cell(row.qr || "—", "scan-code"), state);
       if (row.reason) el.append(cell(row.reason, "scan-reason"));

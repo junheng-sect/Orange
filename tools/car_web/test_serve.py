@@ -36,7 +36,7 @@ class ServeScriptTests(unittest.TestCase):
     def assert_serves_car_web_only(self, launcher, cwd):
         port = free_port()
         with subprocess.Popen(
-            [str(launcher), str(port)],
+            [str(launcher), str(port), "--host", "127.0.0.1"],
             cwd=str(cwd),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -60,8 +60,12 @@ class ServeScriptTests(unittest.TestCase):
                 self.assertEqual(body, (SCRIPT.parent / 'index.html').read_bytes())
                 self.assertEqual(cache_control, 'no-cache')
                 with HTTP.open(f'http://127.0.0.1:{port}/api/tether-test6', timeout=.5) as response:
-                    self.assertEqual(json.load(response), json.loads(
+                    lap = json.load(response)
+                    self.assertEqual(lap, json.loads(
                         (SCRIPT.parents[2] / 'src/navigation/car_motion/config/tether_test6.json').read_text()))
+                with HTTP.open(f'http://127.0.0.1:{port}/api/tether-test7', timeout=.5) as response:
+                    spec = json.loads((SCRIPT.parents[2] / 'src/navigation/car_motion/config/tether_test7.json').read_text())
+                    self.assertEqual(json.load(response), dict(spec, grid=lap['grid']))
                 with self.assertRaises(HTTPError) as ctx:
                     HTTP.open(f'http://127.0.0.1:{port}/secret.env', timeout=0.5)
                 self.assertEqual(ctx.exception.code, 404)

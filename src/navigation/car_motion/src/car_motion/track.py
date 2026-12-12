@@ -7,15 +7,15 @@ from pathlib import Path
 import numpy as np
 
 
-def _read():
+def read_route(filename):
     root = Path(__file__).resolve().parents[2]
     if not (root / 'package.xml').is_file():  # catkin install space
         import rospkg
         root = Path(rospkg.RosPack().get_path('car_motion'))
-    return json.loads((root / 'config/tether_test6.json').read_text())
+    return json.loads((root / 'config' / filename).read_text())
 
 
-TRACK = _read()
+TRACK = read_route('tether_test6.json')
 TRACK_ID = TRACK['track_id']
 MAP_ID, FLOOR_ID = TRACK['map_id'], TRACK['floor_id']
 GRID = TRACK['grid']
@@ -28,10 +28,14 @@ XY_TOL = .05
 YAW_TOL = math.radians(5.)
 
 
-def at_start(p):
-    yaw = p[2] - START[2]
-    return bool(np.linalg.norm(np.subtract(p[:2], START[:2])) <= XY_TOL + 1e-9
+def at_pose(p, goal):
+    yaw = p[2] - goal[2]
+    return bool(np.linalg.norm(np.subtract(p[:2], goal[:2])) <= XY_TOL + 1e-9
                 and abs(math.atan2(math.sin(yaw), math.cos(yaw))) <= YAW_TOL + 1e-9)
+
+
+def at_start(p):
+    return at_pose(p, START)
 
 
 def check_grid(m):

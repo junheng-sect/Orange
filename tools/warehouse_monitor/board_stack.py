@@ -33,6 +33,7 @@ ATTACH_PROFILE = {"tether_test2": "tether_test2_base", "tether_test3": "tether_t
                   "tether_test4": "tether_scan_base",
                   "tether_test5": "tether_test2_base",
                   "tether_test6": "tether_test2_base",
+                  "tether_test7": "tether_scan_base",
                   "continuous_follow": "tether_test2_base",
                   "tether_test1": "tether_fixed_base", "handfly_winch": "handfly_winch_base"}
 

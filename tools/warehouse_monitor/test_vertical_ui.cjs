@@ -87,4 +87,16 @@ test('系留联合使用统一顶栏，巡检页可按链接打开 test2 并切�
   status.board.active.state = 'running';
   await page.waitForSelector('#track-notice[data-level="live"]');
   assert.doesNotMatch(await page.locator('#track-notice').innerText(), /可在 POSCTL/);
+  status.board.active = null;
+  stack.readyProfiles.push('tether_scan_base');
+  await choice.selectOption('tether_test7');
+  assert.equal(await page.locator('#task-scan-save').inputValue(), 'off');
+  await page.locator('#task-scan-save').selectOption('failed');
+  await page.locator('#task-confirm').click();
+  assert.match(await page.locator('#task-vertical-confirm').innerText(), /左站 P1.*P2 车顶降落/);
+  await Promise.all([page.waitForResponse('**/task/submit'), page.locator('button[value="confirm"]').click()]);
+  assert.equal(submits[3].trackId, data.tasks.find(t => t.id === 'tether_test7').carTrack.track_id);
+  assert.equal(submits[3].attachBase, true);
+  assert.equal(submits[3].scanSaveFrames, 'failed');
+  assert.equal(submits[3].vertical, undefined);
 });

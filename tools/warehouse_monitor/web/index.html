@@ -140,6 +140,12 @@
         <dl class="task-facts">
           <div><dt>起飞方式</dt><dd id="task-trigger"></dd></div>
           <div><dt>路线</dt><dd id="task-route"></dd></div>
+          <div id="task-scan-row" hidden>
+            <dt><label for="task-scan-save">扫码存图</label></dt>
+            <dd><select id="task-scan-save">
+              <option value="off">不存图</option><option value="failed">仅失败</option><option value="all">全部</option>
+            </select></dd>
+          </div>
           <div id="task-damper-row" hidden><dt><label for="task-damper">减振球硬度</label></dt><dd><input id="task-damper" type="number" min="0" max="100" step="1" placeholder="未标注"></dd></div>
           <div><dt>结束动作</dt><dd id="task-finish"></dd></div>
         </dl>
