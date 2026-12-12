@@ -167,6 +167,8 @@ test('实时态势 · 离线只看图、逐墙和图层联动、完整版本与�
   await page.click('#generate-preview');
   await page.locator('.preview-key').waitFor();
   assert.match(await page.innerText('#inspection-status'), /路线已生成/);
+  // CSS2DRenderer attaches the labels on the next animation frame.
+  await page.locator('.waypoint-label').nth(1).waitFor({state: 'attached'});
   assert.equal(await page.locator('.waypoint-label').count(), 2);
   assert.deepEqual(reads, [maps[2].key]);
   assert.deepEqual(edits, [
