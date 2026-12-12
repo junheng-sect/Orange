@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""读开包时的配置与封包后的原始日志。此进程没有 ROS 发布者、控制服务或飞控连接。"""
+import fcntl
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from xmlrpc.client import ServerProxy, Transport
+
+if __package__:
+    from .recording_quality import inspect_bag
+else:
+    from recording_quality import inspect_bag
+
+ROOT = Path(__file__).resolve().parents[2]
+# Never archive the whole parameter server, .env, command lines, or device endpoints.
+PARAM_KEYS = (
+    '/drone_nav/config', '/offboard_gateway', '/tether_winch_control/controller',
+    '/tether_winch_control/anchor_mode', '/tether_winch_control/auto_enable',
+    '/mapping', '/preprocess', '/degeneracy', '/common/time_sync_en',
+    '/common/time_offset_lidar_to_imu', '/filter_size_map', '/filter_size_surf',
+    '/point_filter_num', '/max_iteration', '/feature_extract_enable',
+    '/drone_0_ego_planner_node/grid_map/prior_map_sha256', '/mavros/param',
+)
+TASK_KEYS = ('height_m', 'height', 'distance_m', 'land_vel_mps', 'hover_s', 'delay_s',
+             'follow_profile', 'car_mode', 'real_output', 'MPC_TKO_RAMP_T')
+SENSITIVE = re.compile(r'password|passwd|secret|token|credential|host|address|url|endpoint|serial|(^|_)ip($|_)', re.I)
+
+
+class _Timeout(Transport):
+    def make_connection(self, host):
+        conn = super().make_connection(host)
+        conn.timeout = 0.5
+        return conn
+
+
+def safe_values(value):
+    if isinstance(value, dict):
+        return {k: safe_values(v) for k, v in value.items()
+                if not SENSITIVE.search(k) and re.fullmatch(r'[a-zA-Z_0-9]+', k)}
+    if isinstance(value, (tuple, list)):
+        return [safe_values(x) for x in value[:128]]
+    if isinstance(value, str) and re.fullmatch(r'[a-zA-Z0-9_/-]{1,150}', value):
+        return value.rsplit('/', 1)[-1]
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return value
+    return None
+
+
+def read_parameters(uri):
+    values = {}
+    if not uri:
+        return values
+    with ServerProxy(uri, transport=_Timeout()) as server:
+        for key in PARAM_KEYS:
+            code, _, value = server.getParam('/rc_record_audit', key)
+            if code != 1:
+                continue
+            if key == '/mavros/param':
+                # Cached numeric settings only. Never trigger a MAVLink parameter transfer.
+                if not isinstance(value, dict):
+                    continue
+                value = {k: v for k, v in value.items() if isinstance(v, (int, float))
+                         and k.startswith(('MC_', 'MPC_', 'EKF2_', 'SDLOG_', 'IMU_', 'RC_MAP_AUX'))}
+            values[key] = safe_values(value)
+    return values
+
+
+def git_snapshot(root):
+    def git(*args):
+        return subprocess.check_output(
+            ['git', '--no-optional-locks', '-C', str(root), *args],
+            stderr=subprocess.DEVNULL, timeout=2, text=True).strip()
+    commit = git('rev-parse', 'HEAD')
+    changes = git('status', '--porcelain', '--untracked-files=normal')
+    return dict(board_git_commit=commit, board_git_dirty=bool(changes),
+                board_git_changed_count=len(changes.splitlines()))
+
+
+def capture(start):
+    notes = []
+    config = dict(recorder=start['recorder'], opened_ns=start['opened_ns'],
+                  captured_ns=time.time_ns(), notes=notes, parameters={},
+                  board_git_commit=None, board_git_dirty=None)
+    try:
+        config['parameters'] = read_parameters(os.environ.get('ROS_MASTER_URI'))
+    except Exception as exc:
+        notes.append('参数服务器不可用：' + type(exc).__name__)
+    try:
+        config.update(git_snapshot(ROOT))
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        notes.append('无法读取板端 Git 版本或工作区状态')
+    params = config['parameters']
+    if not params.get('/mavros/param'):
+        notes.append('未读到 MAVROS 飞控参数缓存，请以配对 ULog 为准')
+    nav = params.get('/drone_nav/config') or {}
+    if isinstance(nav, dict):
+        config['map_id'] = nav.get('map_id')
+    prior = params.get('/drone_0_ego_planner_node/grid_map/prior_map_sha256')
+    if isinstance(prior, str) and re.fullmatch(r'[0-9a-fA-F]{64}', prior):
+        config['prior_map_sha256'] = prior
+    return config
+
+
+def attach_mission(config, path, prefix, closed_ns):
+    # A directory may contain several recording segments or several tasks.
+    candidates = []
+    for p in path.parent.glob('flight_*.json'):
+        try:
+            if p.is_symlink() or p.stat().st_size > 16 * 1024 * 1024:
+                continue
+            flight = json.loads(p.read_text(encoding='utf-8'))
+            if not isinstance(flight, dict) or flight.get('test') != prefix:
+                continue
+            start = float(flight['start_wall'])
+            end = float(flight.get('end_wall') or closed_ns / 1e9)
+            if start <= closed_ns / 1e9 and end >= config['opened_ns'] / 1e9:
+                candidates.append((p.name, flight))
+        except (KeyError, OSError, TypeError, ValueError):
+            continue
+    if len(candidates) != 1:
+        config['notes'].append('未找到唯一同任务且时间相交的 flight JSON')
+        return
+    name, flight = candidates[0]
+    config['flight_file'] = name
+    params = flight.get('parameters')
+    values = dict(params) if isinstance(params, dict) else {}
+    values.update({k: flight[k] for k in TASK_KEYS if k in flight})
+    config['task_parameters'] = safe_values(values)
+    track = flight.get('track')
+    if isinstance(track, dict):
+        config['track'] = safe_values({k: track.get(k) for k in
+                                       ('track_id', 'car_map_id', 'grid_sha256', 'calibration_sha256',
+                                        'length_m', 'transfer_map_z', 'center_standoff_m')})
+    if flight.get('map_id'):
+        config['map_id'] = safe_values(Path(str(flight['map_id'])).name)
+
+
+def write_report(path, data):
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                     prefix='.' + path.name, delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            json.dump(data, f, indent=2, ensure_ascii=False, allow_nan=False)
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def finalize(start, end, config):
+    path = Path(start['path'])
+    prefix = start['prefix']
+    before = path.stat()
+    errors = list(end.get('errors', []))
+    recorder = start.get('recorder', {})
+    try:
+        requested = recorder.get('topics', []) + recorder.get('skipped_topics', [])
+        result = inspect_bag(path, prefix, counts=end.get('counts'), requested=requested,
+                             sections=recorder.get('record_sections'), rules=recorder.get('quality_rules'))
+    except Exception as exc:
+        result = dict(state='bad', detail='无法读取录包：%s' % str(exc)[:200], topics=[])
+    checksum = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            checksum.update(block)
+    after = path.stat()
+    if (before.st_ino, before.st_mtime_ns, before.st_size) != (after.st_ino, after.st_mtime_ns, after.st_size):
+        raise ValueError('检查期间原包发生变化，不发布检查结果')
+    identity = dict(schema_version=1, bag_name=path.name, bag_size=after.st_size,
+                    bag_sha256=checksum.hexdigest(), prefix=prefix, closed_ns=end['closed_ns'])
+    for name in ('registry_sha256', 'selection', 'record_sections'):
+        if name in recorder:
+            identity[name] = recorder[name]
+    config.update(identity)
+    attach_mission(config, path, prefix, end['closed_ns'])
+    result.update(identity, write_errors=errors, write_counts=end.get('counts', {}),
+                  received_counts=end.get('received', {}), latched_counts=end.get('latched', {}))
+    for row in result['topics']:
+        row['received'] = result['received_counts'].get(row['topic'], 0)
+        row['latched'] = result['latched_counts'].get(row['topic'], 0)
+    if errors:
+        result.update(state='bad', detail=errors[0])
+    try:
+        write_report(path.with_suffix('.experiment_config.json'), config)
+    except (OSError, ValueError, TypeError):
+        result.update(state='bad', detail='实验参数快照保存失败。' + result['detail'])
+    write_report(path.with_suffix('.recording_quality.json'), result)
+
+
+if __name__ == '__main__':
+    os.nice(12)
+    opened = json.loads(sys.stdin.readline())
+    snapshot = capture(opened)
+    line = sys.stdin.readline()
+    closed = json.loads(line) if line else dict(closed_ns=time.time_ns(), errors=['录包器异常退出，未收到封包结果'])
+    # A backlog of large point-cloud bags must not spawn parallel scans of the
+    # same drive. Only the readback workers take this advisory lock.
+    with Path(__file__).open('rb') as script:
+        fcntl.flock(script.fileno(), fcntl.LOCK_EX)
+        finalize(opened, closed, snapshot)

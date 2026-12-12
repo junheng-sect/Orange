@@ -1,0 +1,22 @@
+# 演示用的假设接口，默认不加载。请按实际传感器的话题、消息类型、单位和实测采样率修改。
+schema_version: 1
+topics:
+  /tether/tension:
+    type: std_msgs/Float32
+    label: 张力传感器
+    record: true
+    hz: 10
+    required_for: [tether]
+sections:
+  tether_tension:
+    name: 系留张力
+    description: 绘制张力传感器的测量值。
+    hint: 检查传感器是否发布 /tether/tension，确认单位和消息类型。
+    groups: [系留张力]
+    required: [/tether/tension]
+    module: fields
+    plots:
+      - topic: /tether/tension
+        title: 实测张力
+        unit: N
+        fields: {data: 张力}

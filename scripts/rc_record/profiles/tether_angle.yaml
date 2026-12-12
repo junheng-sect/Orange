@@ -1,0 +1,10 @@
+schema_version: 1
+sections:
+  tether_angle:
+    name: 系留端点倾角
+    module: tether_angle
+    groups: [系留端点倾角]
+    required: [/tether_winch_control/endpoints]
+    optional: [/tether_winch_control/status]
+    description: 查看车端到机端连线的倾角、偏斜方向和绞盘状态与端点的时间差。
+    hint: 需要移动锚点端点消息，固定锚点只有绞盘状态时无法计算端点倾角。

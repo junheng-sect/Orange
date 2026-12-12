@@ -1,0 +1,75 @@
+"""Profile validation and recording policy checks, independent of ROS."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import yaml
+
+if __package__:
+    from . import recording_registry as registry
+else:
+    import recording_registry as registry
+
+
+class ProfileTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.spec = self.folder / 'base.yaml'
+        self.spec.write_text("""schema_version: 1
+timeline: [/demo]
+topics:
+  /demo: {type: std_msgs/Float32, record: true, hz: 2}
+sections:
+  example:
+    name: 信号
+    module: fields
+    groups: [示例]
+    required: [/demo]
+    plots: [{topic: /demo, fields: {data: 实测}, title: 实测}]
+""", encoding='utf8')
+
+    def test_cross_file_and_default_policy(self):
+        topics, sections, timeline = registry.load_profiles(self.folder)
+        self.assertEqual(timeline, ('/demo',))
+        self.assertEqual(sections['example']['module'], 'fields')
+        self.assertTrue(topics['/demo']['record'])
+        self.assertFalse(topics['/demo']['latched'])
+        original = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']
+        self.assertLessEqual(set(original['topics']) - {'/tether_test6/status', '/tether_test7/status'},
+                             set(registry.recording_topics()))
+        self.assertFalse(set(registry.recording_topics()) & registry.CLOUDS)
+
+    def test_duplicate_key_or_duplicate_id(self):
+        other = self.folder/'other.yaml'
+        for text in (self.spec.read_text(), 'schema_version: 1\ntopics: {}\ntopics: {}'):
+            other.write_text(text)
+            with self.assertRaisesRegex(ValueError, '重复'):
+                registry.load_profiles(self.folder)
+
+    def test_malformed_declarations_are_rejected(self):
+        original = self.spec.read_text()
+        for before, after in [('std_msgs/Float32', 'sensor_msgs/PointCloud2'), ('std_msgs/Float32', '../foo'),
+                              ('hz: 2', 'hz: .nan'), ('hz: 2', 'required_for: [unkown]'),
+                              ('record: true', 'record: "false"'), ('fields: {data', 'fields: {__class__'),
+                              ('required: [/demo]', 'required: [/typo]'), ('module: fields', 'module: ../eval')]:
+            with self.subTest(after=after):
+                self.spec.write_text(original.replace(before, after))
+                with self.assertRaises(ValueError):
+                    registry.load_profiles(self.folder)
+
+    def test_scopes_and_common_signals(self):
+        plan = registry.recording_plan(['lambda', 'lambda'])
+        self.assertEqual({r['topic'] for r in plan['topics']},
+                         {'/mavros/state', '/mavros/extended_state', '/mavros/timesync_status',
+                          '/fastlio/degeneracy', '/Odometry', '/tf_static'})
+        self.assertEqual(plan['variable'], 'RC_RECORD_SECTIONS=lambda')
+        self.assertEqual(plan['external'], [])
+        self.assertIn('配对 ULog', registry.recording_plan(['power'])['external'])
+        self.assertNotIn('/car/pose', registry.quality_rules('tether_test5', sections=['lambda']))
+        self.assertTrue(registry.quality_rules('debug_lidar', sections=['tether_angle'])[
+            '/tether_winch_control/endpoints']['required'])
+        for selection in ([], ['does_not_exist'], 'lambda'):
+            with self.assertRaises(ValueError):
+                registry.recording_plan(selection)

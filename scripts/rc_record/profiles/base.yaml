@@ -1,0 +1,65 @@
+# Orange CH6 与 Bag Review 共用。record 控制默认录制，hz 是诊断下限。
+schema_version: 1
+timeline: [/mavros/state, /mavros/extended_state]
+topics:
+  /mavros/state: {type: mavros_msgs/State, record: true, label: 飞控模式与解锁, hz: 0.5, required_for: [mavros]}
+  /mavros/extended_state: {type: mavros_msgs/ExtendedState, record: true, label: 着地状态, hz: 2.0, required_for: [mavros]}
+  /mavros/estimator_status: {type: mavros_msgs/EstimatorStatus, record: true, label: 估计器状态, hz: 0.5}
+  /mavros/timesync_status: {type: mavros_msgs/TimesyncStatus, record: true, label: 飞控对时, hz: 5.0, required_for: [mavros]}
+  /mavros/local_position/pose: {type: geometry_msgs/PoseStamped, record: true, label: 飞控位置, hz: 15.0, required_for: [flight]}
+  /mavros/local_position/odom: {type: nav_msgs/Odometry, record: true}
+  /mavros/local_position/velocity_local: {type: geometry_msgs/TwistStamped, record: true, label: 飞控速度, hz: 15.0, required_for: [flight]}
+  /mavros/vision_pose/pose_cov: {type: geometry_msgs/PoseWithCovarianceStamped, record: true, label: 外部视觉位姿, hz: 5.0}
+  /mavros/odometry/out: {type: nav_msgs/Odometry, record: true, label: 外部视觉里程计, hz: 5.0}
+  /fastlio/vision_odom: {type: nav_msgs/Odometry, record: true}
+  /fastlio/odom_world: {type: nav_msgs/Odometry, record: true, label: 重力对齐里程计, hz: 5.0, required_for: [flight]}
+  /fastlio/degeneracy: {type: fast_lio/DegeneracyStatus, record: true, label: 几何退化 λ, hz: 5.0, required_for: [flight]}
+  /car/pose: {type: geometry_msgs/PoseStamped, record: true, label: 小车位置, hz: 5.0, required_for: [car]}
+  /car/twist: {type: geometry_msgs/TwistStamped, record: true, label: 小车速度, hz: 10.0, required_for: [follow]}
+  /car/status: {type: std_msgs/String, record: true, latched: true, label: 小车定位状态, hz: 0.5, required_for: [car]}
+  /car_motion/status: {type: std_msgs/String, record: true, label: 小车运动状态, hz: 5.0, required_for: [motion]}
+  /drone_reloc/pose: {type: geometry_msgs/PoseStamped, record: true}
+  /tether_winch_control/endpoints: {type: geometry_msgs/PoseArray, record: true, label: 系留端点, hz: 5.0, required_for: [car]}
+  /tether_winch_control/status: {type: tether_winch_control/WinchStatus, record: true, label: 绞盘状态, hz: 10.0, required_for: [tether]}
+  /Odometry: {type: nav_msgs/Odometry, record: true, label: FAST-LIO 里程计, hz: 5.0, required_for: [lio]}
+  /livox/imu: {type: sensor_msgs/Imu, record: true, label: 雷达 IMU, hz: 100.0, required_for: [imu]}
+  /front_marker_control/control_mode: {type: std_msgs/String, record: true, latched: true}
+  /front_marker_control/status: {type: std_msgs/String, record: true}
+  /front_marker_control/position_error: {type: geometry_msgs/Vector3Stamped, record: true}
+  /mavros/setpoint_raw/local: {type: mavros_msgs/PositionTarget, record: true, label: 实际下发目标, hz: 10.0}
+  /fastlio/velocity: {type: geometry_msgs/Vector3Stamped, record: true, label: FAST-LIO 速度, hz: 5.0, required_for: [flight]}
+  /drone_nav/odom: {type: nav_msgs/Odometry, record: true, label: 导航参考点, hz: 5.0, required_for: [nav]}
+  /drone_nav/sensor_odom: {type: nav_msgs/Odometry, record: true}
+  /drone_nav/planner_goal: {type: geometry_msgs/PoseStamped, record: true}
+  /drone_nav/planner_path: {type: nav_msgs/Path, record: true}
+  /drone_nav/path_trajectory: {type: traj_utils/PathTrajectory, record: true}
+  /drone_nav/bspline: {type: traj_utils/Bspline, record: true}
+  /drone_nav/command: {type: drone_navigation/NavigationCommand, record: true}
+  /drone_nav/roof_follow_command: {type: drone_navigation/NavigationCommand, record: true}
+  /drone_nav/cancel: {type: std_msgs/Empty, record: true}
+  /drone_nav/setpoint_preview: {type: mavros_msgs/PositionTarget, record: true}
+  /drone_nav/input_status: {type: std_msgs/String, record: true}
+  /drone_nav/planner_status: {type: std_msgs/String, record: true}
+  /drone_nav/executor_status: {type: std_msgs/String, record: true}
+  /drone_nav/gateway_status: {type: std_msgs/String, record: true, label: 导航网关, hz: 10.0, required_for: [nav]}
+  /drone_reloc/status: {type: std_msgs/String, record: true}
+  /drone_reloc/result: {type: std_msgs/String, record: true, latched: true}
+  /tf: {type: tf2_msgs/TFMessage, record: true}
+  /tf_static: {type: tf2_msgs/TFMessage, record: true, latched: true}
+  /cloud_registered: {type: sensor_msgs/PointCloud2, record: false, label: 配准点云, hz: 1.0}
+  /cmd_vel: {type: geometry_msgs/Twist, record: false, source: car}
+  /dll_localization/correction: {type: geometry_msgs/TransformStamped, record: false}
+  /dll_localization/pose: {type: geometry_msgs/PoseStamped, record: false}
+  /dll_localization/status: {type: diagnostic_msgs/DiagnosticArray, record: false}
+  /drone_nav/cloud: {type: sensor_msgs/PointCloud2, record: false, label: 导航点云, hz: 1.0}
+  /fastlio/vision_pose_cov: {type: geometry_msgs/PoseWithCovarianceStamped, record: false}
+  /livox/lidar: {type: livox_ros_driver2/CustomMsg, record: false, label: 原始雷达, hz: 5.0, required_for: [raw]}
+  /mavros/imu/data: {type: sensor_msgs/Imu, record: false}
+  /mavros/vision_pose/pose: {type: geometry_msgs/PoseStamped, record: false}
+  /nav_test/observer: {type: std_msgs/String, record: false}
+  /navi_cmd_vel: {type: geometry_msgs/Twist, record: false, source: car}
+  /navigation_status: {type: map_msgs/NavigationStatusResult, record: false, source: car}
+  /raw_odom: {type: nav_msgs/Odometry, record: false, source: car}
+  /tether_test6/status: {type: std_msgs/String, record: false, label: 跑道任务阶段, hz: 2.0}
+  /tether_test7/status: {type: std_msgs/String, record: false, label: 双站扫码与转场, hz: 2.0}
+  /tracked_pose: {type: geometry_msgs/PoseStamped, record: false, source: car}

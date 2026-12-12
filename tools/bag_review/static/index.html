@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Orange Bag Review · 飞行日志分析</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script type="application/json" id="section-labels"><!--SECTION_LABELS--></script>
+<script type="application/json" id="section-specs"><!--SECTION_SPECS--></script>
+<script defer src="/plotly.js"></script>
+<script defer src="/charts.js"></script>
+<script defer src="/app.js"></script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="logo" viewBox="0 0 32 32"><rect x="0" width="32" height="32" rx="9" fill="#f46624" stroke="none"/><path d="M5 17h5l3-9 5 16 3-10 2 3h4" stroke="white" stroke-width="2.3"/></symbol>
+<symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+<symbol id="folder" viewBox="0 0 24 24"><path d="M2 7V5a1 1 0 0 1 1-1h6l3 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Zm0 3h20"/></symbol>
+<symbol id="clock" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 2 8M3 5v5h5m4-3v6l4 2"/></symbol>
+<symbol id="compare" viewBox="0 0 24 24"><path d="M2 7h18l-4-4m6 14H4l4 4M5 11v2m14-2v2"/></symbol>
+<symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+<symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+<symbol id="download" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+<symbol id="expand" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></symbol>
+<symbol id="cross" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+<symbol id="refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 7m1-13v6h-6"/></symbol>
+<symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></symbol>
+<symbol id="file" viewBox="0 0 24 24"><path d="M6 2h8l5 5v15H5V2h1m8 0v6h5M8 14h2l1-3 2 6 1-3h2"/></symbol>
+<symbol id="chart" viewBox="0 0 24 24"><path d="M3 3v18h18M6 15l5-7 4 4 6-8"/></symbol>
+<symbol id="list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h1m-1 6h1m-1 6h1"/></symbol>
+</defs></svg>
+<header>
+ <div class="top">
+  <a href="#home" class="brand"><svg><use href="#logo"/></svg>Orange <span>Bag Review</span></a>
+  <nav>
+   <a href="#home"><svg><use href="#upload"/></svg>上传日志</a>
+   <a href="#library"><svg><use href="#folder"/></svg>实验库</a>
+   <a href="#history"><svg><use href="#clock"/></svg>分析历史</a>
+   <a href="#compare"><svg><use href="#compare"/></svg>实验对比</a>
+  </nav>
+  <div class="online"><i></i><span>本机离线分析</span></div>
+ </div>
+</header>
+<main id="home" class="wrap">
+ <div id="welcome">
+  <div class="intro"><h1>飞行日志分析</h1><p>选择分析范围后拖入 ROS1 bag，或从实验库打开一趟记录。</p></div>
+  <div id="upload-scope"></div>
+  <section id="drop">
+   <div class="drop-copy">
+    <h2>将 .bag 文件拖到这里</h2>
+    <p>按所选项目自动匹配 ULog、车包与任务记录</p>
+    <div class="row"><button class="primary" id="pick"><svg><use href="#upload"/></svg>选择文件</button>
+     <a class="button" href="#library"><svg><use href="#folder"/></svg>从实验库打开</a></div>
+    <label class="muted"><input type="checkbox" id="solo"> 仅分析当前 bag</label>
+    <input type="file" id="input" accept=".bag" hidden>
+   </div>
+   <svg class="aircraft" viewBox="0 0 510 275" fill="none" aria-hidden="true">
+    <defs>
+     <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle r="1" cx="4" cy="4" fill="#ced5db"/></pattern>
+     <g id="arm"><path d="M-7-20-6-112Q0-122 6-112L7-20" fill="#bfcad3"/><path d="M-2-50v-42" stroke="#fff" stroke-width="3"/>
+     <circle cy="-114" r="50" fill="#fff" fill-opacity=".8"/><circle cy="-114" r="46" stroke="#ccdae3" stroke-dasharray="4 5"/>
+     <g transform="translate(0 -114) rotate(25)"><path d="M-42 0Q-27-11 0-3Q27-8 42 0Q27 11 0 3Q-27 8-42 0Z" fill="#e4eaf0"/>
+     <path d="M-41-1q5-3 12-4l2 10q-10-1-14-6M41 1q-5 3-12 4L27-5q10 1 14 6" stroke="none" fill="#ff782e"/></g>
+     <circle cy="-114" r="9" fill="#ff782e"/><circle cy="-114" r="3" fill="#fff"/></g>
+     <linearGradient id="fade"><stop stop-color="white" stop-opacity="0"/><stop offset=".46" stop-color="white"/></linearGradient>
+     <mask id="soft"><rect width="510" height="275" fill="url(#fade)"/></mask>
+    </defs>
+    <g mask="url(#soft)">
+     <rect width="510" height="275" fill="url(#dots)"/>
+     <g stroke="#d2dce1" transform="translate(280 138) scale(1 .62)">
+      <circle r="205"/><circle r="195"/><circle r="118" stroke-dasharray="5 6"/><path d="M0-224V224M-264 0H245"/>
+     </g>
+     <path d="M-20 164C86 50 95 237 177 200S268 170 325 110S451 152 527 36" stroke="#fa782b" stroke-width="2" stroke-dasharray="6 6"/>
+     <g stroke="#fa782b" stroke-width="2" fill="white"><circle cx="177" cy="200" r="5"/><circle cx="446" cy="103" r="5"/></g>
+    </g>
+    <g transform="translate(280 134) scale(1 .79) rotate(-18)" stroke="#4a5b6a" stroke-width="1.8" stroke-linejoin="round">
+     <use href="#arm" transform="rotate(45)"/><use href="#arm" transform="rotate(135)"/><use href="#arm" transform="rotate(225)"/><use href="#arm" transform="rotate(315)"/>
+     <path d="M-21-62H21L42-33V28L23 61H-23L-42 28V-33Z" fill="#c6d0da"/>
+     <path d="M-21-68H21L42-39V22L23 55H-23L-42 22V-39Z" fill="#f9fbfc"/>
+     <path d="M-14-68V-78H14V-68" fill="#93a5b4"/><rect x="-30" y="-47" width="60" height="86" rx="12" fill="#e1e8ee"/>
+     <circle cy="-13" r="22" fill="#fcfcfd"/><circle cy="-16" r="18" fill="#52616f"/><circle cy="-16" r="12" fill="#e9eff3"/><circle cy="-16" r="5" fill="#ff782e"/>
+     <path d="M-12 19H12M-12 25H12" stroke-width="3"/><path d="M-15 49H15" stroke="#ff782e" stroke-width="5"/>
+    </g>
+   </svg>
+  </section>
+ </div>
+ <section id="records"></section>
+</main>
+<main id="report" hidden></main>
+<div id="busy" hidden><section><div class="row"><h3 id="status">分析中</h3><strong id="percent"></strong></div><progress max="100"></progress><p id="filename"></p></section></div>
+<div id="toast" role="status" hidden></div>
+</body></html>
