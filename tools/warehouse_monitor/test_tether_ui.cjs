@@ -247,7 +247,7 @@ print(json.dumps(Authority().command(req['action'],req['token'],req['revision'])
   });
   await page.goto(base + '/tether');
   assert.equal(new URL(page.url()).pathname, '/');
-  assert.equal(await page.locator('#tabs a').count(), 3);
+  assert.equal(await page.locator('#tabs a').count(), 4);
   assert.equal(ws, undefined);
   assert.deepEqual(frames, []);
   await page.click('#connect-devices');
