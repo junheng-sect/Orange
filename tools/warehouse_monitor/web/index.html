@@ -294,15 +294,15 @@
 
         <div class="profile-box">
           <div class="profile-row">
-            <label for="profile-select" class="sr-only">底座 Profile</label>
-            <select id="profile-select" aria-label="选择底座 Profile"></select>
+            <label for="profile-select" class="sr-only">底座类型</label>
+            <select id="profile-select" aria-label="选择底座类型"></select>
             <span id="profile-state-badge" class="pill" data-level="">未启动</span>
             <button type="button" data-sheet="profile-options" id="advanced-open">高级设置</button>
           </div>
           <p id="profile-desc" class="dim"></p>
           <div class="profile-actions">
-            <button id="btn-profile-up" type="button" disabled class="primary">启动 Profile</button>
-            <button id="btn-profile-down" type="button" disabled class="warn-btn">停止该 Profile</button>
+            <button id="btn-profile-up" type="button" disabled class="primary">启动底座</button>
+            <button id="btn-profile-down" type="button" disabled class="warn-btn">停止所选底座</button>
             <button id="btn-stack-down-all" type="button" disabled class="danger-btn">停止全部底座</button>
             <span id="advanced-state" class="dim"></span>
           </div>
@@ -341,7 +341,7 @@
 
         <div id="base-gate" class="base-gate" data-ready="false" role="status">
           <span id="base-gate-text">等待读取底座就绪状态…</span>
-          <button id="btn-select-profile" type="button" hidden>切至所需 Profile</button>
+          <button id="btn-select-profile" type="button" hidden>选择所需底座</button>
         </div>
 
         <div class="mission-form-box">
@@ -442,7 +442,7 @@
   </div>
 
   <dialog id="profile-options" class="stack-sheet" aria-label="底座模块与启动选项">
-    <div class="pose-title"><h2>底座模块与启动选项</h2><button type="button" data-close>关闭 ×</button></div>
+    <div class="pose-title"><h2 id="profile-options-title">底座模块与启动选项</h2><button type="button" data-close>关闭 ×</button></div>
     <p id="advanced-description"></p>
     <p id="profile-modules-list" class="dim mono-line"></p>
     <div class="opt-grid">

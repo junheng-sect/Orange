@@ -1,3 +1,4 @@
+import { baseName, baseNotice } from "./base_names.js";
 import { createScene } from "./scene.js";
 import { createStack } from "./stack.js";
 import { startCamera } from "./camera.js";
@@ -68,7 +69,7 @@ function updateDevices({stack: status, task, catalog, summary, checks, canCancel
   chip("board-chip", online ? (up ? "板端在线" : "板端离线") : "离线预览", online ? Boolean(up) : null);
   chip("base-chip", ready ? "底座就绪" : active ? "底座未就绪" : status?.online ? "底座停用" : "底座未知",
     ready ? true : active ? false : null);
-  el("base-chip").title = ready ? status.readyProfiles.join(" / ") : status?.error || "在底座与任务中查看模块详情";
+  el("base-chip").title = ready ? status.readyProfiles.map(baseName).join(" / ") : baseNotice(status?.error) || "在底座与任务中查看模块详情";
   el("current-trip").textContent = (task?.board?.active || task?.request)
     ? summary : "当前任务 · 待命";
   for (const lamp of el("trip-lamps").children) {

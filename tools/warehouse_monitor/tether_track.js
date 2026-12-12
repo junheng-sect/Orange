@@ -1,3 +1,5 @@
+import { baseNotice } from "./base_names.js";
+
 // Both dispatch pages use the board's per-trip gate. A cached poll must never
 // re-enable the prompt after a disconnect, hidden page, or expired response.
 export const TRACK = "tether_test6";
@@ -47,7 +49,7 @@ export function paintTrackHint(status, stack, task, busy, repaint) {
   const text = ready ? "小车已就位，请拨通道 6 录包，可在 POSCTL 人工解锁"
     : !current && active.state !== "waiting_fcu" ? (awaiting ? "起点状态待复核，请保持上锁" : "任务状态待更新")
     : active.state === "wait_arm" ? "起点状态待复核，请保持上锁"
-    : active.message || "等待任务状态";
+    : baseNotice(active.message) || "等待任务状态";
   box.dataset.level = ready ? "ok" : awaiting || !current ? "warn" : "live";
   if (box.textContent !== text) box.textContent = text;
   return active.state === "wait_arm" && !ready ? "等待起点复核" : "";
