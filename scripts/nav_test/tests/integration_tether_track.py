@@ -291,6 +291,14 @@ def main():
             client.close()
         vehicle.shutdown()
         fake.close()
+        # In rospy the publisher can be closed while an action status timer
+        # is still in publish_status_async. Drain fixture-owned timers first.
+        for server in (vehicle.action_server, vehicle.prepared_server):
+            timer = server.action_server.status_timer
+            if timer is not None:
+                timer.shutdown()
+                timer.join(1.)
+                assert not timer.is_alive()
         rospy.signal_shutdown('fixture complete')
 
 
