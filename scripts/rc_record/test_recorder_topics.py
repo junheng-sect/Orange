@@ -2,6 +2,7 @@
 """Check optional cloud subscriptions and standard types without opening a bag."""
 import builtins
 import os
+import tempfile
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
@@ -13,7 +14,8 @@ from geometry_msgs.msg import PoseArray, TransformStamped, Vector3Stamped
 from tf2_msgs.msg import TFMessage
 from sensor_msgs.msg import PointCloud2
 from mavros_msgs.msg import ExtendedState, EstimatorStatus
-from bag_recorder_node import DEFAULT_TOPICS, RcBagRecorder, topic_type_registry
+from bag_recorder_node import DEFAULT_TOPICS, RcBagRecorder, _selection, topic_type_registry
+from recording_registry import FINGERPRINT, TOPICS, recording_topics
 
 
 class TopicTests(unittest.TestCase):
@@ -41,9 +43,13 @@ class TopicTests(unittest.TestCase):
         self.assertIs(registry['/mavros/extended_state'],ExtendedState)
         self.assertIs(registry['/mavros/estimator_status'],EstimatorStatus)
 
-    def recorder(self, cloud=False, topics=None, nav_cloud=False):
+    def recorder(self, cloud=False, topics=None, nav_cloud=False, sections='', raw=False, latched=None):
         params = {'~record_registered_cloud': cloud, '~record_nav_cloud': nav_cloud,
-                  '~topics': topics if topics is not None else ['/fastlio/velocity']}
+                  '~record_sections': sections, '~record_raw_cloud': raw}
+        if topics is not None:
+            params['~topics'] = topics
+        if latched is not None:
+            params['~latched_topics'] = latched
         with ExitStack() as stack:
             stack.enter_context(patch.object(rospy, 'get_param', side_effect=lambda k, d=None: params.get(k, d)))
             stack.enter_context(patch.object(rospy, 'get_published_topics', return_value=[]))
@@ -51,7 +57,66 @@ class TopicTests(unittest.TestCase):
             for name in ('Publisher', 'Service', 'Timer', 'on_shutdown', 'logwarn', 'loginfo'):
                 stack.enter_context(patch.object(rospy, name))
             node = RcBagRecorder()
-        return node, [c.args[0] for c in subscriber.call_args_list]
+        return node, [c.args[0] for c in subscriber.call_args_list if 'callback_args' in c.kwargs]
+
+    def test_registry_default_union_and_lambda_subset_survive_session_switch(self):
+        cfg = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']
+        env = {'RC_RECORD_CONFIG': '', 'RC_RECORD_SECTIONS': '', 'NAV_TEST_DLL_TASK': ''}
+        with patch.dict(os.environ, env):
+            original, subscribed = self.recorder(topics=cfg['topics'], latched=cfg['latched_topics'])
+            self.assertCountEqual(subscribed, recording_topics())
+            for status in ('/tether_test6/status', '/tether_test7/status'):
+                self.assertEqual(subscribed.count(status), 1)
+            self.assertEqual(original._settings['selection'], 'default')
+            self.assertEqual(original._settings['registry_sha256'], FINGERPRINT)
+            for prefix in ('tether_test2', 'tether_test5', 'tether_test6', 'tether_test7'):
+                with tempfile.TemporaryDirectory() as folder:
+                    ok, _, deferred, _ = original.set_session(folder, prefix)
+                self.assertTrue(ok)
+                self.assertFalse(deferred)
+                self.assertEqual(subscribed, [t for t, _ in original._topics])
+            os.environ['RC_RECORD_SECTIONS'] = 'lambda'
+            node, subset = self.recorder(topics=cfg['topics'], latched=cfg['latched_topics'])
+            self.assertEqual(set(subset), {'/mavros/state', '/mavros/extended_state', '/mavros/timesync_status',
+                                           '/Odometry', '/fastlio/degeneracy', '/tf_static'})
+            self.assertEqual(node._settings['record_sections'], ['lambda'])
+            self.assertEqual(set(node._latched), {'/tf_static'})
+
+    def test_topic_selection_and_explicit_cloud_precedence(self):
+        env = {'RC_RECORD_CONFIG': '', 'RC_RECORD_SECTIONS': '', 'NAV_TEST_DLL_TASK': ''}
+        with patch.dict(os.environ, env):
+            node, topics = self.recorder(sections=['position', 'velocity', 'position'], raw=0)
+            self.assertEqual(topics, recording_topics(['position', 'velocity']))
+            self.assertEqual(node._settings['selection'], 'sections')
+            self.assertFalse(set(topics) & {'/livox/lidar', '/cloud_registered', '/drone_nav/cloud'})
+            _, topics = self.recorder(sections='lambda', raw=1, nav_cloud=True, cloud=True)
+            self.assertEqual(set(topics), set(recording_topics(['lambda'])) |
+                             {'/livox/lidar', '/cloud_registered', '/drone_nav/cloud'})
+            with self.assertRaises(ValueError):
+                self.recorder(sections='unknown_topic_group')
+            os.environ.update(RC_RECORD_CONFIG='custom.yaml', RC_RECORD_SECTIONS='lambda')
+            node, topics = self.recorder(topics=['/mavros/state'])
+            self.assertEqual(topics, ['/mavros/state'])
+            self.assertIsNone(node._settings['record_sections'])
+            self.assertEqual(node._settings['selection'], 'topics')
+
+    def test_shipped_yaml_cannot_expand_the_registry_or_duplicate_statuses(self):
+        extra = ['/tether_test6/status', '/tether_test7/status', '/livox/lidar', '/mavros/imu/data']
+        cfg = dict(topics=DEFAULT_TOPICS + extra)
+        with patch.dict(os.environ, {'RC_RECORD_CONFIG': '', 'RC_RECORD_SECTIONS': ''}), \
+             patch('yaml.safe_load', return_value={'rc_bag_recorder': cfg}), \
+             patch.object(rospy, 'get_param', side_effect=lambda k, d=None: cfg.get(k[1:], d)):
+            self.assertCountEqual(_selection()[0], DEFAULT_TOPICS)
+            os.environ['RC_RECORD_SECTIONS'] = 'lambda'
+            self.assertFalse(set(_selection()[0]) & set(extra))
+
+    def test_additional_registered_message_types_use_generated_ros_class(self):
+        added = {'/fixture/text': dict(type='std_msgs/String', source='bag'),
+                 '/fixture/missing': dict(type='fixture_missing/NotInstalled', source='bag')}
+        with patch.dict(TOPICS, added):
+            registry = topic_type_registry()
+        self.assertIs(registry['/fixture/text'], String)
+        self.assertNotIn('/fixture/missing', registry)
 
     def test_degeneracy_is_subscribed_by_default_without_cloud(self):
         from fast_lio.msg import DegeneracyStatus

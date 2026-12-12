@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import unittest
+from test_recording_status import write_index_header
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
@@ -216,7 +217,7 @@ class StackConsoleHttpTests(unittest.TestCase):
                 rec1 = board_tasks.get_record(trip1["id"])
                 out1 = Path(rec1["outDir"])
                 out1.mkdir(parents=True, exist_ok=True)
-                (out1 / "tether_test2_000001.bag").write_bytes(b"d1")
+                write_index_header(out1 / "tether_test2_000001.bag")
                 (out1 / "car_m65_000001.bag").write_bytes(b"c1")
                 (out1 / "car_m65_000001_meta.json").write_text(json.dumps({"pulled": True, "sha256": "a" * 64, "error": None}))
                 rec1["state"] = "done"

@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from test_recording_status import write_index_header
 from unittest.mock import Mock, patch
 
 import board_stack
@@ -167,11 +168,12 @@ class BoardStackTests(unittest.TestCase):
         # 3. Recording active
         active_file = out / "tether_test2_000001.bag.active"
         active_file.write_bytes(b"active")
-        r1 = board_tasks.inspect_trip_bags(out, "tether_test2", expect_car_bag=True)
+        r1 = board_tasks.inspect_trip_bags(out, "tether_test2", expect_car_bag=True,
+                                           health={"rc_path": "OPEN " + str(active_file)})
         self.assertEqual(r1["state"], "recording")
         # 4. Drone closed, waiting car bag pull
         active_file.unlink()
-        (out / "tether_test2_000001.bag").write_bytes(b"dronebag")
+        write_index_header(out / "tether_test2_000001.bag")
         r2 = board_tasks.inspect_trip_bags(out, "tether_test2", expect_car_bag=True)
         self.assertEqual(r2["state"], "pairing")
         self.assertFalse(r2["paired"])
@@ -291,8 +293,8 @@ class BoardStackTests(unittest.TestCase):
             board_tasks.CAR_LANDING_OK,
             "tether_test3 阶段：LANDING",
         ])
-        for name in ("tether_test3_000001.bag", "car_m65_000001.bag"):
-            (self.root / name).write_bytes(b"bag")
+        write_index_header(self.root / "tether_test3_000001.bag")
+        (self.root / "car_m65_000001.bag").write_bytes(b"bag")
         (self.root / "car_m65_000001_meta.json").write_text(json.dumps(dict(pulled=True, sha256="a" * 64)))
         checks = progress.build_checks(task_id, {}, str(self.root), task_id, True)
         self.assertEqual({name: item["state"] for name, item in checks.items()},

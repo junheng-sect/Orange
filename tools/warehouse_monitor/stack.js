@@ -1,5 +1,6 @@
 import { baseDescription, baseName, baseNotice } from "./base_names.js";
 import { TRACK, isTrack, trackConfirm, paintTrackMap, paintTrackHint, stampTrack } from "./tether_track.js";
+import { paintRecording, recordingView, paintRecorderModule } from "./recording.js";
 import { createLogPages } from "./log_pages.js";
 import { getMapCatalog } from "./map_layers.js";
 import { createMissionForm, taskLabel, taskMapKey, isAttached } from "./mission_form.js";
@@ -217,7 +218,8 @@ function paintStack() {
     lampText.className = "module-lamp-text";
     lampText.textContent = info.lampText || info.state;
     head.append(dot, title, key, lampText);
-    head.onclick = () => showStatus(title.textContent, head.title);
+    if (modName === "recorder") paintRecorderModule(head, info, online);
+    else head.onclick = () => showStatus(title.textContent, head.title);
 
     const detail = document.createElement("div");
     detail.className = "module-detail";
@@ -460,6 +462,9 @@ function paintMission() {
   const tripId = submittingTripId ?? current?.id;
   const trip = active || (tripId ? (receipt?.id === tripId ? receipt : recent.find(r => r.id === tripId)) : recent[0]);
   const checks = {...trip?.checks};
+  checks.recording = recordingView(checks.recording, taskSnap?.online);
+  paintRecording(byId("check-recording"), checks.recording, trip?.id);
+  paintRecording(document.querySelector('#trip-lamps [data-check="recording"]'), checks.recording, trip?.id);
   const tripDef = catalogData.tasks.find(t => t.id === trip?.taskId);
   const standalone = trip?.attachBase === false || (!trip && !submittingTripId && request && !request.attachBase);
   const seqTag = trip?.seq ? `#${trip.seq} ` : "";
@@ -707,6 +712,7 @@ function setupLayout() {
     };
   }
   for (const card of byId("trip-checks").children) {
+    if (card.id === "check-recording") continue;
     card.tabIndex = 0;
     card.setAttribute("role", "button");
     card.onclick = () => showStatus(card.querySelector("strong").textContent, card.title);

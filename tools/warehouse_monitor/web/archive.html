@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1117">
+  <title>飞行归档 · Orange</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/archive.css">
+  <script defer src="/archive.js"></script>
+</head>
+<body>
+  <header>
+    <div class="bar row">
+      <svg aria-hidden="true" viewBox="0 0 32 32" width="26" height="26">
+        <path d="M3 10 16 3l13 7-13 7zM3 16l13 7 13-7M3 22l13 7 13-7"/>
+      </svg>
+      <strong>空地控制台</strong><span class="divider">/</span>飞行归档
+      <a class="push" href="/stack">返回底座与任务</a>
+    </div>
+  </header>
+  <main>
+    <section class="panel" aria-label="归档进度">
+      <div class="summary">
+        <div class="row">
+          <h1 id="state" role="status">正在读取归档状态</h1>
+          <div class="row push actions">
+            <button id="history" disabled>查看历史</button>
+            <button id="start" class="primary" disabled>
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="17" height="17">
+                <path d="M12 3v11m-4-4 4 4 4-4M5 10l-2 5v5h18v-5l-2-5M3 15h5l1 2h6l1-2h5"/>
+              </svg>开始归档
+            </button>
+            <button id="cancel" hidden>取消任务</button>
+          </div>
+        </div>
+        <div class="row progress-text">
+          <span id="message">正在读取本机记录…</span>
+          <span id="bytes" class="push"></span>
+          <strong id="percent"></strong>
+        </div>
+        <progress id="progress" max="100" value="0" aria-label="本批进度"></progress>
+      </div>
+      <dl>
+        <div><dt>Orange Pi</dt><dd id="board">待连接</dd></div>
+        <div><dt>PX4 飞控</dt><dd id="px4">待检查</dd></div>
+        <div><dt>归档目录</dt><dd id="root">—</dd></div>
+        <div><dt>可用空间</dt><dd id="free">—</dd></div>
+      </dl>
+    </section>
+    <div id="error" role="alert" hidden></div>
+    <div class="row notice" id="review" hidden>
+      <span id="review-note" role="status"></span>
+      <button id="stay" hidden>取消跳转</button>
+      <a class="push" id="batch">在 Bag Review 打开本批 →</a>
+    </div>
+    <section aria-labelledby="list-title">
+      <div class="row tools">
+        <h2 id="list-title">本批实验</h2>
+        <span id="count"></span>
+        <div class="row push filters">
+          <input id="query" type="search" placeholder="搜索任务或文件名" aria-label="搜索任务或文件名">
+          <input id="date" type="date" aria-label="实验日期">
+          <button id="clear" hidden>清除筛选</button>
+        </div>
+      </div>
+      <div class="panel">
+        <table hidden>
+          <thead><tr>
+            <th>实验 · 北京时间</th><th>飞机 bag</th><th>M65 车包</th>
+            <th>PX4 ULog</th><th>录包质量</th><th>归档状态</th><th>操作</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+        <p id="empty">正在读取…</p>
+      </div>
+      <p class="hint">查看历史仅扫描板端和本机实验库。可逐趟勾选原始数据包，归档后保留设备上的原文件。</p>
+    </section>
+  </main>
+  <template id="entry">
+    <tr>
+      <th scope="row"><strong class="name"></strong><small class="time"></small></th>
+      <td data-label="飞机 bag"><span class="bag"></span><small class="size"></small></td>
+      <td data-label="M65 车包" class="car"></td>
+      <td data-label="PX4 ULog" class="ulog"></td>
+      <td data-label="录包质量" class="quality"></td>
+      <td data-label="归档状态"><strong class="status"></strong><small class="note"></small></td>
+      <td class="controls">
+        <label hidden><input type="checkbox"> <span></span></label>
+        <div class="row"><button class="retry"></button><a class="open" hidden>复盘 ↗</a></div>
+      </td>
+    </tr>
+  </template>
+</body>
+</html>

@@ -60,6 +60,6 @@ topics:
   /navi_cmd_vel: {type: geometry_msgs/Twist, record: false, source: car}
   /navigation_status: {type: map_msgs/NavigationStatusResult, record: false, source: car}
   /raw_odom: {type: nav_msgs/Odometry, record: false, source: car}
-  /tether_test6/status: {type: std_msgs/String, record: false, label: 跑道任务阶段, hz: 2.0}
-  /tether_test7/status: {type: std_msgs/String, record: false, label: 双站扫码与转场, hz: 2.0}
+  /tether_test6/status: {type: std_msgs/String, record: true, label: 跑道任务阶段, hz: 2.0}
+  /tether_test7/status: {type: std_msgs/String, record: true, label: 双站扫码与转场, hz: 2.0}
   /tracked_pose: {type: geometry_msgs/PoseStamped, record: false, source: car}

@@ -2,7 +2,7 @@
   <!--
     附属节点：RC 通道 6 触发录包 + 系留绕线器。fusion.sh 单独起它、不带 required：任一附属节点退出
     不连带定位核心（fusion_core.launch）和 MAVROS。
-    录包节点 respawn：崩溃时当前包没有索引（fusion.sh 收尾检查会报出来），重启后开关仍在触发位会马上开新包。
+    录包节点 respawn：崩溃时当前包可能没有索引。重启后必须先收到非触发电平，再触发才会开新包。
     绕线器**不** respawn：配置是 auto_enable: true，重启后定位和 TCP 一恢复就会重新自动使能，人工禁用和
     FAULT 锁存都会丢。崩溃后保持退出（fusion.sh 心跳会告警），需人工检查后重启 fusion。
     录包和绕线器都关掉时 fusion.sh 不起本文件（没有节点的 roslaunch 会立即退出）。

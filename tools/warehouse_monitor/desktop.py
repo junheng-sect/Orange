@@ -30,6 +30,7 @@ from tether_config import TetherConfig, csp_connect_sources
 from manual_control import ACTIONS as WINCH_ACTIONS
 from stack_dispatch import StackManager, offline_snapshot
 from task_dispatch import Dispatch, TaskConflict, catalog
+import archive_service
 
 
 ROOT = Path(__file__).resolve().parent
@@ -43,6 +44,7 @@ SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
 HTTP = build_opener(ProxyHandler({}))
 PAGES = {"/", "/stack", "/car"}
 STATIC = {
+    **archive_service.STATIC,
     **{path: ("index.html", "text/html; charset=utf-8") for path in PAGES},
     "/replay": ("replay.html", "text/html; charset=utf-8"),
     "/replay.js": ("replay.js", "text/javascript; charset=utf-8"),
@@ -174,6 +176,7 @@ class Telemetry:
 
 def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=None, camera=None, scans=None, tether=None, stack=None):
     tether = tether or TetherConfig(cache, temporary_path)
+    archive = archive_service.for_console(dispatch) if upstream else None
     replay = Replay(cache, archive_root(ROOT.parents[1] / ".env"))
     inspection = Inspection(cache, RVIZ_MAPS, MAP_KEY, fingerprint, temporary_path)
     tasks = dispatch.data if dispatch else catalog(ROOT, cache)
@@ -244,9 +247,16 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
                     self.send_header("Location", redirect)
                     self.end_headers()
                     return
-                if request.path in STATIC:
+                if request.path == "/api/archive/status":
+                    if self.tether_origin():
+                        self.json_reply(archive.snapshot() if archive else archive_service.initial())
+                elif request.path in STATIC:
+                    if request.path == "/archive" and not self.tether_origin():
+                        return
                     name, kind = STATIC[request.path]
                     payload = (ROOT / "web" / name).read_bytes()
+                    if archive and request.path in ("/", "/stack", "/car"):
+                        payload = archive_service.with_links(payload)
                     if request.path in PAGES and upstream is None:
                         payload = payload.replace(b'data-mode="online"', b'data-mode="offline"', 1)
                     self.reply(payload, kind)
@@ -400,6 +410,9 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
             if not self.allowed_host() or (origin and origin != "http://" + host):
                 self.send_error(403)
                 return
+            if self.path.startswith("/api/archive/"):
+                archive_service.post(self, archive)
+                return
             if self.path.startswith("/api/replay/"):
                 if not self.tether_origin(require=True):
                     return
@@ -523,7 +536,13 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
         def log_message(self, *_):
             pass
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    class ConsoleServer(ThreadingHTTPServer):
+        def server_close(self):
+            if archive:
+                archive.close()
+            super().server_close()
+
+    return ConsoleServer(("127.0.0.1", port), Handler)
 
 
 @contextmanager

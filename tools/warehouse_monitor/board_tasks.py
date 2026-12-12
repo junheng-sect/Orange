@@ -21,6 +21,7 @@ from board_connection import fingerprint
 import board_stack
 from board_stack import trip_lock_busy as _trip_lock_busy
 from manual_flight_log import ManualFlightLog
+from recording_status import inspect_trip_bags, recorder_snapshot
 from task_dispatch import (
     CONTINUOUS_FOLLOW,
     HANDFLY_WINCH,
@@ -75,8 +76,6 @@ CONFIGURE_OK_RE = re.compile(
 )
 PREWIND_OK_RE = re.compile(r"绞盘串行预收通过：(.+?)（writes=(\d+)）")
 CAR_LANDING_OK = "[ OK ] 本趟小车已复核停车，允许车顶下降"
-BAG_SEQ_RE = re.compile(r"_(\d{6,})\.bag\Z")
-BAG_ACTIVE_RE = re.compile(r"_(\d{6,})\.bag\.active\Z")
 CAR_FOLLOW_TASKS = {vertical_profile.TETHER_FOLLOW, vertical_profile.TETHER_FOUR_POINT,
                     vertical_profile.TETHER_SCAN, vertical_profile.TETHER_SYNC,
                     *TRACK_TASKS, CONTINUOUS_FOLLOW}
@@ -176,90 +175,6 @@ def save_recent(items):
     write(STATE / "recent.json", dict(boot=BOOT, items=items[-MAX_RECENT:]))
 
 
-def inspect_trip_bags(out_dir, prefix, expect_car_bag=False, session_info=None):
-    """Inspect a trip's output directory for CH6 drone bag and M65 paired car bag status."""
-    sess = session_info if isinstance(session_info, dict) else {}
-    switched = bool(sess.get("sessionSwitched"))
-    deferred = bool(sess.get("deferred"))
-    result = dict(
-        state="pending",
-        sessionSwitched=switched,
-        deferred=deferred,
-        droneBag="",
-        carBag="",
-        paired=False,
-        sha256Ok=False,
-        detail="",
-    )
-    folder = Path(out_dir) if out_dir else None
-    prefix_head = (str(prefix or "") + "_") if prefix else ""
-    active_bags = []
-    closed_bags = []
-    if folder and folder.is_dir():
-        try:
-            for entry in sorted(folder.iterdir(), key=lambda p: p.name):
-                name = entry.name
-                if not entry.is_file() or name.startswith("car_m65_"):
-                    continue
-                if prefix_head and not name.startswith(prefix_head):
-                    continue
-                if BAG_ACTIVE_RE.search(name):
-                    active_bags.append(name)
-                elif BAG_SEQ_RE.search(name):
-                    closed_bags.append(name)
-        except OSError:
-            pass
-    if active_bags:
-        result["state"] = "recording"
-        result["droneBag"] = active_bags[-1]
-        result["detail"] = f"录包中：{active_bags[-1]}" + ("（同步录 M65 车包）" if expect_car_bag else "")
-        return result
-    if closed_bags:
-        drone_name = closed_bags[-1]
-        seq = BAG_SEQ_RE.search(drone_name).group(1)
-        result["droneBag"] = drone_name
-        if not expect_car_bag:
-            result["state"] = "ok"
-            result["paired"] = True
-            result["detail"] = f"已封包：{drone_name}"
-            return result
-        car_name = f"car_m65_{seq}.bag"
-        meta_path = folder / f"car_m65_{seq}_meta.json"
-        meta = None
-        if meta_path.is_file():
-            try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                meta = None
-        if isinstance(meta, dict) and meta.get("error"):
-            result["state"] = "bad"
-            result["carBag"] = car_name
-            result["detail"] = f"配对失败（{car_name}）：{meta['error']}"
-            return result
-        sha_ok = bool(isinstance(meta, dict) and meta.get("pulled") is True
-                      and re.fullmatch(r"[0-9a-fA-F]{64}", str(meta.get("sha256") or "")))
-        if sha_ok and (folder / car_name).is_file():
-            result["state"] = "ok"
-            result["carBag"] = car_name
-            result["paired"] = True
-            result["sha256Ok"] = True
-            result["detail"] = f"双包已配对：{drone_name} ↔ {car_name}（SHA-256 ✓）"
-            return result
-        result["state"] = "pairing"
-        result["detail"] = f"机包 {drone_name} 已封，等待 M65 回传校验…"
-        return result
-    if deferred:
-        result["state"] = "warn"
-        result["detail"] = "上一包未封口，延后至下一新包切入本趟目录"
-    elif switched:
-        result["state"] = "pending"
-        result["detail"] = "录包会话已就绪，拨通道 6 开始录包"
-    else:
-        result["state"] = "pending"
-        result["detail"] = "等待录包会话切换"
-    return result
-
-
 def _trip_params(value):
     if value.get("vertical"):
         params = dict(value["vertical"])
@@ -314,7 +229,7 @@ def _refresh_recent_recordings(items):
     dirty = False
     for item in items:
         cur = dict(item)
-        if cur.get("attachBase") and cur.get("outDir"):
+        if cur.get("outDir") and cur.get("bagPrefix"):
             checks = dict(cur.get("checks") or {})
             prev_rec = checks.get("recording") if isinstance(checks.get("recording"), dict) else {}
             new_rec = inspect_trip_bags(
@@ -353,7 +268,7 @@ def snapshot(request_id, error=None):
     latest = next((item for item in recent if item["id"] == request_id), None)
     if latest and req_record and latest.get("checks"):
         req_record["checks"] = latest["checks"]
-    elif req_record and req_record.get("attachBase") and req_record.get("outDir"):
+    elif req_record and req_record.get("outDir") and req_record.get("bagPrefix"):
         checks = dict(req_record.get("checks") or {})
         prev_rec = checks.get("recording") if isinstance(checks.get("recording"), dict) else {}
         checks["recording"] = inspect_trip_bags(
@@ -362,7 +277,14 @@ def snapshot(request_id, error=None):
         )
         req_record["checks"] = checks
     response = dict(boot=BOOT, active=active, request=req_record, recent=list(reversed(recent)))
+    # The history list uses badges only. Keep full topic rows for the selected receipt.
+    for item in response["recent"][1:]:
+        if item["id"] not in (request_id, (active or {}).get("id")):
+            ((item.get("checks") or {}).get("recording") or {}).pop("quality", None)
     if active:
+        current = next((item for item in recent if item["id"] == active["id"]), None)
+        if current and current.get("checks"):
+            active["checks"] = current["checks"]
         age = time.monotonic() - active.get("healthAt", -100)
         is_fresh = age < 2
         if active.get("taskId") in TRACK_TASKS:
@@ -664,16 +586,18 @@ class FlightStatus:
             self.subscribers.append(rospy.Subscriber("/fastlio/vision_odom", Odometry, self.set,
                                                      callback_args="vision_odom", queue_size=1))
             return
+        for topic, name, callback in [
+            ("session", "rc_session", self.status), ("health", "rc_health", self.status),
+            ("status", "rc_status", self.text_status), ("bag_path", "rc_path", self.text_status),
+        ]:
+            self.subscribers.append(rospy.Subscriber("/rc_record/" + topic, String, callback,
+                                                     callback_args=name, queue_size=3))
         if task["id"] == HANDFLY_WINCH:
             from tether_winch_control.msg import WinchStatus
             self.subscribers.append(rospy.Subscriber("/tether_winch_control/status", WinchStatus, self.set,
                                                      callback_args="winch", queue_size=1))
             self.subscribers.append(rospy.Subscriber("/fastlio/odom_world", Odometry, self.set,
                                                      callback_args="fastlio", queue_size=1))
-            self.subscribers.append(rospy.Subscriber("/rc_record/session", String, self.status,
-                                                     callback_args="rc_session", queue_size=3))
-            self.subscribers.append(rospy.Subscriber("/rc_record/status", String, self.text_status,
-                                                     callback_args="rc_status", queue_size=3))
             return
         self.subscribers.extend([
             rospy.Subscriber("/mavros/estimator_status", EstimatorStatus, self.set,
@@ -688,10 +612,8 @@ class FlightStatus:
                                                      callback_args="track", queue_size=1))
         for topic, name in (("/drone_nav/gateway_status", "gateway"), ("/drone_nav/input_status", "input"),
                             ("/drone_reloc/status", "reloc"), ("/drone_reloc/result", "result"),
-                            ("/car_motion/status", "car_motion"), ("/rc_record/session", "rc_session")):
+                            ("/car_motion/status", "car_motion")):
             self.subscribers.append(rospy.Subscriber(topic, String, self.status, callback_args=name, queue_size=3))
-        self.subscribers.append(rospy.Subscriber("/rc_record/status", String, self.text_status,
-                                                 callback_args="rc_status", queue_size=3))
 
     def set(self, message, name):
         with self.lock:
@@ -756,8 +678,7 @@ class FlightStatus:
                              and odom.child_frame_id == "drone_base" and winch_ok)
                 return dict(connected=connected, mode=mode, armed=armed, landed=landed, ground=ground,
                             ready=ready, winchReady=winch_ok,
-                            rc_status=fresh("rc_status", 3.0) or "",
-                            rc_session=self.latest.get("rc_session", (0, {}))[1] or {})
+                            **recorder_snapshot(self.latest, now))
             est = fresh("estimator", 2)
             estimate = bool(est and est.attitude_status_flag and est.velocity_horiz_status_flag
                             and est.velocity_vert_status_flag
@@ -765,8 +686,6 @@ class FlightStatus:
                             and (est.pos_vert_abs_status_flag or est.pos_vert_agl_status_flag))
             nav, gateway = fresh("input", .6) or {}, fresh("gateway", .6) or {}
             car_motion = fresh("car_motion", .65 if task["id"] in TRACK_TASKS else 2.5) or {}
-            rc_status = fresh("rc_status", 3.0) or ""
-            rc_session = self.latest.get("rc_session", (0, {}))[1] or {}
             loc = fresh("reloc", 2.5) or {}
             result = self.latest.get("result", (0, {}))[1]
             localized = (connected and loc.get("state") == "LOCALIZED" and loc.get("valid") is True
@@ -798,7 +717,7 @@ class FlightStatus:
                         ready=ready, stream=stream, estimate=estimate, observer_tracking=observer_tracking, observer_note=observer_note,
                         postflight_mode=gateway.get('postflight_mode', ''),
                         gateway=gateway, car_motion=car_motion, track=fresh("track", .65) or {},
-                        rc_status=rc_status, rc_session=rc_session)
+                        **recorder_snapshot(self.latest, now))
 
 
 def can_start_on_ground(health, require_posctl=False):
@@ -849,6 +768,7 @@ class Progress:
         self.car_stop_note = ""
         self.car_stop_unconfirmed = False
         self.car_landing_confirmed = False
+        self.previous_recording = {}
         self.rec_session_switched = False
         self.rec_session_deferred = False
         self.logs = []
@@ -1093,15 +1013,12 @@ class Progress:
                         allowLanding=False,
                         detail=self.car_stop_note,
                     )
-            # 4. Recording & car bag pairing
-            checks["recording"] = inspect_trip_bags(
-                out_dir, bag_prefix, expect_car_bag=expect_car_bag,
-                session_info=dict(
-                    sessionSwitched=self.rec_session_switched,
-                    deferred=self.rec_session_deferred,
-                ),
-            )
-            return checks
+            previous = dict(self.previous_recording, sessionSwitched=self.rec_session_switched,
+                            deferred=self.rec_session_deferred)
+        # Outside the log reader lock. Only bounded metadata reads, no ROS calls.
+        self.previous_recording = inspect_trip_bags(out_dir, bag_prefix, expect_car_bag, previous, health)
+        checks["recording"] = self.previous_recording
+        return checks
 
     def _track_stage(self, task, health):
         """Never inherit WAIT_ARM from an old trip, a log line, or the base's idle lamp."""
@@ -1392,6 +1309,22 @@ def verify_idle(attach_base=False, task=None):
         raise ValueError("定位链路正在运行，请先收尾")
 
 
+def regular_recording(value, health):
+    """Non-attached nav_test_main chooses its own directory with the request suffix."""
+    session = health.get("rc_session") or {}
+    path = Path(str(session.get("bag_dir") or ""))
+    prefix = session.get("bag_prefix")
+    marker = "-" + value["id"][:8]
+    if (path.parent == NAV_OUT_ROOT and isinstance(prefix, str) and re.fullmatch(r"[\w.-]+", prefix)
+            and re.fullmatch(r"\d{8}_\d{6}_" + re.escape(prefix + marker) + r"(?:-[\w.-]+)?", path.name)
+            and not path.is_symlink()):
+        value.update(outDir=str(path), bagPrefix=prefix)
+    if value.get("outDir") and value.get("bagPrefix"):
+        old = (value.get("checks") or {}).get("recording") or {}
+        return dict(recording=inspect_trip_bags(value["outDir"], value["bagPrefix"], False, old, health))
+    return None
+
+
 def supervise(request_id):
     import rospy
 
@@ -1503,7 +1436,8 @@ def supervise(request_id):
             script_logs = list(progress.logs)
         checks = (progress.build_checks(task["id"], health, value.get("outDir", ""),
                                         value.get("bagPrefix", ""), bool(value.get("expectCarBag", False)))
-                  if attach_base else None)
+                  if attach_base else regular_recording(value, health))
+        trip_dir, trip_prefix = value.get("outDir", ""), value.get("bagPrefix", "")
         with locked():
             value = get_record(request_id)
             if value.pop("stopRequested", False):
@@ -1542,7 +1476,7 @@ def supervise(request_id):
                          safeGround=health["ground"], healthAt=time.monotonic(),
                          logs=(pre_logs + script_logs)[-MAX_LOGS:])
             if checks is not None:
-                value["checks"] = checks
+                value.update(checks=checks, outDir=trip_dir, bagPrefix=trip_prefix)
             if task.get("mission") and mission_state:
                 value["missionState"] = mission_state
             if (task.get("mission") or task["id"] in {"test_indoor4", "test_indoor5", "test_indoor6"}) and scan is not None:
@@ -1588,6 +1522,8 @@ def supervise(request_id):
                 task["id"], final_health, value.get("outDir", ""),
                 value.get("bagPrefix", ""), bool(value.get("expectCarBag", False)),
             )
+        elif value.get("outDir"):
+            value["checks"] = regular_recording(value, final_health)
         with progress.lock:
             progress.log_message(final_message, "ok" if cleaned else ("warn" if user_aborted_attach else "error"))
             combined = (pre_logs + progress.logs)[-MAX_LOGS:]

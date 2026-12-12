@@ -480,3 +480,13 @@
   #track-expanded .track-legend { gap:3px; font-size:12px; }
   #track-expanded .track-legend strong, #track-expanded #track-geometry { white-space:normal; }
 }
+
+.archive-links { display:inline-flex; align-items:center; gap:9px; white-space:nowrap; }
+.archive-links a { font-size:13px; text-decoration:none; color:var(--muted); }
+.archive-links a:hover { color:var(--cyan); }
+.archive-links .archive-start {
+  display:inline-flex; padding:5px 10px; border:1px solid #3c7b89;
+  border-radius:6px; color:#aeedf5; background:#163641; font-weight:600;
+}
+.archive-links .archive-start:hover { color:white; background:#24535f; }
+#mission-panel .pose-title:has(.archive-links) { flex-wrap:wrap; }

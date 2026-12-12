@@ -37,8 +37,9 @@ sections:
         self.assertTrue(topics['/demo']['record'])
         self.assertFalse(topics['/demo']['latched'])
         original = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']
-        self.assertLessEqual(set(original['topics']) - {'/tether_test6/status', '/tether_test7/status'},
-                             set(registry.recording_topics()))
+        defaults = set(registry.recording_topics())
+        self.assertLessEqual(set(original['topics']), defaults)
+        self.assertLessEqual({'/tether_test6/status', '/tether_test7/status'}, defaults)
         self.assertFalse(set(registry.recording_topics()) & registry.CLOUDS)
 
     def test_duplicate_key_or_duplicate_id(self):

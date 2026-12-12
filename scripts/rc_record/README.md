@@ -24,7 +24,8 @@ bag 名用六位序号 + 状态文件，崩溃最多留空号、绝不复用编�
 | `bag_recorder_node.py` | 节点本体：订阅 `/mavros/rc/in` 判定触发，写 bag，发布状态 |
 | `rc_record_policy.py` | 纯策略状态机（去抖 / 尾巴 / 防半截包），无 ROS 依赖，可离线测 |
 | `sequence_allocator.py` | 六位序号 bag 路径分配（锁 + 原子写 + fsync） |
-| `rc_record.yaml` | 默认配置（话题清单、阈值、目录、前缀） |
+| `rc_record.yaml` | CH6 参数、目录、前缀和兼容旧录包器的话题清单 |
+| `profiles/*.yaml`、`recording_registry.py` | 共用话题、专题依赖、消息类型、诊断频率与任务规则 |
 | `start_rc_record.sh` | 启动包装：加载 yaml + `exec python3 bag_recorder_node.py`；也是 launch 里的 `<node type>` |
 | `package.xml` | 仅用于让 rospack/roslaunch 定位本目录（不参与 catkin 构建，见文末备注） |
 | `test_rc_record_policy.py` | 策略与序号分配器的离线测试（27 项断言） |
@@ -86,10 +87,51 @@ cd "$ORANGE_ROOT"/scripts && ./start_handheld_test.sh
 ```bash
 rostopic echo /rc_record/status      # state=REC/IDLE bags=N last=<当前包> rc_valid=... healthy=...
 rostopic echo /rc_record/bag_path    # latched："OPEN <path>" / "CLOSED <path>"
+rostopic echo -n 1 /rc_record/health # 实时接收、写入计数和封包验收状态
 ```
 
 产出：`~/test_data/bags/handheld_000001.bag`、`000002`、… 序号状态文件
 `~/test_data/bags/.handheld_sequence`（与今天的 `20260919_*.bag` 等时间戳命名的包不冲突）。
+
+## 按分析专题录包
+
+系留 test6 和 test7 的默认轻量机包分别记录 `/tether_test6/status` 和 `/tether_test7/status`。实际写入取决于对应任务是否发布。复盘整趟车机任务时使用默认清单，显式选择分析专题会收窄订阅范围。
+
+默认不设置 `RC_RECORD_SECTIONS`，保持完整的日常轻量清单。需要收窄时，可在 Bag Review 勾选专题，点「录包清单」复制变量。在仓库根目录可先运行以下**离线预览**，不需要 ROS 或板端。
+
+```bash
+python3 scripts/rc_record/recording_registry.py --prefix tether_test5 --sections position velocity lambda
+python3 scripts/rc_record/recording_registry.py --sections lambda --json
+```
+
+在板端将 `RC_RECORD_SECTIONS=position,velocity,lambda` 放在原录包器启动命令前，或在启动底座录包模块前导出同名环境变量。也支持 ROS 私有参数 `~record_sections` 的字符串或列表。当前 3 项组合订阅 11 个话题，含飞控状态、着地和时间同步。只选 `lambda` 订阅 6 项。订阅范围在录包器启动时确定，任务切换只改变新段的目录、前缀和质量检查规则。已经启动的常驻节点不会被网页修改。恢复默认时取消环境变量并在任务结束后按原流程重新启动录包器。
+
+- 自定义 `RC_RECORD_CONFIG` 中显式的 `topics` 优先，其次是环境变量，再次为 ROS 专题参数。原有 DLL 与点云开关独立生效。专题选择不会开启原始、导航、配准点云，也不会控制车包或飞控记录。
+- 原有 `rc_record.yaml` 兼容旧启动方式，扩展话题请改 [共用配置](profiles/README.md)。消息类须已在板端生成。选择只影响本次启动的 CH6 机包，其他独立采集脚本沿用原规则。
+- 每次开包固定本段的专题、规则和配置 SHA-256，写入两份 JSON。Bag Review 对照版本和实际输入提示差异。缺项仅告警，不改变控制逻辑。
+
+## 录包质量与实验快照
+
+在监控页点 `recorder` 或本趟的「录包配对」查看。CH6 的启停、去抖和尾录规则不变，检查只告警，不改变任务或飞控状态。飞机端开包时直接写最终的 `.bag` 文件名。以当前会话的活动路径、心跳和 `OPEN`、`CLOSED`、`CLOSE_FAILED` 判定状态，不能仅凭文件名确认收尾。切换会话时如果已有活动包，下一次开包才进入新目录。
+
+录制前和录制中，节点约每秒发布一份 `/rc_record/health`（`std_msgs/String` JSON）。发布者连接、最近 4 秒接收频率和实际写入是三种不同证据。开包重置段内计数，关包冻结，静态补写计入写入数。频率按录包器收到消息时的单调时钟计算。状态流中断或首批样本不足时页面会提示。
+
+每段由独立低优先级进程在原包旁生成两个文件。例如 `tether_test5_000001.bag` 对应以下记录，同目录连录也不会共用结果。
+
+| 文件 | 记录内容 |
+|---|---|
+| `tether_test5_000001.recording_quality.json` | 包大小、SHA-256、时长、写入与读回数量、平均频率、最长间隔、首尾缺口、重复时间戳、异常详情 |
+| `tether_test5_000001.experiment_config.json` | 开包时间、当时检出的 Git 提交与工作区状态、录制配置、ROS 参数、地图 ID、可用的先验地图哈希、同任务且时间相交的唯一一份 flight JSON 中的任务参数 |
+
+参数快照读取开包时的 ROS 参数服务器，包含 FAST-LIO、导航和绞盘等已配置项。仅保存 MAVROS 缓存中现有的部分数值参数，不主动从飞控拉取参数。缺失、不可用或匹配不唯一时写入 `notes`，飞控版本和记录时的飞控参数优先核对配对 ULog。Git 状态描述开包时的检出，无法证明所有常驻节点都已重启到该版本。快照不复制私有配置或未提交的源码。
+
+封包后读回索引、数据记录并解码必录的轻量消息。检查与录制使用不同进程，同一份脚本启动的检查串行读盘。按 [recording_quality.py](recording_quality.py) 的任务规则核对必录项，明确要求录制的原始雷达、导航或配准点云也会检查。只有持续观测到已解锁 OFFBOARD 至少 2 秒才检查实际目标覆盖，按整包统计写入和读回条数。
+
+- `bad` 表示必录项缺失、写入或读回失败、计数不符等。
+- `warn` 表示采样过慢、间隔超过诊断频率下限对应的三个周期、首尾缺口超过 0.5 秒和两个周期中的较大值，或有重复时间戳。
+- `ok` 表示本次录包规则通过。它不能排除所有原始载荷位错误，也不证明实际飞行成功。录制器优先按非零消息头写入时间，间隔异常可能来自源时间戳。
+
+等待封包检查结束后再复制结果。机包、M65 回传和 ULog 配对独立核验。异常断电可能导致索引或检查文件缺失。此流程不修改旧包，也不负责从飞控取回 ULog。仅涉及这里的 CH6 录包器，其他独立录制程序沿用各自的规则。
 
 ## 参数（`rc_record.yaml`，命令行也可用 `_name:=value` 覆盖）
 
@@ -108,7 +150,7 @@ rostopic echo /rc_record/bag_path    # latched："OPEN <path>" / "CLOSED <path>"
 | `record_nav_cloud` | `false` | 开启后录制 `/drone_nav/cloud`，可用 `RC_RECORD_NAV_CLOUD=true` 覆盖。显式列入 `topics` 也会录制。 |
 | `record_registered_cloud` | `false` | true 额外录 `/cloud_registered`（约 +3 MB/s）；可用 `RC_RECORD_REGISTERED_CLOUD=true` 覆盖 |
 | `status_rate` | `2.0` | `/rc_record/status` 频率 |
-| `topics` | 见 yaml | 录制话题；类型必须在节点的登记表里，否则启动时跳过并报错 |
+| `topics` | 见 yaml | 录制话题；类型必须在共用 profiles 中登记，否则启动时跳过并报错 |
 | `latched_topics` | 见 yaml | 只在变化时发布的 latch 话题：平时缓存最新一条，开包时先补写当前值（时间记为开包时刻）；须同时在 `topics` 里 |
 
 `/fastlio/velocity`、`/cloud_registered` 的标准消息类型不依赖导航包构建。
@@ -164,6 +206,7 @@ rostopic echo /rc_record/bag_path    # latched："OPEN <path>" / "CLOSED <path>"
 
 ```bash
 python3 test_rc_record_policy.py     # 纯逻辑，27 项断言
+python3 -B -m unittest discover -s . -p 'test_recording_*.py'  # 离线 rosbags 和板端 rosbag 分别覆盖
 ./test_rc_record_e2e.sh              # 隔离 Master + 假 RC，验证真的开/关包
 ```
 
