@@ -45,7 +45,7 @@ STATIC = {
     **{path: ("index.html", "text/html; charset=utf-8") for path in PAGES},
     "/monitor.js": ("monitor.js", "text/javascript; charset=utf-8"),
     **{f"/{name}.css": (f"{name}.css", "text/css; charset=utf-8")
-       for name in ("monitor", "stack", "scene", "console")},
+       for name in ("monitor", "stack", "scene", "console", "log_pages")},
 }
 CAR_ASSETS = {"/car.css": "style.css", "/rosbridge.js": "rosbridge.js",
               "/maps.js": "maps.js", "/app.js": "app.js", "/winch.js": "winch.js"}

@@ -142,7 +142,11 @@ function route() {
       document.title = link.textContent + " · 空地控制台";
     } else link.removeAttribute("aria-current");
   }
-  el("trip-strip").hidden = path === "/stack";
+  const inStack = path === "/stack";
+  el("console").classList.toggle("show-stack", inStack);
+  el(inStack ? "device-bar" : "activity").append(el("car-stop"));
+  el(inStack ? "device-bar" : "activity").insertBefore(el("connect-devices"), el("car-stop"));
+  el("trip-strip").hidden = inStack;
   el("car-stop").hidden = path === "/car";
   carUI?.setVisible(path === "/car");
   if (path === "/" && !scene) {

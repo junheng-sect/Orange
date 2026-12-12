@@ -113,7 +113,9 @@ test('任务旧链接只预选，附着与独立明确切换，起降参数和�
   await choice.selectOption('test1');
   assert.equal(await dispatch.isDisabled(), true);
   assert.match(await page.innerText('#base-gate'), /同步/);
+  await page.click('#mission-details-open');
   assert.equal(await page.isVisible('#mission-diagram'), true);
+  await page.click('#mission-details [data-close]');
   await choice.selectOption('test_indoor3_5');
   await page.fill('#mission-damper', '101');
   await dispatch.click();
@@ -183,7 +185,7 @@ test('离线预览和窄屏可浏览任务，无权派发或变更底座', async
   await choice.selectOption('test_indoor3_5');
   assert.equal(await page.isEnabled('#mission-preview'), true);
   assert.equal(await dispatch.isDisabled(), true);
-  assert.ok(await page.locator('#stack-view').evaluate(el => el.scrollTop > 0 && el.scrollWidth <= el.clientWidth));
+  assert.ok(await page.locator('#stack-view').evaluate(el => el.scrollTop === 0 && el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth));
   assert.deepEqual([submits, controls, errors], [[], [], []]);
 });
 

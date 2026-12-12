@@ -1,0 +1,62 @@
+.task-term-actions .log-pages {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+.task-term-actions .log-pages button {
+  min-width: 23px;
+  padding: 0 5px;
+  line-height: 20px;
+  font-size: 15px;
+  border-radius: 4px;
+}
+.task-term-actions .log-pages button:last-child {
+  font-size: 12px;
+  color: var(--cyan);
+}
+.log-page-number {
+  font: 12px/1.3 var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  text-align: center;
+  min-width: 4ch;
+  padding: 0 2px;
+}
+.log-stream.paged-log {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  min-width: 0;
+  min-height: 0;
+  padding: 0 0 2px;
+  overflow: visible;
+  scrollbar-gutter: auto;
+  line-height: 17px;
+}
+.paged-log .log-ruler {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  pointer-events: none;
+  contain: strict;
+  overflow: clip;
+}
+.paged-log :is(.log-line, .log-line[data-level=phase], .log-empty) {
+  flex: none;
+  min-width: 0;
+  padding: 0 6px;
+  margin: 0;
+  line-height: inherit;
+}
+.paged-log .log-time { white-space: nowrap; }
+.paged-log .log-text {
+  min-width: 0;
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+  line-break: anywhere;
+  tab-size: 2;
+}
+.paged-log .log-empty .log-text { color: var(--muted); }

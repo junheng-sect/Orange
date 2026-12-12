@@ -281,23 +281,31 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   await page.locator('#mission-choice').selectOption('tether_test3');
   assert.equal(await page.locator('#mparam-low_z').inputValue(), '0.95');
   assert.equal(await page.locator('#mparam-hold').inputValue(), '3');
+  await page.click('#mission-details-open');
   assert.equal(await page.isVisible('#mission-diagram'), true);
+  await page.keyboard.press('Escape');
   assert.equal(await page.isVisible('#mission-execution'), false);
   await page.locator('#mparam-height').fill('0.55');
   await page.locator('#mparam-low_z').fill('0.90');
   await page.locator('#mparam-hold').fill('2.5');
+  await page.click('#mission-details-open');
   assert.match(await page.innerText('#mission-stops'), /左下 · 2.5 s/);
+  await page.click('#mission-details [data-close]');
   await page.locator('#mparam-land_vel').fill('0.12');
   await page.locator('#btn-mission-dispatch').click();
   await Promise.all([
     page.waitForResponse('**/task/submit'),
     page.locator('#mission-auto-dialog button[value="confirm"]').click(),
   ]);
+  await page.click('#history-open');
   await page.waitForSelector('#trip-history-body tr:nth-child(3)');
+  await page.click('#trip-history [data-close]');
   assert.equal(taskSubmits[2].taskId, 'tether_test3');
   assert.equal(taskSubmits[2].attachBase, true);
   assert.deepEqual(taskSubmits[2].vertical, { height: 0.55, low_z: 0.9, hold: 2.5, land_vel: 0.12 });
+  await page.click('#history-open');
   assert.match(await page.locator('#trip-history-body tr').first().innerText(), /底Z=0.9m.*点停=2.5s/);
+  await page.click('#trip-history [data-close]');
   for (const card of ['configure', 'prewind', 'carstop', 'recording']) {
     assert.equal(await page.locator('#check-' + card).getAttribute('data-state'), 'ok');
   }
@@ -316,10 +324,14 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
     page.waitForResponse('**/task/submit'),
     page.locator('#mission-auto-dialog button[value="confirm"]').click(),
   ]);
+  await page.click('#history-open');
   await page.waitForSelector('#trip-history-body tr:nth-child(4)');
+  await page.click('#trip-history [data-close]');
   assert.equal(taskSubmits[3].taskId, 'tether_test4');
   assert.equal(taskSubmits[3].scanSaveFrames, 'failed');
+  await page.click('#history-open');
   assert.match(await page.locator('#trip-history-body tr').first().innerText(), /存图=failed/);
+  await page.click('#trip-history [data-close]');
 
   await page.locator('#mission-choice').selectOption('tether_test5');
   assert.equal(await page.locator('#opt-car-mode').inputValue(), 'path');
@@ -330,7 +342,9 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
     page.waitForResponse('**/task/submit'),
     page.locator('#mission-auto-dialog button[value="confirm"]').click(),
   ]);
+  await page.click('#history-open');
   await page.waitForSelector('#trip-history-body tr:nth-child(5)');
+  await page.click('#trip-history [data-close]');
   assert.equal(taskSubmits[4].taskId, 'tether_test5');
   assert.equal(taskSubmits[4].carMode, 'goal');
 

@@ -1,3 +1,4 @@
+import { createLogPages } from "./log_pages.js";
 import { getMapCatalog } from "./map_layers.js";
 import { createMissionForm, taskLabel, taskMapKey, isAttached } from "./mission_form.js";
 
@@ -40,11 +41,6 @@ const JOB_BADGE = {
   failed: { text: "底座操作失败", level: "bad" },
 };
 
-const timeFmt = new Intl.DateTimeFormat("zh-CN", {
-  hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit",
-});
-const nowStamp = () => timeFmt.format(new Date());
-
 const offline = document.documentElement.dataset.mode === "offline";
 let maps = [];
 let stackFresh = false;
@@ -62,7 +58,8 @@ let pollTimer = null;
 let pollSerial = 0;
 let stackRevision = 0;
 let taskRevision = 0;
-let autoFollowMission = true;
+let stackLog, missionLog;
+let historyPage = 0;
 let renderedStackLogs = "";
 let renderedMissionLogs = "";
 
@@ -72,44 +69,6 @@ function randomId() {
 
 function selectedProfileId() {
   return byId("profile-select").value;
-}
-
-function renderLogStream(container, entries, emptyText, keepBottomBtn) {
-  if (!entries || !entries.length) {
-    container.replaceChildren();
-    const div = document.createElement("div");
-    div.className = "log-empty";
-    div.textContent = emptyText;
-    container.append(div);
-    if (keepBottomBtn) keepBottomBtn.hidden = true;
-    return;
-  }
-  const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight <= 28;
-  const shouldScroll = keepBottomBtn ? (autoFollowMission || nearBottom) : nearBottom || container.scrollTop === 0;
-  const frag = document.createDocumentFragment();
-  for (const item of entries.slice(-250)) {
-    const row = document.createElement("div");
-    row.className = "log-line";
-    if (item.level) row.dataset.level = item.level;
-    const t = document.createElement("span");
-    t.className = "log-time";
-    t.textContent = item.time || nowStamp();
-    const msg = document.createElement("span");
-    msg.className = "log-text";
-    msg.textContent = item.text || "";
-    row.append(t, msg);
-    frag.append(row);
-  }
-  container.replaceChildren(frag);
-  if (shouldScroll) {
-    container.scrollTop = container.scrollHeight;
-    if (keepBottomBtn) {
-      autoFollowMission = true;
-      keepBottomBtn.hidden = true;
-    }
-  } else if (keepBottomBtn) {
-    keepBottomBtn.hidden = false;
-  }
 }
 
 function formatParamsSummary(params) {
@@ -167,7 +126,7 @@ function paintStack() {
   const profileId = selectedProfileId();
   const profile = (stackSnap?.profiles || []).find(p => p.id === profileId);
   const pState = stackSnap?.profileStates?.[profileId];
-  byId("profile-desc").textContent = profile ? profile.description : "";
+  byId("advanced-description").textContent = byId("profile-desc").textContent = profile ? profile.description : "";
   byId("profile-modules-list").textContent = profile ? `包含模块：${profile.modules.join(" · ")}` : "";
   const pBadge = byId("profile-state-badge");
   const pMeta = PROFILE_STATE_META[pState?.state] || PROFILE_STATE_META.stopped;
@@ -233,8 +192,10 @@ function paintStack() {
     card.dataset.lamp = info.lamp || "stopped";
     if (info.quickRestart) card.dataset.quick = "true";
 
-    const head = document.createElement("div");
+    const head = document.createElement("button");
+    head.type = "button";
     head.className = "module-head";
+    head.title = [modName, info.detail, ...(info.pids || [])].filter(Boolean).join(" · ");
     const dot = document.createElement("span");
     dot.className = "lamp-dot";
     const title = document.createElement("span");
@@ -249,6 +210,7 @@ function paintStack() {
     lampText.className = "module-lamp-text";
     lampText.textContent = info.lampText || info.state;
     head.append(dot, title, key, lampText);
+    head.onclick = () => showStatus(title.textContent, head.title);
 
     const detail = document.createElement("div");
     detail.className = "module-detail";
@@ -283,14 +245,14 @@ function paintStack() {
   grid.replaceChildren(frag);
 
   // Stack job logs
-  byId("stack-term-label").textContent = job
+  byId("stack-term-label").title = byId("stack-term-label").textContent = job
     ? `底座终端 · ${job.action} ${job.target}`
     : "底座操作终端";
   const logs = job?.logs || [];
   const sig = JSON.stringify(logs);
   if (sig !== renderedStackLogs) {
     renderedStackLogs = sig;
-    renderLogStream(byId("stack-log"), logs, "等待执行底座启停或单模块重启操作…");
+    stackLog.render(logs, "等待执行底座启停或单模块重启操作…");
   }
 }
 
@@ -299,13 +261,22 @@ function paintCheckCard(id, data) {
   const state = data?.state || "pending";
   card.dataset.state = state;
   card.querySelector(".check-badge").textContent = CHECK_BADGE[state] || state;
-  card.querySelector(".check-detail").textContent = data?.detail || "—";
+  const text = data?.detail || "—";
+  card.querySelector(".check-detail").textContent = text;
+  card.title = text;
 }
 
 function paintHistory(recent) {
   const tbody = byId("trip-history-body");
-  const items = Array.isArray(recent) ? recent : [];
-  byId("history-count").textContent = `${items.length} 趟`;
+  const all = Array.isArray(recent) ? recent : [];
+  const pageSize = innerWidth < 680 ? 2 : Math.max(1, Math.min(6, Math.floor((innerHeight - 220) / 100)));
+  const pages = Math.max(1, Math.ceil(all.length / pageSize));
+  historyPage = Math.min(historyPage, pages - 1);
+  const items = all.slice(historyPage * pageSize, (historyPage + 1) * pageSize);
+  byId("history-count").textContent = all.length + " 趟";
+  byId("history-prev").disabled = !historyPage;
+  byId("history-next").disabled = historyPage + 1 >= pages;
+  byId("history-page").textContent = (historyPage + 1) + " / " + pages;
   if (!items.length) {
     tbody.innerHTML = '<tr class="history-empty"><td colspan="4">尚无派发记录。</td></tr>';
     return;
@@ -419,6 +390,12 @@ function paintMission() {
   const gateBtn = byId("btn-select-profile");
   gateBtn.hidden = !profile || selectedProfileId() === profile;
   gateBtn.dataset.profile = profile || "";
+  const brief = byId("mission-brief");
+  brief.textContent = task?.route || "";
+  brief.title = brief.textContent;
+  const outcome = byId("mission-outcome");
+  outcome.textContent = task?.finish ? "结束 · " + task.finish : "";
+  outcome.title = outcome.textContent;
   byId("mission-preview").disabled = !task || !cachedVersion(task);
   const dispatchBtn = byId("btn-mission-dispatch");
   dispatchBtn.disabled = missionBusy || !ready;
@@ -441,7 +418,8 @@ function paintMission() {
   phase.dataset.level = disconnected ? "warn" : TASK_LEVEL[current?.state] || "";
   const summary = current ? `${label}${seq} · ${phase.textContent}` : phase.textContent;
   const title = definition && !definition.mission ? `${label} · ${definition.title}` : label;
-  byId("mission-active-label").textContent = current ? title + seq : "任务终端";
+  const activeLabel = byId("mission-active-label");
+  activeLabel.title = activeLabel.textContent = current ? title + seq : "任务终端";
 
   const cancelBtn = byId("btn-mission-cancel");
   cancelBtn.hidden = !(active ? active.canCancel : request?.state === "queued");
@@ -465,7 +443,7 @@ function paintMission() {
   const tripDef = catalogData.tasks.find(t => t.id === trip?.taskId);
   const standalone = trip?.attachBase === false || (!trip && !submittingTripId && request && !request.attachBase);
   const seqTag = trip?.seq ? `#${trip.seq} ` : "";
-  byId("checks-trip-tag").textContent = trip
+  byId("checks-trip-tag").title = byId("checks-trip-tag").textContent = trip
     ? `${seqTag}${tripDef ? taskLabel(tripDef) : trip.taskId} · ${formatParamsSummary(trip.params || trip.vertical || trip.follow)}`
     : submittingTripId ? "等待本趟回执" : "等待派发";
   for (const [id, key, detail] of [
@@ -482,7 +460,7 @@ function paintMission() {
   const sig = JSON.stringify([current?.id, current?.message, logs]);
   if (sig !== renderedMissionLogs) {
     renderedMissionLogs = sig;
-    renderLogStream(byId("mission-log"), logs, current?.message || "等待派发任务…", byId("mission-log-bottom"));
+    missionLog.render(logs, current?.message || "等待派发任务…");
   }
 
   paintHistory(recent);
@@ -665,9 +643,61 @@ function stop() {
   if (id) return runMissionAction("stop", { id });
 }
 
+function selectPane(name) {
+  byId("stack-console").dataset.pane = name;
+  for (const button of document.querySelectorAll(".stack-switch button")) {
+    button.setAttribute("aria-pressed", String(button.id === "jump-" + name));
+  }
+}
+
+function showStatus(label, text) {
+  byId("status-label").textContent = label;
+  byId("status-content").textContent = text;
+  byId("status-detail").showModal();
+}
+
+function setupLayout() {
+  if (new URLSearchParams(location.search).has("task")) selectPane("mission");
+  for (const pane of ["base", "mission", "logs"]) {
+    byId("jump-" + pane).onclick = () => selectPane(pane);
+  }
+  const redrawHistory = () => paintHistory(taskSnap?.board?.recent);
+  byId("history-prev").onclick = () => { historyPage--; redrawHistory(); };
+  byId("history-next").onclick = () => { historyPage++; redrawHistory(); };
+  window.addEventListener("resize", redrawHistory);
+  for (const button of document.querySelectorAll("#stack-console [data-sheet]")) {
+    button.onclick = () => {
+      if (button.id === "history-open") { historyPage = 0; redrawHistory(); }
+      byId(button.dataset.sheet).showModal();
+    };
+  }
+  for (const close of document.querySelectorAll(".stack-sheet [data-close]")) {
+    close.onclick = () => close.closest("dialog").close();
+  }
+  for (const input of byId("profile-options").querySelectorAll("input")) {
+    input.onchange = () => {
+      byId("advanced-state").textContent = [
+        byId("opt-live-grid").checked && "仅实时栅格",
+        byId("opt-no-car-bag").checked && "车包关闭",
+      ].filter(Boolean).join(" · ");
+    };
+  }
+  for (const card of byId("trip-checks").children) {
+    card.tabIndex = 0;
+    card.setAttribute("role", "button");
+    card.onclick = () => showStatus(card.querySelector("strong").textContent, card.title);
+    card.onkeydown = e => {
+      if (["Enter", " "].includes(e.key)) { e.preventDefault(); card.click(); }
+    };
+  }
+}
+
 // A single instance services all three views, even when the form is hidden.
 export function createStack({ onUpdate: publish, onPreview }) {
   onUpdate = publish;
+  stackLog = createLogPages(byId("stack-log"));
+  missionLog = createLogPages(byId("mission-log"));
+  setupLayout();
   form = createMissionForm({
     onPreview,
     onChange() {
@@ -677,9 +707,6 @@ export function createStack({ onUpdate: publish, onPreview }) {
       paintMission();
     },
   });
-  for (const id of ["base", "mission"]) {
-    byId("jump-" + id).addEventListener("click", () => byId(id + "-panel").scrollIntoView());
-  }
   byId("profile-select").addEventListener("change", () => {
     paintStack();
     paintMission();
@@ -710,13 +737,14 @@ export function createStack({ onUpdate: publish, onPreview }) {
   });
 
   byId("stack-log-clear").addEventListener("click", () => {
-    renderLogStream(byId("stack-log"), [], "已清空显示，等待新的底座日志…");
+    stackLog.clear();
   });
 
   byId("btn-select-profile").addEventListener("click", event => {
     const target = event.currentTarget.dataset.profile;
     if (target) {
       byId("profile-select").value = target;
+      selectPane("base");
       paintStack();
       paintMission();
     }
@@ -776,20 +804,7 @@ export function createStack({ onUpdate: publish, onPreview }) {
   byId("btn-mission-cancel").addEventListener("click", cancel);
   byId("btn-mission-stop").addEventListener("click", stop);
 
-  const missionLog = byId("mission-log");
-  const bottomBtn = byId("mission-log-bottom");
-  missionLog.addEventListener("scroll", () => {
-    autoFollowMission = missionLog.scrollHeight - missionLog.scrollTop - missionLog.clientHeight <= 28;
-    bottomBtn.hidden = autoFollowMission;
-  });
-  bottomBtn.addEventListener("click", () => {
-    autoFollowMission = true;
-    missionLog.scrollTop = missionLog.scrollHeight;
-    bottomBtn.hidden = true;
-  });
-  byId("mission-log-clear").addEventListener("click", () => {
-    renderLogStream(missionLog, [], "已清空当前日志，等待新输出…", bottomBtn);
-  });
+  byId("mission-log-clear").onclick = () => missionLog.clear();
 
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
@@ -803,5 +818,5 @@ export function createStack({ onUpdate: publish, onPreview }) {
   });
 
   void init();
-  return { select: form.select, cancel, stop };
+  return { select(id) { form.select(id); selectPane("mission"); }, cancel, stop };
 }

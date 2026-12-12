@@ -105,3 +105,20 @@
   #car-stop { margin-left:auto; }
   #winch-drawer { padding:12px; }
 }
+
+/* The stack has its own trip summary. Keep stop beside the other device controls. */
+.show-stack #activity { position:absolute; right:15px; top:60px; z-index:8; }
+.show-stack #car-message:not(:empty) { padding:6px 10px; background:#352f23; border-radius:6px; }
+.show-stack #connect-devices { position:static; }
+.show-stack #device-bar { gap:6px 12px; }
+.show-stack #car-stop { margin:0; white-space:nowrap; }
+@media (max-width:1330px) and (min-width:1051px) {
+  .show-stack .masthead h1 { font-size:0; gap:0; }
+  .show-stack #device-bar { gap:6px 9px; }
+  .show-stack #tabs a { padding-inline:9px; }
+}
+@media (max-width:1050px) {
+  .show-stack .masthead { gap:5px 9px; padding-block:6px; }
+  .show-stack #device-bar { gap:5px 10px; }
+  .show-stack #car-stop { padding:5px 8px; }
+}

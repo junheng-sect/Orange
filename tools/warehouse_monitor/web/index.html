@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="/monitor.css">
 <link rel="stylesheet" href="/scene.css">
 <link data-desktop rel="stylesheet" href="/stack.css">
+<link data-desktop rel="stylesheet" href="/log_pages.css">
 <link rel="stylesheet" href="/console.css">
 <script data-desktop defer src="/rosbridge.js"></script>
 <script data-desktop defer src="/maps.js"></script>
@@ -270,48 +271,48 @@
   <p id="stack-startup-detail" role="status">请通过本机仓库监控服务打开此页。</p>
   <a href="http://127.0.0.1:8765/stack">打开本机控制台</a>
 </section>
-<div id="stack-console" hidden>
+<div id="stack-console" data-pane="base" hidden>
+  <div class="stack-switch" role="group" aria-label="底座与任务分栏">
+    <button type="button" id="jump-base" aria-pressed="true">底座</button>
+    <button type="button" id="jump-mission" aria-pressed="false">任务</button>
+    <button type="button" id="jump-logs" aria-pressed="false">终端</button>
+  </div>
   <div class="stack-workspace">
     <!-- 左栏：底座控制区 -->
     <section id="base-panel" class="stack-col" aria-label="底座控制区">
-      <div class="pose-title">
-        <h2>底座控制区</h2>
-        <button type="button" id="jump-mission" class="ghost-btn">前往任务 ↓</button>
-        <span id="stack-job-badge" class="pill" data-level="">底座空闲</span>
-        <div class="quick-restarts" role="group" aria-label="高频单模块重启">
-          <button id="btn-restart-ego" type="button" disabled class="quick-btn" data-restart-module="ego_planner">重启 ego_planner</button>
-          <button id="btn-restart-reloc" type="button" disabled class="quick-btn" data-restart-module="reloc">重启 reloc</button>
-        </div>
-      </div>
-
-      <div class="profile-box">
-        <div class="profile-row">
-          <label for="profile-select" class="sr-only">底座 Profile</label>
-          <select id="profile-select" aria-label="选择底座 Profile"></select>
-          <span id="profile-state-badge" class="pill" data-level="">未启动</span>
-        </div>
-        <p id="profile-desc" class="dim"></p>
-        <details id="profile-options">
-          <summary>所含模块与高级启动选项</summary>
-          <p id="profile-modules-list" class="dim mono-line"></p>
-          <div class="opt-grid">
-            <label><input type="checkbox" id="opt-live-grid"> 仅实时栅格（--live-grid-only）</label>
-            <label><input type="checkbox" id="opt-no-car-bag"> 关闭小车同步录包（--no-car-bag）</label>
+      <div class="panel-controls">
+        <div class="pose-title">
+          <h2>底座控制区</h2>
+          <span id="stack-job-badge" class="pill" data-level="">底座空闲</span>
+          <div class="quick-restarts" role="group" aria-label="高频单模块重启">
+            <button id="btn-restart-ego" type="button" disabled class="quick-btn" data-restart-module="ego_planner">重启 ego_planner</button>
+            <button id="btn-restart-reloc" type="button" disabled class="quick-btn" data-restart-module="reloc">重启 reloc</button>
           </div>
-        </details>
-        <div class="profile-actions">
-          <button id="btn-profile-up" type="button" disabled class="primary">启动 Profile</button>
-          <button id="btn-profile-down" type="button" disabled class="warn-btn">停止该 Profile</button>
-          <button id="btn-stack-down-all" type="button" disabled class="danger-btn">停止全部底座</button>
         </div>
-        <p id="stack-alert" class="alert-banner" role="alert" hidden></p>
-      </div>
 
-      <div class="section-subhead">
-        <h3>逐模块状态灯</h3>
-        <span class="dim">飞控守卫模块须着地上锁后停机</span>
+        <div class="profile-box">
+          <div class="profile-row">
+            <label for="profile-select" class="sr-only">底座 Profile</label>
+            <select id="profile-select" aria-label="选择底座 Profile"></select>
+            <span id="profile-state-badge" class="pill" data-level="">未启动</span>
+            <button type="button" data-sheet="profile-options" id="advanced-open">高级设置</button>
+          </div>
+          <p id="profile-desc" class="dim"></p>
+          <div class="profile-actions">
+            <button id="btn-profile-up" type="button" disabled class="primary">启动 Profile</button>
+            <button id="btn-profile-down" type="button" disabled class="warn-btn">停止该 Profile</button>
+            <button id="btn-stack-down-all" type="button" disabled class="danger-btn">停止全部底座</button>
+            <span id="advanced-state" class="dim"></span>
+          </div>
+          <p id="stack-alert" class="alert-banner" role="alert" hidden></p>
+        </div>
+
+        <div class="section-subhead">
+          <h3>模块状态</h3>
+          <span class="dim">飞控守卫模块须着地上锁后停机</span>
+        </div>
+        <div id="module-grid" class="module-grid" aria-label="受管底座模块状态灯"></div>
       </div>
-      <div id="module-grid" class="module-grid" aria-label="受管底座模块状态灯"></div>
 
       <div class="term-box" id="stack-term" aria-label="底座操作日志">
         <div class="task-term-head">
@@ -328,130 +329,150 @@
 
     <!-- 右栏：任务派发区 -->
     <section id="mission-panel" class="stack-col" aria-label="任务派发区">
-      <div class="pose-title">
-        <h2>任务派发区</h2>
-        <button type="button" id="jump-base" class="ghost-btn">返回底座 ↑</button>
-        <label id="mission-history-toggle"><input type="checkbox" id="show-history"> 显示历史测试</label>
-        <span id="mission-phase" class="pill" data-level="">待命</span>
-      </div>
-
-      <div id="base-gate" class="base-gate" data-ready="false" role="status">
-        <span id="base-gate-text">等待读取底座就绪状态…</span>
-        <button id="btn-select-profile" type="button" hidden>切至所需 Profile</button>
-      </div>
-
-      <div class="mission-form-box">
-        <div class="profile-row">
-          <select id="mission-choice" aria-label="选择任务"></select>
-          <select id="mission-execution" aria-label="运行方式" hidden>
-            <option value="attached">附着底座</option>
-            <option value="standalone">独立运行</option>
-          </select>
+      <div class="panel-controls">
+        <div class="pose-title">
+          <h2>任务派发区</h2>
+          <button type="button" id="history-open" data-sheet="trip-history">趟次记录 <span id="history-count">0 趟</span></button>
+          <label id="mission-history-toggle"><input type="checkbox" id="show-history"> 显示历史测试</label>
+          <span id="mission-phase" class="pill" data-level="">待命</span>
         </div>
-        <dl class="mission-summary">
-          <div><dt>起飞</dt><dd id="mission-trigger"></dd></div>
-          <div><dt>地图</dt><dd id="mission-map" class="mono-line"></dd></div>
-          <div><dt>流程</dt><dd id="mission-route">—</dd></div>
-          <div><dt>结束</dt><dd id="mission-finish">—</dd></div>
-        </dl>
-        <canvas id="mission-diagram" role="img" aria-label="任务航线示意" hidden></canvas>
-        <ol id="mission-stops" aria-label="路线停留点" hidden></ol>
-        <div class="param-field" id="mission-damper-row" hidden>
-          <label for="mission-damper">减振球硬度（可选，0–100）</label>
-          <input type="number" id="mission-damper" min="0" max="100" step="1" placeholder="未标注">
+
+        <div id="base-gate" class="base-gate" data-ready="false" role="status">
+          <span id="base-gate-text">等待读取底座就绪状态…</span>
+          <button id="btn-select-profile" type="button" hidden>切至所需 Profile</button>
         </div>
-        <div id="mission-params" class="param-grid" aria-label="本趟任务参数"></div>
-        <div id="mission-car-opts" class="opt-grid" hidden>
-          <label for="opt-car-mode">M65 导航方式
-            <select id="opt-car-mode">
-              <option value="path">直线路径 · 0.15 m/s</option>
-              <option value="goal">单点导航 · 厂家自动速度</option>
+
+        <div class="mission-form-box">
+          <div class="profile-row">
+            <select id="mission-choice" aria-label="选择任务"></select>
+            <select id="mission-execution" aria-label="运行方式" hidden>
+              <option value="attached">附着底座</option>
+              <option value="standalone">独立运行</option>
             </select>
-          </label>
+            <button type="button" data-sheet="mission-details" id="mission-details-open">任务详情</button>
+          </div>
+          <p class="mission-brief dim" id="mission-brief"></p>
+          <p class="mission-brief dim" id="mission-outcome"></p>
+          <div class="param-field" id="mission-damper-row" hidden>
+            <label for="mission-damper">减振球硬度（可选，0–100）</label>
+            <input type="number" id="mission-damper" min="0" max="100" step="1" placeholder="未标注">
+          </div>
+          <div id="mission-params" class="param-grid" aria-label="本趟任务参数"></div>
+          <div id="mission-car-opts" class="opt-grid" hidden>
+            <label for="opt-car-mode">M65 导航方式
+              <select id="opt-car-mode">
+                <option value="path">直线路径 · 0.15 m/s</option>
+                <option value="goal">单点导航 · 厂家自动速度</option>
+              </select>
+            </label>
+          </div>
+          <div id="mission-scan-opts" class="opt-grid" hidden>
+            <label for="opt-scan-save-frames">扫码存图
+              <select id="opt-scan-save-frames">
+                <option value="off">不存图</option>
+                <option value="failed">仅存失败</option>
+                <option value="all">全部存图</option>
+              </select>
+            </label>
+          </div>
+          <div id="mission-handfly-opts" class="opt-grid" hidden>
+            <label><input type="checkbox" id="opt-skip-prewind"> 跳过上锁预收（--no-prewind）</label>
+          </div>
+          <div class="mission-actions">
+            <button id="btn-mission-dispatch" type="button" class="primary" disabled>派发本趟任务（附着底座）</button>
+            <button id="mission-preview" type="button" hidden>查看 3D 航线</button>
+            <span id="mission-next-seq" class="dim"></span>
+            <button id="btn-mission-stop" type="button" hidden>结束本趟（保留底座）</button>
+            <button id="btn-mission-cancel" type="button" hidden>取消任务</button>
+          </div>
+          <p id="mission-finish-hint" class="finish-hint" hidden></p>
+          <p id="mission-error" class="alert-banner" role="alert" hidden></p>
         </div>
-        <div id="mission-scan-opts" class="opt-grid" hidden>
-          <label for="opt-scan-save-frames">扫码存图
-            <select id="opt-scan-save-frames">
-              <option value="off">不存图</option>
-              <option value="failed">仅存失败</option>
-              <option value="all">全部存图</option>
-            </select>
-          </label>
-        </div>
-        <div id="mission-handfly-opts" class="opt-grid" hidden>
-          <label><input type="checkbox" id="opt-skip-prewind"> 跳过上锁预收（--no-prewind）</label>
-        </div>
-        <div class="mission-actions">
-          <button id="btn-mission-dispatch" type="button" class="primary" disabled>派发本趟任务（附着底座）</button>
-          <button id="mission-preview" type="button" hidden>查看 3D 航线</button>
-          <span id="mission-next-seq" class="dim"></span>
-        </div>
-        <p id="mission-error" class="alert-banner" role="alert" hidden></p>
-      </div>
 
-      <div class="section-subhead">
-        <h3>本趟闭环状态</h3>
-        <span id="checks-trip-tag" class="dim">等待派发</span>
-      </div>
-      <div id="trip-checks" class="checks-grid" aria-label="每趟四项闭环状态">
-        <article class="check-card" id="check-configure" data-state="pending">
-          <div class="check-head"><strong>装参回读</strong><span class="check-badge">待命</span></div>
-          <p class="check-detail">等待网关地面装参回读</p>
-        </article>
-        <article class="check-card" id="check-prewind" data-state="pending">
-          <div class="check-head"><strong>绞盘预收</strong><span class="check-badge">待命</span></div>
-          <p class="check-detail">等待绞盘串行预收</p>
-        </article>
-        <article class="check-card" id="check-carstop" data-state="pending">
-          <div class="check-head"><strong>小车停车复核</strong><span class="check-badge">待命</span></div>
-          <p class="check-detail">等待 M65 停车复核状态</p>
-        </article>
-        <article class="check-card" id="check-recording" data-state="pending">
-          <div class="check-head"><strong>录包配对</strong><span class="check-badge">待命</span></div>
-          <p class="check-detail">等待录包会话切换</p>
-        </article>
+        <div class="section-subhead">
+          <h3>本趟闭环状态</h3>
+          <span id="checks-trip-tag" class="dim">等待派发</span>
+        </div>
+        <div id="trip-checks" class="checks-grid" aria-label="每趟四项闭环状态">
+          <article class="check-card" id="check-configure" data-state="pending">
+            <div class="check-head"><strong>装参回读</strong><span class="check-badge">待命</span></div>
+            <p class="check-detail">等待网关地面装参回读</p>
+          </article>
+          <article class="check-card" id="check-prewind" data-state="pending">
+            <div class="check-head"><strong>绞盘预收</strong><span class="check-badge">待命</span></div>
+            <p class="check-detail">等待绞盘串行预收</p>
+          </article>
+          <article class="check-card" id="check-carstop" data-state="pending">
+            <div class="check-head"><strong>小车停车复核</strong><span class="check-badge">待命</span></div>
+            <p class="check-detail">等待 M65 停车复核状态</p>
+          </article>
+          <article class="check-card" id="check-recording" data-state="pending">
+            <div class="check-head"><strong>录包配对</strong><span class="check-badge">待命</span></div>
+            <p class="check-detail">等待录包会话切换</p>
+          </article>
+        </div>
       </div>
 
       <div class="term-box" id="mission-term" aria-label="任务运行终端">
         <div class="task-term-head">
           <strong id="mission-active-label">任务终端</strong>
           <div class="task-term-actions">
-            <button id="btn-mission-cancel" type="button" hidden>取消任务</button>
-            <button id="btn-mission-stop" type="button" hidden>结束本趟（保留底座）</button>
             <button id="mission-log-clear" type="button" class="ghost-btn">清空</button>
           </div>
         </div>
         <div class="task-term-body">
           <div id="mission-log" class="log-stream" role="log" aria-live="polite" aria-label="任务运行日志"></div>
-          <button id="mission-log-bottom" type="button" class="log-bottom-btn" hidden>↓ 回到最新</button>
         </div>
-        <p id="mission-finish-hint" class="finish-hint" hidden></p>
       </div>
 
-      <div class="history-box" aria-label="连续多趟历史记录">
-        <div class="section-subhead">
-          <h3>本会话连续趟次记录</h3>
-          <span id="history-count" class="dim">0 趟</span>
-        </div>
-        <div class="history-scroll">
-          <table class="history-table">
-            <thead>
-              <tr>
-                <th>趟次</th>
-                <th>任务与参数</th>
-                <th>装参 / 预收 / 停车 / 录包</th>
-                <th>结果</th>
-              </tr>
-            </thead>
-            <tbody id="trip-history-body">
-              <tr class="history-empty"><td colspan="4">尚无派发记录。</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
     </section>
   </div>
 
+  <dialog id="profile-options" class="stack-sheet" aria-label="底座模块与启动选项">
+    <div class="pose-title"><h2>底座模块与启动选项</h2><button type="button" data-close>关闭 ×</button></div>
+    <p id="advanced-description"></p>
+    <p id="profile-modules-list" class="dim mono-line"></p>
+    <div class="opt-grid">
+      <label><input type="checkbox" id="opt-live-grid"> 仅实时栅格（--live-grid-only）</label>
+      <label><input type="checkbox" id="opt-no-car-bag"> 关闭小车同步录包（--no-car-bag）</label>
+    </div>
+  </dialog>
+  <dialog id="mission-details" class="stack-sheet" aria-label="任务详情">
+    <div class="pose-title"><h2>任务详情</h2><button type="button" data-close>关闭 ×</button></div>
+    <dl class="mission-summary">
+      <div><dt>起飞</dt><dd id="mission-trigger"></dd></div>
+      <div><dt>地图</dt><dd id="mission-map" class="mono-line"></dd></div>
+      <div><dt>流程</dt><dd id="mission-route">—</dd></div>
+      <div><dt>结束</dt><dd id="mission-finish">—</dd></div>
+    </dl>
+    <canvas id="mission-diagram" role="img" aria-label="任务航线示意" hidden></canvas>
+    <ol id="mission-stops" aria-label="路线停留点" hidden></ol>
+  </dialog>
+  <dialog id="trip-history" class="stack-sheet" aria-label="本会话连续趟次记录">
+    <div class="pose-title"><h2>本会话连续趟次记录</h2><button type="button" data-close>关闭 ×</button></div>
+    <table class="history-table">
+      <thead>
+        <tr>
+          <th>趟次</th>
+          <th>任务与参数</th>
+          <th>装参 / 预收 / 停车 / 录包</th>
+          <th>结果</th>
+        </tr>
+      </thead>
+      <tbody id="trip-history-body">
+        <tr class="history-empty"><td colspan="4">尚无派发记录。</td></tr>
+      </tbody>
+    </table>
+    <div class="history-nav">
+      <button id="history-prev" type="button">上一页</button>
+      <span id="history-page" class="dim" aria-live="polite"></span>
+      <button id="history-next" type="button">下一页</button>
+    </div>
+  </dialog>
+  <dialog id="status-detail" class="stack-sheet" aria-label="状态详情">
+    <div class="pose-title"><h2>状态详情</h2><button type="button" data-close>关闭 ×</button></div>
+    <strong id="status-label"></strong><p id="status-content"></p>
+  </dialog>
   <dialog id="mission-auto-dialog">
     <form method="dialog">
       <h2>确认派发自动起飞任务</h2>

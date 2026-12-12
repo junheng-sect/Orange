@@ -57,7 +57,7 @@ test('实时态势 · 离线只看图、逐墙和图层联动、完整版本与�
     const {origin, pathname, searchParams} = new URL(req.url());
     if (origin === 'http://localhost' && req.method() === 'GET') {
       if (pathname === '/') return route.fulfill({body: html, contentType: 'text/html'});
-      if (['/monitor.js', '/monitor.css', '/console.css', '/stack.css', '/scene.css'].includes(pathname)) {
+      if (['/monitor.js', '/monitor.css', '/console.css', '/stack.css', '/log_pages.css', '/scene.css'].includes(pathname)) {
         return route.fulfill({path: path.join(__dirname, 'web', pathname.slice(1))});
       }
       if (['/app.js', '/maps.js', '/rosbridge.js', '/winch.js'].includes(pathname)) {
