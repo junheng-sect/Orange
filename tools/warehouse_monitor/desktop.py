@@ -16,7 +16,7 @@ import tempfile
 from threading import Event, Lock, Thread
 import time
 from urllib.error import URLError
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
 from board_connection import DEFAULT_ROOT, fingerprint, in_checkout, remote_path, settings
@@ -40,22 +40,27 @@ MAP_ID = re.compile(r"[A-Za-z0-9_-]{1,160}")
 MAP_KEY = re.compile(r"([A-Za-z0-9_-]{1,160})-(\d{1,24})-(\d{1,15})")
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
 HTTP = build_opener(ProxyHandler({}))
+PAGES = {"/", "/stack", "/car"}
 STATIC = {
-    "/": ("index.html", "text/html; charset=utf-8"),
-    "/stack": ("stack.html", "text/html; charset=utf-8"),
-    "/stack.js": ("stack.js", "text/javascript; charset=utf-8"),
-    "/stack.css": ("stack.css", "text/css; charset=utf-8"),
-    "/map-viewer": ("map_viewer.html", "text/html; charset=utf-8"),
-    "/map-viewer.js": ("map_viewer.js", "text/javascript; charset=utf-8"),
-    "/map-viewer.css": ("map_viewer.css", "text/css; charset=utf-8"),
-    "/tether": ("tether.html", "text/html; charset=utf-8"),
-    "/tether.js": ("tether.js", "text/javascript; charset=utf-8"),
-    "/tether.css": ("tether.css", "text/css; charset=utf-8"),
-    "/scans.js": ("scans.js", "text/javascript; charset=utf-8"),
-    "/camera.js": ("camera.js", "text/javascript; charset=utf-8"),
+    **{path: ("index.html", "text/html; charset=utf-8") for path in PAGES},
     "/monitor.js": ("monitor.js", "text/javascript; charset=utf-8"),
-    "/monitor.css": ("monitor.css", "text/css; charset=utf-8"),
+    **{f"/{name}.css": (f"{name}.css", "text/css; charset=utf-8")
+       for name in ("monitor", "stack", "scene", "console")},
 }
+CAR_ASSETS = {"/car.css": "style.css", "/rosbridge.js": "rosbridge.js",
+              "/maps.js": "maps.js", "/app.js": "app.js", "/winch.js": "winch.js"}
+
+
+def legacy_link(request):
+    query = parse_qs(request.query)
+    if request.path == "/" and query.get("task"):
+        return "/stack?" + urlencode({"task": query["task"][0]})
+    if request.path in {"/tether", "/map-viewer"}:
+        params = {"panel": "layers" if request.path == "/map-viewer" else "monitor"}
+        if query.get("map"):
+            params["map"] = query["map"][0]
+        return "/?" + urlencode(params)
+    return None
 
 
 def read_identity(host, map_id):
@@ -209,7 +214,7 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             origins = ""
-            if urlsplit(self.path).path == "/tether":
+            if urlsplit(self.path).path in PAGES:
                 origins = " " + " ".join(csp_connect_sources(tether.urls))
             self.send_header("Content-Security-Policy", f"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'{origins}; img-src 'self' data:; frame-ancestors 'none'")
             self.end_headers()
@@ -228,18 +233,32 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
                 return
             request = urlsplit(self.path)
             try:
+                redirect = legacy_link(request)
+                if redirect:
+                    self.send_response(302)
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Location", redirect)
+                    self.end_headers()
+                    return
                 if request.path in STATIC:
                     name, kind = STATIC[request.path]
-                    self.reply((ROOT / "web" / name).read_bytes(), kind)
-                elif request.path in ("/winch.js", "/rosbridge.js"):
-                    self.reply((ROOT.parent / "car_web" / request.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
+                    payload = (ROOT / "web" / name).read_bytes()
+                    if request.path in PAGES and upstream is None:
+                        payload = payload.replace(b'data-mode="online"', b'data-mode="offline"', 1)
+                    self.reply(payload, kind)
+                elif request.path in CAR_ASSETS:
+                    name = CAR_ASSETS[request.path]
+                    kind = "text/css" if name.endswith(".css") else "text/javascript"
+                    self.reply((ROOT.parent / "car_web" / name).read_bytes(), kind + "; charset=utf-8")
                 elif request.path in ("/api/tether/config", "/api/winch/status"):
                     if not self.tether_origin():
                         return
                     if request.path == "/api/tether/config":
                         self.json_reply(tether.snapshot())
                     else:
-                        self.json_reply(tether.winch.probe(force=parse_qs(request.query).get("probe") == ["1"]))
+                        query = parse_qs(request.query)
+                        self.json_reply(tether.winch.probe(force=query.get("probe") == ["1"],
+                                                          owner=query.get("owner") == ["1"]))
                 elif request.path == "/camera/stream":
                     client = parse_qs(request.query).get("client", [""])[0]
                     if not camera or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin") or not re.fullmatch(r"[a-f0-9-]{36}", client):

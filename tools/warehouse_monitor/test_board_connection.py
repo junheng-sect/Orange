@@ -53,6 +53,25 @@ class BoardConnectionTests(unittest.TestCase):
             desktop.main()
             self.assertEqual(sync.call_args.args[1:], ('selected-board', 'sample'))
 
+    def test_macos_uses_its_own_board_tunnel_without_ubuntu(self):
+        # Exercise actual CLI defaults but stop before starting any service.
+        class Configured(Exception):
+            pass
+        with tempfile.TemporaryDirectory() as tmp, patch('sys.argv', ['warehouse-monitor', '--cache', tmp]), \
+                patch.object(desktop, 'sys', platform='darwin'), patch.object(desktop.signal, 'signal'), \
+                patch.object(desktop, 'TetherConfig') as config, patch.object(desktop, 'serve', side_effect=Configured) as serve, \
+                patch.object(subprocess, 'Popen') as proc:
+            with self.assertRaises(Configured):
+                desktop.main()
+            port, cache, upstream, telemetry, board_status, dispatch, camera, scans, tether = serve.call_args.args
+            self.assertEqual((port, upstream), (8765, 'http://127.0.0.1:8766'))
+            self.assertTrue(board_status and telemetry.board_status)
+            self.assertEqual(telemetry.board_port, 8767)
+            self.assertIsNone(config.call_args.kwargs['car_web_port'])
+            self.assertEqual(config.call_args.kwargs['board_host'], telemetry.host)
+            self.assertTrue(all((dispatch, camera, scans, tether, serve.call_args.kwargs['stack'])))
+            proc.assert_not_called()
+
     def test_checkout_and_map_paths_on_remote_host(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / 'board home'

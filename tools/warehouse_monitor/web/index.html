@@ -1,92 +1,112 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-mode="online">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>仓库无人机 · 巡检</title>
+<meta name="theme-color" content="#0b1117">
+<title>空地控制台 · Orange</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="/monitor.css">
+<link rel="stylesheet" href="/scene.css">
+<link data-desktop rel="stylesheet" href="/stack.css">
+<link rel="stylesheet" href="/console.css">
+<script data-desktop defer src="/rosbridge.js"></script>
+<script data-desktop defer src="/maps.js"></script>
+<script data-desktop defer src="/app.js"></script>
+<script data-desktop defer src="/winch.js"></script>
 <script defer src="/monitor.js"></script>
-<script defer src="/camera.js"></script>
-<script defer src="/scans.js"></script>
 </head>
 <body>
-<main>
-  <header>
-    <div class="view-heading"><h1>仓库无人机 · 巡检</h1><nav class="view-tabs" aria-label="控制台视图"><a href="/" aria-current="page">巡检监控</a><a href="/stack">底座与任务</a><a href="/tether">系留联合</a><a href="/map-viewer">地图查看</a></nav></div>
-    <label class="map-select" hidden>显示地图
-      <select id="display-map">
-        <option value="20261114_101654_indoor_fly_raw_000001">室内图</option>
-        <option value="20261204_132118_hall1">hall1 · 12.04 手持建图</option>
-        <option value="20261204_131729_hall2">hall2 · 12.04 建图</option>
-        <option value="20261204_134126_hall4">hall4 · 12.04 建图</option>
-        <option value="20261105_114605_outdoor">室外图</option>
-        <option value="20261126_204546_indoor_outdoor_clean_air">室内+室外图</option>
-      </select>
-    </label>
+<main id="console">
+  <header class="masthead">
+    <h1><svg viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"><path d="M3 10 16 3l13 7-13 7zM3 16l13 7 13-7M3 22l13 7 13-7"/><path d="M16 11V9" stroke-width="5"/></svg>空地控制台</h1>
+    <nav aria-label="控制台视图" id="tabs">
+      <a href="/" data-route>实时态势</a>
+      <a href="/stack" data-route>底座与任务</a>
+      <a href="/car" data-route>小车控制台</a>
+    </nav>
+    <div id="device-bar">
+      <span id="board-chip" class="device" title="板端 SSH 连接">板端待连接</span>
+      <details id="flight-status">
+        <summary title="查看飞控检查项">飞控 <span id="flight-lamp" data-level="warn">读取中</span> <span id="flight-battery"></span></summary>
+        <div id="flight-checks"></div>
+      </details>
+      <span id="car-chip" class="device">M65 待连接</span>
+      <span id="base-chip" class="device">底座未知</span>
+      <button id="c-winch" aria-controls="winch-drawer" aria-expanded="false"><b>绕线器</b> <span>待探测</span></button>
+    </div>
   </header>
-  <div class="status-bar" aria-label="数据状态">
-    <b id="connection">正在连接</b>
+  <div class="tool-row" id="activity">
+    <div id="trip-strip">
+      <strong id="current-trip" role="status">当前任务 · 待命</strong>
+      <div id="trip-lamps" aria-label="本趟闭环状态">
+        <span data-check="configureRun">装参</span><span data-check="prewind">预收</span>
+        <span data-check="carStop">停车</span><span data-check="recording">录包</span>
+      </div>
+      <button id="trip-cancel" hidden>取消任务</button>
+      <button id="trip-stop" hidden>结束本趟</button>
+      <a href="/stack" data-route>查看任务 →</a>
+    </div>
+    <span id="car-message" role="status"></span>
+    <button id="connect-devices" hidden>连接小车和绕线器</button>
+    <button id="car-stop" class="stop-car" disabled>小车紧急停止</button>
+  </div>
+  <section id="scene-view" hidden aria-label="实时态势">
+    <section class="scene" aria-label="三维点云">
+  <div class="scene-bar">
+    <label class="map-select">显示地图
+      <select id="display-map" disabled><option value="">读取本机地图…</option></select>
+    </label>
+    <div class="group" aria-label="视角">
+      <button data-view="room" type="button" aria-pressed="true">全图</button>
+      <button data-view="dual" type="button" aria-pressed="false">空地双焦</button>
+      <button data-view="close" type="button" aria-pressed="false">无人机近景</button>
+      <button data-view="top" type="button" aria-pressed="false">正上方</button>
+    </div>
+  </div>
+  <div id="viewport" aria-label="可旋转的点云、无人机、小车和轨迹">
+    <div class="scene-help">拖动旋转 · Shift + 拖动平移 · 滚轮缩放</div>
+    <div id="pick-help" hidden>单击地图填写 XY · Esc 退出</div>
+    <div id="notice" role="status">等待定位地图</div>
+    <div id="route-preview" hidden>
+      <span id="route-name"></span>
+      <button type="button" id="route-focus">聚焦航线</button>
+      <button type="button" id="route-close" aria-label="关闭航线预览">×</button>
+    </div>
+    <div class="legend">
+      <span class="track" title="保留最近 4,800 个采样点"><i></i>飞迹</span>
+      <span class="plan"><i></i>EGO 规划</span>
+      <span class="task-key" hidden><i></i>任务航线</span>
+      <span class="preview-key" hidden><i></i>巡检路线预览</span>
+      <span class="scan-key" hidden><i></i>扫码顺序</span>
+      <span class="car-key" hidden><i></i>车迹</span>
+      <span class="line-key" hidden><i></i>系留连线</span>
+      <span class="live"><i></i>实时点云</span>
+    </div>
+    <div id="render-error" role="status" hidden></div>
+  </div>
+  <div class="scene-status dim">
     <span id="loc-status">定位 · 等待</span>
     <span id="cloud-status">点云 · 等待</span>
     <span id="plan-status">规划 · 等待</span>
-    <span id="map-status"></span><span>定位地图 <span id="map-id">—</span></span>
+    <span id="point-count"></span>
   </div>
-  <section id="flight-status" aria-label="飞控状态">
-    <strong>飞控状态</strong>
-    <span id="flight-lamp" data-level="warn">正在读取</span>
-    <span id="flight-battery"></span>
-    <div id="flight-checks"></div>
-  </section>
-  <div class="workspace">
-    <div class="col-nav">
-      <section class="scene" aria-label="三维点云">
-        <div class="scene-bar">
-          <h2>地图与飞行轨迹</h2>
-          <div class="group" aria-label="视角">
-            <button data-view="room" type="button" aria-pressed="true">全图</button>
-            <button data-view="close" type="button" aria-pressed="false">无人机近景</button>
-            <button data-view="top" type="button" aria-pressed="false">正上方</button>
-          </div>
-        </div>
-        <div id="map-layers" class="map-layers" aria-label="地图显示图层" role="group" hidden>
-          <strong>地图图层</strong>
-          <div class="layers">
-            <label hidden><input type="checkbox" data-layer="indoor" checked>室内</label>
-            <label hidden><input type="checkbox" data-layer="outdoor" checked>室外</label>
-            <label><input type="checkbox" data-layer="floor" checked>地面</label>
-            <label><input type="checkbox" data-layer="structure" checked><span id="structure-layer-name">环境结构</span></label>
-            <label><input type="checkbox" data-layer="rear">后方树木与高处点云</label>
-            <label><input type="checkbox" data-layer="walls" checked>外侧墙</label>
-            <label><input type="checkbox" data-layer="near">近侧墙</label>
-            <label><input type="checkbox" data-layer="roof">顶棚</label>
-          </div>
-          <span id="point-count" class="dim"></span>
-        </div>
-        <div id="viewport" aria-label="可旋转的点云、无人机和轨迹">
-          <div class="scene-help">左键旋转 · Shift + 左键拖动平移 · 滚轮缩放</div>
-          <div id="notice">等待定位地图</div>
-          <div class="legend">
-            <span class="track" title="从监看进程接收位姿开始，保留最近 4,800 个采样点"><i></i>已飞轨迹 · 最近 4,800 点</span>
-            <span class="plan"><i></i>EGO 规划轨迹</span>
-            <span class="task-key" hidden><i></i>任务航线与巡检顺序</span>
-            <span class="live"><i></i>实时点云</span>
-            <span><i></i>机头方向</span>
-          </div>
-          <div id="render-error" role="status" hidden></div>
-        </div>
-      </section>
-      <section id="pose-panel" aria-label="当前位姿">
-        <div class="pose-title">
-          <h2>当前位姿</h2>
-          <span id="phase">等待导航位姿</span>
-          <span class="dim">drone_map</span>
-        </div>
-        <dl class="metrics">
-          <div><dt>X / m</dt><dd id="px">—</dd></div>
-          <div><dt>Y / m</dt><dd id="py">—</dd></div>
-          <div><dt>Z / m</dt><dd id="pz">—</dd></div>
-          <div><dt>航向 / °</dt><dd id="yaw">—</dd></div>
-        </dl>
+</section>
+<aside class="scene-side">
+  <div class="scene-panels" role="group" aria-label="态势侧栏">
+    <button type="button" data-panel="monitor" aria-pressed="true">监控与系留</button>
+    <button type="button" data-panel="camera" aria-pressed="false">相机与读码</button>
+    <button type="button" data-panel="layers" aria-pressed="false">图层</button>
+  </div>
+  <div data-content="monitor">
+    <section id="pose-panel">
+      <div class="pose-title"><h2>无人机</h2><span id="phase">等待导航位姿</span></div>
+      <dl class="metrics">
+        <div><dt>X / m</dt><dd id="dx">—</dd></div>
+        <div><dt>Y / m</dt><dd id="dy">—</dd></div>
+        <div><dt>Z / m</dt><dd id="dz">—</dd></div>
+        <div><dt>航向 / °</dt><dd id="dyaw">—</dd></div>
+      </dl>
         <div id="dll-comparison" hidden>
           <div class="pose-title"><h3>DLL 对照差</h3><span id="dll-state" role="status"></span><span class="dim">DLL − FAST-LIO2</span></div>
           <dl class="metrics">
@@ -95,9 +115,32 @@
             <div><dt>航向 / °</dt><dd id="dll-yaw">—</dd></div>
           </dl>
         </div>
-      </section>
-    </div>
-    <div class="col-vision">
+    </section>
+    <section class="scene-card">
+      <div class="pose-title"><h2>M65 小车</h2><button type="button" id="align-open" disabled>坐标对齐</button></div>
+      <dl class="metrics">
+        <div><dt>X / m</dt><dd id="cx">—</dd></div>
+        <div><dt>Y / m</dt><dd id="cy">—</dd></div>
+        <div><dt>航向 / °</dt><dd id="cyaw">—</dd></div>
+        <div><dt>速度 / m/s</dt><dd id="cspeed">—</dd></div>
+      </dl>
+      <p class="dim" id="car-native"></p>
+    </section>
+    <section class="scene-card">
+      <div class="pose-title"><h2 title="无人机挂线点相对小车出线点">空地相对位姿</h2><span id="trend">等待数据</span></div>
+      <dl class="metrics" id="relative-metrics">
+        <div><dt>三维距离 / m</dt><dd id="dist">—</dd></div>
+        <div><dt>水平距离 / m</dt><dd id="horiz">—</dd></div>
+        <div><dt>高度差 / m</dt><dd id="height">—</dd></div>
+        <div><dt>径向速度 / m/s</dt><dd id="vr">—</dd></div>
+      </dl>
+      <p class="dim" id="deltas"></p>
+      <p class="dim" id="car-frame"></p>
+      <p class="dim" id="auto-state"></p>
+      <p class="dim" id="auto-detail"></p>
+    </section>
+  </div>
+  <div class="col-vision" data-content="camera" hidden>
       <section id="camera-panel">
         <div class="pose-title">
           <h2>OV13855 相机</h2>
@@ -115,8 +158,8 @@
         </div>
         <div id="camera-events" aria-label="相机识别事件"></div>
       </section>
-      <section id="scan-panel" aria-labelledby="scan-heading">
-        <div class="pose-title"><h2 id="scan-heading">读码情况</h2><span id="scan-state"></span></div>
+      <details id="scan-panel">
+        <summary><h2 id="scan-heading">读码情况</h2><span id="scan-state"></span></summary>
         <select id="scan-run" aria-label="选择扫码实验"><option value="">跟随最新</option></select>
         <p id="scan-identity"></p>
         <dl id="scan-summary" aria-label="读码统计">
@@ -126,66 +169,396 @@
         </dl>
         <ol id="scan-rows" aria-label="逐标签读码结果"></ol>
         <p id="scan-info" class="dim" role="status"></p>
-      </section>
-    </div>
-    <section id="task-panel" class="task-panel" aria-label="预设任务">
+      </details>
+  </div>
+  <div data-content="layers" hidden>
+    <section class="scene-card">
+      <h2>地图版本</h2>
+      <p id="map-identity" class="dim">—</p>
+      <div class="pose-title dim"><span id="map-status"></span><button type="button" id="focus-room" hidden>室内范围</button></div>
+      <p class="dim">定位地图 <span id="map-id">—</span></p>
+    </section>
+    <section id="inspection-panel" class="scene-card" hidden>
+      <details id="manual-preview">
+        <summary>巡检点与路线</summary>
+        <section>
+          <div class="pose-title"><h2>巡检点</h2><button id="new-point" type="button">新增点位</button></div>
+          <p id="inspection-empty" class="dim">选择一张缓存地图开始。</p>
+          <ol id="inspection-points"></ol>
+          <form id="point-editor" hidden>
+            <label>名称<input id="point-name" maxlength="60" required></label>
+            <div class="coordinates">
+              <label>X (m)<input id="point-x" type="number" step="any" required></label>
+              <label>Y (m)<input id="point-y" type="number" step="any" required></label>
+              <label>Z (m)<input id="point-z" type="number" step="any" required></label>
+            </div>
+            <div class="coordinates two">
+              <label>观察航向 (°)<input id="point-yaw" type="number" min="-180" max="180" step="any" value="0" required></label>
+              <label>停留 (s)<input id="point-dwell" type="number" min="0" max="3600" step="any" value="2" required></label>
+            </div>
+            <p class="dim">航向 0° 指向 +X，逆时针为正。Z 为地图坐标。</p>
+            <div class="group">
+              <button id="pick-point" type="button" aria-pressed="false">地图点选 XY</button>
+              <button id="use-position" type="button">使用当前位姿</button>
+            </div>
+            <div class="group">
+              <button type="submit" class="primary">保存点位</button>
+              <button id="cancel-point" type="button">取消</button>
+              <button id="delete-point" type="button" hidden>删除</button>
+            </div>
+          </form>
+        </section>
+        <section class="preview-panel">
+          <h2>路线预览</h2>
+          <p class="dim">从首个勾选点出发，按列表顺序，经巡航高度连接各点。</p>
+          <label>巡航 Z (m)<input id="cruise-z" type="number" step="any"></label>
+          <div class="group"><button id="generate-preview" type="button" class="primary">生成路线</button>
+          <button id="focus-preview" type="button">查看路线</button></div>
+          <p id="inspection-status" role="status"></p>
+          <ul id="preview-errors" aria-label="无法规划的点位或航段"></ul>
+          <p class="dim">仅保存在本机。静态点云预览不会派发任务。</p>
+        </section>
+      </details>
+    </section>
+    <section class="scene-card" id="map-layers" hidden>
+      <div class="pose-title"><h2>地图图层</h2><button type="button" id="show-all">全部显示</button></div>
+      <div id="map-regions" class="layers"></div>
+      <div id="map-layer-list" class="layers" role="group" aria-label="地图显示图层"></div>
+      <label><input type="checkbox" id="show-points" checked>车点位</label>
+    </section>
+    <section id="scene-walls" class="scene-card" hidden>
+      <h2>逐面显示</h2>
+      <div id="wall-list" class="layers" role="group" aria-label="墙面开关"></div>
+      <p id="wall-note" class="dim"></p>
+    </section>
+  </div>
+</aside>
+<dialog id="align">
+  <form id="align-form">
+    <div class="pose-title"><h2>坐标对齐</h2><button type="button" id="align-close">关闭</button></div><p id="align-pair"></p><p class="dim" id="align-source"></p>
+    <fieldset><legend>车图在无人机图中的外参</legend>
+      <label>X / m<input type="number" required step="any" id="a-x" value="0"></label>
+      <label>Y / m<input type="number" required step="any" id="a-y" value="0"></label>
+      <label>Z / m<input type="number" required step="any" id="a-z" value="0"></label>
+      <label>航向 / °<input type="number" required step="any" id="a-yawDeg" value="0"></label>
+    </fieldset>
+
+    <fieldset><legend>线端偏移 · 各自车体系 / m</legend>
+      <label>车体基准离地高度<input type="number" required step="any" id="a-height" value="0.2"></label>
+      <label>出线点 X<input type="number" required step="any" id="anchor-x" value="0"></label>
+      <label>出线点 Y<input type="number" required step="any" id="anchor-y" value="0"></label>
+      <label>出线点 Z<input type="number" required step="any" id="anchor-z" value="0"></label>
+      <label>挂线点 X<input type="number" required step="any" id="attach-x" value="0"></label>
+      <label>挂线点 Y<input type="number" required step="any" id="attach-y" value="0"></label>
+      <label>挂线点 Z<input type="number" required step="any" id="attach-z" value="0"></label>
+    </fieldset>
+
+    <fieldset><legend>同位校准 · 无人机相对车体的实测位姿</legend>
+      <label>前 / m<input type="number" required step="any" id="co-x" value="0"></label>
+      <label>左 / m<input type="number" required step="any" id="co-y" value="0"></label>
+      <label>上 / m<input type="number" required step="any" id="co-z" value="0.35"></label>
+      <label>相对航向 / °<input type="number" required step="any" id="co-yaw" value="0"></label>
+    </fieldset>
+    <button type="button" id="solve" title="使用当前两路位姿计算并保存本地外参">机车同位校准并保存</button><p id="align-msg" role="status"></p>
+    <div class="pose-title"><button type="button" id="restore">恢复默认</button><button class="primary" id="save">保存本地校准</button></div>
+  </form>
+</dialog>
+  </section>
+  <section id="stack-view" class="stack-page" aria-label="底座与任务">
+    <section id="stack-startup" class="stack-startup" aria-labelledby="stack-startup-title">
+  <h1 id="stack-startup-title">底座与任务控制台</h1>
+  <p id="stack-startup-detail" role="status">请通过本机仓库监控服务打开此页。</p>
+  <a href="http://127.0.0.1:8765/stack">打开本机控制台</a>
+</section>
+<div id="stack-console" hidden>
+  <div class="stack-workspace">
+    <!-- 左栏：底座控制区 -->
+    <section id="base-panel" class="stack-col" aria-label="底座控制区">
       <div class="pose-title">
-        <h2><label for="task-choice">预设任务</label></h2>
-        <span id="task-phase" role="status">待命</span>
-      </div>
-      <div id="task-base-banner" hidden><span id="task-base-text"></span><a href="/stack">底座控制台 →</a></div>
-      <select id="task-choice"><option value="">选择预设任务</option></select>
-      <p id="task-empty" class="dim"></p>
-      <div id="task-details" hidden>
-        <dl class="task-facts">
-          <div><dt>起飞方式</dt><dd id="task-trigger"></dd></div>
-          <div><dt>路线</dt><dd id="task-route"></dd></div>
-          <div id="task-damper-row" hidden><dt><label for="task-damper">减振球硬度</label></dt><dd><input id="task-damper" type="number" min="0" max="100" step="1" placeholder="未标注"></dd></div>
-          <div><dt>结束动作</dt><dd id="task-finish"></dd></div>
-        </dl>
-        <dl id="task-vertical" class="task-facts" hidden></dl>
-        <canvas id="task-diagram" role="img" aria-label="相对任务的飞行示意"></canvas>
-        <ol id="task-stops" aria-label="路线停留点" hidden></ol>
-        <div class="group">
-          <button id="task-focus" type="button">查看航线</button>
-          <button id="task-confirm" type="button" class="primary">确认任务，等待上电</button>
+        <h2>底座控制区</h2>
+        <button type="button" id="jump-mission" class="ghost-btn">前往任务 ↓</button>
+        <span id="stack-job-badge" class="pill" data-level="">底座空闲</span>
+        <div class="quick-restarts" role="group" aria-label="高频单模块重启">
+          <button id="btn-restart-ego" type="button" disabled class="quick-btn" data-restart-module="ego_planner">重启 ego_planner</button>
+          <button id="btn-restart-reloc" type="button" disabled class="quick-btn" data-restart-module="reloc">重启 reloc</button>
         </div>
       </div>
-      <p id="task-error" role="alert" hidden></p>
-      <div id="task-checks-bar" hidden aria-label="本趟闭环状态">
-        <span class="mini-check" id="tcheck-configure">装参：—</span>
-        <span class="mini-check" id="tcheck-prewind">预收：—</span>
-        <span class="mini-check" id="tcheck-carstop">停车：—</span>
-        <span class="mini-check" id="tcheck-recording">录包：—</span>
+
+      <div class="profile-box">
+        <div class="profile-row">
+          <label for="profile-select" class="sr-only">底座 Profile</label>
+          <select id="profile-select" aria-label="选择底座 Profile"></select>
+          <span id="profile-state-badge" class="pill" data-level="">未启动</span>
+        </div>
+        <p id="profile-desc" class="dim"></p>
+        <details id="profile-options">
+          <summary>所含模块与高级启动选项</summary>
+          <p id="profile-modules-list" class="dim mono-line"></p>
+          <div class="opt-grid">
+            <label><input type="checkbox" id="opt-live-grid"> 仅实时栅格（--live-grid-only）</label>
+            <label><input type="checkbox" id="opt-no-car-bag"> 关闭小车同步录包（--no-car-bag）</label>
+          </div>
+        </details>
+        <div class="profile-actions">
+          <button id="btn-profile-up" type="button" disabled class="primary">启动 Profile</button>
+          <button id="btn-profile-down" type="button" disabled class="warn-btn">停止该 Profile</button>
+          <button id="btn-stack-down-all" type="button" disabled class="danger-btn">停止全部底座</button>
+        </div>
+        <p id="stack-alert" class="alert-banner" role="alert" hidden></p>
       </div>
-      <div id="task-current" aria-label="任务运行终端">
+
+      <div class="section-subhead">
+        <h3>逐模块状态灯</h3>
+        <span class="dim">飞控守卫模块须着地上锁后停机</span>
+      </div>
+      <div id="module-grid" class="module-grid" aria-label="受管底座模块状态灯"></div>
+
+      <div class="term-box" id="stack-term" aria-label="底座操作日志">
         <div class="task-term-head">
-          <strong id="task-active-label">任务终端</strong>
+          <strong id="stack-term-label">底座操作终端</strong>
           <div class="task-term-actions">
-            <button id="task-cancel" type="button" hidden>取消任务</button>
-            <button id="task-stop" type="button" hidden>结束任务并收尾</button>
-            <button id="task-log-clear" type="button" title="清空当前终端显示">清空</button>
+            <button id="stack-log-clear" type="button" class="ghost-btn">清空</button>
           </div>
         </div>
         <div class="task-term-body">
-          <div id="task-log" role="log" aria-live="polite" aria-label="任务运行日志"></div>
-          <button id="task-log-bottom" type="button" hidden>↓ 回到最新</button>
+          <div id="stack-log" class="log-stream" role="log" aria-live="polite" aria-label="底座执行日志"></div>
         </div>
-        <p id="task-finish-hint" class="dim" hidden></p>
       </div>
-      <dialog id="task-auto-dialog">
-        <form method="dialog">
-          <h2>确认自动起飞任务</h2>
-          <p>保持飞机着地上锁，等页面提示预检通过。之后在定点模式用遥控器解锁，脚本将在<span id="task-delay">3</span> 秒后自动切 OFFBOARD 并起飞。</p>
-          <p id="task-vertical-confirm" hidden></p>
-          <div class="group">
-            <button value="cancel" autofocus>返回</button>
-            <button value="confirm" class="primary">确认自动起飞流程</button>
+    </section>
+
+    <!-- 右栏：任务派发区 -->
+    <section id="mission-panel" class="stack-col" aria-label="任务派发区">
+      <div class="pose-title">
+        <h2>任务派发区</h2>
+        <button type="button" id="jump-base" class="ghost-btn">返回底座 ↑</button>
+        <label id="mission-history-toggle"><input type="checkbox" id="show-history"> 显示历史测试</label>
+        <span id="mission-phase" class="pill" data-level="">待命</span>
+      </div>
+
+      <div id="base-gate" class="base-gate" data-ready="false" role="status">
+        <span id="base-gate-text">等待读取底座就绪状态…</span>
+        <button id="btn-select-profile" type="button" hidden>切至所需 Profile</button>
+      </div>
+
+      <div class="mission-form-box">
+        <div class="profile-row">
+          <select id="mission-choice" aria-label="选择任务"></select>
+          <select id="mission-execution" aria-label="运行方式" hidden>
+            <option value="attached">附着底座</option>
+            <option value="standalone">独立运行</option>
+          </select>
+        </div>
+        <dl class="mission-summary">
+          <div><dt>起飞</dt><dd id="mission-trigger"></dd></div>
+          <div><dt>地图</dt><dd id="mission-map" class="mono-line"></dd></div>
+          <div><dt>流程</dt><dd id="mission-route">—</dd></div>
+          <div><dt>结束</dt><dd id="mission-finish">—</dd></div>
+        </dl>
+        <canvas id="mission-diagram" role="img" aria-label="任务航线示意" hidden></canvas>
+        <ol id="mission-stops" aria-label="路线停留点" hidden></ol>
+        <div class="param-field" id="mission-damper-row" hidden>
+          <label for="mission-damper">减振球硬度（可选，0–100）</label>
+          <input type="number" id="mission-damper" min="0" max="100" step="1" placeholder="未标注">
+        </div>
+        <div id="mission-params" class="param-grid" aria-label="本趟任务参数"></div>
+        <div id="mission-car-opts" class="opt-grid" hidden>
+          <label for="opt-car-mode">M65 导航方式
+            <select id="opt-car-mode">
+              <option value="path">直线路径 · 0.15 m/s</option>
+              <option value="goal">单点导航 · 厂家自动速度</option>
+            </select>
+          </label>
+        </div>
+        <div id="mission-scan-opts" class="opt-grid" hidden>
+          <label for="opt-scan-save-frames">扫码存图
+            <select id="opt-scan-save-frames">
+              <option value="off">不存图</option>
+              <option value="failed">仅存失败</option>
+              <option value="all">全部存图</option>
+            </select>
+          </label>
+        </div>
+        <div id="mission-handfly-opts" class="opt-grid" hidden>
+          <label><input type="checkbox" id="opt-skip-prewind"> 跳过上锁预收（--no-prewind）</label>
+        </div>
+        <div class="mission-actions">
+          <button id="btn-mission-dispatch" type="button" class="primary" disabled>派发本趟任务（附着底座）</button>
+          <button id="mission-preview" type="button" hidden>查看 3D 航线</button>
+          <span id="mission-next-seq" class="dim"></span>
+        </div>
+        <p id="mission-error" class="alert-banner" role="alert" hidden></p>
+      </div>
+
+      <div class="section-subhead">
+        <h3>本趟闭环状态</h3>
+        <span id="checks-trip-tag" class="dim">等待派发</span>
+      </div>
+      <div id="trip-checks" class="checks-grid" aria-label="每趟四项闭环状态">
+        <article class="check-card" id="check-configure" data-state="pending">
+          <div class="check-head"><strong>装参回读</strong><span class="check-badge">待命</span></div>
+          <p class="check-detail">等待网关地面装参回读</p>
+        </article>
+        <article class="check-card" id="check-prewind" data-state="pending">
+          <div class="check-head"><strong>绞盘预收</strong><span class="check-badge">待命</span></div>
+          <p class="check-detail">等待绞盘串行预收</p>
+        </article>
+        <article class="check-card" id="check-carstop" data-state="pending">
+          <div class="check-head"><strong>小车停车复核</strong><span class="check-badge">待命</span></div>
+          <p class="check-detail">等待 M65 停车复核状态</p>
+        </article>
+        <article class="check-card" id="check-recording" data-state="pending">
+          <div class="check-head"><strong>录包配对</strong><span class="check-badge">待命</span></div>
+          <p class="check-detail">等待录包会话切换</p>
+        </article>
+      </div>
+
+      <div class="term-box" id="mission-term" aria-label="任务运行终端">
+        <div class="task-term-head">
+          <strong id="mission-active-label">任务终端</strong>
+          <div class="task-term-actions">
+            <button id="btn-mission-cancel" type="button" hidden>取消任务</button>
+            <button id="btn-mission-stop" type="button" hidden>结束本趟（保留底座）</button>
+            <button id="mission-log-clear" type="button" class="ghost-btn">清空</button>
           </div>
-        </form>
-      </dialog>
+        </div>
+        <div class="task-term-body">
+          <div id="mission-log" class="log-stream" role="log" aria-live="polite" aria-label="任务运行日志"></div>
+          <button id="mission-log-bottom" type="button" class="log-bottom-btn" hidden>↓ 回到最新</button>
+        </div>
+        <p id="mission-finish-hint" class="finish-hint" hidden></p>
+      </div>
+
+      <div class="history-box" aria-label="连续多趟历史记录">
+        <div class="section-subhead">
+          <h3>本会话连续趟次记录</h3>
+          <span id="history-count" class="dim">0 趟</span>
+        </div>
+        <div class="history-scroll">
+          <table class="history-table">
+            <thead>
+              <tr>
+                <th>趟次</th>
+                <th>任务与参数</th>
+                <th>装参 / 预收 / 停车 / 录包</th>
+                <th>结果</th>
+              </tr>
+            </thead>
+            <tbody id="trip-history-body">
+              <tr class="history-empty"><td colspan="4">尚无派发记录。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
     </section>
   </div>
+
+  <dialog id="mission-auto-dialog">
+    <form method="dialog">
+      <h2>确认派发自动起飞任务</h2>
+      <p id="mission-confirm-mode"></p>
+      <p id="mission-confirm-summary"></p>
+      <p id="mission-confirm-safety" class="dim"></p>
+      <div class="group">
+        <button value="cancel" autofocus>返回</button>
+        <button value="confirm" class="primary">确认派发本趟</button>
+      </div>
+    </form>
+  </dialog>
+</div>
+  </section>
+  <section id="car-view" hidden aria-label="小车控制台">
+    <template><main>
+<header>
+  <h1><i class="car-mark" aria-hidden="true"></i>M65 小车控制台</h1>
+  <button class="chip" id="c-map" aria-controls="maps" aria-expanded="false" title="切换地图"><b>当前地图</b>—</button>
+</header>
+<div class="status-bar" id="bar" aria-label="设备状态">
+  <span class="chip lamp" id="c-conn"><b>小车</b>连接中</span>
+  <span class="chip" id="c-batt"><b>电量</b>—</span>
+  <span class="chip" id="c-chg"><b>充电</b>—</span>
+  <span class="chip" id="c-loc"><b>定位</b>—</span>
+  <span class="chip" id="c-score" hidden><b>分数</b>—</span>
+  <span class="chip" id="c-nav"><b>导航</b>—</span>
+</div>
+<div class="workspace">
+  <section class="col-map" aria-label="地图和位姿">
+    <section class="card scene">
+      <div class="card-head scene-bar">
+        <h2>地图与实时激光</h2>
+        <div id="tools"><button id="b-follow" aria-pressed="false">跟随</button><button id="b-fit">全图</button><button id="b-rot">旋转</button><button id="b-layers" aria-pressed="false" aria-controls="layers">图层</button></div>
+      </div>
+      <div id="layers"><div id="layer-list"></div><div class="row"><button id="b-trail">清轨迹</button><button id="b-points">刷新点位</button></div></div>
+      <div id="viewport">
+        <canvas id="map" aria-label="小车地图"></canvas>
+        <div class="map-hud"><span id="c-cur" class="chip"><b>光标</b>—</span><div id="toast" role="status"></div></div>
+        <div class="legend"><span><i class="laser"></i>激光</span><span><i class="track"></i>轨迹</span><span><i class="route"></i>规划路径</span></div>
+<div class="sheet" id="confirm">
+  <h3 id="cf-title">—</h3>
+  <div id="cf-info">规划中…</div>
+  <div class="row"><button id="cf-cancel">取消</button><button class="go" id="cf-go" disabled>出发</button></div>
+</div>
+<div class="sheet" id="points">
+  <h3>去已存点位</h3>
+  <div id="point-list"></div>
+  <div class="row"><button id="pt-close">关闭</button></div>
+</div>
+<section class="sheet" id="maps" aria-labelledby="maps-title">
+  <h3 id="maps-title">切换地图</h3>
+  <label for="map-choice">车上保存的地图</label>
+  <select id="map-choice" disabled></select>
+  <div id="map-info" role="status"></div>
+  <div class="row">
+    <button id="map-close">关闭</button><button id="map-recheck" hidden>重新核对</button><button class="go" id="map-switch" disabled>切换</button>
+  </div>
+</section>
+<div class="sheet" id="reloc">
+  <h3>重定位</h3>
+  <div id="rl-info">—</div>
+  <div class="row">
+    <button id="rl-cancel">取消</button><button id="rl-raw">按拖的位姿</button><button class="go" id="rl-go">按微调后</button>
+  </div>
+</div>
+<div id="joy"><div id="knob"></div><button id="joy-speed">慢速</button></div>
+
+      </div>
+    </section>
+    <section class="card" id="pose-panel"><div class="card-head"><h2>当前位姿</h2><span id="phase"></span><span id="turn-rate" class="frame" title="车体角速度"></span><span class="frame">map</span></div>
+      <dl class="metrics"><div><dt>X / m</dt><dd id="m-x">—</dd></div><div><dt>Y / m</dt><dd id="m-y">—</dd></div><div><dt>航向 / °</dt><dd id="m-yaw">—</dd></div><div><dt>速度 / (m/s)</dt><dd id="m-vel">—</dd></div></dl>
+      <div class="sr-only"><span id="c-pose"><b>位姿</b>—</span><span id="c-vel"><b>速度</b>—</span></div>
+    </section>
+  </section>
+  <aside class="col-control">
+    <section class="card control" id="ctl"><h2>行车控制</h2>
+      <button id="b-stop" title="立即向小车发送停止指令"><span aria-hidden="true">■</span> 紧急停止</button>
+      <div class="row"><button id="b-pause">暂停</button><button id="b-resume">继续</button></div>
+      <h3>导航任务</h3><div class="row"><button class="primary" id="b-goal" aria-pressed="false">地图设目标</button><button class="primary" id="b-nav" aria-controls="points">选点位</button></div>
+      <h3>辅助维护</h3><div class="row"><button id="b-joy" aria-pressed="false">摇杆</button><button id="b-charge">回充</button><button id="b-reloc" aria-pressed="false">重定位</button></div>
+    </section>
+  </aside>
+</div>
+</main></template>
+    <p id="car-startup" role="status">正在读取 M65 配置…</p>
+  </section>
 </main>
+<aside id="winch-drawer" hidden aria-label="绕线器手动控制">
+  <div class="drawer-head"><span>手动控制</span><button id="winch-close" aria-label="关闭绕线器">关闭 ×</button></div>
+  <div id="auto-warning" hidden>板端自动收放中，手动接管将中止自动飞行。</div>
+  <section class="card control" id="winch-panel">
+      <div class="card-head"><h2>系留绕线器</h2><span id="winch-badge" class="badge lamp" data-level="muted">待探测</span></div>
+      <div class="winch-ownership"><span id="winch-owner" aria-live="polite">控制方待核对</span>
+        <button type="button" id="winch-take" disabled>手动接管绞盘</button><button type="button" id="winch-restore" hidden disabled>归还板端</button></div>
+      <dl class="winch-values"><div><dt>请求 DUTY</dt><dd id="winch-request">—</dd></div><div><dt>电脑写出</dt><dd id="winch-last-duty">—</dd></div><div><dt>写出时间</dt><dd id="winch-last-time">—</dd></div></dl>
+      <div id="winch-presets" role="group" aria-label="选择 DUTY 档位"></div>
+      <form id="winch-form">
+        <input id="winch-slider" type="range" min="0" max="500" step="1" value="100" aria-label="调节 DUTY，0 到 500" disabled>
+        <input id="winch-input" type="number" min="0" max="500" step="1" value="100" required aria-label="精确 DUTY，0 到 500" disabled>
+        <button id="winch-send" class="primary" type="button" disabled>按住输出</button><button type="button" id="winch-zero" disabled>回零</button>
+      </form>
+      <div class="endpoint"><span id="winch-endpoint">—</span><small><span id="winch-rtt">—</span> ms</small><button id="winch-probe" type="button" disabled>探测</button></div>
+      <p class="hint">接管会中止自动飞行。松手回零，设备无执行回执。</p>
+      <p id="winch-msg" role="status"></p>
+    </section>
+  <button id="drawer-car-stop" class="stop-car" disabled>小车紧急停止</button>
+</aside>
 </body>
 </html>

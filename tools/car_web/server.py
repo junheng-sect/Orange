@@ -44,7 +44,9 @@ class Handler(SimpleHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/api/winch/status":
             force = "1" in parse_qs(url.query).get("probe", [])
-            self.reply(200, self.winch.probe(force=force))
+            owner = (parse_qs(url.query).get("owner") == ["1"]
+                     and self.headers.get("Sec-Fetch-Site") in (None, "same-origin"))
+            self.reply(200, self.winch.probe(force=force, owner=owner))
         else:
             super().do_GET()
 

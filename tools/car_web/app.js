@@ -1,15 +1,38 @@
 'use strict';
+
+// 独立页面和联合控制台共用同一套连接与控车逻辑。只在独立入口自动启动。
+window.mountCar = function (host, urls, onState = () => {}) {
+const embedded = host !== document;
+const root = embedded ? host.attachShadow({ mode: 'open' }) : document;
+if (embedded) {
+  const css = document.createElement('link');
+  css.rel = 'stylesheet';
+  css.href = '/car.css';
+  const template = host.querySelector('template');
+  root.append(css);
+  if (template) root.append(template.content);
+  else root.append(...host.childNodes);
+  css.addEventListener('load', () => {
+    // 刚加载的样式会改变画布大小，按最终视口适配第一帧地图。
+    if (visible) {
+      view.fitted = false;
+      resize();
+    }
+  });
+  $('bar').prepend($('c-map'));
+  root.querySelector('.col-control').append($('pose-panel'));
+} else {
+  $('bar').append($('c-winch'));
+  root.querySelector('.col-control').append($('winch-panel'));
+}
+let visible = !embedded;
+function $(id) {
+  return root.getElementById(id);
+}
 // 小车网页控制台。浏览器直接连车端 rosbridge（Melodic，rosbridge_server 0.11.16），没有后端。
 // 阶段 1：只读显示。阶段 2：停止、暂停/继续、点地图设目标、按点位导航、摇杆；
 // 发目标前先用 /get_plan_movebase 规划（不动车），再按车身轮廓做碰撞检查，确认后才发。
 // 阶段 3：手动重定位（拖出初值，网页里用激光和地图局部匹配微调，再调 /set_relocation）、回充（/autocharge）。
-// config.local.js supplies only the endpoints intended for this browser.
-const WS_URLS = (() => {
-  const explicit = new URLSearchParams(location.search).get('ws');
-  if (explicit) return [explicit];
-  const configured = window.CAR_ROSBRIDGE_URLS;
-  return Array.isArray(configured) && configured.length ? configured : ['ws://spirit.local:9090'];
-})();
 // base_footprint→scan 只有 z=0.2（2026-10-18 实测 /tf），平面上和车体原点重合。
 // /tracked_pose 就是 map→base_footprint，激光直接按它投到地图上。
 const POSE_STALE_MS = 2000;
@@ -66,22 +89,39 @@ function savePrefs(key, v) {
 }
 
 // ---------- 订阅 ----------
-const ros = new Rosbridge(WS_URLS, onConnState);
+const ros = new window.CarRosbridge(urls, onConnState);
+const maps = window.CarRosbridge.createMapControls({
+  $, st, ros, navBusy, relocating, driving: () => Boolean(joyTimer), setChip, toast,
+  clearMapContext, displayMap, loadPoints, applyLayerSubs,
+});
 
-ros.subscribe('/map', 'nav_msgs/OccupancyGrid', onMap, 1000);
-ros.subscribe('/tracked_pose', 'geometry_msgs/PoseStamped', onPose);
-ros.subscribe('/clean_pnc/global_planner/plan', 'nav_msgs/Path', onPath, 500);
+// 保留系留视图的角度、数据时效与定位约定。只共享轻量状态，不传入 2D 画布和占据栅格。
+const car = {
+  online: false, session: 0, pose: null, floor: null, points: [], speed: null,
+  loc: null, androidLoc: null, charge: null, battery: null,
+  fresh: () => car.online && !!car.pose && performance.now() - car.pose.at < 1500,
+  locLost: () => car.loc === 1 || car.androidLoc === 9,
+  localized: () => car.fresh() && (car.loc !== null || car.androidLoc !== null)
+    && (car.loc === null || [3, 13].includes(car.loc)) && (car.androidLoc === null || car.androidLoc === 10),
+};
+
+ros.subscribe('/tracked_pose', 'geometry_msgs/PoseStamped', onPose, embedded ? 100 : 0);
 ros.subscribe('/navigation_status', 'map_msgs/NavigationStatusResult', onNav);
 ros.subscribe('/power_report', 'std_msgs/Int16', onPower);
 ros.subscribe('/location_status', 'std_msgs/Int16', onLoc);
 ros.subscribe('/raw_odom', 'nav_msgs/Odometry', onOdom, 200);
-ros.subscribe('/clean_pnc/cost_map/global_costmap', 'nav_msgs/OccupancyGrid', (m) => {
-  if (mapChange) return;
-  st.gcost = { ...gridToImage(m, costColor), data: m.data };
-  redraw();
-}, 2000);
-ros.subscribe('/current_floormap', 'map_msgs/RobotFloorMap', onFloor);
-ros.subscribe('/androidmsg_mapstatus', 'std_msgs/Int16', onMapLoad);
+ros.subscribe('/androidmsg_locationstatus', 'std_msgs/Int16', m => {
+  if (maps.changing) return;
+  car.androidLoc = m.data;
+  onState(car);
+});
+ros.subscribe('/current_floormap', 'map_msgs/RobotFloorMap', m => {
+  if (!car.floor || m.mapId !== car.floor.mapId || m.floorId !== car.floor.floorId) car.session++;
+  car.floor = m;
+  maps.onFloor(m);
+  onState(car);
+});
+ros.subscribe('/androidmsg_mapstatus', 'std_msgs/Int16', maps.onMapLoad);
 ros.subscribe('/map_status', 'std_msgs/Int16', (m) => { st.mapMode = m.data; });
 ros.subscribe('/androidmsg_chargestatus', 'std_msgs/Int16', onCharge);
 ros.subscribe('/androidmsg_navigationstatus', 'std_msgs/Int16', onTaskStatus);
@@ -92,13 +132,29 @@ ros.advertise('/cmd_vel', 'geometry_msgs/Twist');
 ros.advertise('/autocharge', 'std_msgs/Int16');
 
 // 激光、代价图、定位分数数据量大，只在图层打开时订阅；重定位要用激光，期间强制订阅。
+function onGlobalCostmap(m) {
+  if (maps.changing) return;
+  st.gcost = { ...gridToImage(m, costColor), data: m.data };
+  redraw();
+}
+
 function applyLayerSubs() {
-  const scan = layers.scan || relocating();
+  const showing = visible && !document.hidden;
+  const scan = showing && (layers.scan || relocating());
+  // 切图中必须继续等待 /map、加载状态和车图 ID。切回车控页只恢复订阅，不重发指令。
+  toggleSub(showing || maps.changing, '/map', 'nav_msgs/OccupancyGrid', maps.onMap, 1000);
+  toggleSub(showing, '/clean_pnc/cost_map/global_costmap', 'nav_msgs/OccupancyGrid', onGlobalCostmap, 2000);
+  toggleSub(showing && layers.path, '/clean_pnc/global_planner/plan', 'nav_msgs/Path', onPath, 500);
   toggleSub(scan, '/scan', 'sensor_msgs/LaserScan', onScan, 200);
-  toggleSub(layers.costmap, '/clean_pnc/cost_map/local_costmap', 'nav_msgs/OccupancyGrid', onCostmap, 500);
-  toggleSub(layers.score, '/local_global_score', 'std_msgs/Float64MultiArray', onScore, 500);
+  toggleSub(showing && layers.costmap, '/clean_pnc/cost_map/local_costmap', 'nav_msgs/OccupancyGrid', onCostmap, 500);
+  toggleSub(showing && layers.score, '/local_global_score', 'std_msgs/Float64MultiArray', onScore, 500);
   if (!scan) st.scan = null;
-  if (!layers.costmap) st.costmap = null;
+  if (!showing || !layers.costmap) st.costmap = null;
+  if (!showing || !layers.path) st.path = [];
+  if (!showing) {
+    maps.forgetEarlyGrid();
+    st.gcost = null;
+  }
   $('c-score').hidden = !layers.score;
 }
 
@@ -116,18 +172,18 @@ function onConnState(s, host) {
   if (s === 'open') setChip('c-conn', '已连接 ' + host, 'ok');
   else if (s === 'connecting') setChip('c-conn', '连接中', 'warn');
   else setChip('c-conn', '断开，重连中', 'bad');
-  if (s === 'closed') onMapDisconnect();
-  if (s === 'open' && $('maps').classList.contains('open')) loadMapCatalog();
-}
-
-function onMap(m) {
-  if (mapChange) {
-    mapChange.grid = m;
-    finishMapChange();
-    return;
+  car.online = s === 'open';
+  $('b-stop').disabled = !car.online;
+  for (const btn of $('ctl').querySelectorAll('button:not(#b-stop)')) btn.disabled = !car.online || maps.changing;
+  if (s === 'closed') {
+    car.session++;
+    car.battery = car.charge = car.floor = car.speed = st.charge = null;
+    setChip('c-batt', '—');
+    setChip('c-chg', '—');
+    maps.onMapDisconnect();
   }
-  if (st.map) recentGrid = { msg: m, time: performance.now() };
-  displayMap(m);
+  if (car.online && $('maps').classList.contains('open')) maps.loadMapCatalog();
+  onState(car);
 }
 
 function displayMap(m) {
@@ -136,22 +192,26 @@ function displayMap(m) {
   const changed = !st.map || st.map.key !== key;
   st.map = { ...gridToImage(m, mapColor), key, data: m.data };
   if (changed) {
-    loadPoints();
-    fitView();
+    if (st.floor && pointsFloor !== st.floor) loadPoints();
+    if (visible && W && H) fitView();
+    else view.fitted = false;
   }
   redraw();
 }
 
 function onCostmap(m) {
-  if (mapChange) return;
+  if (maps.changing) return;
   st.costmap = gridToImage(m, costColor);
   redraw();
 }
 
 function onPose(m) {
-  if (mapChange) return;
+  if (maps.changing) return;
   const p = m.pose;
   const pose = { x: p.position.x, y: p.position.y, yaw: yawOf(p.orientation), t: performance.now() };
+  if (![pose.x, pose.y, pose.yaw].every(Number.isFinite)) return;
+  car.pose = { x: pose.x, y: pose.y, yawDeg: pose.yaw * 180 / Math.PI, at: pose.t };
+  onState(car);
   const last = st.trail[st.trail.length - 1];
   if (!last || Math.hypot(pose.x - last[0], pose.y - last[1]) > 0.03) {
     st.trail.push([pose.x, pose.y]);
@@ -164,20 +224,20 @@ function onPose(m) {
 }
 
 function onScan(m) {
-  if (mapChange) return;
+  if (maps.changing) return;
   st.scan = m;
   redraw();
 }
 
 function onPath(m) {
-  if (mapChange) return;
+  if (maps.changing) return;
   st.path = m.poses.map((p) => [p.pose.position.x, p.pose.position.y]);
   redraw();
 }
 
 // status：1 进行中，2 到达。强停后会一直停在 1，没有「取消」状态。
 function onNav(m) {
-  if (mapChange) return;
+  if (maps.changing) return;
   st.nav = { ...m, t: performance.now() };
   if (m.status === 2) {
     st.stopped = false;
@@ -199,14 +259,17 @@ function updateNavChip() {
 }
 
 function onPower(m) {
-  const v = m.data;
+  const v = car.battery = m.data;
+  onState(car);
   setChip('c-batt', v + '%', v > 30 ? 'ok' : v > 15 ? 'warn' : 'bad');
 }
 
 // 3/13 正常，1 丢失。重启后旧位姿错了也会报正常，真假要看定位分数。
 function onLoc(m) {
   const v = m.data;
-  st.loc = v;
+  if (maps.changing) return;
+  car.loc = st.loc = v;
+  onState(car);
   setChip('c-loc', locText(v), v === 3 || v === 13 ? 'ok' : v === 1 ? 'bad' : 'warn');
 }
 
@@ -220,7 +283,8 @@ const CHARGING = new Set([45, 46, 47, 48]);
 
 function onCharge(m) {
   const v = m.data;
-  st.charge = v;
+  car.charge = st.charge = v;
+  onState(car);
   setChip('c-chg', CHARGE_TEXT[v] || '状态 ' + v, CHARGING.has(v) ? 'ok' : v === 44 ? 'bad' : '');
   if (st.charging && CHARGING.has(v)) endCharging('已对上桩，开始充电', true);
 }
@@ -260,6 +324,9 @@ function onScore(m) {
 
 function onOdom(m) {
   const t = m.twist.twist;
+  car.speed = Number.isFinite(t.linear.x) ? t.linear.x : null;
+  onState(car);
+  if (!Number.isFinite(t.angular?.z) || !Number.isFinite(car.speed)) return;
   st.vel = { v: t.linear.x, w: t.angular.z, time: performance.now() };
   $('m-vel').textContent = t.linear.x.toFixed(2);
   $('turn-rate').textContent = '角速度 ' + deg(t.angular.z) + '°/s';
@@ -267,9 +334,10 @@ function onOdom(m) {
 }
 
 // 车端每次调用都会 check_map 重读地图 json，所以只在连上和地图变化时调用。
-let pointsRequest = 0;
+let pointsRequest = 0, pointsFloor = null;
 async function loadPoints() {
-  if (mapChange || !st.floor || !st.map) return;
+  if (maps.changing || !st.floor) return;
+  pointsFloor = st.floor;
   const request = ++pointsRequest;
   try {
     const r = await ros.call('/list_navi_points');
@@ -279,10 +347,41 @@ async function loadPoints() {
                                      yaw: p.z * Math.PI / 180, sys });
     st.points = [...(r.list_navi_points || []).map(conv(false)),
                  ...(r.list_system_points || []).map(conv(true))];
+    car.points = (r.list_navi_points || []).map(p => ({
+      id: p.point_id, name: p.point_name, x: p.x, y: p.y, yawDeg: p.z,
+    }));
+    onState(car);
     redraw();
   } catch (e) {
-    if (request === pointsRequest) toast('导航点读取失败：' + e.message);
+    if (request !== pointsRequest) return;
+    pointsFloor = null;
+    toast('导航点读取失败：' + e.message);
   }
+}
+
+function clearMapContext() {
+  ++pointsRequest;
+  pointsFloor = null;
+  car.pose = car.loc = car.androidLoc = null;
+  car.points = [];
+  onState(car);
+  st.map = st.costmap = st.gcost = st.pose = st.scan = st.nav = st.active = null;
+  st.path = []; st.points = []; st.trail = [];
+  st.loc = null;
+  $('point-list').replaceChildren();
+  $('points').classList.remove('open');
+  joyRelease();
+  $('joy').classList.remove('open');
+  setPressed('b-joy', false);
+  closeConfirm();
+  closeReloc();
+  setPickMode(null);
+  setFollow(false);
+  updatePoseChip();
+  setChip('c-loc', '—');
+  setChip('c-score', '—');
+  setChip('c-cur', '—');
+  updateNavChip();
 }
 
 // ---------- 栅格 ----------
@@ -364,9 +463,10 @@ let dpr = 1, W = 0, H = 0, dirty = false;
 function resize() {
   dpr = window.devicePixelRatio || 1;
   const previousCenter = s2w(W / 2, H / 2);
-  W = $('viewport').clientWidth;
-  H = $('viewport').clientHeight;
-  if (!W || !H) return;
+  const viewport = $('viewport');
+  if (!visible || !viewport.clientWidth || !viewport.clientHeight) return;
+  W = viewport.clientWidth;
+  H = viewport.clientHeight;
   cv.width = W * dpr;
   cv.height = H * dpr;
   if (view.follow && st.pose) centerOn(st.pose.x, st.pose.y);
@@ -376,13 +476,14 @@ function resize() {
 }
 
 function redraw() {
-  if (dirty) return;
+  if (dirty || !visible || document.hidden) return;
   dirty = true;
   requestAnimationFrame(draw);
 }
 
 function draw() {
   dirty = false;
+  if (!visible || !W || !H) return;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.fillStyle = '#111b25';
   ctx.fillRect(0, 0, W, H);
@@ -803,10 +904,12 @@ function sendOrWarn(topic, msg) {
 
 function stopAll() {
   joyRelease();
-  if (!sendOrWarn('/navi_stop', { data: 5 })) return;
-  // 停止要可靠：再补发两次，重复的 5 没有副作用。
-  setTimeout(() => ros.publish('/navi_stop', { data: 5 }), 100);
-  setTimeout(() => ros.publish('/navi_stop', { data: 5 }), 200);
+  if (!sendOrWarn('/navi_stop', { data: 5 })) return false;
+  // 仅向当前连接补发两次，不向重连后的设备补发旧指令。
+  const ws = ros.ws;
+  const repeat = () => { if (ros.ws === ws) ros.publish('/navi_stop', { data: 5 }); };
+  setTimeout(repeat, 100);
+  setTimeout(repeat, 200);
   st.stopped = true;
   st.active = null;
   st.charging = null;  // /navi_stop 5 也会让驱动退出对桩模式（manager 发 motionmode 2）
@@ -816,6 +919,7 @@ function stopAll() {
   updateNavChip();
   toast('已发停止', true);
   redraw();
+  return true;
 }
 
 function navBusy() {
@@ -1313,7 +1417,8 @@ function joyRelease() {
 }
 
 $('joy').addEventListener('pointerdown', (e) => {
-  if (e.target.id === 'joy-speed' || joyTimer || mapChange) return;
+  if (e.button !== 0 || !e.isPrimary || !visible || !ros.isOpen() || document.hidden) return;
+  if (e.target.id === 'joy-speed' || joyTimer || maps.changing) return;
   if (navBusy()) return toast('导航进行中，先按停止再用摇杆');
   $('joy').setPointerCapture(e.pointerId);
   joyMove(e);
@@ -1324,8 +1429,12 @@ $('joy').addEventListener('pointermove', (e) => {
   if (joyTimer) joyMove(e);
 });
 for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) $('joy').addEventListener(type, joyRelease);
+addEventListener('blur', joyRelease);
+addEventListener('pagehide', joyRelease);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) joyRelease();
+  applyLayerSubs();
+  if (!document.hidden) resize();
 });
 $('joy-speed').textContent = JOY_SPEEDS[0].label;
 $('joy-speed').onclick = () => {
@@ -1404,8 +1513,8 @@ $('b-joy').onclick = () => {
   if (open) showViewport();
 };
 addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
-  if ($('maps').classList.contains('open')) return closeMapPanel();
+  if (!visible || e.key !== 'Escape' || (embedded && document.activeElement !== host)) return;
+  if ($('maps').classList.contains('open')) return maps.closeMapPanel();
   setPickMode(null);
   closeConfirm();
   closeReloc();
@@ -1413,10 +1522,6 @@ addEventListener('keydown', (e) => {
 });
 
 // ---------- 状态栏 ----------
-function $(id) {
-  return document.getElementById(id);
-}
-
 function setChip(id, text, level = '') {
   const el = $(id);
   el.lastChild.textContent = text;
@@ -1446,15 +1551,45 @@ function toast(text, info = false) {
 
 // 位姿超时要靠定时检查：车端重定位后约 2.3 s 不发 /tracked_pose。
 setInterval(() => {
+  if (!visible) return;
   updatePoseChip();
-  if ($('maps').classList.contains('open')) updateMapPanel();
+  if ($('maps').classList.contains('open')) maps.updateMapPanel();
   if (st.pose && performance.now() - st.pose.t > POSE_STALE_MS) redraw();
 }, 500);
 
 // 放到最后：applyLayerSubs 要读上面才声明的拖动和重定位状态。
 applyLayerSubs();
-initMapControls();
 new ResizeObserver(resize).observe($('viewport'));
 addEventListener('resize', resize);
 resize();
-ros.connect();
+if (urls.length) queueMicrotask(() => ros.connect());
+else onConnState('closed');
+
+function setVisible(value) {
+  if (value === visible) return;
+  visible = value;
+  if (!visible) {
+    joyRelease();
+    ptrs.clear();
+    pinch = null;
+    closeConfirm();
+    closeReloc();
+    setPickMode(null);
+    $('points').classList.remove('open');
+    $('joy').classList.remove('open');
+    setPressed('b-joy', false);
+    maps.closeMapPanel();
+  } else {
+    resize();
+  }
+  applyLayerSubs();
+}
+return { setVisible, stop: stopAll, release: joyRelease };
+};
+
+if (!document.getElementById('car-view')) {
+  const explicit = new URLSearchParams(location.search).get('ws');
+  const configured = window.CAR_ROSBRIDGE_URLS;
+  const defaults = Array.isArray(configured) && configured.length ? configured : ['ws://spirit.local:9090'];
+  window.mountCar(document, explicit ? [explicit] : defaults);
+}

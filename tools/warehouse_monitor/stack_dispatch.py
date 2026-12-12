@@ -95,6 +95,7 @@ class StackManager:
             boot=board.get("boot") if isinstance(board, dict) else None,
             profiles=profiles,
             profileStates=profile_states,
+            stackHealth={"winch": health.get("winch")} if health and online else {},
             readyProfiles=ready_profiles,
             modules=modules,
             job=job,

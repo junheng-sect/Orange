@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shlex
 import sys
 from threading import Lock
 import time
@@ -47,7 +48,7 @@ def csp_connect_sources(urls):
 
 
 def resolve_car_ws_urls(cli_urls, repo_root):
-    raw = cli_urls or os.environ.get("CAR_ROSBRIDGE_URLS")
+    raw = cli_urls or os.environ.get("CAR_ROSBRIDGE_URLS") or os.environ.get("CAR_ROSBRIDGE_URL")
     if isinstance(raw, str):
         raw = json.loads(raw) if raw.strip().startswith("[") else [raw]
     if not raw:
@@ -56,6 +57,15 @@ def resolve_car_ws_urls(cli_urls, repo_root):
             match = re.search(r"window\.CAR_ROSBRIDGE_URLS\s*=\s*(\[[^;]*?\])\s*;?\s*$", path.read_text(), re.M)
             if match:
                 raw = ast.literal_eval(match[1])
+    # Preserve the multi-address local JS list before falling back to .env.
+    env = Path(repo_root) / ".env"
+    if not raw and env.is_file() and not os.environ.get("CAR_HOST"):
+        for line in env.read_text().splitlines():
+            key, _, value = line.partition("=")
+            if key.strip() in {"CAR_ROSBRIDGE_URL", "CAR_ROSBRIDGE_URLS"}:
+                raw = shlex.split(value, comments=True)
+                if raw:
+                    break
     if not raw:
         host = os.environ.get("CAR_HOST", "spirit.local")
         raw = [host if "://" in host else "ws://" + host + ("" if urlsplit("//" + host).port else ":9090")]
@@ -153,8 +163,9 @@ class CarWebWinch:
     def __init__(self, port):
         self.port = port
 
-    def probe(self, force=False):
-        return self._request("GET", "/api/winch/status" + ("?probe=1" if force else ""))[1]
+    def probe(self, force=False, *, owner=False):
+        query = "?probe=1" if force else "?owner=1" if owner else ""
+        return self._request("GET", "/api/winch/status" + query)[1]
 
     def command(self, action, body):
         from manual_control import ACTIONS

@@ -1,5 +1,10 @@
 'use strict';
 
+window.CarRosbridge.createMapControls = function ({
+  $, st, ros, navBusy, relocating, driving, setChip, toast,
+  clearMapContext, displayMap, loadPoints, applyLayerSubs,
+}) {
+
 // /publish_map 没有业务返回值。用车端分别上报的地图身份、加载状态和栅格核对结果。
 let mapChange = null;
 let recentGrid = null; // App 切图时，新的 /map 可能先于 /current_floormap 到达
@@ -28,7 +33,7 @@ function switchBlocked() {
   if (st.charging || DOCKING_TASKS.has(st.task)) return '正在回充对桩，结束后可切换';
   if (navBusy() || ACTIVE_NAV_TASKS.has(st.task)) return '正在导航，停止后可切换';
   if (relocating()) return '请先结束重定位';
-  if (joyTimer) return '请先松开摇杆';
+  if (driving()) return '请先松开摇杆';
   if (!st.vel || performance.now() - st.vel.time > 2000) return '等待小车速度更新';
   if (Math.abs(st.vel.v) > 0.02 || Math.abs(st.vel.w) > 0.05) return '小车移动中，停稳后可切换';
   return '';
@@ -141,29 +146,6 @@ function initMapControls() {
   };
 }
 
-function clearMapContext() {
-  ++pointsRequest;
-  recentGrid = null;
-  recentLoad = null;
-  st.map = st.costmap = st.gcost = st.pose = st.scan = st.nav = st.active = null;
-  st.path = []; st.points = []; st.trail = [];
-  st.loc = null;
-  $('point-list').replaceChildren();
-  $('points').classList.remove('open');
-  joyRelease();
-  $('joy').classList.remove('open');
-  setPressed('b-joy', false);
-  closeConfirm();
-  closeReloc();
-  setPickMode(null);
-  setFollow(false);
-  updatePoseChip();
-  setChip('c-loc', '—');
-  setChip('c-score', '—');
-  setChip('c-cur', '—');
-  updateNavChip();
-}
-
 function armMapTimeout(change) {
   clearTimeout(change.timer);
   change.uncertain = '';
@@ -183,8 +165,9 @@ function beginMapChange(target) {
   if (mapChange) clearTimeout(mapChange.timer);
   mapChange = { target, grid: null, load: null, recheck: false };
   mapFeedback = '';
+  recentGrid = recentLoad = null;
   clearMapContext();
-  for (const b of document.querySelectorAll('#ctl button:not(#b-stop)')) b.disabled = true;
+  for (const b of $('ctl').querySelectorAll('button:not(#b-stop)')) b.disabled = true;
   setChip('c-map', mapLabel(st.floor) + ' · 加载中', 'warn');
   armMapTimeout(mapChange);
   updateMapPanel();
@@ -200,6 +183,16 @@ function refreshMapTopics(topics) {
   }
 }
 
+function onMap(m) {
+  if (mapChange) {
+    mapChange.grid = m;
+    finishMapChange();
+    return;
+  }
+  if (st.map) recentGrid = { msg: m, time: performance.now() };
+  displayMap(m);
+}
+
 function onFloor(m) {
   const previous = st.floor;
   st.floor = m;
@@ -209,14 +202,20 @@ function onFloor(m) {
   }
   if (previous && mapKey(previous) !== mapKey(m) &&
       (!mapChange || (!mapChange.recheck && mapKey(mapChange.target) !== mapKey(m)))) {
-    const earlyGrid = recentGrid, earlyLoad = recentLoad;
-    beginMapChange(m);
-    const since = performance.now() - MAP_WAIT_MS;
-    if (earlyGrid && earlyGrid.time >= since) mapChange.grid = earlyGrid.msg;
-    if (earlyLoad && earlyLoad.time >= since) mapChange.load = earlyLoad.code;
+    // 在首次打开 2D 视图之前，只接收车图身份与原生位姿，不等待从未订阅的栅格。
+    if (!st.map && !mapChange && !ros.subs.has('/map')) {
+      clearMapContext();
+      loadPoints();
+    } else {
+      const earlyGrid = recentGrid, earlyLoad = recentLoad;
+      beginMapChange(m);
+      const since = performance.now() - MAP_WAIT_MS;
+      if (earlyGrid && earlyGrid.time >= since) mapChange.grid = earlyGrid.msg;
+      if (earlyLoad && earlyLoad.time >= since) mapChange.load = earlyLoad.code;
+    }
   }
   if (mapChange) finishMapChange();
-  else if (!previous && st.map) loadPoints();
+  else if (!previous) loadPoints();
   if (mapKey(previous) !== mapKey(m) || mapLabel(previous) !== mapLabel(m)) {
     if (!mapChange) setChip('c-map', mapLabel(m), 'ok');
     else setChip('c-map', mapLabel(m) + (mapChange.uncertain ? ' · 待确认' : ' · 加载中'), 'warn');
@@ -242,7 +241,8 @@ function finishMapChange() {
   clearTimeout(change.timer);
   mapChange = null;
   displayMap(change.grid);
-  for (const b of document.querySelectorAll('#ctl button:not(#b-stop)')) b.disabled = false;
+  applyLayerSubs();
+  for (const b of $('ctl').querySelectorAll('button:not(#b-stop)')) b.disabled = false;
   setChip('c-map', mapLabel(st.floor), 'ok');
   mapFeedback = (matched ? '已切换至「' : '车端当前使用「') + mapLabel(st.floor) + '」。请核对定位，必要时点「重定位」。';
   renderMapChoices();
@@ -251,6 +251,7 @@ function finishMapChange() {
 
 function onMapDisconnect() {
   ++catalogRequest;
+  recentGrid = recentLoad = null;
   catalog = [];
   catalogStatus = '小车未连接';
   mapFeedback = '';
@@ -268,3 +269,11 @@ function onMapDisconnect() {
   }
   renderMapChoices();
 }
+
+initMapControls();
+return {
+  get changing() { return Boolean(mapChange); },
+  onFloor, onMapLoad, onMap, onMapDisconnect, loadMapCatalog, closeMapPanel, updateMapPanel,
+  forgetEarlyGrid() { recentGrid = recentLoad = null; },
+};
+};

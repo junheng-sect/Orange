@@ -1,4 +1,4 @@
-(() => {
+export function startScans() {
   const byId = id => document.getElementById(id);
   const picker = byId("scan-run");
   const list = byId("scan-rows");
@@ -121,4 +121,4 @@
   window.addEventListener("pageshow", resume);
   window.addEventListener("pagehide", pause);
   void poll();
-})();
+}

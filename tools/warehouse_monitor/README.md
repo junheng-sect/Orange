@@ -1,24 +1,35 @@
-# 仓库无人机巡检
+# Orange 空地控制台
 
-在当前 Orange 检出中执行 `export ORANGE_ROOT="$(git rev-parse --show-toplevel)"`，下文命令以此定位仓库。
+| 入口 | 功能 |
+| --- | --- |
+| [实时态势](http://localhost:8765/) | 空地三维地图、相机、扫码、巡检预览和坐标校准 |
+| [底座与任务](http://localhost:8765/stack) | 唯一任务派发入口、模块启停、终端、闭环状态与趟次记录 |
+| [小车控制台](http://localhost:8765/car) | M65 二维地图、切图、规划、摇杆、重定位与回充 |
+| [独立小车页](http://localhost:8080/) | 单独运行 `car-web` 后，可供同网段设备控车和手动控线 |
 
-网页、地图缓存和巡检点库运行在打开浏览器的电脑。实时监看时，该电脑通过 SSH 直接连接 Orange Pi，板端从现有 ROS 节点读取数据。浏览器和板端遥测端口均只监听环回地址，三维视图需要 WebGL 2。
+主站只监听本机环回地址。Ubuntu 和 Mac 均可独立部署，同时监看同一块 Orange Pi。三维地图需要 WebGL 2。**小车由各浏览器直连，没有跨设备驾驶锁**，现场一次由一人操作。所有连上 M65 的页面都能发送小车停止指令。跨电脑交接绞盘时，先在原电脑点「归还板端」，再在新电脑接管。关闭页面只会结束页面会话。
+
+从完整检出运行板端命令时，可先执行 `export ORANGE_ROOT="$(git rev-parse --show-toplevel)"`。桌面发布包不包含完整板端工作空间。
 
 ## macOS 直连部署
 
-在 Mac 上运行以下命令。需要 Python 3.11 或更新版本、Git，以及能通过 SSH 公钥登录 Orange Pi 的 Mac 账户。浏览器可用 Safari 或 Chrome。Mac 运行网页和点云处理无需 Ubuntu、Docker 或 ROS。
+Mac 需要 Python 3.11 或更新版本、SSH 公钥登录及能访问设备的网络。可使用 Safari 或 Chrome。Mac 直接连接 Orange Pi、M65 和绕线器，无需 Ubuntu 在线，也无需本机安装 ROS、Docker 或 systemd。
+
+使用同一版本的 Orange 仓库或桌面发布包，进入 `tools/warehouse_monitor`。若要观看相机，安装 [GStreamer](https://formulae.brew.sh/formula/gstreamer)、[PyGObject](https://formulae.brew.sh/formula/pygobject3) 和 [OpenCV contrib](https://pypi.org/project/opencv-contrib-python-headless/)。使用与 Homebrew 的 gi 绑定匹配的 Python 创建虚拟环境，避免同时安装多个 cv2 包。
 
 ```bash
-git clone --branch orange https://github.com/junheng-sect/Orange.git
-cd Orange/tools/warehouse_monitor
-python3 -m venv .venv
+brew install python gstreamer pygobject3
+"$(brew --prefix)/bin/python3" -m venv --system-site-packages .venv
 source .venv/bin/activate
-python3 -m pip install -r requirements.txt
+python3 -m pip install -r requirements.txt opencv-contrib-python-headless
+python3 -B check_desktop.py
 ```
 
-已有仓库时，在 `orange` 分支执行 `git pull --ff-only origin orange`，再进工具目录。
+自检只检查资源、依赖及配置解析，不能证明 SSH、TCP 或实机就绪。若不使用相机，仅需 `requirements.txt` 中的 Python 依赖。每台电脑分别配置以下连接。
 
-首次连接使用 SSH 别名 `orange` 核对板端指纹。在线监控和地图同步使用公钥登录。桌面端按 `--host`、`ORANGE_SSH_HOST`、`orange` 的顺序选主机。`ORANGE_REMOTE_ROOT` 默认为板端的 `~/orange`，也支持远端绝对路径或相对于远端家目录的路径。两个变量均可写在当前 Orange 检出根目录的私有 `.env`，进程环境优先。地图来自远端登录账户的 `~/test_data/mapping`。
+1. 确认 SSH 别名 `orange` 指向同一个板端账号。桌面按 `--host`、`ORANGE_SSH_HOST`、`orange` 的顺序选主机。在检出或解压目录根部私有 `.env` 中填写 `ORANGE_REMOTE_ROOT="~/catkin_ws"`，以实际板端路径为准。省略该字段的兼容默认值为 `~/orange`。
+2. 按[小车端点配置](../car_web/README.md#rosbridge-端点配置)准备私有 `tools/car_web/config.local.js`。Mac 浏览器必须能直达 M65。`tools/car_web/winch.local.json` 的 host 和 port 须与板端授权脚本读取的地址一致。不要在电脑之间复制控制会话文件。
+3. 用下述命令同步所需地图，再启动主站。地图来自远端登录账户的 `~/test_data/mapping`，两台电脑分别保存缓存、巡检点及本地显示校准。
 
 ```bash
 ssh -o BatchMode=yes orange true
@@ -28,23 +39,23 @@ ssh -o BatchMode=yes orange true
 
 打开 [Mac 的 127.0.0.1:8765](http://127.0.0.1:8765/)，保持启动终端打开，Ctrl+C 退出。同步的地图 ID 应与板端当前使用的地图目录一致。Mac 会单独保存地图缓存和巡检点。离线试用可运行 `./warehouse-monitor --offline`，此时无需连接 Orange Pi。
 
-Mac 的飞控状态通过同一条 SSH 隧道读取。默认使用板端环回端口 `8767`，与 Ubuntu 的 `8765` 区分；Mac 浏览器仍打开本机 `8765`。需要其他端口时使用 `--board-port`。板端需部署同一版本的 `tools/warehouse_monitor`，并从同一检出加载 `docker/ros-noetic-rviz/local_view/scripts/drone_status.py`，其只读飞控检查由板端监看进程复用。
+Mac 直接通过 SSH 隧道读取飞控状态，默认板端环回端口 `8767`，与 Ubuntu 默认的 `8765` 分开。Mac 本机仍打开 `8765`。多台同系统电脑同时使用时，给每台分配不同的 `--board-port`。板端需有兼容的监控、任务、底座和绞盘授权脚本，以及 `docker/ros-noetic-rviz/local_view/scripts/drone_status.py`。
 
 ## Ubuntu
 
 图形登录后打开 [本机 127.0.0.1:8765](http://127.0.0.1:8765/)。本机以 `warehouse-monitor.service` 常驻时，可用 `journalctl --user -u warehouse-monitor.service` 查日志。飞控状态沿用本机 `drone-status.service`。Linux 也可以用 `--board-status` 改从板端遥测隧道读取。
 
-两个页签在页面可见时都轮询顶部飞控状态。「实时监看」和正在监看的运行任务按需读取三维遥测。使用板端状态源时，飞控状态轮询也会维持 SSH 隧道；最后一次续租满 15 秒后关闭隧道。断线时页面保留，可继续使用本地地图和巡检功能。定位、地图 TF 与数据时间检查通过后，才叠加位姿、点云和航线。
+三个视图共用飞控、底座、任务及小车状态。页面在前台时按需读取遥测。使用板端状态源时，飞控轮询也会维持 SSH 隧道。停止续租 15 秒后隧道关闭。定位、地图版本、TF 和时效检查通过后才会叠加无人机位姿和实时轨迹。
 
 三维视图用左键拖动旋转、Shift + 左键拖动平移、滚轮缩放。
 
-「显示地图」默认选中室内图（11 月 14 日独立飞扫图），也可选室外图（11 月 5 日）或室内+室外图（11 月 26 日清理空中孤立点版）。每项使用该地图 ID 在本机缓存中的最新版本。
+「显示地图」列出本机所有已同步的版本，优先显示 11 月 14 日室内图。同 ID 的不同版本可独立选择。
 
 联合图可分别勾选「室内」「室外」，并叠加「地面」「环境结构」筛选。在全图或正上方视角只保留室内时，视图会缩放到起点房间。室内范围来自该次点云中实测的墙面、门口、地板和顶棚，边界附近按 `mixed_map_rooms.json` 的包围盒近似划分。
 
 ## OV13855 相机
 
-打开页面后，4:3 画框自动显示 OV13855 相机，在「实时监看」和「预设任务」间切换时可连续观看。自动模式在任务产生角点时叠加同帧结果；选择本地识别可在电脑检查 tag36h11 和 QR。扫码重试和全分辨率读码结果附采集时间显示。浏览器切后台或关闭页面后，观看租约最长五秒到期。
+首次打开「相机与读码」后，4:3 画框自动显示 OV13855 相机，切换站内 Tab 保留同一观看会话。自动模式在任务产生角点时叠加同帧结果；选择本地识别可在电脑检查 tag36h11 和 QR。扫码重试和全分辨率读码结果附采集时间显示。浏览器切后台或关闭页面后，观看租约最长五秒到期。
 
 板端使用 RKISP 1280×960/15 Hz 和 MPP H.264；独立 SSH 连接只传编码数据和结构化结果。Ubuntu 电脑的视频功能依赖系统 Python 的 OpenCV（含 aruco）、NumPy、PyGObject、GStreamer 的 h264parse 和 avdec_h264。安装对应组件后重启本机监看服务。扫码存图在电脑归档阶段绘制。
 
@@ -58,7 +69,7 @@ Mac 的飞控状态通过同一条 SSH 隧道读取。默认使用板端环回�
 
 选一张本机缓存地图即可离线编辑。常驻服务外也可用 `warehouse-monitor --offline --port 8767` 启动独立离线窗口。在线和离线使用同一份巡检点库，按地图版本分别保存到 `~/.cache/warehouse-monitor/inspection/`。
 
-1. 选择显示地图，打开「巡检点与路线」。新增后输入 Z，再用「地图点选 XY」选通道上的观察位置，也可以直接填 XYZ。观察航向以地图 +X 为 0°，向 +Y 转为正，停留以秒计。
+1. 选择显示地图，打开「图层 → 巡检点与路线」。新增后输入 Z，再用「地图点选 XY」选通道上的观察位置，也可以直接填 XYZ。观察航向以地图 +X 为 0°，向 +Y 转为正，停留以秒计。
 2. 保存、勾选要访问的点，用上下箭头调整顺序。确认巡航 Z，点击「生成路线」。第一站作为预览起点；点位与巡航高度不同，会检查升降段。修改点位或巡航高度后需重新生成。
 3. 浅绿色为巡检预览，橙色为板端 EGO 实时轨迹。若某段没有连通通道或端点净空不足，侧栏显示原因，地图保留可预览的部分航段。
 
@@ -80,7 +91,7 @@ warehouse-monitor --sync 20261114_101654_indoor_fly_raw_000001
 
 ## 地图查看
 
-在巡检或系留页顶部点「地图查看」，或打开[本机地图查看页](http://127.0.0.1:8765/map-viewer)。从下拉框选已同步的地图。左键拖动旋转，Shift 加左键拖动平移，滚轮或触控板双指缩放。点击「全图」复位，点击「正上方」俯视。使用 `warehouse-monitor --offline` 也可以看本机地图。
+在「实时态势」选择「图层」，或打开[图层面板](http://127.0.0.1:8765/?panel=layers)。用 `?map=` 指定完整版本或地图 ID。切换地图会撤除不匹配的实时叠加。点击「全图」复位，点击「正上方」俯视。
 
 室内样例默认显示地面、室内陈设和外侧墙，隐藏近侧墙和顶棚。切换地图按该图已有的图层初始化。11 月 14 日飞扫图默认可见 38,272 点；「全部显示」在当前视角恢复全部 48,364 点。左栏还能独立开关已标注的四面墙，整层和逐面开关联动。新图同步后即可查看。
 
@@ -88,29 +99,29 @@ warehouse-monitor --sync 20261114_101654_indoor_fly_raw_000001
 
 ## 前端开发
 
-仓库已带构建后的网页文件，普通部署无需 Node.js。修改前端源码后可在本目录用 esbuild 重新打包：
+仓库随附编译好的网页，普通部署无需 Node.js。修改 `console.html`、场景与任务片段、小车 HTML 或各视图模块后，在本目录执行下面两条命令。构建会复用小车原始模板，生成 `web/index.html` 和 `web/monitor.js`，CSS 与小车脚本直接提供。
 
 ```bash
 npm install --no-save --no-package-lock three@0.180.0 esbuild@0.25.12
-./node_modules/.bin/esbuild monitor.js --bundle --format=iife --minify --target=es2020 --outfile=web/monitor.js
-./node_modules/.bin/esbuild stack.js --bundle --format=iife --minify --target=es2020 --supported:template-literal=false --outfile=web/stack.js
-./node_modules/.bin/esbuild map_viewer.js --bundle --format=iife --minify --target=es2020 --supported:template-literal=false --outfile=web/map_viewer.js
+python3 -B build_web.py
 ```
 
 ## 底座与任务双栏控制台
 
 在任意页面顶栏点击「底座与任务」，或直接打开 [http://127.0.0.1:8765/stack](http://127.0.0.1:8765/stack)。界面采用「左栏底座控制 + 右栏任务派发」双栏模式：
 
-- **底座控制区**：展示 5 套 Profile 和 8 个受管模块的状态，支持启停及自由停止模块的单独重启。网页不传 `--force`。网页任务已登记或终端任务持有导航锁时拒绝变更；实际启停命令也持有同一导航锁，受保护模块仍执行飞控停机检查。
+- **底座控制区**：展示 6 套 Profile 和 9 个受管模块的状态，支持启停及自由停止模块的单独重启。网页不传 `--force`。网页任务已登记或终端任务持有导航锁时拒绝变更；实际启停命令也持有同一导航锁，受保护模块仍执行飞控停机检查。
 - **任务派发区**：对应底座在线、遥测就绪且地图与任务匹配时可附着派发。板端启动前检查冲突节点是否属于受管底座。派发回执丢失时按原 ID 核对，板端未收到的请求会关闭，避免延迟到达后启动。每趟分别显示装参回执、预收、停车复核和录包状态。双包以同序号车包的 SHA-256 校验回执为准，关闭车包时以机包封口为准。任务结束后可在同一底座修改参数并派发下一趟。
 
 ## 预设任务下发
 
-打开本机巡检页，在「预设任务」选择任务。带航线的任务需要先加载对应地图。
+在「底座与任务」选择任务。默认选中系流 test5。带图任务必须匹配本机地图版本和 PCD 指纹。固定航线可点「查看航线」进入实时态势，切回后保留参数。`/stack?task=tether_test3` 和旧的 `/?task=tether_test3#task-panel` 仅预选，不自动派发。
+
+系流 test1、test2 默认附着，可明确改为独立运行。test3、test4、test5、连续跟随和手飞绞盘仅支持附着。已运行底座时不能另开独立任务。两台电脑都可查看板端活动任务和趟次记录，取消或收尾由板端按本趟 ID 和当前状态核对。尚未送达板端的等待上电请求只存在发起电脑，换机前先在原电脑取消。
 
 - **手飞 · FAST-LIO 融合**可直接选择，无需地图。确认后保持机体静止，等待 MID-360S、FAST-LIO2 和重力对齐桥初始化。网页根据 `/fastlio/vision_odom` 的新鲜回显显示位姿和速度的发送状态。飞控侧是否采纳外部定位需查看 PX4 估计器。飞手用遥控器完成起降，着地上锁后点「结束任务并收尾」。此预设使用常驻 MAVROS，不启动重定位、导航或通道 6 录包。网页和 `warehouse-nav` 终端显示状态变化、告警和收尾结果。完整融合日志在任务收尾后归档到板端工作空间的 `logs/fusion/`。
 
-- 室外图 `20261105_114605_outdoor` 提供 test1–12。室内飞扫图 `20261114_101654_indoor_fly_raw_000001` 提供室内 test1–4，采用 `--ev-mode odom`。旧室内图可在折叠的「手工预览」中加载原有点位。
+- 勾选「显示历史测试」即可恢复室外图 test1–12、test12 YWL，以及室内 test1–6 和 test3 的衍生任务。历史任务仍使用各自原有的起飞方式与参数。
 - 「确认任务，等待上电」将请求保存在电脑服务内，最多等待 15 分钟。板端连接后由 `warehouse-nav` tmux 会话等待飞控，确认地面上锁后启动测试。刷新页面或断开 Wi-Fi 不会结束已启动的任务。电脑服务重启会清除未送达请求，板端重启需要重新下发。
 - 室外 test6、test10、test11 选中后有独立确认。等「等待遥控解锁」再地面解锁，脚本会切 OFFBOARD 并起飞。带导航的手飞起飞任务按网页提示悬停，等设定值预发送后切 OFFBOARD。
 - 室外 test12 全程遥控手飞。原室外重定位确认、FAST-LIO2 与通道 6 录包器就绪后，可拨通道 6，确认录包后静置 20 秒。网页主位姿与已飞轨迹使用 FAST-LIO2 经原重定位对齐到地图的结果。DLL 在旁路匹配先验图，加载、失配和退出只改变对照简表的可用性。落地上锁后关通道 6，确认已封包再点击「结束任务并收尾」。板端可直接执行 `"$ORANGE_ROOT"/scripts/nav_test12.sh`，或加 `--no-dll` 使用原手飞录包入口。
@@ -143,11 +154,11 @@ python3 "$ORANGE_ROOT"/tools/warehouse_monitor/export_dll_drift.py "$bag" "${bag
 
 ### 室内原地起降测试
 
-巡检页选择「室内图 → 预设任务 → 系流test1 · 静止平台原地起降」。填写相对平台的起飞高度（默认 0.70 m，范围 0.30–2.50 m）和降落速度（默认 0.10 m/s，范围 0.10–0.20 m/s）。确认后飞控保持上锁、小车静止，绞盘先预收。等网页提示绞盘和预检就绪，再拨通道 6 录包，在 POSCTL 人工解锁。3 秒后自动起飞，停稳后再悬停 3 秒，原地慢降。板端还会校验起飞终点的地图高度上限 1.70 m。
+在「底座与任务」选择「 系流test1 · 静止平台原地起降」。填写相对平台的起飞高度（默认 0.70 m，范围 0.30–2.50 m）和降落速度（默认 0.10 m/s，范围 0.10–0.20 m/s）。确认后飞控保持上锁、小车静止，绞盘先预收。等网页提示绞盘和预检就绪，再拨通道 6 录包，在 POSCTL 人工解锁。3 秒后自动起飞，停稳后再悬停 3 秒，原地慢降。板端还会校验起飞终点的地图高度上限 1.70 m。
 
 使用导航网关的任务，在本趟 OFFBOARD 飞行后，飞控确认着地、上锁且仍处于 OFFBOARD 时，网关会请求切回 POSCTL。网页任务终端显示飞控的模式回报。若显示切换未确认，请保持上锁并用遥控器核对模式。关通道 6、等待封包并结束本趟后，即可下发下一趟。空中悬停或飞手已切到其他模式时保留当前模式。
 
-在「室内图」选择「室内原地起降测试」。起飞高度相对本趟起飞位置，默认 0.50 m。连续停稳 2 s 后额外悬停，默认 3 s，再原地慢降。确认框显示本趟起飞高度、悬停时间、解锁倒计时和降落速度。预检通过后拨通道 6 录包，在 POSCTL 地面人工解锁。确认着地上锁后关通道 6，等待封包并在网页收尾。
+在「底座与任务」选择「室内原地起降测试」。起飞高度相对本趟起飞位置，默认 0.50 m。连续停稳 2 s 后额外悬停，默认 3 s，再原地慢降。确认框显示本趟起飞高度、悬停时间、解锁倒计时和降落速度。预检通过后拨通道 6 录包，在 POSCTL 地面人工解锁。确认着地上锁后关通道 6，等待封包并在网页收尾。
 
 网页「降落速度」默认为 0.10 m/s，可填 0.10–0.20 m/s。最后 15 cm 继续使用所填速度。进入 `PRESSING` 有两种方式。本趟已从 5 cm 以上向下运动超过 4 cm/s，下降目标到起飞面后，若在参考面上方 5 cm 以内、实测垂速绝对值 ≤4 cm/s 且水平速度 ≤25 cm/s 持续 0.5 s，走快速路径。后备路径在参考面上方 15 cm 以内、垂速绝对值和水平速度均 ≤25 cm/s 持续 3 s 时触发。两条路径均受实测高度下限约束，触发后改发 0.65 m/s 向下速度。可在飞行记录的 `landing_states[].state.land_press_source` 查到 `near_ground_slowdown` 或 `low_slow_hold`。0.50 m 无有效 HTE 的复测目标是从首次下压到飞控实际上锁约 3 s 内，现场观察触地有无弹跳。用配对 bag 和 ULog 核对 `hover_thrust_estimate.valid`、`has_low_throttle`，分别量取首次下压至 PX4 `landed`、`landed` 至实际上锁的时间。
 
@@ -157,21 +168,20 @@ python3 "$ORANGE_ROOT"/tools/warehouse_monitor/export_dll_drift.py "$bag" "${bag
 
 ## 空地系留联合视图
 
-启动原来的 `warehouse-monitor`，打开 [系留联合](http://127.0.0.1:8765/tether)，或从巡检页顶栏切换。`--offline` 关闭板端遥测、飞控桥接（板端模式）及相机连接，小车和绕线器仍使用各自独立的连接。独立小车控制台继续使用原 8080 端口。
+在「实时态势」选择「监控与系留」。旧地址 `/tether` 和 `/map-viewer?map=…` 分别跳到监控和图层面板。使用 `./warehouse-monitor --offline` 时，打开地图不访问设备。点击「连接小车和绕线器」可启用独立设备连接，打开绕线器抽屉也会启动其探测。离线模式下仍禁止任务派发和底座变更。
 
 - **同图显示**。从显示地图中选择新室内、旧室内、室外或联合图。网页从本机缓存加载点云，只叠加匹配所选地图版本且定位有效的无人机位姿、飞迹、实时点云与 EGO 路径。双焦视角框选两台设备，室内外/结构图层和车点位可独立开关。
 - **地图对齐**。按具体的无人机地图 ID 和小车地图 ID 匹配，依次采用同一车桥发布者的静态 TF 与新鲜地图身份状态、仓库 `map_frame*.yaml` 标定、本机校准。车图或无人机图缺少匹配标定时，面板仍显示车图原生坐标，小车操作继续可用。带地图 ID 的车桥状态需要新版车桥进程。
 - **同位校准**。在现场将飞机放到车上已测量的位置，确认两路定位有效。在 **坐标对齐设置** 填写飞机相对车体基准的前、左、上距离及相对航向，点 **机车同位校准并保存** 即完成反解和写入。手填外参时点 **保存本地校准**。XY 为米，Z 向上，航向为度。默认车体基准高 0.20 m，飞机同位参考偏移为前 0、左 0、上 0.35 m。出线点和挂线点采用各自机体系偏移，界面初值需按安装位置实测。**恢复默认** 仅删除当前地图对的本地记录。校准保存于缓存目录的 `tether_alignment.json`，只影响显示。
 - **收放与 DUTY**。几何卡片显示两端直线距离、高度差、相对航向和距离变化率。连线的弯曲仅用于示意。板端消息新鲜时显示自动节点模式、目标 DUTY 和节点径向速度；缺少自动遥测时，从两端距离最近 0.5 s 的拟合斜率显示几何趋势。移动锚点模式下，连线与高度差取自板端 `/tether_winch_control/endpoints`，距离、径向速度和最近 TCP 写出取自同一控制节点；数据失效时清空控制几何。TCP 徽章反映桌面到设备的握手结果，最近下发值记录该桌面服务的写入。实际放出线长和电机力矩均无硬件回传。
-- **行车操作**。选点位先读取用户点、预览车端规划并显示路径长度，再确认出发。摇杆按住才发速度，松手、页面隐藏或窗口失焦会发零。紧急停止只控制小车。
-- **配置**。小车地址优先级为 `--car-ws`（可重复、可逗号分隔）、`CAR_ROSBRIDGE_URLS`、独立小车页的 `config.local.js`、`CAR_HOST`、默认 mDNS 主机。绕线器支持 `--winch-host`、`--winch-port`、`--winch-timeout`，复用 [小车控制台的配置和协议](../car_web/README.md)。仅联合页面的 CSP 放行配置中的小车 WebSocket 来源。
-- 两个页面默认共用同一台电脑的手动控制后端。点「手动接管绞盘」并确认板端让权后，选档、按住输出、松手回零。点「归还板端」先回零。任务启动前可归还待命；自动节点运行中由板端复核定位、锚点和通信后恢复收放线。也可用 `warehouse-monitor --car-web-port 8080` 经独立小车控制台转发相同的操作。此模式从本机小车控制台读取设备地址和 TCP 超时；小车控制台停止时，联合面板会显示连接错误。
-- **构建**。在本目录运行 `./node_modules/.bin/esbuild tether.js --bundle --format=iife --minify --target=es2020 --supported:template-literal=false --outfile=web/tether.js`。若修改共用的地图渲染源码，还需按上面的命令重新打包 `monitor.js`。
-- **验证**。运行 `node --test test_tether_math.mjs`、`python3 -m unittest test_tether_console` 和 `node --test test_tether_ui.cjs`（Chrome、Playwright）。设置 `TETHER_SCREENSHOT` 可保存浏览器测试截图。板端 `test_tether_telemetry.py` 需在已加载工作空间的 ROS Noetic 环境运行。
+- **行车操作**。在「小车控制台」进行路径预览、导航、暂停、回充和重定位。切换视图或窗口失焦会释放摇杆，已下发的导航继续执行。小车紧急停止只控制 M65。
+- **配置**。主站从 `--car-ws`（可重复、可逗号分隔）、进程环境 `CAR_ROSBRIDGE_URLS` 或 `CAR_ROSBRIDGE_URL`、小车私有 `config.local.js` 读取候选地址。没有候选时使用进程环境 `CAR_HOST`、仓库私有 `.env` 的 `CAR_ROSBRIDGE_URL` 或默认 mDNS 主机。主站 `?ws=` 仅允许选择已配置地址。三条主站路由都只向浏览器开放这些 WebSocket 来源。
+- **绕线器**。三个 Tab 共用同一个抽屉。在一台电脑上，两个端口用相同的板端配置和绞盘地址时共用一个发送进程。另保留 `--car-web-port` 兼容转发，日常独立部署无需使用。接管、按住输出、回零及归还方式详见[小车控制台](../car_web/README.md#系留绕线器)。
+- **验证**。执行 `python3 -B -m unittest test_board_connection test_check_desktop test_tether_console test_stack_console test_stage4_guards`。有 Node.js、Playwright 和 Chrome 时执行 `node --test --test-concurrency=1 test_*.cjs test_tether_math.mjs`。模拟设备测试不能证明实际执行结果。板端遥测测试需要已加载工作空间的 ROS Noetic 环境。
 
 ### 系流 test2 · 飞机先飞，小车跟进
 
-在巡检监控页的室内飞扫图下选择预设任务「系流test2」。填写相对车顶起飞高度（默认 0.70 m）和车机共用前进距离（默认 1 m，最小 0.20 m）。确认框会显示本趟高度、距离和降落速度。
+进入「底座与任务」选择「系流test2」。填写相对车顶起飞高度（默认 0.70 m）和车机共用前进距离（默认 1 m，最小 0.20 m）。确认框会显示本趟高度、距离和降落速度。
 
 初始车机同向，小车静止，飞机放在车顶预定落脚位置。飞控上锁时绞盘预收，板端检查起飞包络，并向 M65 查询一次路径和净空。地面路线不合格时结束本轮，飞机保持上锁。网页提示预检通过后，拨通道 6 开包，在 POSCTL 人工解锁。飞机升至所填高度，停稳后悬停 3 s，再沿初始车头方向前飞。到点停稳后，板端重新查询路线和净空，通过后才给小车发一个导航目标。
 

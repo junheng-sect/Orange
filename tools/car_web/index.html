@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<!-- CAR_BEGIN -->
 <main>
 <header>
   <h1><i class="car-mark" aria-hidden="true"></i>M65 小车控制台</h1>
@@ -20,7 +21,6 @@
   <span class="chip" id="c-loc"><b>定位</b>—</span>
   <span class="chip" id="c-score" hidden><b>分数</b>—</span>
   <span class="chip" id="c-nav"><b>导航</b>—</span>
-  <span class="chip lamp" id="c-winch" data-level="muted"><b>绕线器</b><span>待探测</span></span>
 </div>
 <div class="workspace">
   <section class="col-map" aria-label="地图和位姿">
@@ -76,6 +76,11 @@
       <h3>导航任务</h3><div class="row"><button class="primary" id="b-goal" aria-pressed="false">地图设目标</button><button class="primary" id="b-nav" aria-controls="points">选点位</button></div>
       <h3>辅助维护</h3><div class="row"><button id="b-joy" aria-pressed="false">摇杆</button><button id="b-charge">回充</button><button id="b-reloc" aria-pressed="false">重定位</button></div>
     </section>
+  </aside>
+</div>
+</main>
+<!-- CAR_END -->
+  <span class="chip lamp" id="c-winch" data-level="muted"><b>绕线器</b><span>待探测</span></span>
     <section class="card control" id="winch-panel">
       <div class="card-head"><h2>系留绕线器</h2><span id="winch-badge" class="badge lamp" data-level="muted">待探测</span></div>
       <div class="winch-ownership"><span id="winch-owner" aria-live="polite">控制方待核对</span>
@@ -91,9 +96,6 @@
       <p class="hint">接管会中止自动飞行。松手回零，设备无执行回执。</p>
       <p id="winch-msg" role="status"></p>
     </section>
-  </aside>
-</div>
-</main>
 <script src="config.local.js"></script>
 <script src="rosbridge.js"></script>
 <script src="maps.js"></script>

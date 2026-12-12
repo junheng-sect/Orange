@@ -44,7 +44,7 @@ rosrun drone_mapping build_map --bag raw.bag
 
 ### 2. 同步地图、标点与编写任务（电脑端）
 
-在 macOS 或 Ubuntu 电脑端同步板端地图并打开仓库监控网页（`http://127.0.0.1:8765/`），在三维点云上完成标点与静态路线预览：[仓库监控](tools/warehouse_monitor/README.md)
+在 macOS 或 Ubuntu 上独立运行[空地控制台](tools/warehouse_monitor/README.md)，使用[实时态势](http://localhost:8765/)、[底座与任务](http://localhost:8765/stack)和 [M65 小车控制台](http://localhost:8765/car)。局域网设备可继续使用[独立小车页](tools/car_web/README.md)。
 
 ```bash
 tools/warehouse_monitor/warehouse-monitor --host orange --sync <地图目录名>

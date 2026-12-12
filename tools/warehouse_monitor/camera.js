@@ -1,4 +1,4 @@
-(() => {
+export function startCamera() {
   const image = document.querySelector("#camera-image");
   const status = document.querySelector("#camera-status");
   const placeholder = document.querySelector("#camera-placeholder");
@@ -80,4 +80,4 @@
   window.addEventListener("pagehide", stop);
   window.addEventListener("pageshow", update);
   update();
-})();
+}

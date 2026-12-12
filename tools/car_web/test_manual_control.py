@@ -70,6 +70,30 @@ class Handoff(unittest.TestCase):
         self.assertEqual(self.send('duty',duty=220,press=press)[0],409)
         self.assertEqual(self.manual.command('duty', {'duty':100})[0],409)
 
+    def test_mac_and_ubuntu_separate_brokers_share_board_authority(self):
+        # Each computer has a private token. Only the original one may hand back.
+        mac = ManualControl(WinchClient('127.0.0.1', self.server.port),
+                            self.board.command, self.path/'mac.json')
+        self.addCleanup(mac.close)
+        self.take()
+        self.assertNotEqual(mac.token, self.manual.token)
+        mac.probe(owner=True)
+        wait_for(lambda: mac.probe()['remote_manual'])
+        self.assertEqual(mac.command('take', {'page':'空地控制台'})[0], 409)
+        self.assertEqual(mac.command('restore', {'session':self.session, 'seq':1})[0], 409)
+        self.send('leave')
+        self.assertEqual(mac.command('take', {'page':'空地控制台'})[0], 409)
+        self.take()
+        self.auto.close()
+        self.controller.close()
+        self.assertEqual(self.send('restore')[0], 200)
+        code, grant = mac.command('take', {'page':'空地控制台'})
+        self.assertEqual(code, 200)
+        self.assertFalse(grant['remote_manual'])
+        self.assertEqual(self.manual.command('take', {'page':'小车控制台'})[0], 409)
+        self.assertEqual(mac.command('restore', {'session':grant['session'], 'seq':1})[0], 200)
+        self.assertEqual(self.board.read()['mode'], 'auto')
+
     def test_late_release_order_and_takeover_epoch(self):
         self.take()
         old = self.session

@@ -3,18 +3,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { execFileSync } = require('node:child_process');
-const { chromium } = require('playwright');
+const {catalog, launch} = require('./stack_fixture.cjs');
 
 test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重启 ego_planner/reloc、多趟不同参数派发与四项闭环状态', async t => {
-  const data = JSON.parse(execFileSync('python3', ['-B', '-c',
-    'import json, board_tasks as b; print(json.dumps(b.catalog(b.ROOT)))'], { cwd: __dirname }));
-  const profiles = JSON.parse(execFileSync('python3', ['-B', '-c',
-    'import json, board_stack as s; print(json.dumps(s.profile_catalog()))'], { cwd: __dirname }));
-
-  const browser = await chromium.launch({ channel: 'chrome', chromiumSandbox: true });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
+  const [data, profiles] = catalog();
+  const page = await launch(t);
   const pageErrors = [];
   page.on('pageerror', err => pageErrors.push(err.message));
 
@@ -102,14 +95,11 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
     switch (url.pathname) {
-      case '/stack': return route.fulfill({ path: path.join(__dirname, 'web/stack.html') });
-      case '/stack.js': return route.fulfill({ path: path.join(__dirname, 'web/stack.js') });
-      case '/stack.css': return route.fulfill({ path: path.join(__dirname, 'web/stack.css') });
-      case '/monitor.css': return route.fulfill({ path: path.join(__dirname, 'web/monitor.css') });
+      case '/maps': return route.fulfill({json: Object.entries(data.maps).map(([id, map]) => ({id, key: map.key}))});
       case '/tasks': return route.fulfill({ json: data });
       case '/api/stack': return route.fulfill({ json: buildStackSnapshot() });
       case '/task': return route.fulfill({ json: buildTaskSnapshot() });
-      case '/drone-status': return route.fulfill({ json: { connected: true, mode: 'POSCTL', armed: false, battery: { voltage: 23.4, percent: 88 }, checks: [] } });
+
       case '/api/stack/up': {
         const body = route.request().postDataJSON();
         stackCalls.push({ action: 'up', body });
@@ -183,7 +173,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
         activeTask = null;
         return route.fulfill({ status: 202, json: buildTaskSnapshot() });
       }
-      default: return route.fulfill({ status: 404 });
+      default: return route.fallback();
     }
   });
 
@@ -222,6 +212,11 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   assert.equal(await page.locator('#base-gate').getAttribute('data-ready'), 'true');
   assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), false);
 
+  await page.locator('#mission-execution').selectOption('standalone');
+  assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
+  assert.match(await page.innerText('#base-gate'), /先停止常驻底座/);
+  await page.locator('#mission-execution').selectOption('attached');
+
   // 2. Restart ego_planner & reloc individually
   await Promise.all([
     page.waitForResponse('**/api/stack/restart'),
@@ -242,6 +237,8 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   ]);
   assert.equal(taskSubmits.length, 1);
   assert.equal(taskSubmits[0].attachBase, true);
+  assert.equal(taskSubmits[0].confirmAuto, true);
+  assert.equal(taskSubmits[0].mapKey, data.maps[data.tasks.find(t => t.id === 'tether_test2').mapId].key);
   assert.deepEqual(taskSubmits[0].vertical, { height: 0.7, distance: 1, land_vel: 0.1 });
   assert.equal(await page.locator('#check-configure').getAttribute('data-state'), 'ok');
   assert.equal(await page.locator('#check-prewind').getAttribute('data-state'), 'ok');
@@ -284,9 +281,12 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   await page.locator('#mission-choice').selectOption('tether_test3');
   assert.equal(await page.locator('#mparam-low_z').inputValue(), '0.95');
   assert.equal(await page.locator('#mparam-hold').inputValue(), '3');
+  assert.equal(await page.isVisible('#mission-diagram'), true);
+  assert.equal(await page.isVisible('#mission-execution'), false);
   await page.locator('#mparam-height').fill('0.55');
   await page.locator('#mparam-low_z').fill('0.90');
   await page.locator('#mparam-hold').fill('2.5');
+  assert.match(await page.innerText('#mission-stops'), /左下 · 2.5 s/);
   await page.locator('#mparam-land_vel').fill('0.12');
   await page.locator('#btn-mission-dispatch').click();
   await Promise.all([
@@ -351,26 +351,21 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
 });
 
 test('控制台从文件直接打开或任务接口不可用时显示服务入口', async t => {
-  const browser = await chromium.launch({ channel: 'chrome', chromiumSandbox: true });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  const failed = [];
-  page.on('requestfailed', request => failed.push(request.url()));
-  await page.goto(pathToFileURL(path.join(__dirname, 'web/stack.html')).href);
+  const page = await launch(t);
+  await page.goto(pathToFileURL(path.join(__dirname, 'web/index.html')).href);
   assert.equal(await page.locator('#stack-console').isHidden(), true);
   assert.equal(await page.locator('#stack-startup').isVisible(), true);
   assert.equal(await page.locator('#stack-startup a').getAttribute('href'), 'http://127.0.0.1:8765/stack');
-  assert.deepEqual(failed, []);
 
-  await page.route('http://localhost/**', async route => {
-    const pathname = new URL(route.request().url()).pathname;
-    const files = {'/stack': 'stack.html', '/stack.js': 'stack.js',
-      '/stack.css': 'stack.css', '/monitor.css': 'monitor.css'};
-    if (files[pathname]) return route.fulfill({ path: path.join(__dirname, 'web', files[pathname]) });
-    return route.fulfill({ status: 404 });
-  });
+  await page.route('**/task', route => route.fulfill({json: {
+    enabled: true, online: true, board: {active: {id: 'c'.repeat(32),
+      taskId: 'tether_test1', state: 'action_done', canStop: true}},
+  }}));
   await page.goto('http://localhost/stack');
   await page.waitForFunction(() => document.getElementById('stack-startup-detail').textContent.includes('HTTP 404'));
   assert.equal(await page.locator('#stack-console').isHidden(), true);
   assert.equal(await page.locator('#stack-startup a').isVisible(), true);
+  await page.click('#tabs a[href="/"]');
+  await page.locator('#trip-stop').waitFor();
+  assert.match(await page.innerText('#current-trip'), /tether_test1/);
 });

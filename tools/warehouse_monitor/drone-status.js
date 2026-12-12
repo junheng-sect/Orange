@@ -31,7 +31,8 @@ function render(status) {
   badge.textContent = lamp.text;
   badge.dataset.level = LEVEL[lamp.level] || "warn";
   const batteryLabel = byId("flight-battery");
-  batteryLabel.textContent = "电池 " + batteryText(battery);
+  batteryLabel.title = batteryText(battery);
+  batteryLabel.textContent = Number.isFinite(battery.percent) ? battery.percent + "%" : batteryLabel.title;
   batteryLabel.dataset.level = battery.connected === false ? "warn" : "";
   const mode = flight.connected ? [flight.mode, flight.armed ? "已解锁" : "未解锁", flight.failsafe && "失效保护"]
     .filter(Boolean).join(" · ") : "—";
@@ -87,6 +88,6 @@ export function startDroneStatus() {
     request?.abort();
     request = null;
   });
-  window.addEventListener("pageshow", sync);
+  window.addEventListener("pageshow", e => { if (e.persisted) sync(); });
   sync();
 }

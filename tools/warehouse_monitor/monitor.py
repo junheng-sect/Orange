@@ -644,6 +644,7 @@ class Monitor:
                           detail=(f"{rc_state} · {rc_bags} 包" if rc_st else "等待录包器")),
             winch=dict(ok=winch_ok,
                        mode=winch.get("mode", "") if winch else "",
+                       lastSentDuty=winch.get("lastSentDuty") if winch else None,
                        anchorMode=winch.get("anchorMode", "") if winch else "",
                        enabled=bool(winch and winch.get("enabled")),
                        inputValid=bool(winch and winch.get("inputValid")),
@@ -830,11 +831,17 @@ def server(port, monitor, frontend, telemetry_only=False):
             query = parse_qs(url.query)
             static = {"/": ("index.html", "text/html; charset=utf-8"),
                       "/monitor.js": ("monitor.js", "text/javascript; charset=utf-8"),
+                      "/console.css": ("console.css", "text/css; charset=utf-8"),
+                      "/scene.css": ("scene.css", "text/css; charset=utf-8"),
                       "/monitor.css": ("monitor.css", "text/css; charset=utf-8")}
             try:
                 if not telemetry_only and url.path in static:
                     name, kind = static[url.path]
-                    self.reply((frontend / name).read_bytes(), kind)
+                    payload = (frontend / name).read_bytes()
+                    if name == "index.html":
+                        payload = payload.replace(b'data-mode="online"', b'data-mode="board"', 1)
+                        payload = b"\n".join(line for line in payload.splitlines() if b"data-desktop" not in line)
+                    self.reply(payload, kind)
                 elif url.path == "/telemetry":
                     self.reply(json.dumps(monitor.snapshot(query, telemetry_only), separators=(",", ":"), allow_nan=False).encode(),
                                "application/json")

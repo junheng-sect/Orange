@@ -1,4 +1,5 @@
 'use strict';
+(() => {
 // 一轮里都没连上就全部关掉重来：本机代理会接管不在本网段的地址，握手可能一直挂着不失败。
 const WS_TRY_MS = 5000;
 // ---------- rosbridge 客户端 ----------
@@ -130,3 +131,4 @@ function parseJson(text) {
 }
 
 window.CarRosbridge = Rosbridge;
+})();

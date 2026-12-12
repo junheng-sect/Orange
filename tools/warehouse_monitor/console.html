@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN" data-mode="online">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b1117">
+<title>空地控制台 · Orange</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/monitor.css">
+<link rel="stylesheet" href="/scene.css">
+<link data-desktop rel="stylesheet" href="/stack.css">
+<link rel="stylesheet" href="/console.css">
+<script data-desktop defer src="/rosbridge.js"></script>
+<script data-desktop defer src="/maps.js"></script>
+<script data-desktop defer src="/app.js"></script>
+<script data-desktop defer src="/winch.js"></script>
+<script defer src="/monitor.js"></script>
+</head>
+<body>
+<main id="console">
+  <header class="masthead">
+    <h1><svg viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"><path d="M3 10 16 3l13 7-13 7zM3 16l13 7 13-7M3 22l13 7 13-7"/><path d="M16 11V9" stroke-width="5"/></svg>空地控制台</h1>
+    <nav aria-label="控制台视图" id="tabs">
+      <a href="/" data-route>实时态势</a>
+      <a href="/stack" data-route>底座与任务</a>
+      <a href="/car" data-route>小车控制台</a>
+    </nav>
+    <div id="device-bar">
+      <span id="board-chip" class="device" title="板端 SSH 连接">板端待连接</span>
+      <details id="flight-status">
+        <summary title="查看飞控检查项">飞控 <span id="flight-lamp" data-level="warn">读取中</span> <span id="flight-battery"></span></summary>
+        <div id="flight-checks"></div>
+      </details>
+      <span id="car-chip" class="device">M65 待连接</span>
+      <span id="base-chip" class="device">底座未知</span>
+      <button id="c-winch" aria-controls="winch-drawer" aria-expanded="false"><b>绕线器</b> <span>待探测</span></button>
+    </div>
+  </header>
+  <div class="tool-row" id="activity">
+    <div id="trip-strip">
+      <strong id="current-trip" role="status">当前任务 · 待命</strong>
+      <div id="trip-lamps" aria-label="本趟闭环状态">
+        <span data-check="configureRun">装参</span><span data-check="prewind">预收</span>
+        <span data-check="carStop">停车</span><span data-check="recording">录包</span>
+      </div>
+      <button id="trip-cancel" hidden>取消任务</button>
+      <button id="trip-stop" hidden>结束本趟</button>
+      <a href="/stack" data-route>查看任务 →</a>
+    </div>
+    <span id="car-message" role="status"></span>
+    <button id="connect-devices" hidden>连接小车和绕线器</button>
+    <button id="car-stop" class="stop-car" disabled>小车紧急停止</button>
+  </div>
+  <section id="scene-view" hidden aria-label="实时态势">
+    <!-- scene -->
+  </section>
+  <section id="stack-view" class="stack-page" aria-label="底座与任务">
+    <!-- stack -->
+  </section>
+  <section id="car-view" hidden aria-label="小车控制台">
+    <template><!-- car --></template>
+    <p id="car-startup" role="status">正在读取 M65 配置…</p>
+  </section>
+</main>
+<aside id="winch-drawer" hidden aria-label="绕线器手动控制">
+  <div class="drawer-head"><span>手动控制</span><button id="winch-close" aria-label="关闭绕线器">关闭 ×</button></div>
+  <div id="auto-warning" hidden>板端自动收放中，手动接管将中止自动飞行。</div>
+  <!-- winch -->
+  <button id="drawer-car-stop" class="stop-car" disabled>小车紧急停止</button>
+</aside>
+</body>
+</html>

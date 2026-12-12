@@ -1,0 +1,107 @@
+/* Controls shared by all three workspaces. Keep the map and logs independently scrollable. */
+#console {
+  display: flex; flex-direction: column; height: 100vh; height: 100dvh;
+  gap: 9px; padding: 0 14px 12px; min-width: 0;
+}
+#console > section { flex: 1; min-width: 0; min-height: 0; overflow: auto; }
+.masthead, #device-bar, #tabs, .tool-row, #trip-strip, #trip-lamps, .device, .drawer-head,
+#winch-panel :is(.winch-ownership,.card-head,.endpoint) { display:flex; align-items:center; }
+.masthead {
+  flex-wrap: wrap; justify-content: start; margin: 0 -14px; padding: 9px 15px;
+  background: #101a24; border-bottom: 1px solid #2a3b4b; gap: 8px clamp(9px,1.5vw,28px);
+}
+.masthead h1 { display:flex; align-items:center; gap:8px; font-size:17px; font-weight:650; white-space:nowrap; letter-spacing:.025em; }
+.masthead h1 svg { width:26px; height:26px; color:#ffad69; }
+#tabs { gap: 3px; background: #0a121b; border: 1px solid #263846; border-radius: 8px; padding: 3px; }
+#console a { text-decoration: none; }
+#tabs a { padding: 7px clamp(8px,1vw,17px); border-radius: 5px; color: #a9bdcc; white-space:nowrap; font-weight:550; }
+#tabs a:hover { background:#172533; color:#fff; }
+#tabs [aria-current=page] { color:#aff6ff; background:#193c46; box-shadow:0 0 0 1px #31656e inset; }
+#device-bar { margin-left:auto; flex-wrap:wrap; gap:7px 15px; font-size:13px; color: #c4d4df; }
+.device { gap:6px; white-space:nowrap; }
+.device::before, #trip-lamps span::before { display:inline-block; content:""; width:7px; height:7px; border-radius:50%; background:#647988; }
+.device[data-ready=true]::before, #trip-lamps [data-state=ok]::before { background:#7adeab; }
+.device[data-ready=false]::before, #trip-lamps [data-state=warn]::before { background:#efb961; }
+#base-chip { cursor:help; }
+#console #flight-status {
+  display:block; padding:0; overflow:visible; background:none; border:none;
+}
+#flight-status summary { cursor:pointer; user-select:none; list-style:none; }
+#flight-status summary::-webkit-details-marker { display:none; }
+#flight-status summary::after { content:"⌄"; padding-left:4px; color:var(--muted); }
+#flight-status[open] summary::after { content:"⌃"; }
+#flight-status #flight-checks {
+  position:absolute; z-index:10; right:14px; margin-top:9px; padding:10px;
+  max-width:min(680px,95vw); background:var(--panel); border:1px solid #3e596c;
+  border-radius:8px; box-shadow: 0 10px 30px #0007; flex-wrap:wrap; white-space:normal;
+}
+#flight-checks > .flight-item { max-width:100%; overflow-wrap:anywhere; }
+#c-winch { background:#192936; border-color:#3d5666; font-size:13px; padding:7px 11px; white-space:nowrap; }
+#c-winch span { color:var(--muted); margin-left:5px; }
+#c-winch[data-level=ok] span { color:var(--green); }
+#c-winch[data-level=bad] span, #winch-badge[data-level=bad] { color:var(--red); }
+#c-winch[aria-expanded=true] { color:var(--cyan); border-color:var(--cyan); }
+.tool-row { gap:9px; flex-wrap:wrap; font-size:13px; min-width:0; }
+#trip-strip { flex:1; flex-wrap:wrap; gap:6px 15px; min-width:0; }
+#trip-strip a { color:var(--cyan); }
+#current-trip { overflow-wrap:anywhere; font-weight:550; }
+#trip-lamps { gap:10px; font-size:12.5px; color:var(--muted); }
+#trip-lamps span::before { margin-right:5px; }
+#trip-lamps [data-state=bad]::before { background:#ff8674; }
+#trip-lamps :is([data-state=live],[data-state=recording],[data-state=pairing])::before { background:var(--cyan); }
+#trip-lamps [data-state=na]::before { border-radius:0; height:2px; vertical-align:middle; }
+#car-message { margin-left:auto; color:var(--amber); overflow-wrap:anywhere; }
+.stop-car { background:#8e3035; border-color:#ca5d60; color:#fff; font-weight:650; padding:6px 12px; }
+.stop-car::before { content:"■"; margin-right:7px; }
+.stop-car:hover:not(:disabled) { background:#b83438; }
+.stop-car:disabled { opacity:.75; background:#372126; border-color:#714448; color:#ffbeb7; }
+#car-startup { text-align:center; padding-block:15vh; color:var(--muted); }
+#winch-drawer {
+  position:fixed; top:0; bottom:0; right:0; z-index:20; overflow:auto;
+  width:min(390px,100vw); padding:18px; background:#131f2b; border-left:1px solid #385267;
+  box-shadow:-14px 0 46px #03090f85;
+}
+.drawer-head { justify-content:space-between; color:var(--muted); font-size:13px; padding-bottom:14px; border-bottom:1px solid var(--border); }
+#winch-panel { display:grid; gap:16px; margin:16px 0 24px; }
+#winch-panel :is(.winch-ownership,.card-head,.endpoint) { justify-content:space-between; flex-wrap:wrap; gap:7px; }
+#winch-panel h2 { font-size:19px; }
+#winch-panel .winch-ownership { font-size:13px; }
+#winch-panel .winch-values { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+.winch-values div { padding:10px 7px; background:var(--inset); border-radius:6px; }
+.winch-values dt, #winch-panel .hint, #winch-panel .endpoint { font-size:12px; color:var(--muted); }
+.winch-values dd { margin-top:5px; font:600 17px/1.4 ui-monospace,monospace; }
+#winch-presets { display:grid; grid-template-columns:repeat(5,1fr); gap:6px; }
+#winch-presets button { font:600 16px/1.3 ui-monospace,monospace; padding:8px 2px; }
+#winch-presets small { display:block; margin-top:3px; color:var(--muted); font:12px system-ui; }
+#winch-form { display:grid; grid-template-columns:1fr 6em; align-items:center; gap:9px; }
+#winch-slider { width:100%; accent-color:var(--cyan); }
+#winch-input { padding:6px; background:var(--inset); border:1px solid var(--border); border-radius:6px; font:inherit; }
+#winch-send, #winch-zero { min-height:46px; touch-action:none; user-select:none; -webkit-user-select:none; }
+#winch-send:active:not(:disabled) { background:#26724e; }
+#winch-msg, #auto-warning { color:var(--amber); font-size:13px; overflow-wrap:anywhere; }
+#auto-warning { padding:9px; background:#34291d; border-radius:6px; margin-top:12px; }
+#winch-badge { padding:3px 7px; border-radius:5px; }
+#drawer-car-stop { width:100%; min-height:40px; }
+[data-mode=board] :is(#tabs,#device-bar,#activity) { display:none; }
+@media (max-width:1200px) {
+  #device-bar { gap:6px 10px; }
+  .masthead h1 { font-size:0; gap:0; }
+}
+@media (max-width:1050px) {
+  .masthead h1 { font-size:16px; gap:6px; }
+  .masthead { justify-content:space-between; }
+  #device-bar { width:100%; margin:0; justify-content:space-between; }
+}
+@media (max-width:660px) {
+  #console { gap:7px; padding:0 8px 8px; }
+  .masthead { margin:0 -8px; padding:7px 8px; gap:6px; }
+  .masthead h1 { font-size:0; gap:0; }
+  #tabs { flex:1; }
+  #tabs a { flex:1; text-align:center; padding:6px 2px; font-size:13px; }
+  #device-bar, #c-winch, #flight-status, #flight-lamp, .tool-row { font-size:12px; }
+  #c-winch { padding:4px 7px; }
+  #trip-strip { flex-basis:100%; gap:5px 10px; }
+  #trip-lamps { gap:5px; }
+  #car-stop { margin-left:auto; }
+  #winch-drawer { padding:12px; }
+}
