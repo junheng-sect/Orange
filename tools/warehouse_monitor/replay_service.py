@@ -9,6 +9,7 @@ import shlex
 import shutil
 import tempfile
 from threading import BoundedSemaphore, Lock, Thread
+from typing import Optional
 from urllib.parse import parse_qs
 
 from board_connection import fingerprint
@@ -33,7 +34,7 @@ def archive_root(env_file):
 class Job:
     token: str = field(default_factory=lambda: secrets.token_hex(16))
     status: dict = field(default_factory=lambda: dict(state="working", percent=1, message="读取实验库"))
-    result: Path | None = None
+    result: Optional[Path] = None
     extra: dict = field(default_factory=dict)
 
     def progress(self, percent, message):
