@@ -20,12 +20,25 @@ TRACK_ID = TRACK['track_id']
 MAP_ID, FLOOR_ID = TRACK['map_id'], TRACK['floor_id']
 GRID = TRACK['grid']
 BREAKS = tuple(TRACK['breaks'])
+LABELS = TRACK['labels']
+SEGMENTS = tuple(a + b for a, b in zip(LABELS, LABELS[1:]))
 LENGTH = TRACK['length_m']
 POINTS = np.asarray(TRACK['points'], dtype=float)
 POINTS.setflags(write=False)
-START = POINTS[0]
+if (LABELS != 'PBCQDAP' or BREAKS != (0, 6, 48, 69, 75, 117, 138)
+        or POINTS.shape != (139, 3) or not np.isfinite(POINTS).all()):
+    raise ValueError('固定跑道的分段或采样点不符')
+Q_INDEX = BREAKS[LABELS.index('Q')]
+START, Q = POINTS[0], POINTS[Q_INDEX]
+_ds = np.linalg.norm(np.diff(POINTS[:, :2], axis=0), axis=1)
+if (not np.allclose(POINTS[[0, Q_INDEX, -1], :2], [[1.30, .85], [.45, 1.20], [1.30, .85]], rtol=0)
+        or not np.allclose(np.degrees(POINTS[[0, Q_INDEX, -1], 2]), [37., 217., 397.], atol=1e-6, rtol=0)
+        or _ds.min() <= 0 or _ds.max() > .031 or not math.isclose(_ds.sum(), LENGTH)
+        or np.max(np.abs(np.diff(POINTS[:, 2]))) > .08):
+    raise ValueError('固定跑道的停车坐标、方向或连续性不符')
 XY_TOL = .05
 YAW_TOL = math.radians(5.)
+CORRECTION_LIMIT = .08
 
 
 def at_pose(p, goal):
@@ -38,12 +51,20 @@ def at_start(p):
     return at_pose(p, START)
 
 
+def at_q(p):
+    return at_pose(p, Q)
+
+
 def check_grid(m):
     """Check raw occupancy bytes AND the metric embedding before using absolute XY."""
     info = m['info']
     p, q = info['origin']['position'], info['origin']['orientation']
     data = np.asarray(m['data'])
-    if (m['header']['frame_id'].strip('/') != 'map'
+    # The M65 publishes an explicitly empty frame for the surveyed /map.
+    # Its pose still needs frame=map and both IDs are checked on every trip.
+    frame = m.get('header', {}).get('frame_id')
+    if (frame not in ('map', '/map', '')
+            or (frame == '' and (p.get('z') != 0. or not np.array_equal(data, GRID['data'])))
             or info['width'] != GRID['width'] or info['height'] != GRID['height']
             or not math.isclose(info['resolution'], GRID['resolution'], abs_tol=1e-8)
             or not np.allclose([p['x'], p['y']], GRID['origin'], atol=1e-6, rtol=0)

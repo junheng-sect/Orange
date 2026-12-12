@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / 'scripts/nav_test'), str(ROOT / 'src/navigation/car_motion/test')]
 from car_bridge.calib import pose_xyyaw, signature
 from car_motion import track
-from car_motion.m65_core import DRIVER, FLOOR, GRID, LOC, NAV, ODOM, POSE, SCAN, pose_msg, rotate, wrap
+from car_motion.m65_core import DRIVER, FLOOR, GOAL, GRID, LOC, NAV, ODOM, POSE, SCAN, pose_msg, rotate, wrap
 from car_motion.node import CarMotionNode
 from drone_navigation.gateway import Gateway
 from mission_sdk.car import CarMotionClient, CarSkill
@@ -56,7 +56,13 @@ class TrackServer(_MockM65Server):
 
     def __init__(self, map_id, route_spec=track):
         self.route_spec = route_spec
+        self.goal_pose = None
         super().__init__(map_id=map_id)
+
+    def on_client_frame(self, sock, frame):
+        if frame['op'] == 'publish':
+            self.goal_pose = pose_xyyaw(frame['msg']) if frame['topic'] == GOAL else None
+        super().on_client_frame(sock, frame)
 
     def _push_static(self, sock):
         publish(sock, FLOOR, dict(floorId=self.route_spec.FLOOR_ID, mapId=self.map_id))
@@ -64,7 +70,7 @@ class TrackServer(_MockM65Server):
         grid = self.route_spec.GRID
         origin = pose_msg([*grid['origin'], 0.])['pose']
         info = dict(width=grid['width'], height=grid['height'], resolution=grid['resolution'], origin=origin)
-        publish(sock, GRID, dict(header=dict(frame_id='map'), info=info, data=grid['data']))
+        publish(sock, GRID, dict(header=dict(frame_id=''), info=info, data=grid['data']))
 
     def _tick_loop(self):
         self.yaw = self.route_spec.START[2]
@@ -83,17 +89,25 @@ class TrackServer(_MockM65Server):
                     route = None
                 else:
                     if route is None:
-                        if self.paths:
+                        if self.goal_pose is None:
                             entries = self.paths[-1]
                             route = np.array([pose_xyyaw(dict(pose=e)) for e in entries])
                             route[:, 2] = np.unwrap(route[:, 2])
+                            if self.route_spec is track:
+                                # The manufacturer finishes XY without aligning yaw.
+                                route[-10:, 2] += np.linspace(0., math.radians(12.), 10)
                             self.v = entries[0]['point_line_speed']
                         else:
-                            route = np.array([[self.x, self.y, self.yaw], [*self.moving_goal, self.yaw]])
+                            target_yaw = self.yaw + wrap(self.goal_pose[2] - self.yaw)
+                            route = np.array([[self.x, self.y, self.yaw], [*self.moving_goal, target_yaw]])
                             self.v = .15
                         arc = np.r_[0., np.linalg.norm(np.diff(route[:, :2], axis=0), axis=1).cumsum()]
+                        spin = self.goal_pose is not None and arc[-1] < 1.e-6
+                        if spin:
+                            arc[-1] = abs(target_yaw - self.yaw)
+                            self.v = 0.
                         distance = 0.
-                    distance += self.v * dt
+                    distance += (.30 if spin else self.v) * dt
                     self.x, self.y, yaw = [np.interp(distance, arc, col) for col in route.T]
                     self.omega = wrap(yaw - self.yaw) / dt
                     self.yaw = yaw
@@ -205,7 +219,7 @@ def simulate(fake, car):
     assert fake.goal_count == 1 and not fake.paths
     _, report = prepare_track(car, 'track_start', call)
     assert report['already_at_start'] and initial_lease != client.lease_id
-    print('Approach stopped at A, second approach skipped', flush=True)
+    print('Approach stopped at P, second approach skipped', flush=True)
 
     home = np.r_[parked[:2] + rotate([.08, -.05], parked[2]), 0.]
     yaw = parked[2] + math.radians(3.)
@@ -229,18 +243,20 @@ def simulate(fake, car):
                 wait(lambda: follow.twists and follow.poses and follow.status)
                 follow.start(0., yaw, np.array([1., 0.]), follow.guard)
                 wait(lambda: follow.clearance_ready.is_set() and gateway.running, guard=follow.guard)
-                assert gateway.follow_profile == 'shaped-pva' and len(fake.paths) == seq - 1
+                assert gateway.follow_profile == 'shaped-pva' and len(fake.paths) == 2 * (seq - 1)
 
                 def guard():
                     follow.guard()
                     if gateway.fault:
                         raise AssertionError(gateway.fault)
+                    if client.status.get('lap_leg') == 'PBCQ':
+                        assert not client.status['allow_landing'] and not client.status['lap_complete']
+                        if seq == 2 and client.status.get('correcting'):
+                            state.obstacle = True
                     if fake.v > .01 and client.status['track_phase'] == 'track_lap':
                         segment = client.status['segment']
                         if not segments or segments[-1] != segment:
                             segments.append(segment)
-                        if seq == 2:
-                            state.obstacle = True
 
                 try:
                     parked = car.go_to(guard, distance=track.LENGTH)
@@ -251,10 +267,11 @@ def simulate(fake, car):
                     detail = car.stop_and_verify()
                     assert '已复核停车' in detail and fake.stop_count > 0 and fake.v == 0., detail
                     wait(lambda: gateway.fault and not gateway.running and np.linalg.norm(gateway.hold_v) < .001)
-                    assert len(fake.paths) == 2 and fake.paths[0] == fake.paths[1]
-                    print('Repeated identical lap command, cancelled on obstacle, both stopped', flush=True)
+                    assert len(fake.paths) == 3 and fake.paths[0] == fake.paths[2]
+                    assert fake.goal_count == 4 and not client.status['lap_complete']
+                    print('Repeated PBCQ, obstacle during Q alignment: both stopped, no return path', flush=True)
                     continue
-                assert seq == 1 and segments == ['AB', 'BC', 'CD', 'DA'], segments
+                assert seq == 1 and segments == list(track.SEGMENTS), segments
                 assert track.at_start(parked) and client.landing_allowed() and fake.v == 0.
                 follow.parked_yaw = parked[2] + car.roof_yaw_offset
                 follow.parked = car.target_above(parked, 0., .7)
@@ -264,7 +281,9 @@ def simulate(fake, car):
                 assert not gateway.running and not gateway.fault
                 rows = np.asarray(follow.samples)
                 assert abs(rows[-1, 10] - yaw - math.tau) < .02
-                assert len(fake.paths[0]) == len(track.POINTS) and fake.goal_count == 1
+                assert [len(p) for p in fake.paths] == [70, 70] and fake.goal_count == 3
+                assert [leg['name'] for leg in client.report['legs']] == ['PBCQ', 'QDAP']
+                assert all(leg['correction']['goal_echo'] for leg in client.report['legs'])
                 assert not client.prepare_motion(mode='track_release', distance=track.LENGTH,
                                                  lease_id='another-trip').success
                 release_parked_lap(car, call)

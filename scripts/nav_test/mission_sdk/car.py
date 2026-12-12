@@ -18,7 +18,7 @@ if _NT_DIR not in sys.path:
 
 from drone_navigation.core import heading  # noqa: E402
 from tether_m65 import TripError, rotate, wrap  # noqa: E402
-from vertical_profile import MAP, TETHER_SCAN_SYNC  # noqa: E402
+from vertical_profile import MAP, TETHER_SCAN_SYNC, TETHER_TRACK  # noqa: E402
 
 from .runtime import MissionAbort  # noqa: E402
 
@@ -144,6 +144,11 @@ class CarMotionClient:
         st = self._fresh_status()
         if st.get('error'):
             raise TripError('M65 故障，禁止自动下降：%s' % st['error'])
+        if getattr(self, 'task_id', None) in (TETHER_TRACK, TETHER_TRACK + '_car'):
+            if (st.get('track_phase') != 'track_lap' or st.get('lap_owner') != self.lease_id
+                    or not st.get('lap_complete') or st.get('state') != 'STOPPED'
+                    or not st.get('stopped') or not st.get('stop_confirmed')):
+                raise TripError('尚未确认本趟在 Q、P 依次停稳，禁止自动下降')
         if self._scan_client and (st.get('lease_id') != self.lease_id or st.get('lease_active') is not True
                                   or st.get('track_phase') != 'scan_transfer' or st.get('state') != 'STOPPED'
                                   or not st.get('stopped') or not st.get('stop_confirmed')):

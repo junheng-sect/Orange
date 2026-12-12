@@ -120,8 +120,8 @@ def catalog(root, cache=None, board=False):
                                   mapId=vertical_profile.MAP, automatic=True, fixed=False, points=[], stops=[],
                                   attachProfile='tether_test2_base', attachOnly=True, hover=3., delay=3.,
                                   carTrack=track, fixedParameters=vertical_profile.TETHER_TRACK_VALUES,
-                                  route='上锁驶到 A，人工解锁后升至车顶上方 0.70 m，悬停 3 s 后随车跑一圈',
-                                  finish='回到 A 并复核停车，对准车顶后慢降上锁'))
+                                  route='上锁驶到 P，人工解锁后升至车顶上方 0.70 m，悬停 3 s 后随车经 B、C 到 Q 停稳',
+                                  finish='经 D、A 回 P。两站按需补位或对向一次，P 点停稳并对准车顶后慢降上锁'))
     try:
         transfer = load_track(root.parents[1], vertical_profile.TETHER_SCAN_SYNC)
     except (OSError, ValueError, KeyError, TypeError) as error:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""固定 A 点，载机归位，人工解锁后车机随动一圈并落回车顶。"""
+"""固定 P 点，载机归位，人工解锁后车机分段随动一圈并落回车顶。"""
 import argparse
 from pathlib import Path
 
@@ -24,13 +24,14 @@ def main(argv=None):
         import math
         data = json.loads((root / 'src/navigation/car_motion/config/tether_test6.json').read_text())
         print(TETHER_TRACK, 'DRY RUN', data['track_id'], 'M65', data['map_id'],
-              '固定起点 A，逆时针一圈 %.3f m，%d 点' % (data['length_m'], len(data['points'])))
-        for name, index in zip('ABCDA', data['breaks']):
+              '固定起点 P，逆时针一圈 %.3f m，%d 点' % (data['length_m'], len(data['points'])))
+        for name, index in zip(data['labels'], data['breaks']):
             x, y, yaw = data['points'][index]
             print('%s  (%.3f, %.3f) m  %.1f°' % (name, x, y, math.degrees(yaw) % 360))
-        print('空车归位 → 行驶一圈 → 停车' if args.car_only else
+        print('P → B → C → Q 停稳，Q → D → A → P 停稳。每站按需补位或对向一次，复核 5 cm / 5° / 2 s。')
+        print('空车归位 P → 分段行驶一圈 → 停车' if args.car_only else
               '上锁随车归位 → 预检 → POSCTL 人工解锁 → 3 s 后起飞 0.70 m → 悬停 3 s → '
-              '随车转向一圈 → A 点停稳对准 → 0.10 m/s 慢降')
+              '随车转向一圈 → P 点停稳对准 → 0.10 m/s 慢降')
         return 0
 
     import rospy

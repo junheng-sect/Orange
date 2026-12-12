@@ -60,7 +60,7 @@ class FixedRouteSupport:
     """Carry a disarmed aircraft to a fixed start, then monitor the reserved path."""
 
     route_spec = track
-    start_mode, drive_mode, start_label = 'track_start', 'track_lap', 'A'
+    start_mode, drive_mode, start_label = 'track_start', 'track_lap', 'P'
 
     def _before_capture(self):
         from .track_carry import CarryClearance
@@ -130,8 +130,8 @@ class FixedRouteSupport:
 class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
     task = TETHER_TRACK
     distance = track.LENGTH
-    destination = '跑道起点 A'
-    route_label = '固定跑道'
+    destination = '跑道起点 P'
+    route_label = 'P→B→C→Q 停稳，Q→D→A→P 分段跑道'
     arm_prompt = '小车已归位，等待本趟起点与飞控复核，请以网页当前提示为准'
     extra_columns = TRACK_SAMPLE_COLUMNS
 
@@ -153,7 +153,8 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
         super()._create_records()
         identity = dict(track_id=track.TRACK_ID, car_map_id=track.MAP_ID,
                         grid_sha256=track.GRID['sha256'], start_xyyaw=track.START.tolist(),
-                        breaks=list(track.BREAKS), length_m=track.LENGTH)
+                        labels=track.LABELS, breaks=list(track.BREAKS), length_m=track.LENGTH,
+                        q_xyyaw=track.Q.tolist())
         self.journal.flight.update(track=identity, stages=[])
         self.journal.record.update(track=identity, car_path_xyyaw=track.POINTS.tolist())
         self.journal.save()
@@ -246,7 +247,7 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
 
     def _park_heading(self, parked):
         if not track.at_start(parked):
-            raise MissionAbort('整圈结束后小车未回到 A')
+            raise MissionAbort('整圈结束后小车未回到 P')
         self.journal.flight['stop_error'] = start_error(parked)
         self.follow.parked_yaw = odom_heading(self.car.car_from_odom, parked[2] + self.car.roof_yaw_offset)
         return self.follow.parked_yaw
@@ -259,6 +260,8 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
 
     def _abort(self, reason):
         try:
+            if self.car.report.get('mode') == 'track_lap':
+                self.journal.flight['m65'] = self.car.report
             self._publish('ABORTED')
         finally:
             if (self.prepared and not self.car.sent and self.drone.s.phase in ('PREFLIGHT', 'WAIT_ARM')
@@ -306,15 +309,17 @@ def run_car_only(args):
                 say('空车核验：' + mode)
                 parked = car.backend.navigate(guard, distance=track.LENGTH, approach=mode == 'track_start')
                 report.update(car.report)
-                report['error_at_A'] = start_error(parked)
+                report['error_at_P'] = start_error(parked)
                 if not track.at_start(parked):
                     raise MissionAbort('小车到位误差超限')
             release_parked_lap(car, call)
             log['end'] = 'SUCCEEDED'
-            say('空车完成一圈，已在 A 点复核停车')
+            say('空车完成一圈，已在 Q、P 依次复核停车')
             return 0
         except BaseException as exc:
             log['reason'] = str(exc)
+            if car.sent and log['stages']:
+                log['stages'][-1].update(car.report)
             if car.sent or log['stages']:
                 log['stop'] = car.stop_and_verify()
                 say(log['stop'])

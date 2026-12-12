@@ -531,7 +531,8 @@ function verifyTrackGrid() {
   st.map.matchesTrack = {};
   for (const [name, spec] of Object.entries(trackSpecs)) {
     const g = spec?.grid;
-    st.map.matchesTrack[name] = g && ['map', '/map'].includes(st.map.frame)
+    st.map.matchesTrack[name] = g && (['map', '/map'].includes(st.map.frame)
+      || (st.map.frame === '' && p.z === 0))
       && i.width === g.width && i.height === g.height && Math.abs(i.resolution - g.resolution) < 1e-8
       && Math.abs(p.x - g.origin[0]) < 1e-6 && Math.abs(p.y - g.origin[1]) < 1e-6
       && Math.abs(yawOf(i.origin.orientation)) < 1e-6
@@ -562,14 +563,18 @@ function drawTrack(name) {
     ctx.fill();
     ctx.restore();
   }
-  const labels = transfer ? ['P1 左站', 'P2 右站'] : ['A 起终点', 'B', 'C', 'D'];
+  const labels = transfer ? ['P1 左站', 'P2 右站'] : ['P 起终点', 'B', 'C', 'Q 停车', 'D', 'A'];
   for (const [i, text] of labels.entries()) {
     const [x, y] = w2s(...points[breaks[i]]);
     ctx.beginPath();
-    ctx.fillStyle = i ? color : '#ffcb74';
-    ctx.arc(x, y, i ? 3 : 5, 0, 2 * Math.PI);
+    const stop = !i || (!transfer && i === 3);
+    ctx.fillStyle = stop ? '#ffcb74' : color;
+    ctx.arc(x, y, stop ? 5 : 3, 0, 2 * Math.PI);
     ctx.fill();
-    if (transfer || !i || view.scale >= 55) label(text, x + 6, y + (transfer && i ? 16 : -6), ctx.fillStyle);
+    if (transfer || stop || view.scale >= 55) {
+      const below = transfer ? i : [0, 4, 5].includes(i);
+      label(text, x + 6, y + (below ? 16 : -6), ctx.fillStyle);
+    }
   }
 }
 

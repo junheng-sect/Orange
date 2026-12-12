@@ -222,6 +222,10 @@ class CarMotionNode:
                 track_phase=snap['track_phase'],
                 segment=snap['segment'],
                 progress=snap['progress'],
+                lap_leg=snap['lap_leg'],
+                correcting=snap['correcting'],
+                lap_owner=snap['lap_owner'],
+                lap_complete=snap['lap_complete'],
                 stop_confirmed=bool(stop_confirmed and not stop_unconfirmed),
                 allow_landing=bool(allow_landing and not stop_unconfirmed),
                 lease_active=bool(self.lease_active),
@@ -530,10 +534,13 @@ class CarMotionNode:
 
             kwargs = dict(prepared=prepared[2:]) if use_prepared else {}
             parked = self.link.navigate(distance, _guard, on_feedback=_feedback, **kwargs)
-            if mode in SCAN_MODES:
+            if mode in SCAN_MODES or mode == 'track_lap':
                 _guard()
             if mode == 'track_lap':
-                self.link.report['lap_owner'] = lease_id
+                with self.link.lock:
+                    if not self.link.snapshot()['lap_complete']:
+                        raise MotionError('未确认本趟在 Q、P 依次停稳')
+                    self.link.report['lap_owner'] = lease_id
             self._set_state('STOPPED', '小车已到达并复核停稳', stop_confirmed=True,
                             allow_landing=mode not in APPROACH_MODES)
             server.set_succeeded(GoToResult(

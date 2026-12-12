@@ -18,7 +18,7 @@ function mockCar() {
   const next = { floorId: 200, floorName: '二层', mapId: 20002, mapName: '室内' };
   const grid = value => ({
     info: { width: 2, height: 2, resolution: 0.05,
-      origin: { position: { x: 0, y: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } } },
+      origin: { position: { x: 0, y: 0, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } } },
     data: [value, 0, 0, 0],
   });
   const stopped = { twist: { twist: { linear: { x: 0 }, angular: { z: 0 } } } };
@@ -503,13 +503,14 @@ test('切换页签撤销待确认的点位预览，已发的导航既不取消�
 
 test('统一版 M65 匹配地图时只读显示 test6、test7，同尺寸错误栅格不显示', async t => {
   const track = {floor_id: '100', map_id: '10001',
-    points: [[0, 0], [.08, 0], [.08, .08], [0, .08], [0, 0]], breaks: [0, 1, 2, 3, 4],
+    points: [[.03, 0], [.08, 0], [.08, .08], [.05, .08], [0, .08], [0, 0], [.03, 0]], breaks: [0, 1, 2, 3, 4, 5, 6],
     grid: {width: 2, height: 2, resolution: .05, origin: [0, 0], data: [0, 0, 0, 0]}};
   const page = await embeddedPage(t, track);
   await page.evaluate(() => {
     const text = CanvasRenderingContext2D.prototype.fillText;
     CanvasRenderingContext2D.prototype.fillText = function (name, ...args) {
-      if (name === 'A 起终点') car.drewStart = true;
+      if (name === 'P 起终点') car.drewStart = true;
+      if (name === 'Q 停车') car.drewQ = true;
       if (name === 'P1 左站') car.drewLeft = true;
       if (name === 'P2 右站') car.drewRight = true;
       return text.call(this, name, ...args);
@@ -517,13 +518,13 @@ test('统一版 M65 匹配地图时只读显示 test6、test7，同尺寸错误�
     showCar(true);
   });
   await page.waitForFunction(() => car.gridColor === 245);
-  await page.evaluate(() => car.emit('/map', {...car.grid(0), header: {frame_id: 'map'}}));
-  await page.waitForFunction(() => car.drewStart && car.drewLeft && car.drewRight);
+  await page.evaluate(() => car.emit('/map', {...car.grid(0), header: {frame_id: ''}}));
+  await page.waitForFunction(() => car.drewStart && car.drewQ && car.drewLeft && car.drewRight);
   await page.evaluate(() => {
-    car.drewStart = car.drewLeft = car.drewRight = false;
+    car.drewStart = car.drewQ = car.drewLeft = car.drewRight = false;
     car.emit('/map', {...car.grid(100), header: {frame_id: 'map'}});
   });
   await page.waitForFunction(() => car.gridColor === 30);
-  assert.equal(await page.evaluate(() => car.drewStart || car.drewLeft || car.drewRight), false);
+  assert.equal(await page.evaluate(() => car.drewStart || car.drewQ || car.drewLeft || car.drewRight), false);
   assert.equal(await page.evaluate(() => car.log.some(m => m.op === 'publish')), false);
 });

@@ -28,7 +28,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   let activeTask = null;
   const track = data.tasks.find(t => t.id === 'tether_test6').carTrack;
   const transfer = data.tasks.find(t => t.id === 'tether_test7').carTrack;
-  const car = { pose: [.8, .47, .646], mapId: track.map_id };
+  const car = { pose: [1.30, .85, .646], mapId: track.map_id };
   const recentTrips = [];
   const stackCalls = [];
   const taskSubmits = [];
@@ -210,8 +210,9 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   assert.equal(await page.locator('#opt-scan-save-frames').inputValue(), 'off');
   await page.locator('#mission-choice').selectOption('tether_test6');
   assert.equal(await page.locator('#track-map').isVisible(), true);
-  assert.match(await page.locator('#track-start').innerText(), /0.80, 0.47.*37°/);
-  assert.match(await page.locator('#track-geometry').innerText(), /0\.80.*0\.40.*4\.11/s);
+  assert.match(await page.locator('#track-title').innerText(), /P → B → C → Q → D → A → P/);
+  assert.match(await page.locator('#track-start').innerText(), /P 起终点.*1\.30, 0\.85.*37°/);
+  assert.match(await page.locator('#track-geometry').innerText(), /Q 停车.*0\.45, 1\.20.*217°.*0\.40.*4\.11/s);
   assert.match(await page.locator('#track-pose').innerText(), /M65/);
   assert.equal(await page.locator('#mission-car-opts').isHidden(), true);
   await page.locator('#mission-choice').selectOption('tether_test5');
@@ -386,7 +387,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
 
   await page.locator('#mission-choice').selectOption('tether_test6');
   await page.locator('#btn-mission-dispatch').click();
-  assert.match(await page.locator('#mission-confirm-summary').innerText(), /可能立即驶向固定起点 A/);
+  assert.match(await page.locator('#mission-confirm-summary').innerText(), /可能立即驶向固定起点 P.*随车到 Q 停稳/s);
   await Promise.all([
     page.waitForResponse('**/task/submit'),
     page.locator('#mission-auto-dialog button[value="confirm"]').click(),

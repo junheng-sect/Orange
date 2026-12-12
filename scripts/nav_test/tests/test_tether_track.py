@@ -14,7 +14,23 @@ from mission_sdk.car import CarMotionClient, CarSkill
 from mission_sdk.runtime import FlightJournal, MissionAbort
 from mission_sdk.tether_track import TetherTrackMission
 from mission_sdk.track_carry import check_swept
-from vertical_profile import MAP
+from tether_m65 import TripError
+from vertical_profile import MAP, TETHER_TRACK
+
+
+class LapLandingTests(unittest.TestCase):
+    def test_only_current_completed_lap_allows_landing(self):
+        client = CarMotionClient.__new__(CarMotionClient)
+        client.task_id, client.lease_id, client.expected_map_id = TETHER_TRACK, 'trip#3', track.MAP_ID
+        done = dict(state='STOPPED', track_phase='track_lap', stopped=True, stop_confirmed=True,
+                    allow_landing=True, lap_complete=True, lap_owner='trip#3', map_id=track.MAP_ID)
+        client._fresh_status = Mock(return_value=done)
+        self.assertTrue(client.landing_allowed())
+        for change in (dict(lap_complete=False), dict(lap_owner='other#3'), dict(track_phase=''),
+                       dict(stopped=False), dict(state='MOVING'), dict(stop_confirmed=False)):
+            with self.subTest(change=change), self.assertRaises(TripError):
+                client._fresh_status.return_value = dict(done, **change)
+                client.landing_allowed()
 
 
 class TrackMissionTests(unittest.TestCase):

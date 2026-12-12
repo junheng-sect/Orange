@@ -14,7 +14,7 @@ from car_motion import scan_track, track
 from car_motion.lease_time import status_age
 from car_motion.m65_core import (
     ANDROID_LOC, CUSTOM_PATH, DRIVER, FLOOR, GOAL, GRID, LOC, NAV, ODOM, PLAN, POSE, SCAN, STOP,
-    M65Link, MotionError, TrackProgress, pose_msg, prepared_distance,
+    M65Link, MotionError, TrackProgress, pose_msg, prepared_distance, rotate,
 )
 
 
@@ -259,6 +259,9 @@ class TrackMotionTests(unittest.TestCase):
             self.plans.append(frame)
             self.link.plan = {'path': [frame['args']['start'], frame['args']['goal']]}
             return
+        if frame.get('topic') == CUSTOM_PATH and self.link.track_phase == 'track_lap':
+            station = track.at_q if self.link.leg['name'] == 'QDAP' else track.at_start
+            self.assertTrue(self.link.stopped_at(station))
         self.published.append(frame)
         self.link.observe(frame['topic'], frame['msg'], self.now)
         if frame['topic'] in (GOAL, CUSTOM_PATH):
@@ -272,7 +275,7 @@ class TrackMotionTests(unittest.TestCase):
         odom = dict(header=p['header'], twist=dict(twist=dict(linear=dict(x=v, y=0.), angular=dict(z=w))))
         self.link.observe(ODOM, odom, self.now)
         self.link.observe(DRIVER, dict(MotorEnabled=0), self.now)
-        self.link.latest[SCAN] = (self.now, np.empty((0, 2)))
+        self.link.latest[SCAN] = (self.now, getattr(self, 'laser', np.empty((0, 2))))
 
     def hold(self, pose):
         for _ in range(13):
@@ -364,6 +367,49 @@ class TrackMotionTests(unittest.TestCase):
             with self.assertRaises(MotionError):
                 TrackProgress(path, True, scan_track).update(pose)
 
+    def lap_samples(self, q_offset=(0., 0., 0.), p_offset=(0., 0., 0.), *, fault=None):
+        for index, (points, offset) in enumerate(((track.POINTS[:70], q_offset), (track.POINTS[69:], p_offset))):
+            expected = len(self.published)
+            self.assertEqual(self.published[-1]['topic'], CUSTOM_PATH)
+            self.assertFalse(self.link.snapshot()['lap_complete'])
+            self.assertIsNone(self.link.parked)
+            target = points[-1]
+            park = target + offset
+            # Approach the measured endpoint without reporting untravelled progress.
+            for pose in points[:-3]:
+                yield pose, .15, .20
+            yield park, .06, .10
+            self.link.observe(NAV, dict(status=2, x=target[0], y=target[1]), self.now)
+            for _ in range(15):
+                if len(self.published) != expected:
+                    break
+                yield park, 0., 0.
+                if fault == 'obstacle':
+                    xy = track.POINTS[110, :2] - park[:2]
+                    self.laser = np.array([rotate(xy, -park[2])])
+            if len(self.published) > expected and self.published[-1]['topic'] == GOAL:
+                self.assertTrue(self.link.stopped())
+                self.assertFalse(self.link.snapshot()['lap_complete'])
+                self.assertIsNone(self.link.parked)
+                if fault == 'stale':
+                    self.link.observe(NAV, dict(status=2, x=target[0], y=target[1]), self.now)
+                if fault == 'drift':
+                    yield park + [.06, 0., 0.], .02, .1
+                goal = self.link.leg['correction']['target']
+                corrected = np.array([*goal[:2], target[2] + (.12 if fault == 'bad_yaw' else 0.)])
+                for pose in np.linspace(park, corrected, 6):
+                    yield pose, 0. if np.allclose(goal[:2], park[:2]) else .04, .20
+                self.link.observe(NAV, dict(status=2, x=goal[0], y=goal[1]), self.now)
+                for _ in range(15):
+                    if len(self.published) > expected + 1:
+                        break
+                    yield corrected, 0., 0.
+            if index == 0:
+                self.assertEqual(self.published[-1]['topic'], CUSTOM_PATH)
+                self.assertFalse(self.link.snapshot()['lap_complete'])
+                self.assertAlmostEqual(self.link.route_progress.progress,
+                                       self.link.route_progress.arc[69] / track.LENGTH)
+
     def test_noop_at_start_then_one_lap_with_tangents_and_verified_stop(self):
         self.prepare('track_start')
         self.assertTrue(self.link.report['already_at_start'])
@@ -371,19 +417,109 @@ class TrackMotionTests(unittest.TestCase):
         self.assertFalse(self.link.snapshot()['lap_complete'])
         path = self.prepare('track_lap')
         np.testing.assert_allclose(self.link.report['plan_xyyaw'], track.POINTS)
-        result = self.run_route('track_lap', path, ((p, .15, 0.) for p in track.POINTS))
+        result = self.run_route('track_lap', path, self.lap_samples())
         self.assertTrue(track.at_start(result))
-        self.assertEqual([m['topic'] for m in self.published], [CUSTOM_PATH])
-        entries = self.published[0]['msg']['poseEntrys']
-        self.assertEqual(len(entries), len(track.POINTS))
-        for e, p in zip(entries, track.POINTS):
-            self.assertEqual(e['orientation'], pose_msg(p)['pose']['orientation'])
-            self.assertEqual((e['point_line_speed'], e['point_angular_speed']), (.15, .40))
+        self.assertEqual([m['topic'] for m in self.published], [CUSTOM_PATH, CUSTOM_PATH])
+        for msg, points in zip(self.published, (track.POINTS[:70], track.POINTS[69:])):
+            entries = msg['msg']['poseEntrys']
+            self.assertEqual(len(entries), 70)
+            for e, p in zip(entries, points):
+                self.assertEqual(e['orientation'], pose_msg(p)['pose']['orientation'])
+                self.assertEqual((e['point_line_speed'], e['point_angular_speed']), (.15, .40))
         snap = self.link.snapshot()
         self.assertTrue(snap['lap_complete'] and snap['stopped'])
         self.assertEqual((snap['track_id'], snap['track_phase'], snap['segment'], snap['progress']),
-                         (track.TRACK_ID, 'track_lap', 'DA', 1.))
+                         (track.TRACK_ID, 'track_lap', 'AP', 1.))
         self.assertGreaterEqual(self.now - self.link.quiet, 2.)
+
+    def test_grid_pq_correction_and_final_only_parking(self):
+        self.map_msg['header']['frame_id'] = ''
+        self.link.observe(GRID, self.map_msg, self.now)
+        path = self.prepare('track_lap')
+        # Q needs only a heading correction, P falls short by 6 cm.
+        delta = -.06 * np.array([math.cos(track.START[2]), math.sin(track.START[2]), 0.])
+        self.run_route('track_lap', path, self.lap_samples((.016, .025, .22), delta))
+        self.assertEqual([m['topic'] for m in self.published], [CUSTOM_PATH, GOAL, CUSTOM_PATH, GOAL])
+        q, p = self.link.report['legs']
+        self.assertEqual((q['name'], p['name']), ('PBCQ', 'QDAP'))
+        self.assertFalse(q['correction']['move_xy'])
+        self.assertTrue(p['correction']['move_xy'])
+        np.testing.assert_allclose(q['correction']['target'][:2], track.Q[:2]+[.016, .025])
+        np.testing.assert_allclose(p['correction']['target'][:2], track.START[:2])
+        self.assertTrue(all(leg['path_echo'] and leg['correction']['goal_echo'] for leg in (q, p)))
+        self.assertTrue(self.link.snapshot()['lap_complete'])
+
+    def test_q_fault_never_releases_return_leg(self):
+        for fault, reason in [('stale', '提前报告到达'), ('drift', '离开原地'),
+                              ('bad_yaw', '停车误差'), ('obstacle', '激光障碍')]:
+            with self.subTest(fault=fault):
+                self.link.reset_trip()
+                self.published.clear()
+                self.link.latest.pop(NAV, None)
+                self.laser = np.empty((0, 2))
+                self.hold(track.START)
+                path = self.prepare('track_lap')
+                with self.assertRaisesRegex(MotionError, reason):
+                    self.run_route('track_lap', path, self.lap_samples((0., 0., .22), fault=fault))
+                self.assertEqual([m['topic'] for m in self.published],
+                                 [CUSTOM_PATH] if fault == 'obstacle' else [CUSTOM_PATH, GOAL])
+                self.assertFalse(self.link.snapshot()['lap_complete'])
+
+    def test_q_beyond_correction_radius_and_strict_tracking_limits(self):
+        path = self.prepare('track_lap')
+        for pose in [track.START + [-.11, 0., 0.], track.START + [0., 0., math.radians(31.)]]:
+            with self.assertRaises(MotionError):
+                TrackProgress(path, True).update(pose)
+        with self.assertRaisesRegex(MotionError, '超过 8 cm'):
+            self.run_route('track_lap', path, self.lap_samples((.081, 0., .1)))
+        self.assertEqual([m['topic'] for m in self.published], [CUSTOM_PATH])
+
+    def test_missing_echo_or_cancel_at_q_never_sends_return(self):
+        for fault in ('path_echo', 'cancel'):
+            with self.subTest(fault=fault):
+                self.link.reset_trip()
+                self.published.clear()
+                self.hold(track.START)
+                path = self.prepare('track_lap')
+                count = 0
+
+                def guard():
+                    nonlocal count
+                    if self.link.arrived and self.link.stopped_at(track.at_q):
+                        if fault == 'path_echo':
+                            self.link.leg.pop('path_echo', None)
+                        else:
+                            count += 1
+                            if count == 2:  # Last check immediately before the second publish.
+                                raise MotionError('cancel at Q')
+
+                samples = self.lap_samples()
+                self.clock.sleep.side_effect = lambda _: self.frame(*next(samples))
+                with self.assertRaisesRegex(MotionError, '路径未收到一致回显|cancel at Q'):
+                    self.link.navigate(track.LENGTH, guard, prepared=('track_lap', path))
+                self.assertEqual([m['topic'] for m in self.published], [CUSTOM_PATH])
+                self.assertFalse(self.link.snapshot()['lap_complete'])
+
+    def test_bound_grid_accepts_only_known_empty_frame(self):
+        msg = self.map_msg
+        for frame in ('', 'map', '/map'):
+            msg['header']['frame_id'] = frame
+            track.check_grid(msg)
+        for frame in ('/', 'odom', 'base_link', None):
+            msg['header']['frame_id'] = frame
+            with self.assertRaises(ValueError):
+                track.check_grid(msg)
+        msg['header'].clear()
+        with self.assertRaises(ValueError):
+            track.check_grid(msg)
+        msg['header']['frame_id'] = ''
+        msg['data'][0] = 0
+        with self.assertRaises(ValueError):
+            track.check_grid(msg)
+        msg['data'][0] = track.GRID['data'][0]
+        msg['info']['origin']['position']['z'] = .01
+        with self.assertRaises(ValueError):
+            track.check_grid(msg)
 
     def test_approach_absolute_goal_or_turn_only(self):
         for delta in ([.6, -.2, 1.], [0., 0., 1.]):
@@ -401,11 +537,11 @@ class TrackMotionTests(unittest.TestCase):
         self.assertEqual(len(self.plans), 1)
         self.assertEqual(self.plans[0]['args']['goal'], pose_msg(track.START))
 
-    def test_near_a_cannot_skip_the_lap_or_leave_the_corridor(self):
+    def test_near_p_cannot_skip_the_lap_or_leave_the_corridor(self):
         position = TrackProgress(track.POINTS[:, :2], True)
         position.update(track.POINTS[-1])
         self.assertEqual(position.progress, 0.)
-        self.assertEqual(position.segment, 'AB')
+        self.assertEqual(position.segment, 'PB')
         for p in (track.POINTS[track.BREAKS[2]], track.START + [0., 0., .55], track.START + [-.13, 0., 0.]):
             with self.assertRaises(MotionError):
                 position.update(p)
@@ -416,20 +552,15 @@ class TrackMotionTests(unittest.TestCase):
             self.assertGreaterEqual(position.progress, previous)
             if not seen or position.segment != seen[-1]:
                 seen.append(position.segment)
-        self.assertEqual(seen, ['AB', 'BC', 'CD', 'DA'])
+        self.assertEqual(seen, ['PB', 'BC', 'CQ', 'QD', 'DA', 'AP'])
         self.assertAlmostEqual(position.progress, 1.)
 
-    def test_unexpected_arrival_and_unaligned_park_are_failures(self):
+    def test_unexpected_arrival_blocks_return(self):
         path = self.prepare('track_lap')
         with self.assertRaisesRegex(MotionError, '提前报告到达'):
             self.run_route('track_lap', path, [(track.START, .02)])
         self.assertFalse(self.link.snapshot()['lap_complete'])
-        self.link.reset_trip()
-        self.hold(track.START)
-        path = self.prepare('track_lap')
-        with self.assertRaisesRegex(MotionError, '停车误差'):
-            self.run_route('track_lap', path, ((p, .15) for p in track.POINTS), track.START + [0., 0., .1])
-        self.assertFalse(self.link.snapshot()['lap_complete'])
+        self.assertEqual(len(self.published), 1)
 
     def test_waiting_lap_keeps_watching_far_bend_and_latches_errors(self):
         path = self.prepare('track_lap')

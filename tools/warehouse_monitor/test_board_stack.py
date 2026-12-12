@@ -311,6 +311,9 @@ class BoardStackTests(unittest.TestCase):
         task_id = vertical_profile.TETHER_TRACK
         task = task_for(self.data, task_id, self.data["maps"][vertical_profile.MAP]["key"])
         spec = task["carTrack"]
+        self.assertEqual(spec['labels'], 'PBCQDAP')
+        self.assertEqual(spec['points'][0][:2], [1.3, .85])
+        self.assertEqual(spec['points'][69][:2], [.45, 1.2])
         self.assertTrue(task["attachOnly"])
         self.assertNotIn("carModes", task)
         self.assertEqual(board_stack.verify_base_for_task(task_id, _fake_running_modules("tether_test2_base")),
@@ -354,6 +357,10 @@ class BoardStackTests(unittest.TestCase):
         state["car_motion"].update(segment="BC", progress=.36)
         self.assertEqual(stage(), "running")
         self.assertEqual(p._track_stage(task, state)[1], "车机随动 · BC · 36% · 车机水平偏差 20 mm")
+        for segment, leg in [('CQ', 'PBCQ'), ('AP', 'QDAP')]:
+            car = dict(state['car_motion'], segment=segment, lap_leg=leg, correcting=True)
+            self.assertIn(segment + ' · ' + leg[-1] + ' 点补位或对向',
+                          p._track_stage(task, dict(state, car_motion=car))[1])
         self.assertNotIn("20 mm", p._track_stage(task, dict(state, track=dict(state["track"], xy_error_m=None)))[1])
         state["track"].update(stage="LANDING")
         self.assertIn("慢降", p._track_stage(task, state)[1])

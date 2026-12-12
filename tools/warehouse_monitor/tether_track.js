@@ -8,10 +8,10 @@ export const isTrack = id => id === TRACK || id === SCAN_SYNC;
 
 export function trackConfirm(id) {
   const scan = id === SCAN_SYNC;
-  const start = scan ? "左站 P1" : "固定起点 A";
+  const start = scan ? "左站 P1" : "固定起点 P";
   return "确认后小车可能立即驶向" + start + "。请先确认沿途净空，保持飞机上锁，等页面提示小车已就位再人工解锁。"
     + (scan ? "起飞前机头与车头同向。左站精扫后随车转场，右站精扫后在 P2 车顶降落。"
-      : "起飞后在车顶上方 0.70 m 随车跑一圈。");
+      : "起飞后在车顶上方 0.70 m 随车到 Q 停稳，再回 P。两站均可能补位或转向，只在 P 对准后降落。");
 }
 
 let expiry, hiddenAt = -Infinity;
@@ -78,7 +78,7 @@ export function paintTrackMap(track, car) {
   if (pane.hidden) return;
   const {grid, points, breaks} = track;
   const transfer = breaks.length === 2;
-  const title = transfer ? "M65 车图 · P1 → P2" : "M65 车图 · A → B → C → D → A";
+  const title = transfer ? "M65 车图 · P1 → P2" : "M65 车图 · " + [...track.labels].join(" → ");
   document.getElementById("track-title").textContent = title;
   if (!gridLayers.has(grid)) gridLayers.set(grid, gridCanvas(grid));
   const canvas = document.getElementById("track-canvas");
@@ -116,7 +116,7 @@ export function paintTrackMap(track, car) {
   ctx.font = "bold 14px sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  const segments = transfer ? ["P1P2"] : ["AB", "BC", "CD", "DA"];
+  const segments = transfer ? ["P1P2"] : breaks.slice(1).map((_, i) => track.labels.slice(i, i + 2));
   for (const [i, segment] of segments.entries()) {
     const start = breaks[i], end = breaks[i+1];
     const color = following && car.segment === segment ? "#ffcb74" : "#63efe7";
@@ -126,16 +126,18 @@ export function paintTrackMap(track, car) {
     ctx.lineWidth = 3.5;
     ctx.strokeStyle = color;
     ctx.stroke();
-    arrow(points[Math.round((start + end) / 2)], 6, color);
+    if (transfer || end - start > 6) arrow(points[Math.round((start + end) / 2)], 6, color);
   }
-  const offsets = transfer ? [[0, 19], [0, -18]] : [[-2, 19], [17, 7], [-1, -18], [-17, -6]];
+  const offsets = transfer ? [[0, 19], [0, -18]]
+    : [[2, 19], [19, -1], [0, -18], [-3, -19], [-18, 5], [0, 19]];
   for (const [i, [dx, dy]] of offsets.entries()) {
     const [x,y] = project(points[breaks[i]]);
     ctx.beginPath();
-    ctx.fillStyle = i ? "#c2fbff" : "#ffcb74";
-    ctx.arc(x, y, i ? 3.5 : 5.5, 0, Math.PI * 2);
+    const label = transfer ? ["P1 左站", "P2 右站"][i] : track.labels[i];
+    const stop = !i || label === "Q";
+    ctx.fillStyle = stop ? "#ffcb74" : "#c2fbff";
+    ctx.arc(x, y, stop ? 5.5 : 3.5, 0, Math.PI * 2);
     ctx.fill();
-    const label = transfer ? ["P1 左站", "P2 右站"][i] : "ABCD"[i];
     ctx.lineWidth = 4;
     ctx.strokeStyle = "#102433";
     ctx.strokeText(label, x + dx, y + dy);
@@ -146,10 +148,11 @@ export function paintTrackMap(track, car) {
   ctx.fillRect(16, height - 17, scale / grid.resolution, 2);
   ctx.fillText("1 m", 16 + scale / grid.resolution / 2, height - 28);
   const position = ([x, y, yaw]) => "(" + x.toFixed(2) + ", " + y.toFixed(2) + ") m · " + Math.round(yaw * 180 / Math.PI) + "°";
-  document.getElementById("track-start").textContent = (transfer ? "P1 起飞  " : "A 起终点  ") + position(points[0]);
+  document.getElementById("track-start").textContent = (transfer ? "P1 起飞  " : "P 起终点  ") + position(points[0]);
   document.getElementById("track-geometry").textContent = transfer
     ? "P2 降落  " + position(points[breaks[1]]) + "\n直移 " + track.length_m.toFixed(2) + " m · 地图高度 1.35 m"
-    : "直道 " + track.straight_m.toFixed(2) + " m × 2 · 半径 " + track.radius_m.toFixed(2) + " m\n一圈 " + track.length_m.toFixed(2) + " m";
+    : "Q 停车  " + position(points[breaks[track.labels.indexOf("Q")]]) +
+      "\n半径 " + track.radius_m.toFixed(2) + " m · 一圈 " + track.length_m.toFixed(2) + " m";
   const live = document.getElementById("track-pose");
   live.textContent = pose ? "M65  " + position(pose)
     + (following && Number.isFinite(car.progress) ? " · " + Math.round(100 * car.progress) + "%" : "")

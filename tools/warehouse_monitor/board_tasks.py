@@ -1051,7 +1051,7 @@ class Progress:
         if stage == "APPROACH":
             if scanning:
                 return "approach", "小车正在驶向左站 P1，请保持飞机上锁"
-            return "approach", "小车正在驶向固定起点 A，请保持飞机上锁"
+            return "approach", "小车正在驶向固定起点 P，请保持飞机上锁"
         if stage == "VERIFY":
             return "verify_start", "正在复核起点、朝向与停稳状态，请保持上锁"
         if scanning:
@@ -1060,8 +1060,10 @@ class Progress:
             details = ["车机随动"]
             if car.get("track_id") == spec["track_id"] and car.get("track_phase") == "track_lap":
                 segment, fraction = car.get("segment"), car.get("progress")
-                if segment in ("AB", "BC", "CD", "DA"):
+                if segment in ("PB", "BC", "CQ", "QD", "DA", "AP"):
                     details.append(segment)
+                if car.get("correcting") and car.get("lap_leg") in ("PBCQ", "QDAP"):
+                    details.append(car["lap_leg"][-1] + " 点补位或对向")
                 if type(fraction) in (float, int) and 0 <= fraction <= 1:
                     details.append(f"{fraction:.0%}")
             error = status.get("xy_error_m")
@@ -1069,7 +1071,7 @@ class Progress:
                 details.append(f"车机水平偏差 {error * 1000:.0f} mm")
             return "running", " · ".join(details)
         if stage == "LANDING":
-            return "running", "小车已回到 A 并停稳，飞机正在车顶慢降"
+            return "running", "小车已回到 P 并停稳，飞机正在车顶慢降"
         return None
 
     def _scan_sync_stage(self, stage, status, car):
