@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Isolated test6 lap and cancellation with synthetic M65 feedback and preview-only gateway.
+
+Run under Noetic against a new, empty loopback roscore on a non-default port.
+The simulated aircraft follows the previous preview, with no flight dynamics or hardware.
+"""
+import json
+import math
+import os
+from pathlib import Path
+import sys
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+from urllib.parse import urlsplit
+
+import numpy as np
+import rosgraph
+import rospy
+from geometry_msgs.msg import PoseStamped, TwistStamped
+from mavros_msgs.msg import PositionTarget
+from nav_msgs.msg import Odometry
+from std_msgs.msg import String
+from traj_utils.srv import CheckTrajectory, CheckTrajectoryResponse
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path[:0] = [str(ROOT / 'scripts/nav_test'), str(ROOT / 'src/navigation/car_motion/test')]
+from car_bridge.calib import pose_xyyaw, signature
+from car_motion import track
+from car_motion.m65_core import DRIVER, FLOOR, GRID, LOC, NAV, ODOM, POSE, SCAN, pose_msg, rotate, wrap
+from car_motion.node import CarMotionNode
+from drone_navigation.gateway import Gateway
+from mission_sdk.car import CarMotionClient, CarSkill
+from mission_sdk.roof_follow import RoofFollow
+from mission_sdk.runtime import MissionAbort
+from mission_sdk.tether_track import prepare_track, release_parked_lap
+from test_car_motion import _MockM65Server
+
+
+def wait(condition, timeout=5., guard=lambda: None):
+    end = time.monotonic() + timeout
+    while not condition():
+        guard()
+        if time.monotonic() >= end or rospy.is_shutdown():
+            raise RuntimeError('fixture timeout at line %d' % condition.__code__.co_firstlineno)
+        time.sleep(.015)
+
+
+def publish(sock, topic, msg):
+    sock.inbox.put(json.dumps(dict(op='publish', topic=topic, msg=msg)))
+
+
+class TrackServer(_MockM65Server):
+    """Follow the actual poseEntrys on the in-memory socket, including their tangent headings."""
+
+    def _push_static(self, sock):
+        publish(sock, FLOOR, dict(floorId=track.FLOOR_ID, mapId=self.map_id))
+        publish(sock, LOC, dict(data=3))
+        grid = track.GRID
+        origin = pose_msg([*grid['origin'], 0.])['pose']
+        info = dict(width=grid['width'], height=grid['height'], resolution=grid['resolution'], origin=origin)
+        publish(sock, GRID, dict(header=dict(frame_id='map'), info=info, data=grid['data']))
+
+    def _tick_loop(self):
+        self.yaw = track.START[2]
+        self.x, self.y = track.START[:2] - rotate([.24, 0.], self.yaw)
+        self.omega = 0.
+        route = None
+        previous = time.monotonic()
+        while not self.stop_event.wait(.04):
+            with self.lock:
+                now = time.monotonic()
+                dt, previous = now - previous, now
+                self.stamp += dt
+                arrived = False
+                if self.moving_goal is None:
+                    self.omega = 0.
+                    route = None
+                else:
+                    if route is None:
+                        if self.paths:
+                            entries = self.paths[-1]
+                            route = np.array([pose_xyyaw(dict(pose=e)) for e in entries])
+                            route[:, 2] = np.unwrap(route[:, 2])
+                            self.v = entries[0]['point_line_speed']
+                        else:
+                            route = np.array([[self.x, self.y, self.yaw], [*self.moving_goal, self.yaw]])
+                            self.v = .15
+                        arc = np.r_[0., np.linalg.norm(np.diff(route[:, :2], axis=0), axis=1).cumsum()]
+                        distance = 0.
+                    distance += self.v * dt
+                    self.x, self.y, yaw = [np.interp(distance, arc, col) for col in route.T]
+                    self.omega = wrap(yaw - self.yaw) / dt
+                    self.yaw = yaw
+                    if distance >= arc[-1]:
+                        self.v = self.omega = 0.
+                        self.moving_goal, self.nav_status, arrived = None, 2, True
+                stamp = dict(secs=int(self.stamp), nsecs=int(self.stamp % 1 * 1e9))
+                pose = pose_msg((self.x, self.y, self.yaw))
+                pose['header']['stamp'] = stamp
+                odom = dict(header=dict(stamp=stamp, frame_id='odom'),
+                            twist=dict(twist=dict(linear=dict(x=self.v, y=0.), angular=dict(z=self.omega))))
+                scan = dict(header=dict(stamp=stamp, frame_id='scan'), angle_min=-math.pi,
+                            angle_increment=math.pi / 60., range_min=.05, range_max=10., ranges=[5.] * 120)
+                for sock in self.sockets:
+                    if sock.closed:
+                        continue
+                    publish(sock, POSE, pose)
+                    publish(sock, ODOM, odom)
+                    publish(sock, SCAN, scan)
+                    publish(sock, DRIVER, dict(MotorEnabled=0))
+                    if arrived:
+                        publish(sock, NAV, dict(status=2, x=self.x, y=self.y, z=0.))
+
+
+def call(_name, fn, **kwargs):
+    return fn(**kwargs)
+
+
+def simulate(fake, car):
+    client = car.backend
+    wait(lambda: client.status and client.status['stopped'])
+    start, report = prepare_track(car, 'track_start', call)
+    assert not track.at_start(start) and not report['already_at_start']
+    initial_lease = client.lease_id
+    parked = client.navigate(lambda: None, distance=track.LENGTH, approach=True)
+    assert track.at_start(parked) and not client.status['allow_landing']
+    assert fake.goal_count == 1 and not fake.paths
+    _, report = prepare_track(car, 'track_start', call)
+    assert report['already_at_start'] and initial_lease != client.lease_id
+    print('Approach stopped at A, second approach skipped', flush=True)
+
+    cfg = dict(max_vel=.5, max_acc=.5, bounds_min=[-3., -3., -.2], bounds_max=[3., 3., 2.5],
+               vertical_test_guard=True)
+    rospy.set_param('/drone_nav/config', cfg)
+    rospy.set_param('~enable_output', False)
+    with patch('drone_navigation.gateway.loop'):
+        gateway = Gateway()
+    assert not gateway.real and gateway.output is None
+    home = np.r_[parked[:2] + rotate([.08, -.05], parked[2]), 0.]
+    yaw = parked[2] + math.radians(3.)
+    car.bind_drone_frame((np.eye(3), np.zeros(3)))
+    car.capture_roof_offset(home, yaw, parked)
+    status = {}
+    state = SimpleNamespace(phase='ROUTE', odom=None, odom_at=0., preview=None,
+                            get=lambda topic, key: status.get(key))
+    drone = SimpleNamespace(cfg=cfg, s=state, reference=(np.eye(3), np.zeros(3)),
+                            pose=lambda: (home + [0., 0., .7], yaw, 0.),
+                            service_call=lambda name, fn, guard, **kwargs: fn(**kwargs))
+    rospy.Subscriber('/drone_nav/gateway_status', String, lambda m: status.update(json.loads(m.data)))
+    rospy.Subscriber('/drone_nav/setpoint_preview', PositionTarget, lambda m: setattr(state, 'preview', m))
+    pos = rospy.Publisher('/car/pose', PoseStamped, queue_size=2)
+    twist = rospy.Publisher('/car/twist', TwistStamped, queue_size=2)
+    bridge = rospy.Publisher('/car/status', String, queue_size=1, latch=True)
+    car_status = String(data=json.dumps(dict(valid=True, drone_map_ok=True, clock=dict(offset_s=0.),
+                                             calibration=signature(car.site))))
+    obstacle = False
+    rospy.Service('/drone_nav/check_trajectory', CheckTrajectory,
+                  lambda _: CheckTrajectoryResponse(valid=not obstacle, reason='fixture obstacle'))
+
+    def tick(_):
+        stamp = rospy.Time.now()
+        p, v = PoseStamped(), TwistStamped()
+        p.header.frame_id, v.header.frame_id = 'map', 'car_base'
+        p.header.stamp = v.header.stamp = stamp
+        with fake.lock:
+            p.pose.position.x, p.pose.position.y = fake.x, fake.y
+            p.pose.orientation.z, p.pose.orientation.w = math.sin(fake.yaw / 2), math.cos(fake.yaw / 2)
+            v.twist.linear.x, v.twist.angular.z = fake.v, fake.omega
+        pos.publish(p)
+        twist.publish(v)
+        bridge.publish(car_status)
+        od = Odometry()
+        od.header.stamp = stamp
+        preview = state.preview
+        if preview is None:
+            od.pose.pose.position.x, od.pose.pose.position.y, od.pose.pose.position.z = drone.pose()[0]
+            a = yaw
+        else:
+            od.pose.pose.position = preview.position
+            a = preview.yaw
+            od.twist.twist.linear.x, od.twist.twist.linear.y = rotate([preview.velocity.x, preview.velocity.y], -a)
+        od.pose.pose.orientation.z, od.pose.pose.orientation.w = math.sin(a / 2), math.cos(a / 2)
+        state.odom, state.odom_at = od, time.monotonic()
+        with gateway.lock:
+            gateway.px, gateway.px_at = od, state.odom_at
+            gateway.owners_ok = gateway.input_ok = True
+            gateway.owners_at = gateway.input_at = state.odom_at
+            gateway.tick()
+
+    with gateway.lock:
+        gateway.prepared = gateway.was_offboard = True
+        gateway.alignment.r, gateway.alignment.t = drone.reference
+        gateway.takeoff_state, gateway.hold_p, gateway.hold_yaw = 'DONE', drone.pose()[0], yaw
+    timer = rospy.Timer(rospy.Duration(.02), tick)
+    try:
+        for seq in (1, 2):
+            previous = client.lease_id
+            start, report = prepare_track(car, 'track_lap', call)
+            assert client.lease_id != previous and track.at_start(start)
+            np.testing.assert_allclose(report['plan_xyyaw'], track.POINTS)
+            with gateway.lock:
+                gateway.run_seq = seq
+            wait(lambda: status.get('run_seq') == seq and status['state'] == 'READY' and state.preview)
+            follow = RoofFollow(drone, car, .7)
+            follow.track_heading = True
+            follow.setup()
+            segments = []
+            try:
+                wait(lambda: follow.twists and follow.poses and follow.status)
+                follow.start(0., yaw, np.array([1., 0.]), follow.guard)
+                wait(lambda: follow.clearance_ready.is_set() and gateway.running, guard=follow.guard)
+                assert gateway.follow_profile == 'shaped-pva' and len(fake.paths) == seq - 1
+
+                def guard():
+                    nonlocal obstacle
+                    follow.guard()
+                    if gateway.fault:
+                        raise AssertionError(gateway.fault)
+                    if fake.v > .01 and client.status['track_phase'] == 'track_lap':
+                        segment = client.status['segment']
+                        if not segments or segments[-1] != segment:
+                            segments.append(segment)
+                        if seq == 2:
+                            obstacle = True
+
+                try:
+                    parked = car.go_to(guard, distance=track.LENGTH)
+                except MissionAbort as exc:
+                    if seq != 2 or 'fixture obstacle' not in str(exc):
+                        raise
+                    follow.abort()
+                    detail = car.stop_and_verify()
+                    assert '已复核停车' in detail and fake.stop_count > 0 and fake.v == 0., detail
+                    wait(lambda: gateway.fault and not gateway.running and np.linalg.norm(gateway.hold_v) < .001)
+                    assert len(fake.paths) == 2 and fake.paths[0] == fake.paths[1]
+                    print('Repeated identical lap command, cancelled on obstacle, both stopped', flush=True)
+                    continue
+                assert seq == 1 and segments == ['AB', 'BC', 'CD', 'DA'], segments
+                assert track.at_start(parked) and client.landing_allowed() and fake.v == 0.
+                follow.parked_yaw = parked[2] + car.roof_yaw_offset
+                follow.parked = car.target_above(parked, 0., .7)
+                wait(lambda: np.linalg.norm(follow.reference[1]) <= .01 and
+                     np.linalg.norm(follow.reference[0] - follow.parked[:2]) <= .015, guard=guard)
+                follow.finish(guard)
+                assert not gateway.running and not gateway.fault
+                rows = np.asarray(follow.samples)
+                assert abs(rows[-1, 10] - yaw - math.tau) < .02
+                assert len(fake.paths[0]) == len(track.POINTS) and fake.goal_count == 1
+                assert not client.prepare_motion(mode='track_release', distance=track.LENGTH,
+                                                 lease_id='another-trip').success
+                release_parked_lap(car, call)
+                wait(lambda: not client.status.get('track_phase'))
+                with fake.lock:
+                    fake.x -= .12
+                wait(lambda: not client.stopped())
+                wait(lambda: client.stopped())
+                assert not client.status['error'] and not track.at_start(client.check())
+                with fake.lock:
+                    fake.x += .12
+                wait(lambda: not client.stopped())
+                wait(lambda: client.stopped() and track.at_start(client.check()))
+                print('Full lap, segments=%s, preview samples=%d, max XY=%.3f m, yaw travel=%.2f deg' %
+                      (segments, len(rows), rows[:, 12].max(), math.degrees(rows[-1, 10] - yaw)), flush=True)
+            finally:
+                follow.close()
+    finally:
+        timer.shutdown()
+        timer.join(1.)
+
+
+def main():
+    uri = urlsplit(os.environ.get('ROS_MASTER_URI', ''))
+    if uri.hostname != '127.0.0.1' or uri.port in (None, 11311):
+        raise RuntimeError('use a private loopback roscore on a non-default port')
+    if any(node != '/rosout' for group in rosgraph.Master('/track_fixture').getSystemState()
+           for _, nodes in group for node in nodes):
+        raise RuntimeError('fixture requires an empty master')
+    rospy.init_node('track_fixture')
+    fake = TrackServer(map_id=track.MAP_ID)
+    vehicle = CarMotionNode(url='ws://mock', map_id=track.MAP_ID, connect=fake.connect)
+    client = None
+    try:
+        wait(lambda: vehicle.link.snapshot()["stopped"] and vehicle.link.snapshot()["map_ok"])
+        client = CarMotionClient(task_id='tether_test6', expected_map_id=fake.map_id, prepared_motion=True)
+        site = dict(drone_map='fixture', car_map_id=int(fake.map_id), height=.2,
+                    map_car=np.eye(4), map_drone=np.eye(4), car_drone=np.eye(4))
+        simulate(fake, CarSkill(client, site))
+    finally:
+        if client:
+            client.close()
+        vehicle.shutdown()
+        fake.close()
+        rospy.signal_shutdown('fixture complete')
+
+
+if __name__ == '__main__':
+    main()

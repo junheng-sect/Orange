@@ -52,6 +52,7 @@
     <button id="connect-devices" hidden>连接小车和绕线器</button>
     <button id="car-stop" class="stop-car" disabled>小车紧急停止</button>
   </div>
+  <p id="track-notice" role="status" hidden></p>
   <section id="scene-view" hidden aria-label="实时态势">
     <section class="scene" aria-label="三维点云">
   <div class="scene-bar">
@@ -353,6 +354,17 @@
           </div>
           <p class="mission-brief dim" id="mission-brief"></p>
           <p class="mission-brief dim" id="mission-outcome"></p>
+          <div id="track-inline">
+            <div id="track-map" hidden>
+              <canvas id="track-canvas" width="960" height="556" aria-label="M65 车图与固定跑道 A 到 B 到 C 到 D 回 A"></canvas>
+              <div class="track-legend">
+                <strong>M65 车图 · A → B → C → D → A</strong>
+                <span id="track-start"></span>
+                <span id="track-geometry" class="dim"></span>
+                <span id="track-pose"></span>
+              </div>
+            </div>
+          </div>
           <div class="param-field" id="mission-damper-row" hidden>
             <label for="mission-damper">减振球硬度（可选，0–100）</label>
             <input type="number" id="mission-damper" min="0" max="100" step="1" placeholder="未标注">
@@ -445,6 +457,7 @@
       <div><dt>流程</dt><dd id="mission-route">—</dd></div>
       <div><dt>结束</dt><dd id="mission-finish">—</dd></div>
     </dl>
+    <div id="track-expanded"></div>
     <canvas id="mission-diagram" role="img" aria-label="任务航线示意" hidden></canvas>
     <ol id="mission-stops" aria-label="路线停留点" hidden></ol>
   </dialog>

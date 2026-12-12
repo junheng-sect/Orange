@@ -87,3 +87,42 @@ test('底座与任务在可用高度内显示，长日志和趟次记录通过�
     assert.match(await page.innerText('#'+id),/清空/);
   }
 });
+
+test('test6 单屏显示、缩略图自适应、窄屏可放大查看整圈跑道', async t => {
+  const page = await launch(t);
+  const [data, profiles] = catalog();
+  const track = data.tasks.find(t => t.id === 'tether_test6').carTrack;
+  const modules = Object.fromEntries(profiles.flatMap(p => p.modules).map(m => [m, {
+    name: m, state: 'RUNNING', lamp: 'ready', lampText: '就绪', detail: '实时状态正常', pids:[1234],
+  }]));
+  modules.car_motion.ros = {pose:[.8,.47,.646],mapId:track.map_id};
+  const stack = {enabled:true, online:true, readyProfiles:['tether_test2_base'], profiles, modules, hasActiveTask:true};
+  const active = {id:'trip', taskId:'tether_test6', seq:13, state:'wait_arm', attachBase:true, canStop:true,
+    armed:false, landed:1, mode:'POSCTL', trackId:track.track_id, trackFreshMs:1800};
+  const task = {enabled:true, online:true, board:{active}, logs:[]};
+  const maps = Object.entries(data.maps).map(([id,m])=>({id,key:m.key}));
+  for (const [url,json] of Object.entries({'/tasks':data,'/maps':maps,'/api/stack':stack,'/task':task,
+    '/api/tether/config':{carWsUrls:[]}})) await page.route('**'+url,r=>r.fulfill({json}));
+  await page.goto('http://localhost/stack?task=tether_test6');
+  await page.waitForSelector('#track-notice[data-level="ok"]');
+  for (const [width,height] of [[1440,920],[1664,727],[1366,768],[1280,640],[1024,680],[390,760],[340,670]]) {
+    await page.setViewportSize({width,height});
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const failures = await page.evaluate(() => {
+      const nodes=document.querySelectorAll('#console,#stack-view,#stack-console,.stack-workspace,.stack-col,.term-box,.log-stream');
+      return [...nodes].filter(n=>n.offsetWidth).flatMap(n=>{
+        const box=n.getBoundingClientRect();
+        const overflow=[n.scrollWidth-n.clientWidth,n.scrollHeight-n.clientHeight];
+        return box.bottom>innerHeight+1 || box.right>innerWidth+1 || overflow.some(v=>v>1)
+          || (n.classList.contains('log-stream') && n.clientHeight<19) ? [[n.id || n.className,overflow,n.clientHeight]] : [];
+      });
+    });
+    assert.deepEqual(failures,[],[width,height,JSON.stringify(failures)].join(' '));
+    await page.click('#mission-details-open');
+    await page.waitForSelector('#mission-details #track-canvas');
+    assert.ok(await page.isVisible('#track-start'));
+    assert.equal(await page.locator('#mission-details').evaluate(n=>n.scrollWidth-n.clientWidth),0);
+    await page.click('#mission-details [data-close]');
+    await page.waitForSelector('#track-inline #track-map',{state:'attached'});
+  }
+});

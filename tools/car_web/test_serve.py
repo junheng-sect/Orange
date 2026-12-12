@@ -59,6 +59,9 @@ class ServeScriptTests(unittest.TestCase):
                 self.assertIsNotNone(body, 'timed out waiting for serve.sh to answer')
                 self.assertEqual(body, (SCRIPT.parent / 'index.html').read_bytes())
                 self.assertEqual(cache_control, 'no-cache')
+                with HTTP.open(f'http://127.0.0.1:{port}/api/tether-test6', timeout=.5) as response:
+                    self.assertEqual(json.load(response), json.loads(
+                        (SCRIPT.parents[2] / 'src/navigation/car_motion/config/tether_test6.json').read_text()))
                 with self.assertRaises(HTTPError) as ctx:
                     HTTP.open(f'http://127.0.0.1:{port}/secret.env', timeout=0.5)
                 self.assertEqual(ctx.exception.code, 404)

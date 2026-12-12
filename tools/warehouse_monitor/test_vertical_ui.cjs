@@ -247,3 +247,26 @@ test('跨页只开一个相机会话，设备分离，返回后保留读码和�
   assert.equal(closed, false);
   assert.deepEqual([...writes,...submits,...controls,...errors],[]);
 });
+
+test('test6 归位状态跨页可见，过期和离线立即撤回解锁提示', async t => {
+  const {page, data, stack, status, submits, errors} = await setup(t);
+  const track = data.tasks.find(t => t.id === 'tether_test6').carTrack;
+  stack.online = status.online = true;
+  status.board.active = {id: '6'.repeat(32), taskId: 'tether_test6', state: 'approach', message: '驶向 A',
+    trackId: track.track_id, armed: false, landed: 1, mode: 'POSCTL', trackFreshMs: 1500};
+  await page.goto('http://localhost/stack?task=tether_test6');
+  const notice = page.locator('#track-notice');
+  await notice.waitFor();
+  await page.click('#tabs a[href="/"]');
+  assert.equal(await notice.isVisible(), true);
+  assert.doesNotMatch(await notice.innerText(), /可在 POSCTL/);
+  status.board.active.state = 'wait_arm';
+  await page.waitForSelector('#track-notice[data-level="ok"]');
+  await page.click('#tabs a[href="/car"]');
+  assert.match(await notice.innerText(), /小车已就位.*POSCTL 人工解锁/);
+  status.board.active.trackFreshMs = 0;
+  await page.waitForSelector('#track-notice[data-level="warn"]');
+  assert.doesNotMatch(await notice.innerText(), /可在 POSCTL/);
+  assert.equal(submits.length, 0);
+  assert.deepEqual(errors, []);
+});

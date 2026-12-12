@@ -1,3 +1,4 @@
+import { TRACK, TRACK_CONFIRM, paintTrackMap, paintTrackHint, stampTrack } from "./tether_track.js";
 import { createLogPages } from "./log_pages.js";
 import { getMapCatalog } from "./map_layers.js";
 import { createMissionForm, taskLabel, taskMapKey, isAttached } from "./mission_form.js";
@@ -10,6 +11,7 @@ const MODULE_ORDER = [
 ];
 
 const TASK_LABELS = {
+  approach: "驶向起点 A", verify_start: "起点复核",
   queued: "等待上电", waiting_fcu: "等待飞控", preparing: "准备与预检", ev_interrupted: "外部里程计中断",
   wait_pilot: "等待遥控起飞", wait_offboard: "等待切 OFFBOARD",
   wait_arm: "等待遥控解锁", running: "执行中", action_done: "动作结束",
@@ -18,6 +20,7 @@ const TASK_LABELS = {
   sending: "正在派发", unconfirmed: "回执未确认（不重发）",
 };
 const TASK_LEVEL = {
+  approach: "warn", verify_start: "warn",
   done: "ok", action_done: "ok",
   failed: "bad", expired: "bad", ev_interrupted: "warn", unconfirmed: "warn",
   cancelled: "warn", queued: "warn", waiting_fcu: "warn", stopping: "warn",
@@ -405,6 +408,11 @@ function paintMission() {
   const request = taskSnap?.request;
   const active = taskSnap?.board?.active;
   const recent = taskSnap?.board?.recent || [];
+  const track = catalogData.tasks.find(t => t.id === TRACK);
+  const trackLabel = paintTrackHint(taskSnap, stackSnap, track, missionBusy, paintMission);
+  paintTrackMap(active?.taskId === TRACK ? track?.carTrack : task?.carTrack,
+    stackFresh && stackSnap?.online ? stackSnap.modules?.car_motion?.ros : null);
+  byId("mission-details-open").textContent = byId("track-map").hidden ? "任务详情" : "跑道详情";
   const nextSeq = recent.reduce((acc, item) => Math.max(acc, Number(item.seq || 0)), 0) + 1;
   byId("mission-next-seq").textContent = `下一趟编号 #${nextSeq}`;
   const current = active || request;
@@ -414,8 +422,8 @@ function paintMission() {
   const seq = current?.seq ? " #" + current.seq : "";
   const disconnected = active && !taskSnap.online;
   phase.textContent = !current ? (offline || taskSnap?.enabled === false ? "离线预览" : "待命")
-    : (TASK_LABELS[current.state] || current.state) + (disconnected ? " · 连接中断" : "");
-  phase.dataset.level = disconnected ? "warn" : TASK_LEVEL[current?.state] || "";
+    : (trackLabel || TASK_LABELS[current.state] || current.state) + (disconnected ? " · 连接中断" : "");
+  phase.dataset.level = trackLabel || disconnected ? "warn" : TASK_LEVEL[current?.state] || "";
   const summary = current ? `${label}${seq} · ${phase.textContent}` : phase.textContent;
   const title = definition && !definition.mission ? `${label} · ${definition.title}` : label;
   const activeLabel = byId("mission-active-label");
@@ -513,6 +521,7 @@ function buildMissionPayload(task) {
     confirmAuto: Boolean(task.automatic),
   };
   if (isAttached(task)) body.attachBase = true;
+  if (task.carTrack) body.trackId = task.carTrack.track_id;
   if (task.id === "test_indoor3_5") {
     const field = byId("mission-damper");
     if (!field.reportValidity()) return null;
@@ -579,6 +588,7 @@ async function pollAll() {
   clearTimeout(pollTimer);
   if (document.hidden) return;
   const serial = ++pollSerial;
+  const sent = performance.now();
   const stackAt = stackRevision;
   const taskAt = taskRevision;
   async function read(url) {
@@ -595,13 +605,13 @@ async function pollAll() {
   }
   if (!missionBusy && taskAt === taskRevision) {
     taskFresh = taskResult.status === "fulfilled";
-    taskSnap = taskFresh ? taskResult.value
+    taskSnap = taskFresh ? stampTrack(taskResult.value, sent)
       : (taskSnap && { ...taskSnap, online: false });
   }
   paintStack();
   paintMission();
   const fast = stackSnap?.job?.state === "running" || Boolean(taskSnap?.board?.active);
-  schedulePoll(fast ? 1000 : 1800);
+  schedulePoll(taskSnap?.board?.active?.taskId === TRACK ? 500 : fast ? 1000 : 1800);
 }
 
 function schedulePoll(delayMs) {
@@ -661,6 +671,7 @@ function setupLayout() {
   for (const pane of ["base", "mission", "logs"]) {
     byId("jump-" + pane).onclick = () => selectPane(pane);
   }
+  byId("mission-details").addEventListener("close", () => byId("track-inline").append(byId("track-map")));
   const redrawHistory = () => paintHistory(taskSnap?.board?.recent);
   byId("history-prev").onclick = () => { historyPage--; redrawHistory(); };
   byId("history-next").onclick = () => { historyPage++; redrawHistory(); };
@@ -668,6 +679,7 @@ function setupLayout() {
   for (const button of document.querySelectorAll("#stack-console [data-sheet]")) {
     button.onclick = () => {
       if (button.id === "history-open") { historyPage = 0; redrawHistory(); }
+      if (button.dataset.sheet === "mission-details") byId("track-expanded").append(byId("track-map"));
       byId(button.dataset.sheet).showModal();
     };
   }
@@ -765,6 +777,7 @@ export function createStack({ onUpdate: publish, onPreview }) {
       ? `附着 ${task.attachProfile}，结束后底座保持运行。`
       : "独立运行，确认后等待上电，15 分钟内有效。";
     const details = [task.mission ? task.title : `${taskLabel(task)} · ${task.title}`];
+    if (task.carTrack) details.push(TRACK_CONFIRM);
     if (task.id === "tether_test1") details.push("保持小车静止，上锁后先预收");
     if (task.id === "tether_test2") {
       details.push(`飞机先飞 ${body.vertical.distance} m，小车跟进 ${body.vertical.distance} m`);
@@ -793,6 +806,7 @@ export function createStack({ onUpdate: publish, onPreview }) {
     const task = form.selected();
     const body = pending.body;
     if (missionBusy || !admission(task)[0] || task.id !== body.taskId || nextRequestId !== body.id
+        || body.trackId !== task.carTrack?.track_id
         || body.mapKey !== taskMapKey(task, catalogData) || Boolean(body.attachBase) !== isAttached(task)
         || (body.attachBase && pending.boot !== stackSnap.boot)) {
       reportMissionError("任务参数或运行条件已变化，请重新确认。");

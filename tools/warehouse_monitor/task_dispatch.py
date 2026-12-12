@@ -24,10 +24,10 @@ MANUAL_FASTLIO = "manual_fastlio"
 HANDFLY_WINCH = "handfly_winch"
 CONTINUOUS_FOLLOW = "continuous_follow"
 ATTACH_TASKS = (vertical_profile.TETHER_FOLLOW, vertical_profile.TETHER_FOUR_POINT,
-                vertical_profile.TETHER_SCAN, vertical_profile.TETHER_SYNC, vertical_profile.TETHER_TASK,
-                CONTINUOUS_FOLLOW, HANDFLY_WINCH)
+                vertical_profile.TETHER_SCAN, vertical_profile.TETHER_SYNC, vertical_profile.TETHER_TRACK,
+                vertical_profile.TETHER_TASK, CONTINUOUS_FOLLOW, HANDFLY_WINCH)
 ATTACH_ONLY_TASKS = (vertical_profile.TETHER_FOUR_POINT, vertical_profile.TETHER_SCAN, vertical_profile.TETHER_SYNC,
-                     CONTINUOUS_FOLLOW, HANDFLY_WINCH)
+                     vertical_profile.TETHER_TRACK, CONTINUOUS_FOLLOW, HANDFLY_WINCH)
 CONTINUOUS_FOLLOW_PARAMETERS = {
     'height': dict(vertical_profile.FOLLOW_PARAMETERS['height']),
     'step_distance': dict(default=.60, min=.20, label='单段前进距离', unit='m'),
@@ -35,7 +35,7 @@ CONTINUOUS_FOLLOW_PARAMETERS = {
     'hover': dict(default=2., min=0., max=30., label='起飞悬停', unit='s'),
     'land_vel': dict(vertical_profile.FOLLOW_PARAMETERS['land_vel']),
 }
-OPTIONAL_SUBMIT_FIELDS = {"damperDeg", "vertical", "attachBase", "follow", "skipPrewind", "scanSaveFrames", "carMode"}
+OPTIONAL_SUBMIT_FIELDS = {"damperDeg", "vertical", "attachBase", "follow", "skipPrewind", "scanSaveFrames", "carMode", "trackId"}
 
 
 def _log_time():
@@ -109,6 +109,17 @@ def catalog(root, cache=None, board=False):
                               fixedParameters=vertical_profile.TETHER_SYNC_VALUES,
                               route='车顶起飞 0.70 m，悬停 3 s，按实测车顶位置同步前进 1 m',
                               finish='车停稳、飞机对准车顶连续 1 s 后以 0.10 m/s 慢降'))
+    try:
+        track = json.loads((root.parents[1] / 'src/navigation/car_motion/config/tether_test6.json').read_text())
+    except (OSError, ValueError) as error:
+        print(f'跳过系流test6，固定跑道读取失败：{error}', file=sys.stderr)
+    else:
+        data['tasks'].append(dict(id=vertical_profile.TETHER_TRACK, label='系流test6', title='固定跑道车机随动',
+                                  mapId=vertical_profile.MAP, automatic=True, fixed=False, points=[], stops=[],
+                                  attachProfile='tether_test2_base', attachOnly=True, hover=3., delay=3.,
+                                  carTrack=track, fixedParameters=vertical_profile.TETHER_TRACK_VALUES,
+                                  route='上锁驶到 A，人工解锁后升至车顶上方 0.70 m，悬停 3 s 后随车跑一圈',
+                                  finish='回到 A 并复核停车，对准车顶后慢降上锁'))
     data['tasks'].append(dict(id=CONTINUOUS_FOLLOW, label='连续跟随', title='多段车机连续跟随',
                               mapId=vertical_profile.MAP, automatic=True, fixed=False, points=[], stops=[],
                               attachProfile='tether_test2_base', attachOnly=True,
@@ -137,6 +148,14 @@ def task_for(data, task_id, map_key):
         if map_key == expected:
             return task
     raise ValueError("任务与地图版本不匹配")
+
+
+def check_track(body, task):
+    if task['id'] == vertical_profile.TETHER_TRACK:
+        if body.get('trackId') != task['carTrack']['track_id']:
+            raise ValueError('系流test6 跑道版本不匹配，请核对车图和任务配置')
+    elif 'trackId' in body:
+        raise ValueError('仅系流test6 接受跑道编号')
 
 
 def check_damper(body):
@@ -216,6 +235,7 @@ class Dispatch:
         self.watched_at = -float("inf")
         self.request = None
         self.board = None
+        self.board_at = -float("inf")
         self.online = False
         self.history = {}
         self.worker = Thread(target=self.run, name="task-dispatch")
@@ -295,11 +315,20 @@ class Dispatch:
             current_id = (active or self.request or {}).get("id", "")
             logs = [dict(time=item["time"], text=item["text"], level=item["level"])
                     for item in self.history.get(current_id, [])]
+            board = self.board
+            if active and active.get("taskId") == vertical_profile.TETHER_TRACK:
+                age_ms = int(1000 * (time.monotonic() - self.board_at)) if math.isfinite(self.board_at) else 2000
+                pending_stop = self.request and self.request.get("command") == "stop"
+                budget = max(0, active.get("trackFreshMs", 0) - age_ms) if self.online and not pending_stop else 0
+                live = dict(active, trackFreshMs=budget)
+                if live["state"] == "wait_arm" and not budget:
+                    live.update(state="preparing", message="起点复核状态已过期，请保持上锁")
+                board = dict(board, active=live)
             return dict(request={key: val for key, val in self.request.items()
                                  if key in {"id", "taskId", "mapKey", "state", "message", "expiresAt",
-                                            "vertical", "attachBase", "follow", "skipPrewind", "scanSaveFrames", "carMode"}}
+                                            "vertical", "attachBase", "follow", "skipPrewind", "scanSaveFrames", "carMode", "trackId"}}
                                 if self.request else None,
-                        board=self.board, online=self.online, enabled=True, logs=logs)
+                        board=board, online=self.online, enabled=True, logs=logs)
 
     def submit(self, body, *, stack_snapshot=None):
         if not isinstance(body, dict) or set(body) - OPTIONAL_SUBMIT_FIELDS != {"id", "taskId", "mapKey", "confirmAuto"}:
@@ -313,6 +342,7 @@ class Dispatch:
         check_scan_save_frames(body)
         check_car_mode(body)
         task = task_for(self.data, body["taskId"], body["mapKey"])
+        check_track(body, task)
         if type(body["confirmAuto"]) is not bool or (task["automatic"] and not body["confirmAuto"]):
             raise ValueError("请确认地面解锁后自动起飞")
         if task["mapId"] is not None:
@@ -323,7 +353,7 @@ class Dispatch:
                 raise ValueError("电脑缓存与任务绑定的 PCD 不匹配，请同步该地图")
         with self.lock:
             if self.request and self.request["id"] == body["id"]:
-                if (any(self.request.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "damperDeg", "vertical", "follow", "scanSaveFrames", "carMode"))
+                if (any(self.request.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "damperDeg", "vertical", "follow", "scanSaveFrames", "carMode", "trackId"))
                         or bool(self.request.get("attachBase", False)) != bool(body.get("attachBase", False))
                         or bool(self.request.get("skipPrewind", False)) != bool(body.get("skipPrewind", False))):
                     raise TaskConflict("请求 ID 已用于另一任务")
@@ -354,9 +384,10 @@ class Dispatch:
         # Never queue or replay an attach. If SSH drops after delivery, poll
         # the receipt by ID rather than submitting again on reconnect.
         try:
+            sent = time.monotonic()
             result = self.remote("submit", dict(body, boot=request["boot"], remaining=TTL))
             with self.lock:
-                self.board, self.online = result, True
+                self.board, self.online, self.board_at = result, True, sent
                 self._sync_board_logs(result)
                 receipt = result.get("request")
                 if result.get("error"):
@@ -418,11 +449,12 @@ class Dispatch:
             request_id = request["id"] if request else ""
             reconcile = bool(request and request["state"] == "unconfirmed")
             payload = dict(id=request_id, boot=request["boot"]) if reconcile else dict(id=request_id)
+        sent = time.monotonic()
         response = self.remote("resolve_attach" if reconcile else "status", payload)
         with self.lock:
             if self.request is not request:
                 return  # A newer submission superseded this status query.
-            self.board, self.online = response, True
+            self.board, self.online, self.board_at = response, True, sent
             self._sync_board_logs(response)
             if not request:
                 return
@@ -459,9 +491,10 @@ class Dispatch:
                 payload["remaining"] = math.ceil(request["deadline"] - time.monotonic())
             else:
                 return
+        sent = time.monotonic()
         result = self.remote(verb, payload)
         with self.lock:
-            self.board, self.online = result, True
+            self.board, self.online, self.board_at = result, True, sent
             self._sync_board_logs(result)
             if self.request is not request:
                 return
@@ -492,7 +525,10 @@ class Dispatch:
                         else:
                             request["message"] = str(error) or "等待 Orange Pi 上线"
                             self._record_log(request["id"], request["message"], "warn")
-            self.wake.wait(2.0 if self.online else 3.0)
+            with self.lock:
+                active = (self.board or {}).get("active") or {}
+                tracking = active.get("taskId") == vertical_profile.TETHER_TRACK
+            self.wake.wait((.5 if tracking else 2.0) if self.online else 3.0)
             self.wake.clear()
 
     @contextmanager

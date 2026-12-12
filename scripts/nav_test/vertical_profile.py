@@ -8,11 +8,13 @@ TETHER_FOLLOW = 'tether_test2'
 TETHER_FOUR_POINT = 'tether_test3'
 TETHER_SCAN = 'tether_test4'
 TETHER_SYNC = 'tether_test5'
+TETHER_TRACK = 'tether_test6'
 TETHER_SYNC_MODES = ('path', 'goal')
 TETHER_FOLLOW_PROFILES = ('legacy-pva', 'legacy-pv', 'shaped-pva')
 DEFAULT_FOLLOW_PROFILE = 'shaped-pva'
 TETHER_SYNC_VALUES = dict(height=.70, hover=3., delay=3., land_vel=.10, distance=1.)
-VERTICAL_TASKS = (TASK, TETHER_TASK, TETHER_FOLLOW, TETHER_FOUR_POINT, TETHER_SCAN, TETHER_SYNC)
+TETHER_TRACK_VALUES = dict(height=.70, hover=3., delay=3., land_vel=.10)
+VERTICAL_TASKS = (TASK, TETHER_TASK, TETHER_FOLLOW, TETHER_FOUR_POINT, TETHER_SCAN, TETHER_SYNC, TETHER_TRACK)
 MAP = '20261114_101654_indoor_fly_raw_000001'
 MAX_MAP_Z = 1.70
 PARAMETERS = {
@@ -51,6 +53,10 @@ def validate_scan_save_frames(value):
 
 
 def validate_web(task, values):
+    if task == TETHER_TRACK:
+        if values is not None and values != TETHER_TRACK_VALUES:
+            raise ValueError('系留 test6 使用固定跑道与起降参数')
+        return dict(TETHER_TRACK_VALUES)
     if task == TETHER_SYNC:
         if values is not None and values != TETHER_SYNC_VALUES:
             raise ValueError('系流test5 使用固定起降和距离参数')

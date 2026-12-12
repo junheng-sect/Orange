@@ -1,5 +1,5 @@
 const byId = id => document.getElementById(id);
-const ATTACH_TASK_ORDER = ["tether_test5", "tether_test4", "tether_test3", "tether_test2", "tether_test1", "continuous_follow", "handfly_winch"];
+const ATTACH_TASK_ORDER = ["tether_test6", "tether_test5", "tether_test4", "tether_test3", "tether_test2", "tether_test1", "continuous_follow", "handfly_winch"];
 
 function isHistorical(task) {
   return /^test(?:_indoor)?\d/.test(task.id);
@@ -135,6 +135,7 @@ export function createMissionForm({ onChange, onPreview }) {
     params.hidden = !params.childElementCount;
     mode.hidden = !task?.attachProfile || task.attachOnly;
     byId("mission-trigger").textContent = !task ? "—" : task.manual ? "全程遥控手飞"
+      : task.carTrack ? "先上锁归位，等页面提示小车已就位后再人工解锁"
       : task.automatic ? "地面遥控解锁后自动切 OFFBOARD 并起飞" : "遥控起飞，悬停后手动切 OFFBOARD";
     byId("mission-map").textContent = task ? taskMapKey(task, catalog) || "无需地图" : "—";
     byId("mission-route").textContent = task?.route || "—";

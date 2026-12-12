@@ -67,6 +67,7 @@ const LAYERS = {
   scan:      { label: '激光', def: true },
   path:      { label: '规划路径', def: true },
   trail:     { label: '轨迹', def: true },
+  track:     { label: '系流 test6 跑道', def: true },
   points:    { label: '导航点', def: true },
   costmap:   { label: '局部代价图', def: false },
   gcost:     { label: '全局代价图', note: '设目标时自动显示', def: false },
@@ -190,7 +191,8 @@ function displayMap(m) {
   const i = m.info;
   const key = [i.width, i.height, i.resolution, i.origin.position.x, i.origin.position.y].join(',');
   const changed = !st.map || st.map.key !== key;
-  st.map = { ...gridToImage(m, mapColor), key, data: m.data };
+  st.map = { ...gridToImage(m, mapColor), key, data: m.data, frame: m.header?.frame_id };
+  verifyTrackGrid();
   if (changed) {
     if (st.floor && pointsFloor !== st.floor) loadPoints();
     if (visible && W && H) fitView();
@@ -493,6 +495,7 @@ function draw() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   drawMeterGrid();
   drawAxes();
+  if (layers.track && trackVisible()) drawTrack();
   if (layers.trail) drawPolyline(st.trail, 'rgba(88,166,255,0.55)', 2, 0.5);
   if (layers.path) drawPolyline(st.path, '#3fb950', 2.5);
   if (st.active) drawPlan(st.active, 'rgba(240,136,62,0.55)');
@@ -505,6 +508,54 @@ function draw() {
   else if (layers.scan || relocating()) drawScan();
   drawRobot();
   drawScaleBar();
+}
+
+// Read-only overlay, independent of goal selection and manufacturer navigation.
+let test6Track = null;
+if (location.protocol !== 'file:') {
+  fetch('/api/tether-test6').then(r => r.ok ? r.json() : null).then(track => {
+    test6Track = track;
+    verifyTrackGrid();
+    redraw();
+  }).catch(() => { test6Track = null; });
+}
+
+function verifyTrackGrid() {
+  if (!st.map || !test6Track) return;
+  const g = test6Track.grid, i = st.map.info, p = i.origin.position;
+  st.map.matchesTrack = ['map', '/map'].includes(st.map.frame)
+    && i.width === g.width && i.height === g.height && Math.abs(i.resolution - g.resolution) < 1e-8
+    && Math.abs(p.x - g.origin[0]) < 1e-6 && Math.abs(p.y - g.origin[1]) < 1e-6
+    && Math.abs(yawOf(i.origin.orientation)) < 1e-6
+    && st.map.data.length === g.data.length && st.map.data.every((v, i) => v === g.data[i]);
+}
+
+function trackVisible() {
+  return Boolean(test6Track && !maps.changing && st.map?.matchesTrack
+    && String(st.floor?.floorId) === test6Track.floor_id && String(st.floor?.mapId) === test6Track.map_id);
+}
+
+function drawTrack() {
+  const { points, breaks } = test6Track;
+  drawPolyline(points, '#e5aaff', 3);
+  for (let i = 0; i < 4; ++i) {
+    const [x, y] = w2s(...points[breaks[i]]);
+    const [ax, ay] = w2s(...points[Math.floor((breaks[i]+breaks[i+1])/2)]);
+    const [bx, by] = w2s(...points[Math.floor((breaks[i]+breaks[i+1])/2)+1]);
+    ctx.save();
+    ctx.translate(ax, ay);
+    ctx.rotate(Math.atan2(by-ay, bx-ax));
+    ctx.fillStyle = '#e5aaff';
+    ctx.beginPath();
+    ctx.moveTo(7, 0); ctx.lineTo(-5, -5); ctx.lineTo(-5, 5); ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    ctx.beginPath();
+    ctx.fillStyle = i ? '#e5aaff' : '#ffcb74';
+    ctx.arc(x, y, i ? 3 : 5, 0, 2 * Math.PI);
+    ctx.fill();
+    if (!i || view.scale >= 55) label(i ? 'ABCD'[i] : 'A 起终点', x + 6, y - 6, ctx.fillStyle);
+  }
 }
 
 function drawGrid(g) {

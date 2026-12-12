@@ -492,14 +492,15 @@ class DroneSkill:
 
     # ------------------------------------------------------------------ Bounded RPC ---
 
-    def service_call(self, name, service, *args, guard=None, stopped=False, preparing=False, **kwargs):
+    def service_call(self, name, service, *args, guard=None, stopped=False, preparing=False,
+                     rpc_timeout_s=None, **kwargs):
         """Bound a stalled RPC without retrying an ambiguously delivered request."""
         check_guard = guard or (lambda **kw: self.guard(**kw))
         check_guard(stopped=stopped, preparing=preparing)
         done, abandoned, result = threading.Event(), threading.Event(), {}
         start = self._clock.monotonic()
         until = min(
-            start + _nav_full.SERVICE_TIMEOUT,
+            start + (_nav_full.SERVICE_TIMEOUT if rpc_timeout_s is None else rpc_timeout_s),
             self.stage_deadline or math.inf,
             self.leg_deadline or math.inf,
             self.map_deadline or math.inf,

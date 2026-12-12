@@ -56,6 +56,10 @@ class StackConsoleHttpTests(unittest.TestCase):
                 html = resp.read().decode()
                 self.assertIn("底座控制区", html)
                 self.assertIn("任务派发区", html)
+                self.assertIn('id="track-notice"', html)
+            with opener.open(base + "/api/tether-test6", timeout=3) as resp:
+                definition = next(t for t in self.data["tasks"] if t["id"] == "tether_test6")
+                self.assertEqual(json.load(resp), definition["carTrack"])
             with opener.open(base + "/api/stack", timeout=3) as resp:
                 snap = json.load(resp)
                 self.assertFalse(snap["enabled"])
@@ -298,6 +302,31 @@ class StackConsoleHttpTests(unittest.TestCase):
             self.assertEqual(view["board"]["recent"][0]["params"]["scanSaveFrames"], "failed")
             self.assertEqual(view["board"]["recent"][0]["bagPrefix"], "tether_test4")
             self.assertEqual(post("/task/submit", dict(trip4, scanSaveFrames="all"))[0], 409)
+
+            with board_tasks.locked():
+                stored = board_tasks.get_record(trip4["id"])
+                stored["state"] = "done"
+                board_tasks.save(stored)
+                board_tasks.update_recent(stored)
+            dispatch.tick()
+            stack_mgr.tick()
+            task = next(t for t in self.data["tasks"] if t["id"] == "tether_test6")
+            track = dict(id="6"*32, taskId=task["id"], mapKey=self.map_key, attachBase=True,
+                         confirmAuto=True, trackId=task["carTrack"]["track_id"])
+            for invalid in (dict(trackId="old"), dict(carMode="goal"), dict(attachBase=False),
+                            dict(vertical={"height": .8}), dict(confirmAuto=False)):
+                with self.subTest(invalid=invalid):
+                    self.assertEqual(post("/task/submit", dict(track, **invalid))[0], 400)
+            self.assertEqual(post("/task/submit", track)[0], 202)
+            stored = board_tasks.get_record(track["id"])
+            self.assertEqual(stored["bagPrefix"], "tether_test6")
+            self.assertEqual(stored["vertical"], task["fixedParameters"])
+            self.assertEqual(stored["trackId"], track["trackId"])
+            dispatch.board["active"] = dict(stored, state="wait_arm", trackFreshMs=2000)
+            dispatch.board_at -= 3
+            expired = dispatch.snapshot()["board"]["active"]
+            self.assertEqual(expired["trackFreshMs"], 0)
+            self.assertNotEqual(expired["state"], "wait_arm")
 
 
 if __name__ == "__main__":

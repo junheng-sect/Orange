@@ -304,6 +304,55 @@ class BoardStackTests(unittest.TestCase):
                 failure.collect([prefix + "测试故障"])
                 self.assertEqual(failure.vertical_error, "测试故障")
 
+    def test_track_dispatch_and_trip_specific_wait_arm(self):
+        task_id = vertical_profile.TETHER_TRACK
+        task = task_for(self.data, task_id, self.data["maps"][vertical_profile.MAP]["key"])
+        spec = task["carTrack"]
+        self.assertTrue(task["attachOnly"])
+        self.assertNotIn("carModes", task)
+        self.assertEqual(board_stack.verify_base_for_task(task_id, _fake_running_modules("tether_test2_base")),
+                         "tether_test2_base")
+        with self.assertRaises(ValueError):
+            board_tasks.script_command(task, attach_base=False)
+        self.assertEqual(board_tasks.script_command(task, attach_base=True, out_dir=self.root),
+                         [str(board_tasks.SCRIPTS / "nav_tether_test6.sh"), "--out", str(self.root)])
+        p = board_tasks.Progress(attach_base=True)
+        p.collect(["[ OK ] 网关地面装参与回读通过（run_seq=5, height=0.70m, land_vel=0.10m/s）",
+                   "[ OK ] 绞盘串行预收通过：已通过（writes=24）", "tether_test6 阶段：PREFLIGHT"])
+        state = dict(ready=True, ground=True, mode="POSCTL",
+                     gateway=dict(run_seq=5, state="PREPARED"),
+                     track=dict(run_seq=5, stage="APPROACH", track_id=spec["track_id"], ready=False),
+                     car_motion=dict(online=True, map_ok=True, map_id=spec["map_id"], track_id=spec["track_id"],
+                                     localized=True, stopped=True, stop_confirmed=True, drive_mode_ok=True,
+                                     state="STOPPED", track_phase="track_lap", allow_landing=False))
+
+        def stage(**overrides):
+            return p.stage(task, dict(state, **overrides), False, task["fixedParameters"])[0]
+
+        self.assertEqual(stage(), "approach")
+        state["track"].update(stage="VERIFY")
+        self.assertEqual(stage(), "verify_start")
+        p.collect(["tether_test6 阶段：WAIT_ARM"])
+        self.assertNotEqual(stage(), "wait_arm")
+        state["track"].update(stage="WAIT_ARM", ready=True, xy_error_m=.02)
+        self.assertEqual(stage(), "wait_arm")
+        for change in (dict(ground=False), dict(mode="OFFBOARD"), dict(ready=False), dict(track={}),
+                       dict(gateway=dict(run_seq=4)), dict(track=dict(state["track"], run_seq=4)),
+                       dict(track=dict(state["track"], track_id="old")), dict(track=dict(state["track"], ready=False)),
+                       dict(car_motion={}), dict(car_motion=dict(state["car_motion"], stopped=False)),
+                       dict(car_motion=dict(state["car_motion"], map_id="other")),
+                       dict(car_motion=dict(state["car_motion"], track_phase="track_start")),
+                       dict(car_motion=dict(state["car_motion"], track_id="old")),
+                       dict(car_motion=dict(state["car_motion"], state="STOP_UNCONFIRMED"))):
+            with self.subTest(change=change):
+                self.assertNotEqual(stage(**change), "wait_arm")
+        p.collect(["tether_test6 阶段：ROUTE"])
+        state["track"].update(stage="LAP", ready=False)
+        self.assertEqual(stage(), "running")
+        p.collect(["tether_test6 终止：停车未确认"])
+        self.assertEqual(stage(), "action_done")
+        self.assertIn("停车未确认", p.vertical_error)
+
     def test_scan_profile_gate_camera_ownership_and_logs(self):
         task = task_for(self.data, vertical_profile.TETHER_SCAN, self.data["maps"][vertical_profile.MAP]["key"])
         self.assertEqual(task["scanSaveFramesOptions"], ["off", "failed", "all"])

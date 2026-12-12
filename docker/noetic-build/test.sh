@@ -37,6 +37,9 @@ check python3 -m unittest discover -s scripts/nav_test/tests -p test_indoor3_3_l
 check python3 -m unittest discover -s scripts/nav_test/tests -p test_stack_ctl.py
 check python3 -m unittest discover -s scripts/nav_test/tests -p test_stage2_tools.py
 check python3 -m unittest discover -s scripts/nav_test/tests -p test_mission_sdk.py
+for suite in test_tether_sync.py test_track_follow.py test_tether_track.py; do
+    check env PYTHONPATH="$workspace/scripts/nav_test:${PYTHONPATH:-}" python3 -m unittest discover -s scripts/nav_test/tests -p "$suite"
+done
 check bash scripts/nav_test/tests/test_dll_defaults.sh
 check python3 scripts/rc_record/test_rc_record_policy.py
 check python3 -m unittest discover -s scripts/rc_record -p test_recorder_topics.py

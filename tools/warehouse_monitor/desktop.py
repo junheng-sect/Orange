@@ -246,6 +246,9 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
                     if request.path in PAGES and upstream is None:
                         payload = payload.replace(b'data-mode="online"', b'data-mode="offline"', 1)
                     self.reply(payload, kind)
+                elif request.path == "/api/tether-test6":
+                    track = next((t["carTrack"] for t in tasks["tasks"] if t.get("carTrack")), None)
+                    self.json_reply(track, 200 if track else 404)
                 elif request.path in CAR_ASSETS:
                     name = CAR_ASSETS[request.path]
                     kind = "text/css" if name.endswith(".css") else "text/javascript"

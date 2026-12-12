@@ -353,7 +353,7 @@ test('绕线器徽章、档位、输入、发送锁、强制探测和切图互�
 });
 
 
-async function embeddedPage(t) {
+async function embeddedPage(t, track) {
   const page = await browser.newPage({viewport: {width: 1280, height: 720}});
   page.setDefaultTimeout(5000);
   const errors = [];
@@ -368,6 +368,7 @@ async function embeddedPage(t) {
       <!doctype html><meta charset="utf-8"><div id="viewport">主图</div>
       <section id="car-view" hidden><template>${panel}</template></section>
       <script src="/rosbridge.js"></script><script src="/maps.js"></script><script src="/app.js"></script>`});
+    if (pathname === '/api/tether-test6' && track) return route.fulfill({json: track});
     if (pathname === '/car.css') return route.fulfill({path: join(__dirname, 'style.css')});
     if (['/rosbridge.js', '/maps.js', '/app.js'].includes(pathname)) return route.fulfill({path: join(__dirname, pathname)});
     return route.fulfill({status: 404});
@@ -494,5 +495,30 @@ test('切换页签撤销待确认的点位预览，已发的导航既不取消�
   await page.evaluate(() => { showCar(false); showCar(true); });
   assert.deepEqual(await page.evaluate(() => car.log.filter(m => m.service === '/navi_targegoalplan').map(m => m.args)),
     [{type: 0, floor_id: 100, map_id: 10001, point_id: 10001}]);
+  assert.equal(await page.evaluate(() => car.log.some(m => m.op === 'publish')), false);
+});
+
+test('统一版 M65 匹配地图时只读显示 test6，同尺寸错误栅格不显示', async t => {
+  const track = {floor_id: '100', map_id: '10001',
+    points: [[0, 0], [.08, 0], [.08, .08], [0, .08], [0, 0]], breaks: [0, 1, 2, 3, 4],
+    grid: {width: 2, height: 2, resolution: .05, origin: [0, 0], data: [0, 0, 0, 0]}};
+  const page = await embeddedPage(t, track);
+  await page.evaluate(() => {
+    const text = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (name, ...args) {
+      if (name === 'A 起终点') car.drewStart = true;
+      return text.call(this, name, ...args);
+    };
+    showCar(true);
+  });
+  await page.waitForFunction(() => car.gridColor === 245);
+  await page.evaluate(() => car.emit('/map', {...car.grid(0), header: {frame_id: 'map'}}));
+  await page.waitForFunction(() => car.drewStart);
+  await page.evaluate(() => {
+    car.drewStart = false;
+    car.emit('/map', {...car.grid(100), header: {frame_id: 'map'}});
+  });
+  await page.waitForFunction(() => car.gridColor === 30);
+  assert.equal(await page.evaluate(() => car.drewStart), false);
   assert.equal(await page.evaluate(() => car.log.some(m => m.op === 'publish')), false);
 });
