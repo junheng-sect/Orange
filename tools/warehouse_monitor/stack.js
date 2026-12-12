@@ -1,3 +1,4 @@
+import { baseDescription, baseName, baseNotice } from "./base_names.js";
 import { createLogPages } from "./log_pages.js";
 import { getMapCatalog } from "./map_layers.js";
 import { createMissionForm, taskLabel, taskMapKey, isAttached } from "./mission_form.js";
@@ -102,8 +103,7 @@ function populateProfiles() {
     const prev = select.value;
     select.replaceChildren();
     for (const p of profiles) {
-      const label = p.debug ? `[调试] ${p.id}` : p.id;
-      select.add(new Option(label, p.id));
+      select.add(new Option(baseName(p.id), p.id));
     }
     select.value = profiles.some(p => p.id === prev) ? prev : profiles[0].id;
   }
@@ -113,9 +113,11 @@ function paintStack() {
   populateProfiles();
   const online = Boolean(stackSnap?.online);
   const job = stackSnap?.job;
+  const target = job?.target;
+  const targetName = target === "all" ? "全部底座" : stackSnap?.modules?.[target]?.label || baseName(target);
   const jobBadge = byId("stack-job-badge");
   if (job && JOB_BADGE[job.state]) {
-    jobBadge.textContent = `${JOB_BADGE[job.state].text} · ${job.target}`;
+    jobBadge.textContent = `${JOB_BADGE[job.state].text} · ${targetName}`;
     jobBadge.dataset.level = JOB_BADGE[job.state].level;
   } else {
     jobBadge.textContent = "底座空闲";
@@ -126,8 +128,10 @@ function paintStack() {
   const profileId = selectedProfileId();
   const profile = (stackSnap?.profiles || []).find(p => p.id === profileId);
   const pState = stackSnap?.profileStates?.[profileId];
-  byId("advanced-description").textContent = byId("profile-desc").textContent = profile ? profile.description : "";
-  byId("profile-modules-list").textContent = profile ? `包含模块：${profile.modules.join(" · ")}` : "";
+  byId("profile-options-title").textContent = profile ? `${baseName(profileId)} · 高级设置` : "底座模块与启动选项";
+  byId("advanced-description").textContent = byId("profile-desc").textContent = profile ? baseDescription(profile) : "";
+  const moduleNames = profile?.modules.map(id => stackSnap.modules?.[id]?.label || id);
+  byId("profile-modules-list").textContent = moduleNames?.join(" · ") || "";
   const pBadge = byId("profile-state-badge");
   const pMeta = PROFILE_STATE_META[pState?.state] || PROFILE_STATE_META.stopped;
   pBadge.textContent = pState?.state === "partial"
@@ -172,7 +176,7 @@ function paintStack() {
     alertLevel = "warn";
   }
   alertEl.hidden = !alertMsg;
-  alertEl.textContent = alertMsg;
+  alertEl.textContent = baseNotice(alertMsg);
   alertEl.dataset.level = alertLevel;
 
   // Module status lamp grid
@@ -245,14 +249,18 @@ function paintStack() {
   grid.replaceChildren(frag);
 
   // Stack job logs
+  const action = {up:"启动", down:"停止", restart:"重启"}[job?.action] || job?.action;
   byId("stack-term-label").title = byId("stack-term-label").textContent = job
-    ? `底座终端 · ${job.action} ${job.target}`
+    ? `底座终端 · ${action}${targetName}`
     : "底座操作终端";
   const logs = job?.logs || [];
   const sig = JSON.stringify(logs);
   if (sig !== renderedStackLogs) {
     renderedStackLogs = sig;
-    stackLog.render(logs, "等待执行底座启停或单模块重启操作…");
+    // Localise the board's operation header without rewriting raw command output.
+    const lines = logs.map(row => /^(启动底座|停止受管底座)/.test(row.text)
+      ? {...row, text:baseNotice(row.text)} : row);
+    stackLog.render(lines, "等待执行底座启停或单模块重启操作…");
   }
 }
 
@@ -321,7 +329,7 @@ function paintHistory(recent) {
     pill.className = "pill";
     pill.dataset.level = TASK_LEVEL[item.state] || "";
     pill.textContent = TASK_LABELS[item.state] || item.state || "—";
-    pill.title = item.message || "";
+    pill.title = baseNotice(item.message) || "";
     tdRes.append(pill);
 
     tr.append(tdSeq, tdInfo, tdChecks, tdRes);
@@ -365,10 +373,10 @@ function admission(task) {
     return [false, `底座地图 ${state.mapId} 与任务地图不匹配。`, profile];
   }
   if (!stackSnap.readyProfiles?.includes(profile)) {
-    return [false, `需要底座 ${profile}（${state?.detail || "尚未启动"}）`, profile];
+    return [false, `需要「${baseName(profile)}」底座 · ${state?.detail || "尚未启动"}`, profile];
   }
   if (!stackSnap.canOperate) return [false, "等待底座空闲。"];
-  return [true, `附着底座 ${profile} · 已就绪`];
+  return [true, `「${baseName(profile)}」底座已就绪`];
 }
 
 function canCancel() {
@@ -460,7 +468,7 @@ function paintMission() {
   const sig = JSON.stringify([current?.id, current?.message, logs]);
   if (sig !== renderedMissionLogs) {
     renderedMissionLogs = sig;
-    missionLog.render(logs, current?.message || "等待派发任务…");
+    missionLog.render(logs, baseNotice(current?.message) || "等待派发任务…");
   }
 
   paintHistory(recent);
@@ -471,7 +479,7 @@ function paintMission() {
 function reportMissionError(msg = "") {
   const el = byId("mission-error");
   el.hidden = !msg;
-  el.textContent = msg;
+  el.textContent = baseNotice(msg);
 }
 
 async function postJson(url, body) {
@@ -762,7 +770,7 @@ export function createStack({ onUpdate: publish, onPreview }) {
     }
     pendingConfirm = { body, boot: stackSnap.boot };
     byId("mission-confirm-mode").textContent = body.attachBase
-      ? `附着 ${task.attachProfile}，结束后底座保持运行。`
+      ? `使用「${baseName(task.attachProfile)}」底座，结束后底座保持运行。`
       : "独立运行，确认后等待上电，15 分钟内有效。";
     const details = [task.mission ? task.title : `${taskLabel(task)} · ${task.title}`];
     if (task.id === "tether_test1") details.push("保持小车静止，上锁后先预收");

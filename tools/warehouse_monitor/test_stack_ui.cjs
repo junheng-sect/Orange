@@ -108,7 +108,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
         stackJob = {
           action: 'up', target: body.profile, state: 'done',
           message: `底座 ${body.profile} 已就绪`,
-          logs: [{ time: '14:00:01', text: `[ UP  ] ${body.profile} 已启动`, level: 'ok' }],
+          logs: [{ time: '14:00:01', text: `启动底座 Profile：${body.profile}`, level: 'ok' }],
         };
         return route.fulfill({ status: 202, json: buildStackSnapshot() });
       }
@@ -127,7 +127,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
         stackCalls.push({ action: 'down', body });
         stackJob = {
           action: 'down', target: body.target, state: 'blocked',
-          message: '安全守卫拦截：飞控已解锁（mode=OFFBOARD），禁止停止 drone_gateway',
+          message: '安全守卫拦截：飞控已解锁（mode=OFFBOARD），禁止停止底座 tether_scan_base',
           logs: [{ time: '14:05:00', text: '[BLOCK] 飞控已解锁，禁止停止 drone_gateway', level: 'error' }],
         };
         return route.fulfill({ status: 202, json: buildStackSnapshot() });
@@ -186,6 +186,13 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
     options.map(option => option.value)), ['tether_scan_base',
     ...profiles.filter(profile => profile.id !== 'tether_scan_base').map(profile => profile.id)]);
   assert.equal(await page.locator('#profile-select').inputValue(), 'tether_scan_base');
+  assert.deepEqual(await page.locator('#profile-select option').allTextContents(), [
+    '车机协同（扫码）', '车机协同（标准）', '固定系留（自动）', '固定系留（手飞）', '小车与绞盘调试', '手持雷达调试',
+  ]);
+  await page.click('#advanced-open');
+  assert.match(await page.innerText('#profile-options-title'), /车机协同（扫码）/);
+  assert.match(await page.innerText('#profile-modules-list'), /相机与扫码/);
+  await page.click('#profile-options [data-close]');
   const firstChoices = await page.locator('#mission-choice option').evaluateAll(options =>
     options.slice(0, 4).map(option => option.value));
   assert.deepEqual(firstChoices, ['tether_test5', 'tether_test4', 'tether_test3', 'tether_test2']);
@@ -197,6 +204,8 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   // Before base up: dispatch button is disabled
   assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
 
+  assert.match(await page.innerText('#base-gate-text'), /车机协同（扫码）/);
+
   // 1. Start tether_test2_base Profile
   await page.locator('#profile-select').selectOption('tether_test2_base');
   await Promise.all([
@@ -205,11 +214,16 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   ]);
   assert.equal(stackCalls[0].action, 'up');
   assert.equal(stackCalls[0].body.profile, 'tether_test2_base');
+  assert.match(await page.innerText('#stack-job-badge'), /车机协同（标准）/);
+  assert.match(await page.innerText('#stack-term-label'), /启动车机协同（标准）/);
+  assert.match(await page.innerText('#stack-log'), /启动底座：车机协同（标准）/);
+  assert.equal(await page.getAttribute('#base-chip', 'title'), '车机协同（标准）');
   assert.equal(await page.locator('#profile-select').inputValue(), 'tether_test2_base');
   assert.equal(await page.locator('#module-grid .module-card[data-lamp="ready"]').count(), 8);
   assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
   await page.locator('#mission-choice').selectOption('tether_test2');
   assert.equal(await page.locator('#base-gate').getAttribute('data-ready'), 'true');
+  assert.match(await page.innerText('#base-gate-text'), /车机协同（标准）.*已就绪/);
   assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), false);
 
   await page.locator('#mission-execution').selectOption('standalone');
@@ -231,6 +245,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   // 3. Dispatch Trip #1: tether_test2 (H=0.70, D=1.0, V=0.10)
   await page.locator('#mission-choice').selectOption('tether_test2');
   await page.locator('#btn-mission-dispatch').click();
+  assert.match(await page.innerText('#mission-confirm-mode'), /车机协同（标准）/);
   await Promise.all([
     page.waitForResponse('**/task/submit'),
     page.locator('#mission-auto-dialog button[value="confirm"]').click(),
@@ -320,6 +335,8 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   await page.locator('#opt-scan-save-frames').selectOption('failed');
   await page.locator('#btn-mission-dispatch').click();
   assert.match(await page.locator('#mission-confirm-summary').innerText(), /存图=failed/);
+  assert.match(await page.innerText('#mission-confirm-mode'), /车机协同（扫码）/);
+  assert.equal(await page.getAttribute('#base-chip', 'title'), '车机协同（标准） / 车机协同（扫码）');
   await Promise.all([
     page.waitForResponse('**/task/submit'),
     page.locator('#mission-auto-dialog button[value="confirm"]').click(),
@@ -354,7 +371,8 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
     page.locator('#btn-profile-down').click(),
   ]);
   assert.equal(await page.locator('#stack-alert').isVisible(), true);
-  assert.match(await page.locator('#stack-alert').innerText(), /安全守卫拦截/);
+  assert.match(await page.locator('#stack-alert').innerText(), /安全守卫拦截.*车机协同（扫码）/);
+  assert.equal(stackCalls.at(-1).body.target, 'tether_scan_base');
   // A cached ready profile is not an authorization to dispatch after SSH drops.
   await page.locator('#btn-mission-dispatch').click();
   online = false;
