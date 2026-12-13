@@ -30,10 +30,20 @@
   - 板端通过环境变量或本机 `.env` 中的 `ORANGE_ROS_MASTER_IP` 核对 `ros0` 固定地址；车端 rosbridge 默认 `spirit.local:9090`，可用 `CAR_HOST` 覆盖。
 - **单工具配置**：[car_web](tools/car_web/README.md)、[ego_rviz](tools/ego_rviz/README.md)、[ego_map_demo](tools/ego_map_demo/README.md)、[ros-noetic-rviz](docker/ros-noetic-rviz/README.md) 与 `tools/seeker-boot-start` 等单工具私有配置与数据目录约定见各自文档或脚本头注释。
 
+## 门限与报错规范
+
+- **门限统一管理与变更确认**：运行期安全与判定门限统一维护在 [thresholds.yaml](config/thresholds.yaml)（键名带单位，注释标明对应场景，由 `orange_gates` 不可变加载并校验摘要；修改后须在地面重启相关进程），不在业务代码中散落硬编码门限。**新增门限或调整门限语义前，必须先向用户确认**（说明用途、默认值、单位与触发后果），确认后再写入 [thresholds.yaml](config/thresholds.yaml)，并按需补齐 `orange_gates` 校验规则。
+- **报错与告警编写**：运行时故障、告警与关键状态统一走 `orange_gates`（[policy.py](src/navigation/orange_gates/src/orange_gates/policy.py) 与 [events.py](src/navigation/orange_gates/src/orange_gates/events.py)），使用已注册编号（`E01`–`E11`、`W01`–`W05`、`I01`–`I03`）及 `fault_event` / `measurement` / `format_error` / `format_warning` / `WarnTracker` 接口，不私自新增未注册错误码或自由格式的报错文本。触发时应记录真实实测值、对应门限与单位（缺帧、非有限值或状态类故障不填假数值），重复告警按 `warnings.print_interval_s` 节流并保留完整计数与峰值。
+- **表单与门限同步**：凡新增或修改门限、错误码/告警项或触发判据，须同步更新三处并跑通单测：
+  1. 门限配置：[thresholds.yaml](config/thresholds.yaml)（及 `src/navigation/orange_gates/src/orange_gates/__init__.py` 关系校验）；
+  2. 报错注册与单测：[policy.py](src/navigation/orange_gates/src/orange_gates/policy.py) 与 [test_thresholds.py](src/navigation/orange_gates/test/test_thresholds.py)；
+  3. 报错表单：[错误码与告警速查](doc/错误码与告警速查.md)（同步触发条件、主要门限键、系统行为/现场核对与 Bag Review 排查入口）。
+
 ## Git 工作流与安全边界
 
 - 远端：`https://github.com/junheng-sect/Orange.git`，默认分支 `main`。
-- 在 `main` 上拉取更新优先使用 `git pull --rebase origin main`；新功能或结构性重构从最新 `main` 切出独立分支，验证后再合并回 `main`。
+- 在 `main` 上拉取更新优先使用 `git pull --rebase origin main`。常规单线修改（如调参、小修复、文档更新）直接在 `main` 上进行，不必每次改动都切新分支。
+- 仅在确有必要时才开独立分支（或 worktree）：例如并行/双线程开发、当前工作区已有未提交改动需要隔离新任务、或高风险/长周期结构性重构，验证后再合并回 `main`。
 - 提交前检查 `git status` 与 `git diff`；涉及实机行为的改动以板端跑通为准再合并。
 - Commit 信息采用 Conventional Commits 英文 `type` + 简体中文说明：`<type>(<scope>): <中文说明>`（`scope` 可省略，代码名/包名/参数名保留英文），常用 `type` 为 `feat`、`fix`、`docs`、`chore`、`refactor`、`perf`、`test`。
 - 严禁向 `AGENTS.md`、`.env.example` 或任何入库文件写入明文密码、私有局域网 IP、MAC 地址或单机个人绝对路径；严禁使用 `git add -f` 提交 `AGENTS.local.md`、`.env` 等已忽略文件。
