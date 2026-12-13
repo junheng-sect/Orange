@@ -11,6 +11,7 @@ import numpy as np
 import rospy
 
 from drone_navigation.core import check_goal_bounds, wrap
+from mission_sdk.runtime import check_map_height
 from mission_sdk import (
     CarSkill,
     DroneSkill,
@@ -206,8 +207,7 @@ class FollowFlight:
         p, yaw, speed = self.s.pose()
         if self.s.phase in ('COUNTDOWN', 'OFFBOARD_ENTRY'):
             self._ground_geometry()
-        if (self.drone.reference[0] @ p + self.drone.reference[1])[2] > MAX_MAP_Z:
-            raise MissionAbort('超过室内地图限高 1.70 m')
+        check_map_height((self.drone.reference[0] @ p + self.drone.reference[1])[2], MAX_MAP_Z)
         self.car_skill.check()
         self.winch_skill.guard()
 

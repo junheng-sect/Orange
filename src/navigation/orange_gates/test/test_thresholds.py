@@ -1,9 +1,11 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from orange_gates import SOURCE, DIGEST, LIMITS, load, snapshot, verify_digest
-from orange_gates.events import WarnTracker, build_fault_summary, capture_node_warnings
+from orange_gates.events import (WarnTracker, build_fault_summary, capture_node_warnings,
+                                 fault_event, format_error, measurement)
 from orange_gates.policy import (ERRORS, WARNS, INFOS, OFFLINE_METRICS, normalize_warn_code, review_level)
 
 
@@ -64,6 +66,32 @@ class LimitsTest(unittest.TestCase):
         self.assertEqual((a['code'], a['source'], a['actual'], a['peak']), ('W02', 'F19', .13, .15))
         self.assertAlmostEqual(a['excess'], .05)
         self.assertEqual((b['excess'], c['peak']), (7, .2))
+
+    def test_error_merges_text_and_metrics_but_not_separate_triggers(self):
+        first = dict(reason='E03 residual', phase='ROUTE', ros=5.)
+        item = dict(code='E03', ros=5., node='gateway')
+        pos = dict(item, metric='position', actual=18.6, limit=15., unit='cm')
+        yaw = dict(item, metric='yaw', actual=4.2, limit=3., unit='°')
+        flight = dict(end='ABORTED', first_fault=first, errors=[pos, yaw, pos, dict(pos, ros=7.)],
+                      stop_state=dict(error_code='E03', error_event=yaw))
+        rows = build_fault_summary(flight)['errors']
+        self.assertEqual(len(rows), 2)
+        self.assertEqual((rows[0]['phase'], rows[0]['count']), ('ROUTE', 1))
+        self.assertEqual([m['metric'] for m in rows[0]['metrics']], ['position', 'yaw'])
+        self.assertAlmostEqual(rows[0]['metrics'][1]['excess'], 1.2)
+        self.assertNotIn('excess', yaw)
+
+    def test_signed_clearance_and_invalid_values(self):
+        values = [measurement('gap', '净距', -.02, .1, 'm', minimum=True),
+                  measurement('speed', '速度', float('nan'), .5, 'm/s')]
+        event = fault_event('E06', '越界', 'gateway', 'G13', 1., values)
+        self.assertIn('低于下限 0.12 m', format_error(event))
+        self.assertIn('无有效数值', format_error(event))
+        row = build_fault_summary(dict(stop_state=dict(error_event=event)))['errors'][0]
+        self.assertAlmostEqual(row['excess'], .12)
+        self.assertEqual(row['actual'], -.02)
+        self.assertIsNone(row['metrics'][1]['excess'])
+        json.dumps(row, allow_nan=False)
 
     def test_node_snapshots_are_trip_scoped(self):
         flight = dict(start_wall=10)

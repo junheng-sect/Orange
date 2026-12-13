@@ -338,6 +338,7 @@ class DroneSkill:
         p, fp, f = self.s.pose(), self.fc.pos(), self.s.fcu
         valid_pose = p is not None and np.isfinite(np.r_[p[0], p[1], p[2]]).all()
         return dict(
+            error_event=getattr(self.s, 'error_event', None),
             error_code=next((self.s.get(name, 'error_code') for name in
                              ('gateway_status', 'input_status', 'executor_status')
                              if self.s.get(name, 'error_code')), None),

@@ -30,6 +30,24 @@ class FaultReportTests(unittest.TestCase):
         self.assertAlmostEqual(data['warnings'][0]['excess'], .2)
         self.assertNotIn('t', summary['warnings'][0])
 
+    def test_error_with_multiple_readings_has_one_jump_at_trigger_time(self):
+        event = dict(code='E03', node='gateway', source='G05', phase='ROUTE', ros=104., wall=106.,
+                     reason='LIO/PX4 frame residual',
+                     metrics=[dict(metric='position_residual', label='三维位置残差', actual=18.6,
+                                   limit=15., excess=3.6, unit='cm'),
+                              dict(metric='yaw_residual', label='航向残差', actual=4.2,
+                                   limit=3., excess=1.2, unit='°')])
+        flight = dict(end='ABORTED', end_wall=118., reason='cancel', stop_state=dict(
+            error_code='E03', error_event=event), errors=[event])
+        flight['fault_summary'] = build_fault_summary(flight)
+        faults.attach(self.report, flight)
+        data = json.loads(cache.pack(self.report)['metadata'].tobytes())['fault_report']
+        self.assertEqual(len(self.report.events), 1)
+        self.assertEqual(len(data['errors']), 1)
+        self.assertEqual(data['errors'][0]['t'], 4.)
+        self.assertEqual(data['errors'][0]['metrics'], event['metrics'])
+        self.assertNotIn('t', event)
+
     def test_legacy_repeated_snapshots_and_drift(self):
         node = dict(code='P24', first_wall=125., count=4, last_message='late')
         flight = dict(end='ABORTED', reason='cancelled', first_fault=dict(reason='original cause', phase='ROUTE'),

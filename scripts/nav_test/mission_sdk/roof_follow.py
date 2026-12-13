@@ -14,15 +14,15 @@ from geometry_msgs.msg import PoseStamped, TwistStamped
 from std_msgs.msg import Empty, String
 from traj_utils.srv import CheckTrajectory
 
-from drone_navigation.core import check_goal_bounds, heading, wrap
+from drone_navigation.core import BoundaryError, check_goal_bounds, heading, wrap
 from drone_navigation.msg import NavigationCommand
-from drone_navigation.ros_common import quat, rotation, xyz
+from drone_navigation.ros_common import boundary_measurement, quat, rotation, xyz
 from drone_navigation.srv import SetRoofFollow
 from nav_forward import path_of, yaw_of
 from tether_m65 import rotate
 from vertical_profile import DEFAULT_FOLLOW_PROFILE, MAX_MAP_Z, TETHER_FOLLOW_PROFILES
 from .roof_reference import RoofEstimate, advance, advance_velocity, stopping_points
-from .runtime import MissionAbort, is_msg_fresh
+from .runtime import FlightPathFault, MissionAbort, check_map_height, is_msg_fresh
 
 MAX_AGE = LIMITS['follow']['pose_age_s']
 PAIR_SKEW = LIMITS['follow']['pose_twist_skew_s']
@@ -406,7 +406,7 @@ class RoofFollow:
                                         actual=self.last_clearance.get('elapsed_s'), limit=CLEARANCE_LEASE, unit='s')
                         checked = -math.inf
                     elif self.last_clearance['reason']:
-                        raise MissionAbort('E04 空中净空失效：' + self.last_clearance['reason'])
+                        raise FlightPathFault('E04 空中净空失效：' + self.last_clearance['reason'], 'F27', node='roof_follow')
                     else:
                         checked = last_approved = check_at
                         if wall - checked <= CLEARANCE_LEASE:
@@ -434,8 +434,7 @@ class RoofFollow:
                     pos, vel, accel = self.reference
                     ref = on_plane(pos)
                     check_goal_bounds([ref], self.drone.cfg, ['roof brake'])
-                    if (r @ ref + t)[2] > MAX_MAP_Z:
-                        raise MissionAbort('E04 制动参考超过室内地图限高')
+                    check_map_height((r @ ref + t)[2], MAX_MAP_Z, '制动参考', 'roof_follow')
                     if pending is None and wall - check_at >= LIMITS['follow']['check_period_s']:
                         stop_actual = p + velocity * (CLEARANCE_LEASE + np.linalg.norm(velocity) / (2. * amax))
                         points = [p, stop_actual, p, ref]
@@ -483,8 +482,7 @@ class RoofFollow:
                 pos, vel, accel = self.reference
                 ref = on_plane(pos)
                 check_goal_bounds([ref], self.drone.cfg, ['roof follow'])
-                if (r @ ref + t)[2] > MAX_MAP_Z:
-                    raise MissionAbort('随动参考超过室内地图限高')
+                check_map_height((r @ ref + t)[2], MAX_MAP_Z, '随动参考', 'roof_follow')
                 if pending is None and wall - check_at >= LIMITS['follow']['check_period_s']:
                     # Check reaction travel and braking from measured motion, plus
                     # the reference's own short rollout and braking endpoint.
@@ -532,5 +530,9 @@ class RoofFollow:
                                         run_seq=run_seq, ros=rospy.Time.now().to_sec(), monotonic=wall,
                                         inputs=self.input_times.copy(), last_clearance=self.last_clearance,
                                         pending_clearance_s=wall-check_at if pending == [] else None)
+                if isinstance(exc, BoundaryError):
+                    exc = FlightPathFault(reason, 'F27', [boundary_measurement(exc)], 'roof_follow')
+                if isinstance(exc, FlightPathFault):
+                    self.first_fault['error_event'] = exc.event
                 self.error = reason
                 self.cancel.publish(Empty())

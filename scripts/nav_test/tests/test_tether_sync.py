@@ -49,6 +49,32 @@ class TelemetryTests(unittest.TestCase):
     def evaluate(self, odom=None):
         return self.follow._telemetry(self.now, self.now if odom is None else odom, 0.)
 
+    def test_map_limit_and_brake_capture_trigger_before_cancel(self):
+        from nav_msgs.msg import Odometry
+        from mission_sdk.runtime import check_map_height
+        from orange_gates.events import build_fault_summary
+        check_map_height(1.70, 1.70)
+        for braking in (False, True):
+            follow = self.follow
+            odom = Odometry()
+            odom.header.stamp = rospy.Time.now()
+            odom.pose.pose.orientation.w = 1.
+            follow.drone = SimpleNamespace(reference=(np.eye(3), np.zeros(3)),
+                cfg=dict(max_vel=.5, max_acc=.5, bounds_min=[-2., -2., 0.], bounds_max=[2., 2., 3.]),
+                s=SimpleNamespace(odom=odom, odom_at=self.now, phase='ROUTE'))
+            follow.reference = (np.zeros(2), np.zeros(2), np.zeros(2))
+            follow._telemetry = Mock(return_value=((np.zeros(3), np.zeros(2), 0., 0.), (np.zeros(3), 0.)))
+            if braking:
+                follow.input_hold.set()
+            follow.cancel.publish.side_effect = lambda msg: self.assertIsNotNone(follow.first_fault)
+            follow._run(1, 1.06, 0., (1., 0.))
+            with self.assertRaisesRegex(MissionAbort, '制动参考' if braking else '随动参考'):
+                follow.guard()
+            row, = build_fault_summary(dict(first_fault=follow.first_fault))['errors']
+            self.assertEqual((row['source'], row['code'], row['ros']), ('F17', 'E04', self.now))
+            self.assertAlmostEqual(row['actual'], 1.76)
+            self.assertAlmostEqual(row['excess'], .06)
+
     def test_late_pose_braking_and_historical_odometry(self):
         self.pose(9.842)
         self.twist(9.840, .2)

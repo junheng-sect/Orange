@@ -449,6 +449,63 @@ class MissionSafetyTests(unittest.TestCase):
                 with entry.trip_lock():  # Released only after the abort and close hooks.
                     pass
 
+    def test_fault_survives_cancel_and_idle_and_is_scoped_to_one_trip(self):
+        from orange_gates.events import fault_event, measurement
+        with tempfile.TemporaryDirectory() as out, patch.object(rospy, 'Subscriber'), \
+                patch.object(rospy.Time, 'now', return_value=rospy.Time(12)):
+            state = nav.FullState()
+            state.begin(True, 'synthetic')
+            state.phase = 'ROUTE'
+            journal = FlightJournal()
+            journal.create(out, 'error', 'test', False)
+            event = fault_event('E06', 'trajectory limits', 'executor', 'P25', 10., [
+                measurement('speed', '速度', .6, .5, 'm/s')])
+            def send(event, status='FAULT'):
+                state.on_status(String(json.dumps(dict(state=status, error_code='E06', error_event=event,
+                                                       reason='trajectory limits'))), 'executor_status')
+            send(dict(event, wall=state.monitor_start_wall-1.))
+            self.assertIsNone(state.error_event)
+            send(event)
+            send(None, 'IDLE')
+            state.phase = 'LANDING'
+            skill = DroneSkill.__new__(DroneSkill)
+            skill.s, skill.fc = state, Mock()
+            skill.fc.pos.return_value = None
+            skill.fc.ext_fresh.return_value = False
+            journal.flight.update(end='ABORTED', stop_state=skill.snapshot())
+            journal.save()
+            data = json.loads(Path(journal.flight_path).read_text())['fault_summary']
+            self.assertEqual(len(data['errors']), 1)
+            row = data['errors'][0]
+            self.assertEqual((row['ros'], row['phase'], row['code']), (10., 'ROUTE', 'E06'))
+            self.assertAlmostEqual(row['excess'], .1)
+            state.begin(True, 'synthetic')
+            self.assertIsNone(state.error_event)
+
+    def test_cancel_before_fault_uses_original_timestamp_not_teardown(self):
+        from orange_gates.events import fault_event, measurement
+        for before in (True, False):
+            with tempfile.TemporaryDirectory() as out, patch.object(rospy.Time, 'now', return_value=rospy.Time(10)):
+                journal = FlightJournal()
+                journal.create(out, 'late', 'test', False)
+                drone = Mock()
+                drone.s.phase = 'ROUTE'
+                drone.cancel_active_goal.return_value = ''
+                drone.snapshot.return_value = dict(error_event=None)
+                ctx = MissionContext('late', drone, journal, say_fn=Mock())
+                def on_abort(reason):
+                    event = fault_event('E08', 'stale', 'gateway', 'G14', 9., [
+                        measurement('command_gap', '接收间隔', .427, .3, 's')])
+                    event['wall'] = journal.flight['end_wall'] + (-.01 if before else .01)
+                    drone.s.error_event = dict(event, phase='ROUTE')
+                ctx.add_abort_hook(on_abort)
+                ctx.run_once(Mock(side_effect=MissionAbort('cancel')))
+                errors = journal.flight['fault_summary']['errors']
+                self.assertEqual(len(errors), int(before))
+                if before:
+                    self.assertEqual(errors[0]['ros'], 9.)
+                    self.assertIn('超出 0.127 s', str(ctx._say.call_args_list))
+
     def test_report_is_embedded_in_existing_journal_only(self):
         with tempfile.TemporaryDirectory() as out, patch('rospy.Time.now', return_value=rospy.Time(5)):
             journal = FlightJournal()

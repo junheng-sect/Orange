@@ -16,7 +16,7 @@ from nav_indoor_takeoff_land import verify_vertical_profile
 from vertical_profile import DEFAULT_FOLLOW_PROFILE, MAX_MAP_Z, TETHER_SYNC
 from .roof_follow import RoofFollow, summarize
 from .trip_grid import TripGrid
-from .runtime import MissionAbort, MissionContext, say
+from .runtime import MissionAbort, MissionContext, check_map_height, say
 
 
 class FollowSupport:
@@ -149,8 +149,7 @@ class TetherSyncMission(FollowSupport):
         phase = self.drone.s.phase
         r, t = self.drone.reference
         p, yaw, _ = self.drone.pose()
-        if (r @ p + t)[2] > MAX_MAP_Z:
-            raise MissionAbort('超过室内地图限高 1.70 m')
+        check_map_height((r @ p + t)[2], MAX_MAP_Z)
         self.car.check()
         if phase in ('COUNTDOWN', 'OFFBOARD_ENTRY'):
             self._ground_check()

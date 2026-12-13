@@ -9,7 +9,7 @@ from mavros_msgs.srv import CommandBool, SetMode
 from drone_navigation.msg import NavigationCommand
 from drone_navigation.srv import (AnchorHold, AnchorHoldResponse, ConfigureRun, ConfigureRunResponse,
                                   PauseLanding, PauseLandingResponse, SetRoofFollow, SetRoofFollowResponse)
-from .core import (Alignment, brake, check_goal_bounds, climb_profile, competing_publishers,
+from .core import (Alignment, BoundaryError, LOC, brake, check_goal_bounds, climb_profile, competing_publishers,
                    deployment, descend_profile, heading, rz, wrap, yaw)
 from .ros_common import *
 
@@ -74,7 +74,7 @@ class FastPressCandidate:
 
 class Gateway:
     def __init__(self):
-        self.error_code = self.input_error = None
+        self.error_event = self.error_code = self.input_error = None
         self.c=config();self.real=bool(rospy.get_param('~enable_output',False))
         self.require_planner=bool(rospy.get_param('~require_planner',True))
         self.allow_planner_motion = rospy.get_param('~allow_planner_motion', True) is True
@@ -269,7 +269,7 @@ class Gateway:
         with self.lock:
             status_msg = read_status(m)
             if status_msg.get('state') == 'FAULT' and self.running:
-                self.fail('executor fault', status_msg.get('error_code'))
+                self.fail('executor fault', status_msg.get('error_code'), event=status_msg.get('error_event'))
     def on_cancel(self, message):
         with self.lock:
             following = self.roof_follow
@@ -347,13 +347,30 @@ class Gateway:
                     self.terminal = None
                     self.scan_arrived = self.scan_follow_ready = False
                 self.goal_stamp=m.header.stamp;self.expected_gen=m.header.seq
+    def _invalid_reference(self, p, v, a, angle, follow=False):
+        for label, value in (('位置', p), ('速度', v), ('加速度', a), ('航向', angle)):
+            if not np.isfinite(value).all():
+                return [measurement('invalid_field', '非法字段', label + '含非有限值')]
+        vmax, amax = self.c['max_vel'], self.c['max_acc']
+        if follow:
+            vmax = min(LIMITS['follow']['max_velocity_mps'], vmax)
+            amax = min(LIMITS['follow']['max_acceleration_mps2'], amax)
+        vmax *= NAV['command_limit_ratio']
+        amax *= NAV['command_limit_ratio']
+        speed, accel = np.linalg.norm(v), np.linalg.norm(a)
+        if speed > vmax or accel > amax:
+            return dynamics(speed, accel, vmax, amax)
+        return []
+
     def on_cmd(self,m):
         if not self.allow_planner_motion:
             return
         with self.lock:
             if not self.roof_follow and self.prepared and not self.fault and self.land is None and self.land_state not in LAND_ACTIVE and self.goal_stamp is not None and m.generation==self.expected_gen and m.header.stamp>=self.goal_stamp and m.header.frame_id=='drone_odom' and fresh(m,time.monotonic()):
-                if not np.isfinite(xyz(m.position)).all() or not np.isfinite(xyz(m.velocity)).all() or not np.isfinite(xyz(m.acceleration)).all() or not math.isfinite(m.yaw) or np.linalg.norm(xyz(m.velocity))>self.c['max_vel']*NAV['command_limit_ratio'] or np.linalg.norm(xyz(m.acceleration))>self.c['max_acc']*NAV['command_limit_ratio']:
-                    self.fail('invalid navigation command', 'E06');return
+                invalid = self._invalid_reference(xyz(m.position), xyz(m.velocity), xyz(m.acceleration), m.yaw)
+                if invalid:
+                    self.fail('invalid navigation command', 'E06', invalid, 'G13')
+                    return
                 self.clear_hold_anchor()
                 self.cmd=m;self.cmd_at=time.monotonic();self.running=True
 
@@ -418,27 +435,44 @@ class Gateway:
             p, v, a = xyz(m.position), xyz(m.velocity), xyz(m.acceleration)
             try:
                 check_goal_bounds([p], self.c, ['roof follow'])
-                if (not np.isfinite(np.r_[p, v, a, m.yaw]).all()
-                        or np.linalg.norm(v) > min(LIMITS['follow']['max_velocity_mps'], self.c['max_vel']) * NAV['command_limit_ratio']
-                        or np.linalg.norm(a) > min(LIMITS['follow']['max_acceleration_mps2'], self.c['max_acc']) * NAV['command_limit_ratio']):
-                    raise ValueError('invalid roof follow reference')
+            except BoundaryError as exc:
+                self.fail(str(exc), 'E06', [boundary_measurement(exc)], 'G13')
+                return
             except ValueError as exc:
-                self.fail(str(exc), 'E06')
+                self.fail(str(exc), 'E06', [measurement('invalid_field', '非法字段', '位置含非有限值'
+                                                       if not np.isfinite(p).all() else str(exc))], 'G13')
+                return
+            invalid = self._invalid_reference(p, v, a, m.yaw, follow=True)
+            if invalid:
+                self.fail('invalid roof follow reference', 'E06', invalid, 'G13')
                 return
             self.clear_hold_anchor()
             self.cmd, self.cmd_at, self.running = m, time.monotonic(), True
     def on_pair(self,o,p):
         with self.lock:
+            metrics = ()
             try:
                 if o.header.frame_id!='drone_odom' or p.header.frame_id!='px4_map' or p.child_frame_id!='drone_base':raise ValueError('alignment frames')
-                if not fresh(o,time.monotonic(),self.odom_age) or not fresh(p,time.monotonic(),self.odom_age):raise ValueError('alignment stale')
-                if self.px is not None and p.header.stamp<=self.px.header.stamp:raise ValueError('PX4 timestamp rollback')
+                if not fresh(o,time.monotonic(),self.odom_age) or not fresh(p,time.monotonic(),self.odom_age):
+                    now = rospy.Time.now().to_sec()
+                    metrics = [self._stamp_metric(msg, label, now, self.odom_age) for msg, label in
+                               ((o, 'LIO'), (p, 'PX4'))]
+                    raise ValueError('alignment stale')
+                if self.px is not None and p.header.stamp<=self.px.header.stamp:
+                    rollback = (self.px.header.stamp - p.header.stamp).to_sec()
+                    metrics = [measurement('px4_rollback', 'PX4 时间戳重复或回退量', rollback, 0., 's')]
+                    raise ValueError('PX4 timestamp rollback')
                 po,pp=xyz(o.pose.pose.position),xyz(p.pose.pose.position);ao,ap=yaw(quat(o.pose.pose.orientation)),yaw(quat(p.pose.pose.orientation))
                 self.odom=o;self.px=p;self.px_at=time.monotonic()
                 if self.alignment.r is None:self.alignment.add(o.header.stamp.to_sec(),po,ao,pp,ap)
                 elif not self.alignment.check(po,ao,pp,ap):
                     if not (self.state and not self.state.armed and self.on_ground() and not self.prepared):
-                        self.fail('LIO/PX4 frame residual', 'E03')
+                        distance, angle = self.alignment.residuals(po, ao, pp, ap)
+                        self.fail('LIO/PX4 frame residual', 'E03', [
+                            measurement('position_residual', '三维位置残差', distance * 100,
+                                        LOC['alignment_position_m'] * 100, 'cm'),
+                            measurement('yaw_residual', '航向残差', math.degrees(angle),
+                                        LOC['alignment_yaw_deg'], '°')], 'G05')
                         self.prepared = False
                     self.alignment = Alignment()
                 if self.land_state == 'DESCENDING' and self.fast_press is not None:
@@ -446,7 +480,9 @@ class Gateway:
                                             *landing_motion(p, self.ground_z),
                                             self.land_target_z <= self.ground_z)
             except Exception as e:
-                if self.prepared:self.fail(str(e), 'E03');self.prepared=False
+                if self.prepared:
+                    self.fail(str(e), 'E03', metrics, 'G05')
+                    self.prepared = False
                 self.alignment=Alignment()
     def clear_hold_anchor(self):
         self.hold_anchored = False
@@ -461,9 +497,13 @@ class Gateway:
         self.clear_hold_anchor()
         if self.px is not None:
             self.hold_p=xyz(self.px.pose.pose.position);self.hold_v=rotation(quat(self.px.pose.pose.orientation))@xyz(self.px.twist.twist.linear);self.hold_yaw=yaw(quat(self.px.pose.pose.orientation))
-    def fail(self, reason, code=None):
+    def fail(self, reason, code=None, metrics=(), source='', event=None):
+        previous_event = self.error_event
         if code and (not self.fault or self.fault == STOPPED):
             self.error_code = code
+            if code in ('E03', 'E04', 'E06', 'E08') and self.error_event is None:
+                self.error_event = event or fault_event(code, reason, 'gateway', source,
+                                                        rospy.Time.now().to_sec(), metrics)
         if self.scan_run:
             self.scan_arrived = self.scan_follow_ready = False
             self.terminal = None
@@ -475,11 +515,17 @@ class Gateway:
             self.climb=None;self.land=None;self.land_velocity_only=False
             if self.takeoff_state:self.takeoff_state='STOPPED'
             if self.land_state:self.land_state='STOPPED'
-    def abort_vertical(self):
+        if self.error_event is not previous_event and not event:
+            rospy.logerr('%s', format_error(self.error_event))
+
+    def abort_vertical(self, age=None):
         # Latch for this launch: a queued service call or late heartbeat cannot restart motion.
         self.vertical_aborted = True
         self.ready = False
-        self.fail('vertical test aborted or supervisor heartbeat lost', 'E08')
+        metrics = [measurement('permit_state', '监护授权', '主动撤销' if age is None else '发布者断开')]
+        if age is not None:
+            metrics.append(measurement('permit_age', '监护心跳间隔', age, NAV['permit_timeout_s'], 's'))
+        self.fail('vertical test aborted or supervisor heartbeat lost', 'E08', metrics, 'G10')
 
     def vertical_permit(self, message):
         with self.lock:
@@ -560,7 +606,7 @@ class Gateway:
             self.ground_z = None
             self.land = None
             self.land_state = ''
-            self.error_code = None
+            self.error_event = self.error_code = None
             self.land_target_z = None
             self.land_limit_z = None
             self.land_limit_at = None
@@ -626,7 +672,7 @@ class Gateway:
                 return TriggerResponse(False, 'scan prepare requires a normal airborne planner arrival')
             if self.alignment.r is None or not fresh(self.px,self.px_at,self.odom_age) or not self.input_ok or not self.owners_ok or time.monotonic()-self.owners_at>NAV['owner_timeout_s']:
                 return TriggerResponse(False,'alignment, inputs or exclusive ownership not ready')
-            self.error_code = None
+            self.error_event = self.error_code = None
             self.fault='';self.prepared=True;self.ready=False;self.running=False;self.cmd=None;self.goal_stamp=None;self.expected_gen=None;self.prepared_at=time.monotonic();self.terminal=None;self.capture_hold()
             self.takeoff_transition = None
             self.takeoff_mode=False;self.climb=None;self.climb_end=None;self.land=None;self.land_state=''
@@ -877,13 +923,34 @@ class Gateway:
         # const_pos arrives a moment before PX4's landed state at touchdown; inside the last 10 cm of a
         # descent it is expected, not an estimator fault.
         return self.px is not None and self.ground_z is not None and xyz(self.px.pose.pose.position)[2]-self.ground_z<.10
+
+    @staticmethod
+    def _stamp_metric(msg, label, now, timeout):
+        stamp = msg.header.stamp.to_sec()
+        prefix = 'command' if label == '指令' else label.lower()
+        if stamp <= 0:
+            return measurement(prefix + '_stamp', label + '时间戳', '无效')
+        if stamp > now:
+            return measurement(prefix + '_future', label + '时间戳超前', stamp - now, LOC['future_s'], 's')
+        return measurement(prefix + '_age', label + '时间戳龄期', now - stamp, timeout, 's')
+
+    def _command_age(self):
+        if self.cmd is None:
+            return [measurement('missing_command', '指令状态', '指令缺失')]
+        timeout = NAV['command_timeout_s']
+        return [measurement('command_gap', '指令接收间隔', time.monotonic() - self.cmd_at, timeout, 's'),
+                self._stamp_metric(self.cmd, '指令', rospy.Time.now().to_sec(), timeout)]
+
     def tick(self):
         with self.lock:
             wall=time.monotonic();now=rospy.Time.now().to_sec()
             if self.postflight_mode in ('wait_ground', 'requested') and wall >= self.postflight_until:
                 self.postflight_mode = 'unconfirmed'
             if self.last_clock is None or now>self.last_clock:self.clock_at=wall
-            if self.last_clock is not None and now<self.last_clock:self.fail('ROS clock rollback', 'E08');self.prepared=False
+            if self.last_clock is not None and now < self.last_clock:
+                self.fail('ROS clock rollback', 'E08', [
+                    measurement('clock_rollback', 'ROS 时钟回退量', self.last_clock - now, 0., 's')], 'G08')
+                self.prepared = False
             self.last_clock=now
             pxok=fresh(self.px,self.px_at,self.odom_age) and (not self.real or self.estimator_ok())
             if (self.vertical_test and self.prepared and self.ground_z is not None and
@@ -892,7 +959,7 @@ class Gateway:
                            actual=wall-self.vertical_guard_at, limit=NAV['permit_timeout_s'], unit='s')
                 if not self.supervisor.get_num_connections():
                     # Loss of the control owner is independent of winch telemetry.
-                    self.abort_vertical()
+                    self.abort_vertical(wall - self.vertical_guard_at)
             if self.prepared:
                 if not self.owners_ok:
                     self.fail('another setpoint publisher or ownership check lost', 'E07')
@@ -903,10 +970,13 @@ class Gateway:
                 if not self.input_ok or wall - self.input_at > self.odom_age:
                     self.fail('navigation inputs/clock stale', self.input_error or 'E01')
                 if wall - self.clock_at > NAV['clock_timeout_s']:
-                    self.fail('navigation inputs/clock stale', 'E08')
-                if self.running and not fresh(self.cmd,self.cmd_at,NAV['command_timeout_s']):self.fail('trajectory command stale', 'E08')
+                    self.fail('navigation inputs/clock stale', 'E08', [
+                        measurement('clock_stall', 'ROS 时钟停滞', wall - self.clock_at, NAV['clock_timeout_s'], 's')], 'G09')
+                if self.running and not fresh(self.cmd, self.cmd_at, NAV['command_timeout_s']):
+                    self.fail('trajectory command stale', 'E08', self._command_age(), 'G14')
                 if self.roof_follow and not self.running and wall-self.follow_started_at>.3:
-                    self.fail('roof follow command missing', 'E08')
+                    self.fail('roof follow command missing', 'E08', [
+                        measurement('first_command_wait', '随动首帧等待', wall - self.follow_started_at, .3, 's')], 'G14')
                 if not pxok:self.fail('PX4 local estimate unavailable', 'E02')
                 if self.land_state in LAND_ACTIVE and (self.ext is None or wall-self.ext_at>=LAND['feedback_age_s']):
                     self.fail('PX4 landed status stale during landing', 'E09')
@@ -927,7 +997,7 @@ class Gateway:
             if self.hold_anchored and not ready:self.capture_hold()
             if self.climb is not None and not ready:self.climb=None;self.takeoff_state='STOPPED' # never resume a climb clock that kept running
             if self.land is not None and not ready:self.land=None;self.land_state='STOPPED' # never resume a descent clock that kept running
-            status(self.stat,'READY' if ready else ('FAULT' if self.fault else 'PREPARED' if self.prepared else 'ALIGNING'),reason=self.fault,error_code=self.error_code,real_output=self.real,takeoff=self.takeoff_state,land=self.land_state,postflight_mode=self.postflight_mode,
+            status(self.stat,'READY' if ready else ('FAULT' if self.fault else 'PREPARED' if self.prepared else 'ALIGNING'),reason=self.fault,error_code=self.error_code,error_event=self.error_event,real_output=self.real,takeoff=self.takeoff_state,land=self.land_state,postflight_mode=self.postflight_mode,
                    land_target_z=self.land_target_z,land_ground_z=self.ground_z,land_limit_z=self.land_limit_z,land_limit_reached=self.land_limit_reached,land_press_source=self.land_press_source,
                    land_z_velocity_only=self.land_velocity_only,land_command_vz=float(self.hold_v[2]),land_disarm_requests=self.land_disarm_count,land_disarm_result=self.land_disarm_result,
                    thresholds_sha256=DIGEST,run_seq=self.run_seq,land_session=self.land_session,vertical_test_guard=self.vertical_test,vertical_aborted=self.vertical_aborted,

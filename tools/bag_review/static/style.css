@@ -262,7 +262,9 @@ details[open]>summary{margin-bottom:12px}
 .faults td,.faults th{padding:10px 12px;vertical-align:top;text-align:left}
 .faults td{white-space:normal;min-width:6em;overflow-wrap:anywhere}
 .faults td:first-child{min-width:10em}
-.faults td:nth-child(4){min-width:10em;font-variant-numeric:tabular-nums}
+.faults td:nth-child(3){min-width:19em;font-variant-numeric:tabular-nums}
+.faults .reading{display:grid;grid-template-columns:minmax(7em,1fr) minmax(10em,1.5fr);gap:8px}
+.faults .reading+.reading{border-top:1px solid var(--rule);padding-top:6px;margin-top:6px}
 .faults td:last-child{min-width:15em;max-width:36em}
 .faults small,.fault-jump{display:block;margin-top:4px}
 .faults .over{color:#ac410c}

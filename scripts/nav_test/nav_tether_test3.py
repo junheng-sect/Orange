@@ -111,6 +111,7 @@ class TetherFourPointMission:
     def _guard(self):
         from drone_navigation.core import wrap
         from mission_sdk import MissionAbort
+        from mission_sdk.runtime import check_map_height
 
         if self.home is not None:
             phase = self.drone.s.phase
@@ -119,8 +120,7 @@ class TetherFourPointMission:
             p, _, _ = self.drone.pose()
             r, t = self.drone.reference
             z = (r @ p + t)[2]
-            if z > MAX_MAP_Z:
-                raise MissionAbort('超过室内地图限高 1.70 m')
+            check_map_height(z, MAX_MAP_Z)
             if phase == 'ROUTE' and z < self.home_map[2] + ROUTE_MIN_ABOVE_ROOF:
                 raise MissionAbort('航线高度低于车顶上方 0.20 m')
             car_pose = self.car.check()

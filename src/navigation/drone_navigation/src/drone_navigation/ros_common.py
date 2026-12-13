@@ -1,5 +1,5 @@
 from orange_gates import LIMITS, DIGEST
-from orange_gates.events import WarnTracker, format_warning
+from orange_gates.events import WarnTracker, fault_event, format_error, format_warning, measurement
 import copy,json,math,threading,time
 import numpy as np
 import rospy
@@ -17,6 +17,20 @@ def config():
 def xyz(v):return np.array([v.x,v.y,v.z],dtype=float)
 def quat(q):return [q.x,q.y,q.z,q.w]
 def put(v,a):v.x,v.y,v.z=map(float,a)
+
+
+def boundary_measurement(error):
+    return measurement('boundary_gap', error.face + ' 边界净距', error.gap, error.margin, 'm', minimum=True)
+
+
+def dynamics(v, a, vmax, amax, vertical=False):
+    if vertical:
+        return [measurement('vertical_speed', '垂直速度绝对值', v, vmax, 'm/s'),
+                measurement('vertical_acceleration', '垂直加速度绝对值', a, amax, 'm/s²')]
+    return [measurement('speed', '三维速度', v, vmax, 'm/s'),
+            measurement('acceleration', '三维加速度', a, amax, 'm/s²')]
+
+
 def fresh(m,receipt,age=LIMITS['navigation']['command_timeout_s']):
     if m is None or time.monotonic()-receipt>age:return False
     stamp=m.header.stamp.to_sec();delta=rospy.Time.now().to_sec()-stamp
@@ -82,6 +96,8 @@ def warn(code, message, detail=None, *, phase='', **kw):
 
 
 def status(pub,state,**kw):
+    if kw.get('error_event') is None:
+        kw.pop('error_event', None)
     warnings = _warnings.summary()
     kw.update(warnings=warnings, warn_count=sum(w['count'] for w in warnings), thresholds_sha256=DIGEST)
     kw.update(state=state,stamp=rospy.Time.now().to_sec());pub.publish(String(json.dumps(kw,allow_nan=False)))

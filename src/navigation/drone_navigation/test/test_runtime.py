@@ -175,6 +175,156 @@ class RuntimeTests(unittest.TestCase):
     def refresh(self, e):
         e.on_odom(self.odom()); e.on_plan(String('4'))
 
+    def test_alignment_reports_both_residuals_without_changing_ground_reset(self):
+        for x, degrees, ground, failed in ((.15, 0., False, False), (.186, 4.2, False, True),
+                                           (.1, 4., False, True), (.2, 0., True, False)):
+            with self.subTest(x=x, degrees=degrees, ground=ground):
+                g = self.gateway()
+                if ground:
+                    g.state.armed = g.prepared = False
+                    g.on_ground = lambda: True
+                self.now += .01
+                o, p = self.odom(), self.odom((x, 0., 1.), math.radians(degrees))
+                o.header.frame_id, p.header.frame_id, p.child_frame_id = 'drone_odom', 'px4_map', 'drone_base'
+                g.on_pair(o, p)
+                self.assertEqual(bool(g.fault), failed)
+                if ground:
+                    self.assertIsNone(g.alignment.r)
+                if not failed:
+                    self.assertIsNone(g.error_event)
+                    continue
+                self.assertFalse(g.prepared)
+                g.tick()
+                data = json.loads(g.stat.publish.call_args[0][0].data)
+                self.assertEqual(data['error_code'], 'E03')
+                pos, yaw = data['error_event']['metrics']
+                self.assertAlmostEqual(pos['actual'], x * 100)
+                self.assertAlmostEqual(pos['excess'], max(0., x * 100 - 15))
+                self.assertAlmostEqual(yaw['excess'], degrees - 3.)
+
+    def test_stale_alignment_uses_each_source_stamp(self):
+        g = self.gateway()
+        o, p = self.odom(), self.odom()
+        o.header.frame_id, p.header.frame_id, p.child_frame_id = 'drone_odom', 'px4_map', 'drone_base'
+        o.header.stamp -= rospy.Duration(.8)
+        g.on_pair(o, p)
+        self.assertEqual(g.error_code, 'E03')
+        lio, px = g.error_event['metrics']
+        self.assertAlmostEqual(lio['actual'], .8)
+        self.assertAlmostEqual(lio['excess'], .8 - g.odom_age)
+        self.assertAlmostEqual(px['excess'], 0.)
+
+    def test_invalid_commands_preserve_limits_and_nonfinite_reason(self):
+        for follow in (False, True):
+            for kind in ('at_limit', 'both', 'nan', 'outside'):
+                if kind == 'outside' and not follow:
+                    continue
+                g = self.running_gateway(np.eye(3), np.zeros(3))
+                g.c.update(bounds_min=[-1., -1., 0.], bounds_max=[1., 1., 2.], goal_boundary_margin=.1)
+                g.roof_follow, g.ready = follow, True
+                vmax, amax = (.45, .4) if follow else (.5, .5)
+                c = self.command((0., 0., 1.), (vmax*1.001, 0., 0.), (amax*1.001, 0., 0.))
+                if kind == 'both':
+                    c.velocity.x = c.acceleration.x = .61
+                if kind == 'nan':
+                    c.acceleration.z = float('nan')
+                if kind == 'outside':
+                    c.position.x = -1.2
+                if follow:
+                    c.generation = g.run_seq
+                    g.on_follow_cmd(c)
+                else:
+                    g.on_cmd(c)
+                if kind == 'at_limit':
+                    self.assertTrue(g.running)
+                    self.assertIsNone(g.error_event)
+                    continue
+                self.assertEqual(g.error_code, 'E06')
+                self.assertFalse(g.running)
+                metrics = json.loads(json.dumps(g.error_event, allow_nan=False))['metrics']
+                if kind == 'nan':
+                    self.assertIn('加速度含非有限值', metrics[0]['actual'])
+                    self.assertIsNone(metrics[0]['excess'])
+                elif kind == 'outside':
+                    self.assertAlmostEqual(metrics[0]['excess'], .3)
+                    self.assertTrue(metrics[0]['minimum'])
+                else:
+                    self.assertAlmostEqual(metrics[0]['limit'], vmax*1.001)
+                    self.assertAlmostEqual(metrics[1]['excess'], .61 - amax*1.001)
+
+    def test_stream_ages_and_clock_are_distinct(self):
+        for case, expected in [('gap','command_gap'), ('source','command_age'), ('future','command_future'),
+                               ('stall','clock_stall'), ('back','clock_rollback'), ('missing','first_command_wait')]:
+            with self.subTest(case=case):
+                g = self.running_gateway(np.eye(3), np.zeros(3))
+                g.on_cmd(self.command((0., 0., 1.)))
+                g.last_clock = self.now
+                g.clock_at = self.now
+                if case == 'gap': g.cmd_at -= .427
+                if case == 'source': g.cmd.header.stamp -= rospy.Duration(.51)
+                if case == 'future': g.cmd.header.stamp += rospy.Duration(.11)
+                if case == 'stall': g.clock_at -= .42
+                if case == 'back': g.last_clock += .18
+                if case == 'missing':
+                    g.running, g.roof_follow, g.follow_started_at = False, True, self.now - .34
+                g.tick()
+                self.assertEqual(g.error_code, 'E08')
+                self.assertEqual([m['metric'] for m in g.error_event['metrics'] if m['excess'] > 0], [expected])
+                event = g.error_event
+                g.fail('secondary', 'E06')
+                self.assertIs(g.error_event, event)
+
+    def test_heartbeat_revoke_is_not_a_timeout(self):
+        for age in (None, .73):
+            g = self.gateway()
+            g.abort_vertical(age)
+            self.assertTrue(g.vertical_aborted)
+            metrics = g.error_event['metrics']
+            self.assertEqual(len(metrics), 1 if age is None else 2)
+            if age is None:
+                self.assertEqual(metrics[0]['actual'], '主动撤销')
+            else:
+                self.assertAlmostEqual(metrics[1]['excess'], .23)
+
+    def test_executor_reference_limits_and_forwarded_snapshot(self):
+        for kind in ('jump', 'vertical', 'limits', 'rollback', 'map'):
+            with self.subTest(kind=kind):
+                e = self.executor()
+                if kind == 'map':
+                    e.check.return_value = SimpleNamespace(valid=False, reason='occupied footprint')
+                    e.validate()
+                elif kind == 'rollback':
+                    e.spline.start += .2
+                elif kind == 'jump':
+                    e.last_reference = np.array([.2, 0., 1.]), self.now - .1
+                else:
+                    e.path_mode = kind == 'vertical'
+                    e.c.update(max_vel_z=.3, max_acc_z=.3)
+                    e.spline.state = lambda t: (np.array([0., 0., 1.]), np.array([0., 0., .4]),
+                                                np.array([0., 0., .42 if e.path_mode else .8]))
+                e.tick()
+                self.assertFalse(e.active)
+                msg = e.stat.publish.call_args[0][0]
+                event = json.loads(msg.data)['error_event']
+                g = self.running_gateway(np.eye(3), np.zeros(3))
+                g.running = True
+                g.on_executor(msg)
+                self.assertEqual(g.error_event, event)
+                self.assertEqual(event['node'], 'executor')
+                if kind == 'map':
+                    self.assertIn('occupied footprint', event['reason'])
+                    self.assertEqual(event['metrics'], [])
+                elif kind == 'rollback':
+                    self.assertEqual(event['code'], 'E08')
+                    self.assertAlmostEqual(event['metrics'][0]['excess'], .15)
+                elif kind == 'jump':
+                    self.assertAlmostEqual(event['metrics'][0]['limit'], .04 + .5*.1*1.2)
+                else:
+                    self.assertEqual(event['code'], 'E06')
+                    self.assertAlmostEqual(event['metrics'][1]['limit'], (.3 if kind == 'vertical' else .5)*1.001)
+                e.on_goal(self.goal(seq=2))
+                self.assertIsNone(e.error_event)
+
     def test_stationary_spline_before_goal_is_buffered_then_map_validated(self):
         e=self.build(Executor, 'drone_navigation.executor')
         e.on_odom(self.odom());e.on_plan(String('4'))

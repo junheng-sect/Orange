@@ -34,7 +34,7 @@ HINTS = [
     ('alignment, inputs or exclusive ownership not ready',
      '网关还没对齐 LIO 和飞控本地位置（导航刚起要 2 s）、导航输入没就绪，或有别的节点在发 setpoint'),
     ('PX4 local estimate unavailable', '飞控本地位置不可用'),
-    ('LIO/PX4 frame residual', 'LIO 和飞控本地位置差超过 15 cm 或 3°'),
+    ('LIO/PX4 frame residual', 'LIO 与飞控本地位置或航向残差超过当前对齐门限'),
     ('another setpoint publisher or ownership check lost', '有别的节点在发 setpoint'),
     ('navigation inputs/clock stale', '导航输入或时钟断了'),
     ('no valid trajectory for current goal within 3s: unknown footprint',

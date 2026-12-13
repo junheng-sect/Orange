@@ -12,12 +12,26 @@ if _NT_DIR not in sys.path:
     sys.path.insert(0, _NT_DIR)
 
 from orange_gates import LIMITS, snapshot
-from orange_gates.events import WarnTracker, ClearanceStop, format_warning, record_info, update_journal
+from orange_gates.events import (WarnTracker, ClearanceStop, fault_event, format_error, format_warning,
+                                 measurement, record_info, update_journal)
 from drone_flight_skills import FlightSkills
 from nav_forward import say as _default_say  # noqa: E402
 from nav_square import Stopped  # noqa: E402
 
 MissionAbort = Stopped
+
+
+class FlightPathFault(MissionAbort):
+    """A mission-side stop with evidence captured before cleanup."""
+    def __init__(self, reason, source, metrics=(), node='mission'):
+        super().__init__(reason)
+        self.event = fault_event('E04', reason, node, source, rospy.Time.now().to_sec(), metrics)
+
+
+def check_map_height(z, limit, label='实测高度', node='mission'):
+    if z > limit:
+        raise FlightPathFault('E04 %s超过室内地图限高' % label, 'F17',
+                          [measurement('map_height', label, z, limit, 'm')], node)
 
 
 def is_msg_fresh(msg, receipt_at, max_age, *, clock=time):
@@ -294,6 +308,8 @@ class MissionContext:
                         if interrupted:
                             self.record_info('D14', '用户主动取消任务')
                         flight.update(end=end_state, reason=reason, end_wall=self._clock.time())
+                        if isinstance(exc, FlightPathFault):
+                            flight.setdefault('errors', []).append(dict(exc.event, phase=self.drone.s.phase))
                         try:
                             flight['end_ros'] = rospy.Time.now().to_sec()
                             flight['stop_state'] = self.drone.snapshot()
@@ -307,10 +323,20 @@ class MissionContext:
                     legs = self.journal.record.get('legs') or []
                     if legs and legs[-1].get('end') == 'RUNNING':
                         legs[-1].update(end=end_state, reason=reason)
+                flight = self.journal.flight or {}
+                # A fault sent before cancel can arrive during parking verification.
+                # Never attribute a permit revoked by the abort hooks to the trigger.
+                event = getattr(self.drone.s, 'error_event', None)
+                if (isinstance(event, dict) and not flight.get('stop_state', {}).get('error_event')
+                        and event['wall'] <= flight.get('end_wall', 0)):
+                    flight.setdefault('errors', []).append(event)
                 try:
                     self._finish_records()
                 except Exception as log_error:
                     self._say('%s 中止记录未能保存：%s' % (self.test_name, log_error))
+                for error in flight.get('fault_summary', {}).get('errors', []):
+                    if error['code'] in ('E03', 'E04', 'E06', 'E08'):
+                        self._say(format_error(error))
                 if (self.drone.s.fcu is not None and not self.drone.s.fcu.armed
                         and self.drone.fc.on_ground()
                         and self.drone.s.phase in ('PREFLIGHT', 'WAIT_ARM')):

@@ -13,6 +13,12 @@ def finite(v, size=3):
     return a
 
 
+class BoundaryError(ValueError):
+    def __init__(self, reason, face, gap, margin):
+        super().__init__(reason)
+        self.face, self.gap, self.margin = face, gap, margin
+
+
 def check_goal_bounds(points, config, labels=None):
     """Check navigation reference points, with an optional inward boundary margin."""
     lo, hi = finite(config['bounds_min']), finite(config['bounds_max'])
@@ -26,8 +32,8 @@ def check_goal_bounds(points, config, labels=None):
         if gaps[j] < margin - 1e-9:
             label = labels[i] if labels is not None else 'waypoint #%d' % (i + 1)
             face = ('x_min', 'y_min', 'z_min', 'x_max', 'y_max', 'z_max')[j]
-            raise ValueError('%s %s: %s clearance %.3f m < required %.3f m (drone_odom)' %
-                             (label, p.tolist(), face, gaps[j], margin))
+            raise BoundaryError('%s %s: %s clearance %.3f m < required %.3f m (drone_odom)' %
+                                (label, p.tolist(), face, gaps[j], margin), face, gaps[j], margin)
     return True
 
 
@@ -77,8 +83,14 @@ class Alignment:
         if max(abs(wrap(x-d)) for x in ds)>math.radians(LOC['alignment_scatter_deg']) or np.max(np.linalg.norm(ts-t,axis=1))>LOC['alignment_scatter_m']:
             raise ValueError('unstable alignment')
         self.r,self.t=r,t;return True
-    def check(self,p,a,px,ax):
-        return self.r is not None and np.linalg.norm(finite(px)-(self.r@finite(p)+self.t))<=LOC["alignment_position_m"] and abs(wrap(ax-heading(self.r,a)))<=math.radians(LOC["alignment_yaw_deg"])
+    def residuals(self, p, a, px, ax):
+        return np.linalg.norm(finite(px) - (self.r @ finite(p) + self.t)), abs(wrap(ax - heading(self.r, a)))
+
+    def check(self, p, a, px, ax):
+        if self.r is None:
+            return False
+        distance, angle = self.residuals(p, a, px, ax)
+        return distance <= LOC['alignment_position_m'] and angle <= math.radians(LOC['alignment_yaw_deg'])
 
 
 class Spline:

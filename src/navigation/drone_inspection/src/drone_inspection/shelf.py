@@ -252,7 +252,6 @@ class ShelfScan(ShelfScanTracker):
         batch['frames'] = len(frames)
         if len({frame.header.stamp.to_nsec() for frame in frames}) < SCAN['min_frames']:
             batch.update(status='failed', reason='观察窗口内 AprilTag 相机数据断流')
-            rospy.logwarn('[WARN][S16] %s', batch['reason'])
             self.motion.save()
             return
         samples = self.observe(frames, batch['observations'])
@@ -279,9 +278,8 @@ class ShelfScan(ShelfScanTracker):
         start_map = r @ self.motion.s.pose()[0] + t
         if len(targets) > SCAN['max_tags']:
             for key in sorted(targets)[SCAN['max_tags']:]:
-                del targets[key]
-            batch['warning'] = 'S19'
-            rospy.logwarn('[WARN][S19] 单点标签超出排序上限')
+                _, _, _, entry = targets.pop(key)
+                entry.update(status='skipped', reason='单点标签超出排序上限')
         order, distance = shortest_order(start_map, {k: v[0] for k, v in targets.items()}, finish)
         batch.update(order=[k[1] for k in order], distance_m=distance,
                      start_map=start_map.tolist(), finish_map=finish.tolist())

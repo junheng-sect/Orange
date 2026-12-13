@@ -428,22 +428,29 @@ function faultReport(r,i,both){
     f.handover?.reason&&f.handover.reason!==reason?'请求接管 · '+esc(f.handover.reason):'',
     esc(f.conclusion)].filter(Boolean).map(x=>'<p>'+x+'</p>').join('');
   const body=rows.map(e=>{
-    const kind=String(e.code).slice(0,1), unit=esc(e.unit);
-    const display=x=>x==null||x===''?'—':val(x,4)+(unit?' '+unit:'');
-    const primary=e.peak??e.actual, excess=e.excess>0?'<small class="over">超出 '+display(e.excess)+'</small>':'';
-    const evidence=display(primary)+(e.limit!=null?' / '+display(e.limit):'')+excess+
-      (e.actual!=null&&e.actual!==primary?'<small>最近 '+display(e.actual)+'</small>':'');
-    const metric=Object.hasOwn(faultMetrics,e.metric)?'<span title="'+esc(e.metric)+'">'+esc(faultMetrics[e.metric])+'</span>':esc(e.metric||'—');
+    const kind=String(e.code).slice(0,1);
+    const metrics=Array.isArray(e.metrics)&&e.metrics.length?e.metrics:[e];
+    const evidence=metrics.map(m=>{
+      const unit=esc(m.unit);
+      const display=x=>x==null||x===''?'—':val(x,6)+(unit?' '+unit:'');
+      const primary=m.peak??m.actual;
+      const name=m.label||(Object.hasOwn(faultMetrics,m.metric)?faultMetrics[m.metric]:m.metric)||'';
+      const excess=m.excess>0?'<small class="over">'+(m.minimum?'低于下限 ':'超出 ')+display(m.excess)+'</small>':'';
+      const last=m.actual!=null&&m.actual!==primary?'<small>最近 '+display(m.actual)+'</small>':'';
+      const limit=m.limit!=null?' / '+(m.minimum?'下限 ':'')+display(m.limit):'';
+      return '<div class="reading"><span title="'+esc(m.metric||'')+'">'+esc(name)+'</span>'+
+        '<div>'+display(primary)+limit+excess+last+'</div></div>';
+    }).join('');
     const where=[e.phase,e.node].filter(Boolean).map(esc).join('<br>')||'—';
     const text=esc(e.first_message||e.last_message)+(e.last_message&&e.first_message&&e.last_message!==e.first_message?
       '<small>末次 · '+esc(e.last_message)+'</small>':'');
     const jump=Number.isFinite(e.t)?'<button type="button" class="fault-jump" data-report="'+i+
       '" data-time="'+e.t+'" title="定位到对应曲线">'+fmt(e.t,2)+' s ↗</button>':'';
     return [badge([e.code,e.source].filter(Boolean).join('/'),kind==='E'?'cov-missing':kind==='W'?'warn':'')+
-      '<small>'+esc(e.name)+'</small>',where+jump,metric,evidence,esc(e.count??1),text];
+      '<small>'+esc(e.name)+'</small>',where+jump,evidence,esc(e.count??1),text];
   });
   return '<details class="box faults" '+(alerts||!f.clean?'open':'')+'>'+summary+notes+
-    (body.length?table(['等级 / 码','阶段 · 首次','指标','实测峰值 / 门限','次数','首次 / 末次说明'],body):'')+'</details>';
+    (body.length?table(['等级 / 码','阶段 · 首次','指标 · 实测值或峰值 / 门限','次数','首次 / 末次说明'],body):'')+'</details>';
 }
 
 function metrics(reports){

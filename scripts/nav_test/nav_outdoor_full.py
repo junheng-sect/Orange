@@ -104,7 +104,7 @@ from nav_square import SquareState, SquareRunner, Stopped, STOP_REASON
 from nav_global import GlobalRunner
 from nav_land import Fc, precheck
 from orange_gates import snapshot as threshold_snapshot
-from orange_gates.events import WarnTracker, capture_node_warnings, format_warning, update_journal, record_info
+from orange_gates.events import WarnTracker, capture_node_warnings, format_error, format_warning, update_journal, record_info
 from drone_flight_skills.runtime import FullFlightAdapter
 
 
@@ -112,6 +112,7 @@ class FullState(SquareState):
     """Latch transient faults; allow only the explicitly requested mode transitions."""
     def __init__(self):
         self.phase = 'STARTUP'
+        self.error_event = None
         self.fc = None
         self.initial_armed = None
         self.startup_armed = False
@@ -195,13 +196,32 @@ class FullState(SquareState):
                 if why:
                     self.stop(why)
 
+    def begin(self, real, map_id):
+        with self.lock:
+            self.error_event = None
+            self.monitor_start_wall = time.time()
+            super().begin(real, map_id)
+
+    def _latch_error(self, status):
+        # Cancel and FAULT use separate topics. Keep the first timestamped evidence
+        # even if cancellation, a later IDLE or an abort hook replaces the status.
+        event = status.get('error_event')
+        if (self.monitor and self.error_event is None and status.get('state') == 'FAULT'
+                and isinstance(event, dict) and event.get('code') == status.get('error_code')
+                and isinstance(event.get('wall'), (int, float))
+                and event['wall'] >= self.monitor_start_wall):
+            self.error_event = dict(event, phase=self.phase)
+
     def on_status(self, m, name):
         with self.lock:
             if name != 'gateway_status':
                 SquareState.on_status(self, m, name)
+                if name == 'executor_status':
+                    self._latch_error(self.st[name])
                 return
             State.on_status(self, m, name)
             d = self.st[name]
+            self._latch_error(d)
             # The gateway owns the slow descent, so its state replaces the old AUTO.LAND confirmation.
             land = d.get('land')
             if self.land_requested and self.phase in ('LAND_REQUEST', 'LANDING'):
@@ -340,7 +360,8 @@ class FullRunner(GlobalRunner):
     def snapshot(self):
         p, fp, f = self.s.pose(), self.fc.pos(), self.s.fcu
         valid_pose = p is not None and np.isfinite(np.r_[p[0], p[1], p[2]]).all()
-        return dict(error_code=self.s.get('gateway_status', 'error_code') or self.s.get('executor_status', 'error_code'),
+        return dict(error_event=getattr(self.s, 'error_event', None),
+                    error_code=self.s.get('gateway_status', 'error_code') or self.s.get('executor_status', 'error_code'),
                     mode=f.mode if f else None, armed=bool(f.armed) if f else None,
                     landed=self.fc.landed if self.fc.ext_fresh() else None,
                     fc_position=fp.tolist() if fp is not None and np.isfinite(fp).all() else None,
@@ -753,6 +774,9 @@ class FullRunner(GlobalRunner):
                 record_info(self.flight, 'D14', '用户主动取消任务', self.s.phase, time.time())
             self.flight.update(end='INTERRUPTED' if isinstance(e, KeyboardInterrupt) else 'ABORTED', reason=reason,
                                stop_state=self.snapshot())
+            event = self.flight['stop_state'].get('error_event')
+            if event:
+                say(format_error(event))
             if (self.s.fcu is not None and not self.s.fcu.armed and self.fc.on_ground() and
                     self.s.phase in ('PREFLIGHT', 'WAIT_ARM')):
                 say(self.test_name + ' 地面终止：%s；未进入自动起飞，保持上锁。定位链路保留' % reason)

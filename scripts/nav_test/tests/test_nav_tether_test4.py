@@ -318,6 +318,41 @@ class LandingRetryTests(FourPointFlightFixture, unittest.TestCase):
         car.stop_and_verify.assert_called_once()
 
 
+class BatchResultTests(unittest.TestCase):
+    def test_camera_gap_and_truncated_batch_keep_results_without_warnings(self):
+        from drone_inspection.shelf import ShelfScan, SCAN
+        scanner = ShelfScan.__new__(ShelfScan)
+        scanner.capture_waypoints = False
+        scanner.points = [dict(name='mock', yaw_deg=0., xyz=[0., 0., 1.], hold_s=2.)]
+        scanner.motion = Mock(record={'batches': []}, reference=(np.eye(3), np.zeros(3)))
+        scanner.motion.s.pose.return_value = (np.zeros(3),)
+        scanner.vision = Mock(lock=threading.RLock())
+        scanner.vision.window.return_value = []
+        scanner.attempted = set()
+        scanner.report = Mock()
+        with patch.object(rospy.Time, 'now', return_value=rospy.Time(5)), patch.object(rospy, 'logwarn') as warning:
+            scanner.run(0)
+            gap = scanner.motion.record['batches'][0]
+            self.assertEqual(gap['status'], 'failed')
+            self.assertIn('断流', gap['reason'])
+            scanner.vision.window.return_value = [
+                SimpleNamespace(header=Header(stamp=rospy.Time(i+1))) for i in range(SCAN['min_frames'])]
+            def observe(frames, observations):
+                observations.extend(dict(family='a', id=i) for i in range(SCAN['max_tags'] + 1))
+                return {}
+            scanner.observe = observe
+            scanner.target = Mock(return_value=(np.zeros(3), np.zeros(3), 0., {}))
+            scanner.precheck = Mock()
+            with patch('drone_inspection.shelf.shortest_order', return_value=([], 0.)) as sort:
+                scanner.run(0)
+            batch = scanner.motion.record['batches'][1]
+            self.assertEqual(len(sort.call_args[0][1]), SCAN['max_tags'])
+            self.assertNotIn('warning', batch)
+            self.assertEqual(batch['candidates'][-1]['status'], 'skipped')
+            self.assertIn('上限', batch['candidates'][-1]['reason'])
+            warning.assert_not_called()
+
+
 class TetherScanTests(FourPointFlightFixture, unittest.TestCase):
     def scan_flight(self, scenario=''):
         def build(h, scope, options):

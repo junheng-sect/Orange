@@ -5,7 +5,7 @@ from threading import Lock
 import time
 
 from . import LIMITS
-from .policy import ERRORS, WARNS, INFOS, INFO_BY_SOURCE, normalize_warn_code
+from .policy import ERRORS, WARNS, INFOS, INFO_BY_SOURCE, error_event, normalize_warn_code
 
 
 def _number(value):
@@ -16,6 +16,39 @@ def _value(value):
     if isinstance(value, Real) and not isinstance(value, bool):
         return float(value) if _number(value) else None
     return value
+
+
+def measurement(metric, label, actual, limit=None, unit='', *, minimum=False):
+    """A signed reading at the trigger, never an absolute peak across samples."""
+    actual, limit = _value(actual), _value(limit)
+    over = None
+    if _number(actual) and _number(limit):
+        over = _value(max(0., limit - actual if minimum else actual - limit))
+    return dict(metric=metric, label=label, actual=actual, limit=limit, unit=unit,
+                excess=over, minimum=minimum)
+
+
+def fault_event(code, reason, node, source, ros, metrics=()):
+    event = error_event(code, reason)
+    event.update(node=node, source=source, wall=time.time(), ros=_value(ros), metrics=list(metrics))
+    return event
+
+
+def format_error(event):
+    reason = event.get('reason') or event.get('first_message', '')
+    parts = ['[ERROR][%s] %s · %s' % (event['code'], event['name'], reason)]
+    for item in event.get('metrics', ()):
+        def display(value):
+            if _number(value):
+                return ('%.6g %s' % (value, item.get('unit', ''))).strip()
+            return '无有效数值' if value is None else str(value)
+        text = '%s %s' % (item.get('label') or item.get('metric'), display(item.get('actual')))
+        if item.get('limit') is not None:
+            text += ' / %s %s' % ('下限' if item.get('minimum') else '门限', display(item['limit']))
+        if (item.get('excess') or 0) > 0:
+            text += ' / %s %s' % ('低于下限' if item.get('minimum') else '超出', display(item['excess']))
+        parts.append(text)
+    return ' · '.join(parts)
 
 
 def format_warning(code, message, *, source='', actual=None, limit=None, unit='', **kwargs):
@@ -113,6 +146,39 @@ def _row(item, code, name, source='', node=''):
     return row
 
 
+def _collect_error(errors, item, code, source, node):
+    """Coalesce a propagated fault and its text-only stop snapshot, not unrelated trips/times."""
+    row = _row(item, code, ERRORS[code][0], source, node)
+    metrics = _rows(item.get('metrics'))
+    if not metrics and item.get('metric'):
+        metrics = [measurement(item['metric'], item.get('label'), item.get('actual'),
+                               item.get('limit'), item.get('unit', ''), minimum=item.get('minimum', False))]
+    when = row.get('ros') or row.get('first_wall')
+    for old in errors:
+        if old['code'] != code:
+            continue
+        # Forwarded executor events retain their original node and trigger stamps.
+        old_when = old.get('ros') or old.get('first_wall')
+        if metrics and old.get('metrics') and when and old_when and when != old_when:
+            continue
+        if (metrics and not old.get('metrics')) or (node and not old.get('node') and not old.get('metrics')):
+            old.update({k: v for k, v in row.items() if v is not None and v != ''})
+        row = old
+        break
+    else:
+        errors.append(row)
+    if metrics:
+        saved = row.setdefault('metrics', [])
+        for metric in metrics:
+            if metric not in saved:
+                saved.append(dict(metric))
+        # Older readers can still display a single exceeded quantity.
+        primary = next((m for m in saved if (m.get('excess') or 0) > 0), saved[0])
+        for key in ('metric', 'actual', 'limit', 'unit', 'excess'):
+            row[key] = primary.get(key)
+        row.pop('peak', None)
+
+
 def build_fault_summary(flight):
     """Normalize a final or legacy flight record without changing the original."""
     end, reason = flight.get('end', ''), flight.get('reason', '')
@@ -135,13 +201,12 @@ def build_fault_summary(flight):
             if code not in ERRORS:
                 return
         if code in ERRORS:
-            if any(row['code'] == code for row in errors):
-                return
-            target, name = errors, ERRORS[code][0]
             item = dict(item, message=item.get('message') or item.get('reason') or reason)
             item.setdefault('phase', last_phase)
             if not item.get('wall') and not item.get('first_wall') and not item.get('ros'):
                 item['wall'] = flight.get('end_wall')
+            _collect_error(errors, item, code, source, node)
+            return
         elif code in INFOS or code in INFO_BY_SOURCE:
             if code in INFO_BY_SOURCE:
                 code, source = INFO_BY_SOURCE[code], code
@@ -160,12 +225,18 @@ def build_fault_summary(flight):
         elif row['count'] > seen[key]['count']:
             seen[key].update(row)
 
+    if isinstance(first, dict):
+        for event in _rows(first.get('error_event')):
+            collect(dict(event, phase=first.get('phase', last_phase)))
     for group in (first, handover, flight.get('errors'), flight.get('error'),
                   flight.get('roof_recovery_error'), flight.get('car_clearance_stop')):
         for item in _rows(group):
             collect(item)
     if reason:
         collect(dict(reason=reason))
+    if isinstance(stop, dict):
+        for event in _rows(stop.get('error_event')):
+            collect(event)
     if isinstance(stop, dict) and stop.get('error_code') in ERRORS:
         collect(dict(code=stop['error_code'], reason=reason, phase=stop.get('phase') or last_phase))
     if flight.get('error_code') in ERRORS:
@@ -203,7 +274,9 @@ def build_fault_summary(flight):
     clean = complete and not (errors or warnings or first or handover or reason)
     conclusion = ('本趟无运行期故障或告警（精度表现见离线分析）' if clean else
                   '未记录结构化故障或告警，请结合任务终态和原始记录核对' if not errors and not warnings else '')
-    return dict(version=1, end=end, reason=reason, first_phase=first.get('phase') if isinstance(first, dict) else '',
+    # A gateway or executor callback may supply the only phase in legacy runners.
+    first_phase = first.get('phase') if isinstance(first, dict) else ''
+    return dict(version=1, end=end, reason=reason, first_phase=first_phase or (errors[0].get('phase', '') if errors else ''),
                 first_reason=first_reason or
                 (errors[0]['first_message'] if errors else reason), handover=handover,
                 errors=errors, warnings=warnings, info_events=infos, manual_events=manual,
