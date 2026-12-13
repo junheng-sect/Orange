@@ -632,6 +632,10 @@ class GatewayLandTests(unittest.TestCase):
         self.advance(g,.02,p=(1.,2.,g.land_limit_z))
         self.assertEqual(g.land_state,'STOPPED')
         self.assertIn('measured 0.10 m',g.fault)
+        self.assertEqual(g.error_code, 'E09')
+        row, = g.error_event['metrics']
+        self.assertTrue(row['minimum'] and row['at_limit'])
+        self.assertEqual(row['limit'], g.land_limit_z)
         self.assertEqual(self.sent(g).velocity.z,0.)
         self.assertEqual(g.land_disarm_count,0)
 
@@ -639,7 +643,9 @@ class GatewayLandTests(unittest.TestCase):
         for fault in ('motion','mode'):
             g=self.airborne();self.assertTrue(g.land_start(None).success)
             self.advance(g,3.1)
-            if fault=='motion':self.advance(g,.02,velocity=(0.,0.,.5))
+            if fault=='motion':
+                self.advance(g,.02,velocity=(0.,0.,.5))
+                self.assertAlmostEqual(g.error_event['metrics'][1]['excess'], .1)
             else:g.on_state(State(connected=True,armed=True,mode='POSCTL'))
             self.assertEqual(g.land_state,'STOPPED')
             self.assertEqual(g.land_disarm_count,0)
@@ -679,6 +685,8 @@ class GatewayLandTests(unittest.TestCase):
         self.advance(g,LAND_DISARM_TIMEOUT+.1,airborne=False)
         self.assertEqual(g.land_state,'STOPPED')
         self.assertIn('landed but not disarmed',g.fault)
+        self.assertEqual(g.error_event['metrics'][0]['metric'], 'disarm_wait')
+        self.assertGreaterEqual(g.error_event['metrics'][0]['actual'], LAND_DISARM_TIMEOUT)
         count=g.disarm_service.call_count
         self.run_workers()
         self.assertEqual(g.disarm_service.call_count,count) # queued work cancelled on stop

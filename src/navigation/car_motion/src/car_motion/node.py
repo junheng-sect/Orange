@@ -565,7 +565,7 @@ class CarMotionNode:
             release_lease = True  # Release the lease even for failures before activation.
             if isinstance(exc, CarClearanceStop):
                 self.clearance_stop = dict(code='E10', lease_id=lease_id, confirmed=False, reason=err_msg,
-                                           hit=self.link.report.get('clearance_hit'))
+                                           hit=exc.report.get('hit') or self.link.report.get('clearance_hit'))
                 self.link.report['clearance_stop'] = self.clearance_stop
             confirmed, stop_msg = self._perform_stop_locked(err_msg)
             if isinstance(exc, CarClearanceStop):

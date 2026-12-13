@@ -291,6 +291,14 @@ class LandingRetryTests(FourPointFlightFixture, unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual((h.land_calls, len(h.pauses)), (4, 4))
         self.assertIn('已用完 3 次', h.runner.journal.flight['handover']['reason'])
+        summary = h.runner.journal.flight['fault_summary']
+        self.assertEqual(summary['retry_count'], 3)
+        self.assertEqual([e['code'] for e in summary['errors']], ['E11'])
+        self.assertIn('POSCTL', summary['reason'])
+        event, = summary['errors']
+        self.assertAlmostEqual(event['metrics'][0]['excess'], 1.7)
+        self.assertEqual(event['metrics'][1]['actual'], 3)
+        self.assertTrue(event['metrics'][1]['at_limit'])
         car.stop_and_verify.assert_called_once()
         winch.publish_permit.assert_called_once_with(False)
 
@@ -306,6 +314,19 @@ class LandingRetryTests(FourPointFlightFixture, unittest.TestCase):
                 self.assertFalse(ok)
                 self.assertIn(reason, h.runner.journal.flight['reason'])
                 self.assertEqual((h.land_calls, len(h.pauses)), (1, pauses))
+                errors = h.runner.journal.flight['fault_summary']['errors']
+                if scenario in ('low', 'no_ack', 'press'):
+                    event, = [e for e in errors if e['code'] == 'E11']
+                    self.assertAlmostEqual(event['metrics'][0]['excess'], 1.7)
+                    if scenario == 'low':
+                        self.assertTrue(event['metrics'][1]['minimum'])
+                        self.assertAlmostEqual(event['metrics'][1]['excess'], .01)
+                    if scenario == 'no_ack':
+                        self.assertEqual(event['metrics'][1]['metric'], 'pause_wait')
+                    if scenario == 'press':
+                        self.assertIn('PRESSING', event['first_message'])
+                elif scenario == 'takeover':
+                    self.assertNotIn('E11', {e['code'] for e in errors})
                 self.assertEqual(len(h.client.goals), 5)
                 car.stop_and_verify.assert_called_once()
                 winch.publish_permit.assert_called_once_with(False)
@@ -314,6 +335,9 @@ class LandingRetryTests(FourPointFlightFixture, unittest.TestCase):
         h, car, _, _, _, ok = self.retry_flight(scenario='not_aligned')
         self.assertFalse(ok)
         self.assertIn('未满足对准', h.runner.journal.flight['reason'])
+        metrics = h.runner.journal.flight['roof_recovery_error']['metrics']
+        reading = next(m for m in metrics if m['metric'] == 'start_xy')
+        self.assertAlmostEqual(reading['excess'], .01)
         self.assertEqual((h.land_calls, len(h.pauses), len(h.client.goals)), (1, 1, 6))
         car.stop_and_verify.assert_called_once()
 

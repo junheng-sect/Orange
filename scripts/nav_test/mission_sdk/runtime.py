@@ -12,7 +12,7 @@ if _NT_DIR not in sys.path:
     sys.path.insert(0, _NT_DIR)
 
 from orange_gates import LIMITS, snapshot
-from orange_gates.events import (WarnTracker, ClearanceStop, fault_event, format_error, format_warning,
+from orange_gates.events import (WarnTracker, ClearanceStop, clearance_event, fault_event, format_error, format_warning,
                                  measurement, record_info, update_journal)
 from drone_flight_skills import FlightSkills
 from nav_forward import say as _default_say  # noqa: E402
@@ -164,7 +164,13 @@ class MissionContext:
     def hold_for_pilot(self, code, reason, guard, verify):
         # Keep the supervisor and the gateway alive. Do not issue another goal
         # or start a new landing when the pilot leaves OFFBOARD.
-        self._say('[ERROR][%s] %s' % (code, reason))
+        key = 'car_clearance_stop' if code == 'E10' else 'roof_recovery_error'
+        event = self.journal.flight.get(key)
+        if event:
+            detail = event['reason']
+            self._say(format_error(dict(event, reason=reason if reason == detail else reason + '，' + detail)))
+        else:
+            self._say('[ERROR][%s] %s' % (code, reason))
         self.journal.flight['handover'] = dict(code=code, reason=reason, phase=self.drone.s.phase, wall=self._clock.time())
         self.journal.save()
         while True:
@@ -211,8 +217,7 @@ class MissionContext:
         except ClearanceStop as stop:
             if follow is not None:
                 follow.emergency_hold.set()
-            self.journal.flight['car_clearance_stop'] = dict(
-                code='E10', confirmed=stop.confirmed, message=str(stop), report=stop.report)
+            self.journal.flight['car_clearance_stop'] = clearance_event(stop, self.drone.s.phase)
             def supervise():
                 self.drone.guard(stopped=follow is None)
                 winch.guard()
@@ -294,8 +299,7 @@ class MissionContext:
             except BaseException as exc:
                 interrupted = isinstance(exc, KeyboardInterrupt)
                 if isinstance(exc, ClearanceStop) and self.journal.flight is not None:
-                    self.journal.flight['car_clearance_stop'] = dict(code='E10', message=str(exc),
-                                                                     confirmed=exc.confirmed, report=exc.report)
+                    self.journal.flight['car_clearance_stop'] = clearance_event(exc, self.drone.s.phase)
                 reason = str(exc) or ('Ctrl+C，本轮永久终止' if interrupted else type(exc).__name__)
                 end_state = 'INTERRUPTED' if interrupted else 'ABORTED'
                 # Safety actions must also run without a journal, with a full disk,
@@ -335,7 +339,7 @@ class MissionContext:
                 except Exception as log_error:
                     self._say('%s 中止记录未能保存：%s' % (self.test_name, log_error))
                 for error in flight.get('fault_summary', {}).get('errors', []):
-                    if error['code'] in ('E03', 'E04', 'E06', 'E08'):
+                    if error['code'] != (flight.get('handover') or {}).get('code'):
                         self._say(format_error(error))
                 if (self.drone.s.fcu is not None and not self.drone.s.fcu.armed
                         and self.drone.fc.on_ground()

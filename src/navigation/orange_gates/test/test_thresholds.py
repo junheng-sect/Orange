@@ -93,6 +93,17 @@ class LimitsTest(unittest.TestCase):
         self.assertIsNone(row['metrics'][1]['excess'])
         json.dumps(row, allow_nan=False)
 
+    def test_requested_mode_exit_is_not_a_second_fault(self):
+        for mode_exit, when, expected in ((True, 12., ['E10']), (False, 12., ['E10','E07']),
+                                           (True, 8., ['E10','E07'])):
+            event = dict(code='E07', source='D15', mode_exit=mode_exit, wall=when)
+            flight = dict(reason='POSCTL', handover=dict(code='E10', wall=10.),
+                          stop_state=dict(error_event=event, error_code='E07'))
+            summary = build_fault_summary(flight)
+            self.assertEqual([e['code'] for e in summary['errors']], expected)
+            self.assertEqual(summary['reason'], 'POSCTL')
+            self.assertIs(flight['stop_state']['error_event'], event)
+
     def test_node_snapshots_are_trip_scoped(self):
         flight = dict(start_wall=10)
         rows = [dict(code='G17', first_wall=9), dict(code='G10', first_wall=12)]

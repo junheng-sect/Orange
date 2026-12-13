@@ -14,7 +14,7 @@ from drone_mapping.mapio import read_pcd
 from .runtime import MissionAbort, is_msg_fresh
 
 
-def check_swept(points, path, radius, half_height):
+def check_swept(points, path, radius, half_height, source='carried'):
     """Conservative horizontal disk swept along the loaded vehicle's path."""
     low = path.min(axis=0) - [radius, radius, half_height]
     high = path.max(axis=0) + [radius, radius, half_height]
@@ -25,8 +25,12 @@ def check_swept(points, path, radius, half_height):
         d = b - a
         v = xy - a
         u = np.clip(np.sum(v * d, axis=1) / max(1e-12, d @ d), 0., 1.)
-        if np.any(np.sum((v - u[:, None] * d) ** 2, axis=1) <= radius ** 2):
-            raise ClearanceStop('E10 前往起点的载机高度净空不足')
+        squared = np.sum((v - u[:, None] * d) ** 2, axis=1)
+        if np.any(squared <= radius ** 2):
+            hit = dict(source=source, min_dist_m=math.sqrt(float(squared.min())), threshold_m=float(radius),
+                       half_height_m=float(half_height), wall=time.time())
+            label = {'prior': '先验地图', 'live': '实时点云'}.get(source, '点云')
+            raise ClearanceStop('E10 前往起点的载机高度净空不足，' + label + '命中扫掠范围', report=dict(hit=hit))
 
 
 class CarryClearance:
@@ -47,7 +51,7 @@ class CarryClearance:
             raise MissionAbort('载机走廊检查缺少先验点云')
         r, t = drone.reference
         self.prior = (prior - t) @ r
-        check_swept(self.prior, self.path, self.radius, self.half_height)
+        check_swept(self.prior, self.path, self.radius, self.half_height, 'prior')
         self.sub = rospy.Subscriber('/drone_nav/cloud', PointCloud2, self._observe, queue_size=1,
                                     buff_size=16777216)
 
@@ -72,9 +76,9 @@ class CarryClearance:
         points = np.asarray(list(point_cloud2.read_points(item[0], ('x', 'y', 'z'), skip_nans=True)))
         if not points.size or not np.isfinite(points).all():
             raise MissionAbort('归位点云无效')
-        check_swept(self.prior, np.array([center, center]), self.radius, self.half_height)
-        check_swept(points, np.array([center, center]), self.radius, self.half_height)
-        check_swept(points, self.path, self.radius, self.half_height)
+        check_swept(self.prior, np.array([center, center]), self.radius, self.half_height, 'prior')
+        check_swept(points, np.array([center, center]), self.radius, self.half_height, 'live')
+        check_swept(points, self.path, self.radius, self.half_height, 'live')
         self.checked = item
 
     def close(self):

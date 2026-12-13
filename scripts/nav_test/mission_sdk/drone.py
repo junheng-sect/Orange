@@ -384,7 +384,7 @@ class DroneSkill:
                       actual=s.result.get('map'), limit=self.cfg['map_id'], detail=dict(confirmed=s.result.get('confirmed')))
         p = s.pose()
         if p is None or not np.isfinite(np.r_[p[0], p[1], p[2]]).all():
-            return '/drone_nav/odom 断流或数值无效'
+            return _nav_full.odometry_problem(s, p)
         for name, age in (('input_status', NAV['status_timeout_s']), ('reloc', RELOC_STATUS_MAX_AGE), ('gateway_status', NAV['status_timeout_s'])):
             if self._clock.monotonic() - s.st.get(name, {}).get('_at', 0) > age:
                 if name == 'reloc' and airborne:
@@ -467,15 +467,7 @@ class DroneSkill:
             with self.s.lock:
                 f, fcu_at = self.s.fcu, self.s.fcu_at
                 offboard_entered_at = self.s.offboard_entered_at
-            if f is None or self._clock.monotonic() - fcu_at >= NAV['fcu_timeout_s'] or not f.connected:
-                raise MissionAbort('飞控状态断流或连接断开')
-            if not self.fc.ext_fresh() or self.fc.pos() is None or self.fc.descent() is None:
-                raise MissionAbort('飞控着地/位置/速度状态断流')
-            if not np.isfinite(self.fc.pos()).all() or not math.isfinite(self.fc.descent()):
-                raise MissionAbort('飞控位置/速度数值无效')
-            ekf_issue = self.s.ekf_problem()
-            if ekf_issue:
-                raise MissionAbort(ekf_issue)
+            _nav_full.check_fcu_feedback(self.s, self.fc, f, fcu_at, NAV['fcu_timeout_s'], self._clock)
             phase = self.s.phase
             allowed = {
                 'PREFLIGHT': ('POSCTL',),
@@ -489,13 +481,14 @@ class DroneSkill:
                 'LANDING': ('OFFBOARD', 'POSCTL') if not f.armed else ('OFFBOARD',),
             }[phase]
             if f.mode not in allowed:
-                raise MissionAbort('飞手接管/模式改变：' + f.mode)
+                raise MissionAbort(_nav_full.flight_problem(self.s, 'E07', 'D15', '飞手接管/模式改变：' + f.mode,
+                                                            mode_exit=f.connected and f.armed))
             if phase == 'OFFBOARD_ENTRY' and f.mode != 'OFFBOARD' and offboard_entered_at is not None:
                 raise MissionAbort('切入 OFFBOARD 后又切出，本轮终止')
             if phase in ('ROUTE', 'HOVER') and self.fc.landed != ExtendedState.LANDED_STATE_IN_AIR:
-                raise MissionAbort('航线期间飞控不再报在空中')
+                raise MissionAbort(_nav_full.flight_problem(self.s, 'E07', 'D15', '航线期间飞控不再报在空中，landed_state=%s' % self.fc.landed))
             if phase in ('COUNTDOWN', 'OFFBOARD_ENTRY', 'TAKEOFF', 'ROUTE', 'HOVER') and not f.armed:
-                raise MissionAbort('飞控上锁')
+                raise MissionAbort(_nav_full.flight_problem(self.s, 'E07', 'D15', '飞控上锁'))
             if phase == 'PREFLIGHT' and f.armed:
                 raise MissionAbort('预检期间已解锁')
             if phase in ('PREFLIGHT', 'WAIT_ARM', 'COUNTDOWN', 'OFFBOARD_ENTRY') and not self.fc.on_ground():

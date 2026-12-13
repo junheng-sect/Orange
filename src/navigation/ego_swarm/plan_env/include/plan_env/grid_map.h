@@ -193,6 +193,19 @@ public:
   Eigen::Vector3d getOrigin();
   int getVoxelNum();
   bool getOdomDepthTimeout() { return (prior_required_ && !prior_alignment_ok_) || last_cloud_wall_.isZero() || last_odom_wall_.isZero() || (ros::WallTime::now()-last_cloud_wall_).toSec()>mp_.odom_depth_timeout_ || (ros::WallTime::now()-last_odom_wall_).toSec()>mp_.odom_depth_timeout_; }
+  // Diagnostics only. A missing timestamp is not an age measured from startup.
+  std::string inputFault(double &age) const
+  {
+    if (prior_required_ && !prior_alignment_ok_) return "prior";
+    if (last_cloud_wall_.isZero()) return "no_cloud";
+    if (last_odom_wall_.isZero()) return "no_odom";
+    const auto now = ros::WallTime::now();
+    const double cloud = (now - last_cloud_wall_).toSec();
+    const double odom = (now - last_odom_wall_).toSec();
+    if (cloud > mp_.odom_depth_timeout_) { age = cloud; return "cloud"; }
+    if (odom > mp_.odom_depth_timeout_) { age = odom; return "odom"; }
+    return "unknown";
+  }
   double getOdomDepthTimeoutSec() { return mp_.odom_depth_timeout_; }
 
   typedef std::shared_ptr<GridMap> Ptr;

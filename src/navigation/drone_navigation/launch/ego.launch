@@ -72,6 +72,7 @@
     <remap from="/move_base_simple/goal" to="/drone_nav/planner_goal"/>
     <remap from="~cancel" to="/drone_nav/cancel"/>
     <remap from="~nav_status" to="/drone_nav/planner_status"/>
+    <remap from="~nav_fault" to="/drone_nav/planner_fault"/>
     <remap from="~grid_map/prior_ready" to="/drone_nav/prior_grid_ready"/>
     <param name="grid_map/prior_grid_file" value="$(arg prior_grid_file)" type="str"/>
     <param name="grid_map/prior_map_sha256" value="$(arg prior_map_sha256)" type="str"/>

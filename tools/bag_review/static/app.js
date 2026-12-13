@@ -435,7 +435,8 @@ function faultReport(r,i,both){
       const display=x=>x==null||x===''?'—':val(x,6)+(unit?' '+unit:'');
       const primary=m.peak??m.actual;
       const name=m.label||(Object.hasOwn(faultMetrics,m.metric)?faultMetrics[m.metric]:m.metric)||'';
-      const excess=m.excess>0?'<small class="over">'+(m.minimum?'低于下限 ':'超出 ')+display(m.excess)+'</small>':'';
+      const excess=m.excess>0?'<small class="over">'+(m.minimum?'低于下限 ':'超出 ')+display(m.excess)+'</small>':
+        m.at_limit?'<small class="over">达到触发边界</small>':'';
       const last=m.actual!=null&&m.actual!==primary?'<small>最近 '+display(m.actual)+'</small>':'';
       const limit=m.limit!=null?' / '+(m.minimum?'下限 ':'')+display(m.limit):'';
       return '<div class="reading"><span title="'+esc(m.metric||'')+'">'+esc(name)+'</span>'+

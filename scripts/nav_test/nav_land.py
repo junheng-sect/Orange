@@ -27,6 +27,10 @@ from nav_forward import State, hint, say  # noqa: E402  同目录：导航 / 飞
 LANDED = {0: '未知', 1: '在地面', 2: '在空中', 3: '起飞中', 4: '降落中'}
 
 
+EXT_TIMEOUT = 1.0
+FEEDBACK_TIMEOUT = .5
+
+
 class Fc:
     """飞控本地位置（px4_map）、竖直速度和着地状态；在地面且上锁时一直记地面高度，用来算离地高度。"""
 
@@ -65,7 +69,7 @@ class Fc:
                 self.before_takeoff_airborne()
 
     def ext_fresh(self):
-        return time.monotonic() - self.landed_at < 1.0
+        return time.monotonic() - self.landed_at < EXT_TIMEOUT
 
     def on_ground(self):
         return self.ext_fresh() and self.landed == ExtendedState.LANDED_STATE_ON_GROUND
@@ -74,14 +78,14 @@ class Fc:
         return LANDED.get(self.landed, str(self.landed)) if self.ext_fresh() else '无消息'
 
     def pos(self):
-        return self.p if self.p is not None and time.monotonic() - self.p_at < 0.5 else None
+        return self.p if self.p is not None and time.monotonic() - self.p_at < FEEDBACK_TIMEOUT else None
 
     def agl(self):
         p = self.pos()
         return None if p is None or self.ground_z is None else float(p[2] - self.ground_z)
 
     def descent(self):
-        return -self.vz if time.monotonic() - self.v_at < 0.5 else None
+        return -self.vz if time.monotonic() - self.v_at < FEEDBACK_TIMEOUT else None
 
 
 def fmt_h(h):

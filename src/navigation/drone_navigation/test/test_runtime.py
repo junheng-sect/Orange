@@ -325,6 +325,119 @@ class RuntimeTests(unittest.TestCase):
                 e.on_goal(self.goal(seq=2))
                 self.assertIsNone(e.error_event)
 
+    def test_input_jump_and_cloud_timeout_forward_actual_evidence(self):
+        from drone_navigation.inputs import Inputs
+        from geometry_msgs.msg import Vector3Stamped
+        from nav_msgs.msg import Odometry
+        with patch('drone_navigation.inputs.loop'), patch('drone_navigation.inputs.config',
+                return_value=dict(lever_body=[0., 0., 0.], odom_timeout=.5)), \
+                patch('drone_navigation.inputs.tf2_ros.TransformListener'), \
+                patch('drone_navigation.inputs.tf2_ros.Buffer'), \
+                patch('drone_navigation.inputs.message_filters.Subscriber'), \
+                patch('drone_navigation.inputs.message_filters.TimeSynchronizer'), \
+                patch.object(rospy, 'Subscriber'), patch.object(rospy, 'Publisher', side_effect=lambda *a, **k: Mock()):
+            inputs = Inputs()
+        def pair(x):
+            o = self.odom((x, 0., 1.))
+            p, v = self.odom(), Vector3Stamped()
+            v.header.stamp = o.header.stamp
+            o.header.frame_id, p.header.frame_id, v.header.frame_id = 'drone_odom', 'px4_map', 'camera_init'
+            o.child_frame_id = p.child_frame_id = 'drone_base'
+            with patch('drone_navigation.inputs.tf_matrix', return_value=(np.eye(3), np.zeros(3))):
+                inputs.on_state(o, v, p)
+            inputs.tick()
+            return inputs.stat.publish.call_args[0][0]
+        inputs.cloud_receipt = self.now
+        self.assertEqual(json.loads(pair(0.).data)['state'], 'READY')
+        self.now += .1
+        msg = pair(.34)
+        event = json.loads(msg.data)['error_event']
+        self.assertEqual(event['code'], 'E01')
+        self.assertAlmostEqual(event['metrics'][0]['limit'], .28)
+        self.assertAlmostEqual(event['metrics'][0]['excess'], .06)
+        g = self.gateway()
+        g.on_input(msg)
+        g.tick()
+        self.assertEqual(g.error_event, event)
+        self.now += .6
+        ev = json.loads(pair(.34).data)['error_event']
+        self.assertEqual(ev['code'], 'E05')
+        self.assertAlmostEqual(ev['metrics'][0]['excess'], .2)
+        inputs.cloud_receipt = self.now
+        inputs.tick()
+        self.assertIsNone(inputs.error_event)
+        self.now += .52
+        inputs.tick()
+        self.assertAlmostEqual(inputs.error_event['metrics'][0]['excess'], .02)
+
+    def test_planner_evidence_is_passive_fresh_and_goal_scoped(self):
+        for cause in ('collision', 'no_cloud', 'prior', 'odom', 'expired', 'malformed'):
+            e = self.executor()
+            plan = '5' if cause == 'collision' else 'FAULT'
+            msg = dict(state=plan, stamp=self.now, reason=cause, actual=.24, limit=.8)
+            if cause == 'odom':
+                msg.update(actual=.51, limit=.5)
+            before = e.plan_at
+            e.on_plan_evidence(String('{' if cause == 'malformed' else json.dumps(msg)))
+            self.assertEqual(e.plan_at, before)
+            self.assertTrue(e.active)
+            if cause == 'expired':
+                self.now += .4
+                e.on_odom(self.odom())
+            e.on_plan(String(plan))
+            e.tick()
+            self.assertEqual(e.error_code, 'E05')
+            if cause == 'collision':
+                m, = e.error_event['metrics']
+                self.assertTrue(m['minimum'])
+                self.assertAlmostEqual(m['excess'], .56)
+            elif cause == 'odom':
+                self.assertIn('配对里程计', e.error_event['reason'])
+                self.assertAlmostEqual(e.error_event['metrics'][0]['excess'], .01)
+            else:
+                self.assertEqual(e.error_event['metrics'], [])
+                self.assertIn({'no_cloud':'未收到避障点云', 'prior':'对齐失效'}.get(cause, '未收到细分原因'),
+                              e.error_event['reason'])
+            e.on_goal(self.goal(2))
+            self.assertIsNone(e.plan_evidence)
+
+    def test_executor_timeout_metrics(self):
+        for source, code, metric in (('odom','E01','odom_gap'), ('plan','E05','planner_gap'),
+                                     ('candidate','E05','candidate_elapsed')):
+            e = self.executor()
+            if source == 'odom':
+                e.odom_at -= .71
+            elif source == 'plan':
+                e.plan_at -= .48
+            else:
+                e.spline_goal = None
+                e.goal_at -= 3.24
+            e.tick()
+            self.assertEqual(e.error_event['code'], code)
+            self.assertEqual(e.error_event['metrics'][0]['metric'], metric)
+            self.assertGreater(e.error_event['metrics'][0]['excess'], 0.)
+
+    def test_fcu_state_facts_and_estimate_age(self):
+        g = self.gateway()
+        g.est.velocity_vert_status_flag = False
+        g.tick()
+        self.assertEqual(g.error_code, 'E02')
+        self.assertIn('垂直速度', g.error_event['reason'])
+        self.assertEqual(g.error_event['metrics'], [])
+        g = self.gateway()
+        g.est_at -= 2.7
+        g.tick()
+        self.assertAlmostEqual(g.error_event['metrics'][0]['excess'], .7)
+        g = self.running_gateway(np.eye(3), np.zeros(3))
+        g.on_state(State(connected=True, armed=True, mode='POSCTL'))
+        self.assertEqual(g.error_code, 'E07')
+        self.assertIn('POSCTL', g.error_event['reason'])
+        g = self.gateway()
+        g.owners_ok, g.competitors = False, ['/second_publisher']
+        g.tick()
+        self.assertIn('/second_publisher', g.error_event['reason'])
+        self.assertEqual(g.error_event['source'], 'G06')
+
     def test_stationary_spline_before_goal_is_buffered_then_map_validated(self):
         e=self.build(Executor, 'drone_navigation.executor')
         e.on_odom(self.odom());e.on_plan(String('4'))

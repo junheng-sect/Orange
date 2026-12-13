@@ -175,7 +175,7 @@ class SquareRunner:
                       actual=s.result.get('map'), limit=self.cfg['map_id'], detail=dict(confirmed=s.result.get('confirmed')))
         p = s.pose()
         if p is None or not np.isfinite(np.r_[p[0], p[1], p[2]]).all():
-            return '/drone_nav/odom 断流或数值无效'
+            return s.odometry_problem(p) if hasattr(s, 'odometry_problem') else '/drone_nav/odom 断流或数值无效'
         for name, age in (('input_status', .3), ('reloc', 1.5), ('gateway_status', .3)):
             if time.monotonic() - s.st.get(name, {}).get('_at', 0) > age:
                 if name == 'reloc' and s.in_flight():

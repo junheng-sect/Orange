@@ -449,6 +449,27 @@ class MissionSafetyTests(unittest.TestCase):
                 with entry.trip_lock():  # Released only after the abort and close hooks.
                     pass
 
+    def test_fcu_age_and_pure_state_are_distinct(self):
+        with patch.object(rospy, 'Subscriber'), patch.object(rospy.Time, 'now', return_value=rospy.Time(42)):
+            state = nav.FullState()
+            state.phase = 'ROUTE'
+            clock = NS(monotonic=lambda: 20.)
+            for fcu in (NS(connected=True), NS(connected=False)):
+                state.begin(True, 'synthetic')
+                with self.assertRaises(MissionAbort):
+                    nav.check_fcu_feedback(state, Mock(), fcu, 17.8, 2., clock)
+                self.assertEqual(state.error_event['code'], 'E02')
+                if fcu.connected:
+                    self.assertAlmostEqual(state.error_event['metrics'][0]['excess'], .2)
+                else:
+                    self.assertEqual(state.error_event['metrics'], [])
+                    self.assertIn('connected=false', state.error_event['reason'])
+            state.begin(True, 'synthetic')
+            fc = NS(ext_fresh=lambda: False, landed_at=18.8, p_at=19.9, v_at=19.4)
+            with self.assertRaises(MissionAbort):
+                nav.check_fcu_feedback(state, fc, NS(connected=True), 19.9, 2., clock)
+            self.assertEqual([v['metric'] for v in state.error_event['metrics']], ['landed_gap', 'vz_gap'])
+
     def test_fault_survives_cancel_and_idle_and_is_scoped_to_one_trip(self):
         from orange_gates.events import fault_event, measurement
         with tempfile.TemporaryDirectory() as out, patch.object(rospy, 'Subscriber'), \

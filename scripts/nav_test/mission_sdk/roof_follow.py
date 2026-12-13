@@ -1,5 +1,6 @@
 """Bounded position and velocity references for a moving M65 roof."""
 from orange_gates import LIMITS
+from orange_gates.events import fault_event
 from bisect import bisect_right
 from collections import deque
 from copy import copy
@@ -16,7 +17,7 @@ from traj_utils.srv import CheckTrajectory
 
 from drone_navigation.core import BoundaryError, check_goal_bounds, heading, wrap
 from drone_navigation.msg import NavigationCommand
-from drone_navigation.ros_common import boundary_measurement, quat, rotation, xyz
+from drone_navigation.ros_common import age_metrics, boundary_measurement, quat, rotation, xyz
 from drone_navigation.srv import SetRoofFollow
 from nav_forward import path_of, yaw_of
 from tether_m65 import rotate
@@ -370,6 +371,7 @@ class RoofFollow:
         last_command_at = None
         vmax = min(LIMITS['follow']['max_velocity_mps'], self.drone.cfg['max_vel'])
         amax = min(LIMITS['follow']['max_acceleration_mps2'], self.drone.cfg['max_acc'])
+        odom_error = None
         try:
             r, t = self.drone.reference
             z, slope = home_z + self.height, np.zeros(2)
@@ -393,12 +395,17 @@ class RoofFollow:
                     stamp_s = odom.header.stamp.to_sec() if odom is not None else None
                     self.input_times.update(odom_stamp=stamp_s,
                                             odom_age_s=stamp.to_sec()-stamp_s if stamp_s is not None else None)
-                    raise MissionAbort('飞机里程计过期')
+                    reason = '飞机里程计过期' if odom is not None else '未收到飞机里程计'
+                    metrics = age_metrics(odom, received, 'odom', '飞机里程计', MAX_AGE)
+                    odom_error = fault_event('E01', reason, 'roof_follow', 'P05', stamp.to_sec(), metrics)
+                    raise MissionAbort(reason)
                 now, sample_stamp = stamp.to_sec(), odom.header.stamp.to_sec()
                 p = xyz(odom.pose.pose.position)
                 velocity = rotation(quat(odom.pose.pose.orientation)) @ xyz(odom.twist.twist.linear)
                 if not np.isfinite(np.r_[p, velocity]).all():
-                    raise MissionAbort('E01 飞机里程计含无效数值')
+                    reason = 'E01 飞机里程计含无效数值，' + ('位置非有限' if not np.isfinite(p).all() else '速度非有限')
+                    odom_error = fault_event('E01', reason, 'roof_follow', 'P02', now)
+                    raise MissionAbort(reason)
                 if pending:
                     self.last_clearance = pending[0]
                     if self.last_clearance.get('transport_error'):
@@ -534,5 +541,7 @@ class RoofFollow:
                     exc = FlightPathFault(reason, 'F27', [boundary_measurement(exc)], 'roof_follow')
                 if isinstance(exc, FlightPathFault):
                     self.first_fault['error_event'] = exc.event
+                elif odom_error:
+                    self.first_fault['error_event'] = odom_error
                 self.error = reason
                 self.cancel.publish(Empty())

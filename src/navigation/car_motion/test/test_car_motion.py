@@ -202,6 +202,30 @@ class _MockM65Server:
         self.thread.join(timeout=1.0)
 
 
+class ClearanceTests(unittest.TestCase):
+    def test_boundary_and_swept_hit_survive_report(self):
+        from car_motion.m65_core import CarClearanceStop, clearance
+        from orange_gates.events import clearance_event
+        empty = np.empty((0, 2))
+        obs = np.array([[.3, .18]])
+        for kind in ('boundary', 'grid', 'scan'):
+            end = 1.7 if kind == 'boundary' else 1.
+            grid = (obs if kind == 'grid' else empty, .05, [-2., -2., 2., 2.])
+            record = {}
+            with self.assertRaises(CarClearanceStop) as stop:
+                clearance(np.array([[0.,0.],[end,0.]]), grid, obs if kind == 'scan' else empty,
+                          np.zeros(3), record)
+            hit = record['clearance_hit']
+            self.assertEqual(hit['source'], kind)
+            event = clearance_event(stop.exception, 'ROUTE')
+            row, = event['metrics']
+            self.assertEqual(event['wall'], hit['wall'])
+            self.assertTrue(row['minimum'])
+            self.assertAlmostEqual(row['actual'], .3 if kind == 'boundary' else .18)
+            self.assertAlmostEqual(row['excess'], hit['threshold_m'] - row['actual'])
+            json.dumps(event, allow_nan=False)
+
+
 class ParkingLimitTests(unittest.TestCase):
     def test_scan_status_needs_fresh_source_and_receipt(self):
         self.assertAlmostEqual(status_age(dict(stamp=100.), 100.2, .1), .2)

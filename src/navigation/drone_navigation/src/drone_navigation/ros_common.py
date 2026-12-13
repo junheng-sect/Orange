@@ -31,6 +31,24 @@ def dynamics(v, a, vmax, amax, vertical=False):
             measurement('acceleration', '三维加速度', a, amax, 'm/s²')]
 
 
+def stamp_metric(msg, key, label, now, timeout):
+    stamp = msg.header.stamp.to_sec()
+    if stamp <= 0:
+        return measurement(key + '_stamp', label + '时间戳', '无效')
+    if stamp > now:
+        return measurement(key + '_future', label + '时间戳超前', stamp - now,
+                           LIMITS['localization']['future_s'], 's')
+    return measurement(key + '_age', label + '时间戳龄期', now - stamp, timeout, 's')
+
+
+def age_metrics(msg, receipt, key, label, timeout):
+    if msg is None:
+        return [measurement(key + '_state', label, '未收到消息')]
+    return [measurement(key + '_gap', label + '接收间隔',
+                        time.monotonic() - receipt if receipt is not None else None, timeout, 's'),
+            stamp_metric(msg, key, label, rospy.Time.now().to_sec(), timeout)]
+
+
 def fresh(m,receipt,age=LIMITS['navigation']['command_timeout_s']):
     if m is None or time.monotonic()-receipt>age:return False
     stamp=m.header.stamp.to_sec();delta=rospy.Time.now().to_sec()-stamp

@@ -368,7 +368,8 @@ void standard_pcl_cbk(const sensor_msgs::PointCloud2::ConstPtr &msg)
     double preprocess_start_time = omp_get_wtime();
     if (msg->header.stamp.toSec() < last_timestamp_lidar)
     {
-        ROS_ERROR("lidar loop back, clear buffer");
+        ROS_ERROR("lidar loop back, clear buffer | LiDAR 时间戳回退 %.9f s / 门限 0 s / 超出 %.9f s",
+                  last_timestamp_lidar - msg->header.stamp.toSec(), last_timestamp_lidar - msg->header.stamp.toSec());
         lidar_buffer.clear();
         time_buffer.clear();
         lidar_pushed = false;
@@ -396,7 +397,8 @@ void livox_pcl_cbk(const livox_ros_driver2::CustomMsg::ConstPtr &msg)
     scan_count ++;
     if (msg->header.stamp.toSec() < last_timestamp_lidar)
     {
-        ROS_ERROR("lidar loop back, clear buffer");
+        ROS_ERROR("lidar loop back, clear buffer | LiDAR 时间戳回退 %.9f s / 门限 0 s / 超出 %.9f s",
+                  last_timestamp_lidar - msg->header.stamp.toSec(), last_timestamp_lidar - msg->header.stamp.toSec());
         lidar_buffer.clear();
         time_buffer.clear();
         lidar_pushed = false;
@@ -446,7 +448,8 @@ void imu_cbk(const sensor_msgs::Imu::ConstPtr &msg_in)
 
     if (timestamp < last_timestamp_imu)
     {
-        ROS_WARN("imu loop back, clear buffer");
+        ROS_WARN("imu loop back, clear buffer | IMU 时间戳回退 %.9f s / 门限 0 s / 超出 %.9f s",
+                 last_timestamp_imu - timestamp, last_timestamp_imu - timestamp);
         imu_buffer.clear();
     }
 

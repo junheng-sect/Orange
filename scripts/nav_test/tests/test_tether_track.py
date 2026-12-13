@@ -270,8 +270,12 @@ class TrackMissionTests(unittest.TestCase):
         from orange_gates.events import ClearanceStop
         path = np.array([[0., 0., .7], [2., 0., .7]])
         check_swept(np.array([[1., 0., 0.], [1., 0., 1.5]]), path, .52, .28)
-        with self.assertRaises(ClearanceStop):
-            check_swept(np.array([[1., .4, .7]]), path, .52, .28)
+        with self.assertRaises(ClearanceStop) as error:
+            check_swept(np.array([[1., .4, .7]]), path, .52, .28, 'live')
+        from orange_gates.events import clearance_event
+        event = clearance_event(error.exception, 'APPROACH')
+        self.assertEqual(event['source'], 'F03')
+        self.assertAlmostEqual(event['metrics'][0]['excess'], .12)
         with self.assertRaises(ClearanceStop):
             check_swept(np.array([[0., .4, .7]]), path[[0, 0]], .52, .28)
 

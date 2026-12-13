@@ -48,6 +48,19 @@ class FaultReportTests(unittest.TestCase):
         self.assertEqual(data['errors'][0]['metrics'], event['metrics'])
         self.assertNotIn('t', event)
 
+    def test_clearance_uses_hit_time_not_parking_or_handover(self):
+        from src.navigation.orange_gates.src.orange_gates.events import ClearanceStop, clearance_event
+        hit = dict(source='grid', min_dist_m=.24, threshold_m=.56, wall=103.)
+        event = clearance_event(ClearanceStop('E10 地图净空不足', True, dict(hit=hit)), 'ROUTE')
+        flight = dict(end='ABORTED', end_wall=115., first_fault=dict(reason='E10 停车', ros=112.),
+                      handover=dict(code='E10', reason='已停车', wall=110.), car_clearance_stop=event)
+        faults.attach(self.report, flight)
+        row, = self.report.fault_report['errors']
+        self.assertEqual(row['t'], 3.)
+        self.assertEqual(row['node'], 'car_motion')
+        self.assertAlmostEqual(row['metrics'][0]['excess'], .32)
+        self.assertEqual(row['first_message'], 'E10 地图净空不足')
+
     def test_legacy_repeated_snapshots_and_drift(self):
         node = dict(code='P24', first_wall=125., count=4, last_message='late')
         flight = dict(end='ABORTED', reason='cancelled', first_fault=dict(reason='original cause', phase='ROUTE'),
@@ -64,6 +77,23 @@ class FaultReportTests(unittest.TestCase):
         self.assertEqual(data['warnings'][0]['node'], 'executor')
         self.assertEqual(data['warnings'][0]['count'], 4)
         self.assertEqual([e['t'] for e in self.report.events], [7.])
+
+    def test_old_evidence_requires_trip_limit_and_final_drift(self):
+        summary = dict(version=1, errors=[dict(code='E10'), dict(code='E11')], warnings=[], info_events=[])
+        flight = dict(fault_summary=summary, landing_attempts=[dict(result='drift', error_m=.091)],
+                      car_clearance_stop=dict(report=dict(hit=dict(wall=105., min_dist_m=.31, threshold_m=.5))))
+        faults.attach(self.report, flight)
+        car, roof = self.report.fault_report['errors']
+        self.assertEqual(car['t'], 5.)
+        self.assertAlmostEqual(car['metrics'][0]['excess'], .19)
+        self.assertNotIn('metrics', roof)
+        flight['thresholds'] = dict(values=dict(roof_landing=dict(descent_xy_m=.06)))
+        faults.attach(self.report, flight)
+        self.assertAlmostEqual(self.report.fault_report['errors'][1]['metrics'][0]['excess'], 31.)
+        flight['landing_attempts'].append(dict(result='landed'))
+        faults.attach(self.report, flight)
+        self.assertNotIn('metrics', self.report.fault_report['errors'][1])
+        self.assertEqual(summary['errors'], [dict(code='E10'), dict(code='E11')])
 
     def test_unknown_is_distinct_from_no_faults(self):
         faults.attach(self.report, {})

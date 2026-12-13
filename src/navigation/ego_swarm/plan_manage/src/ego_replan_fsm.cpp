@@ -1,8 +1,25 @@
 
 #include <plan_manage/ego_replan_fsm.h>
+#include <iomanip>
+#include <sstream>
 
 namespace ego_planner
 {
+
+  // Passive evidence only. The existing nav_status stream still drives the executor.
+  void EGOReplanFSM::reportNavFault(const std::string &state, const std::string &reason,
+                                    double actual, double limit)
+  {
+    // Both strings are fixed internal identifiers. Do not serialize "never received" as a gap.
+    std::ostringstream out;
+    out << std::setprecision(17) << "{\"state\":\"" << state << "\",\"reason\":\"" << reason
+        << "\",\"stamp\":" << ros::Time::now().toSec();
+    if (actual >= 0.0) out << ",\"actual\":" << actual << ",\"limit\":" << limit;
+    out << "}";
+    std_msgs::String msg;
+    msg.data = out.str();
+    nav_fault_pub_.publish(msg);
+  }
 
   void EGOReplanFSM::init(ros::NodeHandle &nh)
   {
@@ -10,6 +27,7 @@ namespace ego_planner
     cancel_sub_=nh.subscribe("cancel",1,&EGOReplanFSM::cancelCallback,this);
     arrived_sub_=nh.subscribe("/drone_nav/arrived",1,&EGOReplanFSM::arrivedCallback,this);
     nav_status_pub_=nh.advertise<std_msgs::String>("nav_status",1);
+    nav_fault_pub_=nh.advertise<std_msgs::String>("nav_fault",1);
     odom_pos_.setZero();odom_vel_.setZero();odom_acc_.setZero();odom_orient_.setIdentity();
     flag_escape_emergency_=true;
     exec_state_ = FSM_EXEC_STATE::INIT;
@@ -589,6 +607,15 @@ namespace ego_planner
     nav.data=std::to_string(int(exec_state_));nav_status_pub_.publish(nav);
     if(have_target_ && ((ros::WallTime::now()-odom_wall_).toSec()>planner_manager_->grid_map_->getOdomDepthTimeoutSec() || planner_manager_->grid_map_->getOdomDepthTimeout())) {
       have_target_=false;have_trigger_=false;exec_state_=WAIT_TARGET;
+      const double timeout = planner_manager_->grid_map_->getOdomDepthTimeoutSec();
+      const double gap = (ros::WallTime::now() - odom_wall_).toSec();
+      if (odom_wall_.isZero()) reportNavFault("FAULT", "no_odom", -1., timeout);
+      else if (gap > timeout) reportNavFault("FAULT", "planner_odom", gap, timeout);
+      else {
+        double age = -1.;
+        const auto reason = planner_manager_->grid_map_->inputFault(age);
+        reportNavFault("FAULT", reason, age, timeout);
+      }
       nav.data="FAULT";nav_status_pub_.publish(nav);
     }
     if (path_next_ready_ && have_target_ && ros::Time::now() >= path_next_.start_time_)
@@ -876,6 +903,9 @@ namespace ego_planner
         cancelCallback(std_msgs::EmptyConstPtr());
         return;
       }
+      double age = -1.;
+      const auto reason = map->inputFault(age);
+      reportNavFault("5", reason, age, map->getOdomDepthTimeoutSec());
       ROS_ERROR("Depth Lost! EMERGENCY_STOP");
       enable_fail_safe_ = false;
       changeFSMExecState(EMERGENCY_STOP, "SAFETY");
@@ -933,6 +963,7 @@ namespace ego_planner
         {
           if (t - t_cur < emergency_time_) // 0.8s of emergency time
           {
+            reportNavFault("5", "collision", t - t_cur, emergency_time_);
             ROS_WARN("Suddenly discovered obstacles. emergency stop! time=%f", t - t_cur);
             changeFSMExecState(EMERGENCY_STOP, "SAFETY");
           }

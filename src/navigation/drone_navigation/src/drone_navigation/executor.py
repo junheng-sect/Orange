@@ -14,6 +14,7 @@ NAV = LIMITS['navigation']
 class Executor:
     def __init__(self):
         self.lock=threading.RLock();self.spline=None;self.spline_goal=None;self.pending_spline=None;self.goal=None;self.odom=None;self.odom_at=0.;self.active=False;self.gen=0;self.yaw=0.;self.last_id=-1;self.plan_at=0.;self.plan='';self.fault='';self.goal_at=0.;self.c=config();self.checked_id=None;self.checked_at=0.;self.check_reason='waiting for map validation';self.last_reference=None
+        self.plan_evidence = None
         self.error_event = self.error_code = None
         self.early_spline=None;self.early_at=0.
         self.braking = None
@@ -44,9 +45,48 @@ class Executor:
         rospy.Subscriber('/drone_nav/cancel',Empty,self.on_cancel,queue_size=1)
         rospy.Subscriber('/drone_nav/odom',Odometry,self.on_odom,queue_size=1)
         rospy.Subscriber('/drone_nav/planner_status',String,self.on_plan,queue_size=1)
+        rospy.Subscriber('/drone_nav/planner_fault', String, self.on_plan_evidence, queue_size=1)
         loop(self.validate,10);loop(self.tick)
     def on_plan(self,m):
         with self.lock:self.plan=m.data;self.plan_at=time.monotonic()
+    def on_plan_evidence(self, msg):
+        # Diagnostic-only. Never update plan_at, fail an action or wait for this topic.
+        data = read_status(msg)
+        with self.lock:
+            if not self.active or self.goal is None or not isinstance(data, dict):
+                return
+            stamp = data.get('stamp')
+            if (type(stamp) in (int, float) and math.isfinite(stamp)
+                    and self.goal.header.stamp.to_sec() <= stamp <= rospy.Time.now().to_sec() + LIMITS['localization']['future_s']):
+                self.plan_evidence = (time.monotonic(), data)
+
+    def _emergency(self):
+        data = {}
+        if self.plan_evidence:
+            received, evidence = self.plan_evidence
+            if (evidence.get('state') == self.plan and time.monotonic() - received <= NAV['planner_heartbeat_s']
+                    and abs(rospy.Time.now().to_sec() - evidence['stamp']) <= NAV['planner_heartbeat_s']):
+                data = evidence
+        cause = data.get('reason')
+        if not isinstance(cause, str):
+            cause = None
+        reasons = {'collision': '重规划失败，预测占据点已进入紧急制动时间窗',
+                   'prior': '先验地图对齐失效', 'no_cloud': '栅格尚未收到避障点云',
+                   'no_odom': '规划器或栅格尚未收到可用里程计',
+                   'cloud': '栅格未及时更新配对点云，请核对点云与里程计时间戳',
+                   'odom': '栅格未及时更新配对里程计，请核对点云与里程计时间戳',
+                   'planner_odom': '规划器里程计超时'}
+        fallback = '地图输入或对齐不可用，未收到细分原因' if self.plan == 'FAULT' else '未收到具体触发源'
+        reason = ('规划器报告 FAULT' if self.plan == 'FAULT' else '规划器进入 EMERGENCY_STOP（状态 5）')
+        metrics = []
+        if (cause in ('collision', 'cloud', 'odom', 'planner_odom') and
+                all(type(data.get(k)) in (int, float) and math.isfinite(data[k]) for k in ('actual', 'limit'))):
+            label = {'collision': '至预测占据点时间', 'cloud': '栅格点云更新间隔',
+                     'odom': '栅格配对里程计更新间隔', 'planner_odom': '规划器里程计接收间隔'}[cause]
+            metrics.append(measurement(cause + '_s', label, data['actual'], data['limit'], 's',
+                                       minimum=cause == 'collision'))
+        self.fail(reason + '，' + reasons.get(cause, fallback), 'E05', metrics, 'P15')
+
     def on_odom(self,m):
         with self.lock:self.odom=m;self.odom_at=time.monotonic()
     def on_cancel(self,_):
@@ -66,6 +106,7 @@ class Executor:
             if (path_mode or self.path_mode) and m.header.stamp <= self.last_goal_stamp:
                 return
             reset_warnings()
+            self.plan_evidence = None
             self.error_event = self.error_code = None
             self.last_goal_stamp = m.header.stamp
             self.braking = None
@@ -223,9 +264,8 @@ class Executor:
         self.fault = reason
         self.active = False
         self.spline = self.spline_goal = self.pending_spline = None
-        if code in ('E04', 'E06', 'E08'):
-            source = source or ('P14' if code == 'E04' else 'P25')
-            self.error_event = fault_event(code, reason, 'executor', source, rospy.Time.now().to_sec(), metrics)
+        source = source or ('P14' if code == 'E04' else 'P25')
+        self.error_event = fault_event(code, reason, 'executor', source, rospy.Time.now().to_sec(), metrics)
         self.cancel.publish(Empty())
         status(self.stat, 'FAULT', reason=reason, error_code=code, error_event=self.error_event)
         if self.error_event:
@@ -297,6 +337,14 @@ class Executor:
         self.send_command(p, v, np.zeros(3), stamp=now)
         self.last_reference = (p.copy(), now)
 
+    def _planner_timeout(self, reason, metric, started, timeout):
+        label = '规划心跳间隔' if metric == 'planner_gap' else '等待有效轨迹'
+        missing = metric == 'planner_gap' and not started
+        metrics = [] if missing else [measurement(metric, label, time.monotonic() - started, timeout, 's')]
+        if missing:
+            reason += '，未收到规划心跳'
+        self.fail(reason, 'E05', metrics, 'P23')
+
     def tick(self):
         with self.lock:
             if not self.active:
@@ -305,23 +353,35 @@ class Executor:
                        error_event=self.error_event if self.fault else None)
                 return
             if not fresh(self.odom,self.odom_at,self.odom_age):
-                self.fail('executor odometry stale', 'E01');return
+                self.fail('执行器未收到新鲜的导航里程计', 'E01',
+                          age_metrics(self.odom, self.odom_at, 'odom', '导航里程计', self.odom_age), 'P05')
+                return
             if self.plan in ('FAULT','5'):
-                self.fail('planner reported emergency', 'E05');return
+                self._emergency()
+                return
             if self.path_mode and self.spline is None:
                 if time.monotonic() - self.plan_at > NAV['planner_heartbeat_s']:
-                    self.fail('planner heartbeat lost during path start', 'E05')
+                    self._planner_timeout('planner heartbeat lost during path start，起步时规划心跳断流',
+                                          'planner_gap', self.plan_at, NAV['planner_heartbeat_s'])
                 else:
                     self.align_path()
                 return
             if self.spline_goal is not self.goal and time.monotonic()-self.goal_at>NAV['candidate_timeout_s']:
-                self.fail('no valid trajectory for current goal within 3s: '+self.check_reason, 'E05');return
+                self._planner_timeout('no valid trajectory for current goal within %gs: %s' %
+                                      (NAV['candidate_timeout_s'], self.check_reason), 'candidate_elapsed',
+                                      self.goal_at, NAV['candidate_timeout_s'])
+                return
             if self.spline is None:
-                if time.monotonic()-self.goal_at>NAV['candidate_timeout_s']:self.fail('no valid trajectory within 3s', 'E05')
+                if time.monotonic()-self.goal_at>NAV['candidate_timeout_s']:
+                    self._planner_timeout('no valid trajectory within %gs: %s' %
+                                          (NAV['candidate_timeout_s'], self.check_reason), 'candidate_elapsed',
+                                          self.goal_at, NAV['candidate_timeout_s'])
                 else:status(self.stat,'PLANNING')
                 return
             if time.monotonic()-self.plan_at>NAV['planner_heartbeat_s']:
-                self.fail("planner heartbeat lost during execution", "E05");return
+                self._planner_timeout('planner heartbeat lost during execution，执行中规划心跳断流',
+                                      'planner_gap', self.plan_at, NAV['planner_heartbeat_s'])
+                return
             now = rospy.Time.now().to_sec()
             if self.path_mode and self.pending_spline is not None and now >= self.pending_spline.start:
                 if (self.approved_next is None or self.approved_next[0] is not self.pending_spline or

@@ -18,19 +18,19 @@ def _value(value):
     return value
 
 
-def measurement(metric, label, actual, limit=None, unit='', *, minimum=False):
+def measurement(metric, label, actual, limit=None, unit='', *, minimum=False, strict=False):
     """A signed reading at the trigger, never an absolute peak across samples."""
     actual, limit = _value(actual), _value(limit)
     over = None
     if _number(actual) and _number(limit):
         over = _value(max(0., limit - actual if minimum else actual - limit))
     return dict(metric=metric, label=label, actual=actual, limit=limit, unit=unit,
-                excess=over, minimum=minimum)
+                excess=over, minimum=minimum, at_limit=bool(strict and over == 0 and actual == limit))
 
 
-def fault_event(code, reason, node, source, ros, metrics=()):
+def fault_event(code, reason, node, source, ros, metrics=(), *, wall=None):
     event = error_event(code, reason)
-    event.update(node=node, source=source, wall=time.time(), ros=_value(ros), metrics=list(metrics))
+    event.update(node=node, source=source, wall=time.time() if wall is None else wall, ros=_value(ros), metrics=list(metrics))
     return event
 
 
@@ -47,6 +47,8 @@ def format_error(event):
             text += ' / %s %s' % ('下限' if item.get('minimum') else '门限', display(item['limit']))
         if (item.get('excess') or 0) > 0:
             text += ' / %s %s' % ('低于下限' if item.get('minimum') else '超出', display(item['excess']))
+        elif item.get('at_limit'):
+            text += ' / 达到触发边界'
         parts.append(text)
     return ' · '.join(parts)
 
@@ -162,6 +164,11 @@ def _collect_error(errors, item, code, source, node):
         if metrics and old.get('metrics') and when and old_when and when != old_when:
             continue
         if (metrics and not old.get('metrics')) or (node and not old.get('node') and not old.get('metrics')):
+            # A guard may have synthesized a later ROS timestamp when handling the stop.
+            # If the actual trigger has only wall time, use that rather than the guard timestamp.
+            if row.get('first_wall') and not row.get('ros') and not row.get('first_ros'):
+                old.pop('first_ros', None)
+                old.pop('ros', None)
             old.update({k: v for k, v in row.items() if v is not None and v != ''})
         row = old
         break
@@ -228,17 +235,26 @@ def build_fault_summary(flight):
     if isinstance(first, dict):
         for event in _rows(first.get('error_event')):
             collect(dict(event, phase=first.get('phase', last_phase)))
-    for group in (first, handover, flight.get('errors'), flight.get('error'),
-                  flight.get('roof_recovery_error'), flight.get('car_clearance_stop')):
+    for group in (first, flight.get('roof_recovery_error'), flight.get('car_clearance_stop'),
+                  handover, flight.get('errors'), flight.get('error')):
         for item in _rows(group):
             collect(item)
     if reason:
         collect(dict(reason=reason))
     if isinstance(stop, dict):
+        requested_exit = False
         for event in _rows(stop.get('error_event')):
-            collect(event)
-    if isinstance(stop, dict) and stop.get('error_code') in ERRORS:
-        collect(dict(code=stop['error_code'], reason=reason, phase=stop.get('phase') or last_phase))
+            # A connected, armed mode change after the explicit handover is the response
+            # to E10/E11. Preserve the raw gateway result and the actual terminal reason.
+            if (event.get('code') == 'E07' and event.get('mode_exit') is True
+                    and isinstance(handover, dict) and handover.get('code') in ('E10', 'E11')
+                    and _number(handover.get('wall')) and _number(event.get('wall'))
+                    and event['wall'] >= handover['wall']):
+                requested_exit = True
+            else:
+                collect(event)
+        if stop.get('error_code') in ERRORS and not (requested_exit and stop['error_code'] == 'E07'):
+            collect(dict(code=stop['error_code'], reason=reason, phase=stop.get('phase') or last_phase))
     if flight.get('error_code') in ERRORS:
         collect(dict(code=flight['error_code'], reason=reason))
     for item in _rows(flight.get('info_events')):
@@ -289,6 +305,23 @@ class ClearanceStop(RuntimeError):
         super().__init__(message)
         self.confirmed = confirmed
         self.report = report or {}
+
+
+def clearance_event(stop, phase):
+    """The hit predates the parking check. Keep the original time and signed clearance."""
+    hit = stop.report.get('hit') or {}
+    kind = hit.get('source')
+    carried = kind in ('prior', 'live', 'carried')
+    metrics = []
+    if _number(hit.get('min_dist_m')) and _number(hit.get('threshold_m')):
+        label = {'boundary': '中心到地图边界的有符号距离', 'grid': '栅格到路径最近距离',
+                 'scan': '激光点到路径最近距离'}.get(kind, '载机扫掠段最近水平距离')
+        metrics.append(measurement('clearance', label, hit['min_dist_m'], hit['threshold_m'], 'm',
+                                   minimum=True, strict=kind != 'boundary'))
+    event = fault_event('E10', str(stop), 'track_carry' if carried else 'car_motion',
+                        'F03' if carried else 'M10', None, metrics, wall=hit.get('wall'))
+    event.update(phase=phase, confirmed=stop.confirmed, report=stop.report, message=str(stop))
+    return event
 
 
 def capture_node_warnings(flight, get_status):

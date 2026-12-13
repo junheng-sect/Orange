@@ -409,6 +409,8 @@ void GravityBridge::odomCallback(const nav_msgs::Odometry::ConstPtr &msg)
     }
     if (msg->header.stamp < last_published_stamp_)
     {
+      const double rollback = (last_published_stamp_ - msg->header.stamp).toSec();
+      ROS_ERROR("[gravity_bridge] 输入时间戳回退 %.9f s / 门限 0 s / 超出 %.9f s", rollback, rollback);
       enterFatalState("input timestamp went backwards (" +
                       std::to_string(msg->header.stamp.toSec()) + " < " +
                       std::to_string(last_published_stamp_.toSec()) + ")");

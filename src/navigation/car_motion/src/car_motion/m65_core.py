@@ -297,9 +297,13 @@ def clearance(pts, grid, scan, car, record=None):
     radius = math.hypot(0.325, 0.275) + LIMITS['car']['clearance_m']
     bounds = np.asarray(bounds)
     if not (np.all(pts >= bounds[:2] + radius) and np.all(pts <= bounds[2:] - radius)):
+        gaps = np.c_[pts - bounds[:2], bounds[2:] - pts]
+        point, face = np.unravel_index(np.argmin(gaps), gaps.shape)
+        hit = dict(source='boundary', wall=time.time(), face=('x_min', 'y_min', 'x_max', 'y_max')[face],
+                   min_dist_m=float(gaps[point, face]), threshold_m=radius)
         if record is not None:
-            record['clearance_hit'] = dict(source='boundary', wall=time.time())
-        raise CarClearanceStop('车身净空越出已知地图')
+            record['clearance_hit'] = hit
+        raise CarClearanceStop('车身净空越出已知地图，边界 ' + hit['face'], report=dict(hit=hit))
     laser = rotate(scan, car[2]) + car[:2]
     for source, points, pad in (('grid', obs, res / math.sqrt(2)), ('scan', laser, 0.0)):
         near = points[np.all((points >= pts.min(axis=0) - radius - pad) &
@@ -322,28 +326,25 @@ def clearance(pts, grid, scan, car, record=None):
             car_angle_deg = float(math.degrees(math.atan2(pt_car[1], pt_car[0])))
             hits = int(np.count_nonzero(hit_mask))
             min_d = float(min_dists[idx])
+            hit = dict(source=source, hits=hits, min_dist_m=min_d, threshold_m=float(thresh), wall=time.time())
             if record is not None:
-                record['clearance_hit'] = dict(
-                    source=source,
-                    hits=hits,
-                    min_dist_m=round(min_d, 4),
-                    threshold_m=round(float(thresh), 4),
+                hit.update(
                     nearest_map_xy=[round(float(pt_map[0]), 4), round(float(pt_map[1]), 4)],
                     nearest_car_forward_left_m=[round(float(pt_car[0]), 4), round(float(pt_car[1]), 4)],
                     nearest_car_range_m=round(car_range, 4),
                     nearest_car_angle_deg=round(car_angle_deg, 1),
                     car_map_xyyaw=[round(float(car[0]), 4), round(float(car[1]), 4), round(float(car[2]), 4)],
                     path_endpoints_xy=[pts[0].tolist(), pts[-1].tolist()],
-                    wall=time.time(),
                 )
+                record['clearance_hit'] = hit
             if source == 'grid':
                 raise CarClearanceStop(
                     '车身扫过区域内存在地图障碍或未知栅格，净空不足（%d 格，最近 %.3f/%.3f m，车体前 %+.2f m 左 %+.2f m）'
-                    % (hits, min_d, thresh, pt_car[0], pt_car[1])
+                    % (hits, min_d, thresh, pt_car[0], pt_car[1]), report=dict(hit=hit)
                 )
             raise CarClearanceStop(
                 '车身扫过区域内存在实时激光障碍，净空不足（%d 点，最近 %.3f/%.3f m，车体前 %+.2f m 左 %+.2f m，距车 %.2f m / %+.1f°）'
-                % (hits, min_d, thresh, pt_car[0], pt_car[1], car_range, car_angle_deg)
+                % (hits, min_d, thresh, pt_car[0], pt_car[1], car_range, car_angle_deg), report=dict(hit=hit)
             )
 
 

@@ -108,7 +108,8 @@ namespace ego_planner
     /* ROS utils */
     ros::Subscriber cancel_sub_;
     ros::Subscriber arrived_sub_;
-    ros::Publisher nav_status_pub_;
+    ros::Publisher nav_status_pub_, nav_fault_pub_;
+    void reportNavFault(const std::string &state, const std::string &reason, double actual, double limit);
     ros::WallTime odom_wall_;
     ros::WallTime last_plan_fail_wall_;
     ros::Time odom_stamp_;
