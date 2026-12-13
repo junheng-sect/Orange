@@ -36,10 +36,6 @@ navigation:
   spline_max_s: 300.0          # P17 最长样条
   candidate_timeout_s: 3.0     # P18 起步候选等待
   heading_timeout_s: 12.0      # P18 起步航向等待
-  yaw_min_speed_mps: 0.03     # P21 航迹航向计算速度
-  join_position_m: 0.02        # P22 接续位置偏差
-  join_speed_mps: 0.02         # P22 接续速度偏差
-  join_accel_mps2: 0.05        # P22 接续加速度差
   waypoint_timeout_s: 120.0    # P09 航点提醒
   path_timeout_s: 90.0         # P09 路径提醒
   guide_radius_m: 0.50         # P10 引导点
@@ -52,10 +48,7 @@ navigation:
   settle_s: 1.0                # P08 航点停稳
   settle_yaw_deg: 5.0          # P08 航点航向
   start_drift_m: 0.10          # P19 起步漂移
-  course_error_deg: 15.0       # P20 航迹方向
-  course_duration_s: 0.50      # P20 持续时间
   course_speed_mps: 0.15       # P20 判断速度
-  heading_step_deg: 0.02       # P21 航向步长余量
   trajectory_jump_m: 0.04      # P26 参考瞬跳
   trajectory_speed_ratio: 1.2  # P26 随时间放大系数
   command_limit_ratio: 1.001   # G13/P25 指令误差系数
@@ -73,13 +66,11 @@ follow:
   carry_z_m: 0.10              # F06/F07 载机高度偏差
   carry_yaw_deg: 5.0           # F06/F07 载机航向偏差
   bridge_timeout_s: 2.0        # F20 车桥状态
-  leg_xy_m: 0.15               # S03/S25 前飞走廊
   hover_xy_m: 0.15             # S04/S25 等待车跟进
   hover_speed_mps: 0.20        # S04/S25 等待车跟进
   xy_error_m: 0.20             # F25 水平跟随误差
   yaw_error_deg: 15.0          # F25 机车相对航向
   yaw_rate_dps: 30.0           # F25 航向限速
-  height_error_m: 0.10         # F16/F26 巡航高度
   cruise_yaw_deg: 8.0          # F16 巡航航向
   pose_age_s: 0.35             # F04/F20/F21 车机遥测
   pose_twist_skew_s: 0.12      # F22 插值配对
@@ -193,7 +184,6 @@ car:
   move_timeout_s: 40.0        # M24 普通导航提醒
   activation_timeout_s: 3.0   # M24 厂家激活提醒
   stop_timeout_s: 4.0         # M29 停车回执
-  parking_error_m: 0.10        # M23 直达停车误差
   clearance_m: 0.10            # M10 车身额外净空
 winch:
   prewind_fcu_s: 2.0           # J02 预收飞控反馈
@@ -236,13 +226,10 @@ bridge:
 inspection:
   max_tags: 10                 # S19 每批目标数
   min_roof_height_m: 0.25      # S06 观察点最低车顶净空
-  return_height_error_m: 0.15  # S24 等高返回偏差
   route_timeout_s: 240.0       # S27 巡检路线
   recovery_s: 5.0              # S27 停稳窗口
   hold_speed_mps: 0.10         # S26 稳定速度
   hold_warning_mps: 0.15       # S26 提示速度
-  hold_error_m: 0.15           # S26 悬停位置
-  hold_yaw_deg: 5.0            # S26 悬停航向
   min_frames: 3               # S16 每点观测
   sample_variation_m: 0.10    # S17 标签位置离散
   settle_s: 0.25              # S20 取帧等待

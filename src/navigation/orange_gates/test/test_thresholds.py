@@ -1,4 +1,6 @@
+import ast
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -114,3 +116,103 @@ class LimitsTest(unittest.TestCase):
         summary = build_fault_summary(flight)
         self.assertEqual([(e['code'], e['source'], e['node'], e['count']) for e in summary['warnings']],
                          [('W02', 'G10', 'gateway_status', 1), ('W02', 'G10', 'gateway_status', 2)])
+
+    def test_no_unused_threshold_keys(self):
+        repo = SOURCE.resolve().parents[1]
+        if not all((repo / name).is_dir() for name in ('src', 'scripts', 'tools')):
+            self.skipTest('需要完整仓库源码树以校验门限键引用')
+
+        def const_str(node):
+            if hasattr(ast, 'Index') and isinstance(node, ast.Index):
+                node = node.value
+            return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+        def is_limits(node):
+            return ((isinstance(node, ast.Name) and node.id == 'LIMITS')
+                    or (isinstance(node, ast.Attribute) and node.attr == 'LIMITS'))
+
+        sections = set(LIMITS.keys())
+        used = set()
+        reloc_text = '\n'.join(
+            p.read_text(errors='ignore')
+            for p in (repo / 'src/localization/drone_relocalization').rglob('*.py')
+        )
+        for key in LIMITS['relocalization']:
+            if re.search(r'\b' + re.escape(key) + r'\b', reloc_text):
+                used.add(('relocalization', key))
+
+        for root in ('src', 'scripts', 'tools'):
+            for path in (repo / root).rglob('*'):
+                # Test fixtures must not keep a dead runtime threshold alive.
+                if (not path.is_file() or path.name.startswith(('test_', 'integration_'))
+                        or {'test', 'tests'}.intersection(path.relative_to(repo).parts)):
+                    continue
+                if path.suffix in ('.launch', '.sh'):
+                    for match in re.finditer(r'threshold\s+(\w+)\.(\w+)', path.read_text(errors='ignore')):
+                        used.add((match.group(1), match.group(2)))
+                    continue
+                if path.suffix != '.py':
+                    continue
+                try:
+                    tree = ast.parse(path.read_text(errors='ignore'), filename=str(path))
+                except SyntaxError:
+                    continue
+
+                aliases = {}
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Assign) and len(node.targets) == 1:
+                        target, value = node.targets[0], node.value
+                        pairs = (zip(target.elts, value.elts)
+                                 if isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple)
+                                 else [(target, value)])
+                        for lhs, rhs in pairs:
+                            if isinstance(lhs, ast.Name) and isinstance(rhs, ast.Subscript) and is_limits(rhs.value):
+                                sec = const_str(rhs.slice)
+                                if sec in sections:
+                                    aliases[lhs.id] = sec
+
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Subscript):
+                        if isinstance(node.value, ast.Subscript) and is_limits(node.value.value):
+                            sec, key = const_str(node.value.slice), const_str(node.slice)
+                            if sec and key:
+                                used.add((sec, key))
+                        elif isinstance(node.value, ast.Name) and node.value.id in aliases:
+                            key = const_str(node.slice)
+                            if key:
+                                used.add((aliases[node.value.id], key))
+                    elif isinstance(node, ast.Call):
+                        if (isinstance(node.func, ast.Attribute) and node.func.attr == 'get'
+                                and isinstance(node.func.value, ast.Name) and node.func.value.id in aliases
+                                and node.args):
+                            key = const_str(node.args[0])
+                            if key:
+                                used.add((aliases[node.func.value.id], key))
+                        str_args = [const_str(arg) for arg in node.args]
+                        for i in range(len(str_args) - 1):
+                            sec, key = str_args[i], str_args[i + 1]
+                            if sec in sections and key in LIMITS[sec]:
+                                used.add((sec, key))
+                    elif isinstance(node, ast.For):
+                        secs_in_loop = set()
+                        for sub in ast.walk(node):
+                            if (isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Subscript)
+                                    and is_limits(sub.value.value)):
+                                sec = const_str(sub.value.slice)
+                                if sec in sections:
+                                    secs_in_loop.add(sec)
+                            elif isinstance(sub, ast.Call):
+                                for arg in sub.args:
+                                    sec = const_str(arg)
+                                    if sec in sections:
+                                        secs_in_loop.add(sec)
+                        if secs_in_loop:
+                            for sub in ast.walk(node.iter):
+                                key = const_str(sub)
+                                if key:
+                                    for sec in secs_in_loop:
+                                        if key in LIMITS[sec]:
+                                            used.add((sec, key))
+
+        unused = [f'{sec}.{key}' for sec, items in LIMITS.items() for key in items if (sec, key) not in used]
+        self.assertEqual(unused, [], 'config/thresholds.yaml 存在未被引用的门限键，请清理或补齐引用')
