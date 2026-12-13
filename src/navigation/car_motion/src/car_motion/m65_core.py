@@ -9,7 +9,7 @@ import numpy as np
 from car_bridge.calib import pose_xyyaw
 from car_bridge.node import location_ok
 
-from . import scan_track, track
+from . import orange_path, scan_track, track
 
 POSE, ODOM, NAV = '/tracked_pose', '/raw_odom', '/navigation_status'
 GOAL, STOP, PLAN = '/move_base_simple/goal', '/navi_stop', '/get_plan_movebase'
@@ -351,7 +351,10 @@ def _new_report():
 class M65Link:
     """Resident M65 rosbridge link supporting multi-trip reuse and stop-only recovery."""
 
-    def __init__(self, url, map_id, connect=None):
+    def __init__(self, url, map_id, connect=None, *, path_backend='vendor', pnc_key=''):
+        if path_backend not in ('vendor', 'orange'):
+            raise ValueError('unknown path_backend')
+        self.orange = orange_path.Session(pnc_key) if path_backend == 'orange' else None
         self.url = url
         self.map_id = str(map_id)
         self._connect_fn = connect
@@ -414,6 +417,11 @@ class M65Link:
         self.disconnect()
         ws = self._ws_connect(timeout=timeout)
         try:
+            if self.orange:
+                for topic in (orange_path.STATUS, orange_path.PATH):
+                    ws.send(json.dumps(dict(op='subscribe', topic=topic, queue_length=1)))
+                for topic, kind in orange_path.PUBLICATIONS:
+                    ws.send(json.dumps(dict(op='advertise', topic=topic, type=kind)))
             for topic in (POSE, ODOM, DRIVER, NAV, SCAN, GRID, FLOOR, LOC, ANDROID_LOC, TASK, GOAL,
                           CUSTOM_PATH, STOP, '/task_op'):
                 ws.send(json.dumps(dict(op='subscribe', topic=topic, queue_length=1,
@@ -577,6 +585,23 @@ class M65Link:
             previous = self.latest[FLOOR][1]
             if any(m.get(key) != previous.get(key) for key in ('floorId', 'mapId')):
                 self.error = '车端楼层或地图切换'
+        elif topic == orange_path.STATUS and self.orange:
+            try:
+                m = self.orange.observe(m['data'], now)
+                if self.orange.sid and m.get('id') == self.orange.sid:
+                    self.active |= self.orange.state in ('TRACKING', 'HELD')
+            except ValueError as exc:
+                self.error = str(exc)
+        elif topic == orange_path.PATH and self.orange and self.start is not None:
+            own = (self.sent and self.orange.sid and self.path_command is not None
+                   and not self._command_record.get('path_echo') and same_path(self.path_command, m))
+            if not own:
+                self.error = '检测到其他 orange_pnc 路径'
+            else:
+                self._command_record['path_echo'] = True
+        elif topic == NAV and self.orange and self.orange.sid:
+            if m['status'] == 1:
+                self.error = '自研控制期间出现厂家导航活动'
         elif topic == NAV:
             status = m['status']
             if self.sent:
@@ -614,7 +639,8 @@ class M65Link:
                 self.error = '检测到其他导航目标'
             self._command_record['goal_echo'] = own
         elif topic == CUSTOM_PATH and self.start is not None:
-            own = (self.sent and self.path_command is not None and not self._command_record.get('path_echo')
+            own = (self.sent and not (self.orange and self.orange.sid)
+                   and self.path_command is not None and not self._command_record.get('path_echo')
                    and same_path(self.path_command, m))
             if not own:
                 self.error = '检测到其他自定义路径'
@@ -726,6 +752,8 @@ class M65Link:
             self.peak = 0.0
             self.cancelled = False
             self.error = ''
+            if self.orange:
+                self.orange.reset()
             self.trip_seq += 1
             self.report = _new_report()
 
@@ -889,8 +917,29 @@ class M65Link:
         pts = self.checked_plan(guard, stage='navigation')
         return self._execute_route('goal', pts, guard, on_feedback)
 
+    def _publish_path(self, msg):
+        topic = CUSTOM_PATH
+        if self.orange:
+            require(self.map_id == track.MAP_ID and not self.track_grid_error, '自研控制器地图不符')
+            status = self.get(orange_path.STATUS, .35)
+            self.orange.start(msg, status, time.monotonic())
+            topic = orange_path.PATH
+            self._command_record.update(path_backend='orange', session_id=self.orange.sid)
+        self._send(dict(op='publish', topic=topic, msg=msg))
+
+    def resume_path(self):
+        with self.lock:
+            require(self.orange and self.orange.sid and self.orange.state == 'HELD'
+                    and not self.cancelled and self.sent and self.stopped(), '当前路线未处于停稳等候状态')
+            p = self.check()
+            self.require_drive_mode()
+            remaining = (self.route_progress.remaining(p) if self.route_progress is not None
+                         else np.array([p[:2], self.goal[:2]]))
+            clearance(remaining, self.get(GRID), self.get(SCAN, MAX_GAP), p, record=self.report)
+            self._send(dict(op='publish', topic=orange_path.RESUME, msg=dict(data=self.orange.sid)))
+
     def _send_lap_command(self, guard, topic, msg):
-        """Start a new vendor command without releasing the full-lap lease or watchdog."""
+        """Start a command without releasing the full-lap lease or watchdog."""
         guard()
         self.active = self.arrived = False
         self.motion_at = None
@@ -898,7 +947,10 @@ class M65Link:
         self.path_command = msg if topic == CUSTOM_PATH else None
         self._command_record.update(wall=time.time(), event_start=len(self.report['events']))
         self.report['goal_attempts'] += 1
-        self._send(dict(op='publish', topic=topic, msg=msg))
+        if topic == CUSTOM_PATH:
+            self._publish_path(msg)
+        else:
+            self._send(dict(op='publish', topic=topic, msg=msg))
 
     def _start_leg(self, returning, guard):
         p = self._stationary_pose()
@@ -945,6 +997,7 @@ class M65Link:
         if self._correction:
             require(self._correction.get('goal_echo'), '补位对向未收到一致回显')
         elif not station(p):
+            require(not self.orange, '自研停车超差，禁止切换到厂家补位')
             self._correct_station(guard)
             return False
         require(station(p), '补位对向后停车误差仍超过 5 cm 或 5°')
@@ -986,7 +1039,7 @@ class M65Link:
             elif mode == 'path' or mode in FIXED_MODES:
                 yaw = track_for_mode(mode).POINTS[:, 2] if mode in FIXED_MODES else self.start[2]
                 self.path_command = custom_path_msg(pts, yaw)
-                self._send(dict(op='publish', topic=CUSTOM_PATH, msg=self.path_command))
+                self._publish_path(self.path_command)
             else:
                 self._send(dict(op='publish', topic=GOAL, msg=pose_msg(self.goal)))
         while True:
@@ -1005,7 +1058,20 @@ class M65Link:
                             '厂家未确认本趟导航正在运行')
                 remaining = (self.route_progress.remaining(p) if self.route_progress is not None
                              else np.array([p[:2], self.goal[:2]]))
-                clearance(remaining, self.get(GRID), self.get(SCAN, MAX_GAP), p, record=self.report)
+                if self.orange and self.orange.sid:
+                    self.get(SCAN, MAX_GAP)
+                    # The local braking monitor owns transient obstacle holds. Keep
+                    # static map verification active, including the untravelled arc.
+                    clearance(remaining, self.get(GRID), np.empty((0, 2)), p, record=self.report)
+                    if self._command_record.get('path_echo'):
+                        self.arrived = self.orange.tick(time.monotonic(), self._send)
+                    else:
+                        require(time.monotonic() - self.command_at < .8, '自研路径未收到完整回显')
+                    if self.arrived:
+                        require(self.active and self._command_record.get('path_echo'),
+                                '自研路径缺少启动或回显确认')
+                else:
+                    clearance(remaining, self.get(GRID), self.get(SCAN, MAX_GAP), p, record=self.report)
                 arrived_now = self.arrived and self.stopped(self.command_at) and self.motion_at is not None
                 if arrived_now and mode == 'track_lap':
                     arrived_now = self._station_ready(p, guard)
@@ -1035,7 +1101,8 @@ class M65Link:
                     self.parked = p.copy()
                     return self.parked.copy()
             if on_feedback is not None:
-                on_feedback('SETTLING' if self.arrived else 'MOVING', p, speed)
+                held = self.orange and self.orange.state == 'HELD'
+                on_feedback('HELD' if held else ('SETTLING' if self.arrived else 'MOVING'), p, speed)
             time.sleep(0.04)
 
     def stop_and_verify(self, timeout_s=4.0):
@@ -1046,6 +1113,9 @@ class M65Link:
             with self.lock:
                 require(self.connected and not self.link_error, self.link_error or 'M65 连接已断开')
                 after = time.monotonic()
+                if self.orange and self.orange.sid:
+                    self._send(dict(op='publish', topic=orange_path.STOP, msg=dict(data=self.orange.sid)))
+                    self.orange.reset()
                 # Clear pre-stop rest windows so only post-stop samples can confirm rest.
                 self.quiet = self.pose_since = None
                 self._send(dict(op='publish', topic=STOP, msg=dict(data=5)))
@@ -1104,6 +1174,8 @@ class M65Link:
                         # Clear start/sent during recovery observation so old corridor/goal errors do not interfere.
                         self.start = self.goal = None
                         self.sent = self.active = self.arrived = False
+                        if self.orange:
+                            self.orange.reset()
                         self.observe(packet['topic'], packet['msg'], time.monotonic())
                         if self.stopped(since):
                             self.stop_unconfirmed = False
@@ -1156,6 +1228,8 @@ class M65Link:
                                   and self.stopped_at(track.at_start) and drive_ok),
                 scan_complete=bool(self.track_phase == 'scan_transfer' and self.arrived and self.parked is not None
                                    and pose_fresh and self.stopped_at(scan_track.at_end) and drive_ok),
+                path_backend='orange' if self.orange else 'vendor',
+                path_held=bool(self.orange and self.orange.state == 'HELD' and self.sent and not self.cancelled),
                 online=bool(self.connected and not self.link_error),
                 stop_unconfirmed=bool(self.stop_unconfirmed),
                 drive_mode_ok=drive_ok,

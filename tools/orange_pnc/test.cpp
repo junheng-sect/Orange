@@ -1,0 +1,73 @@
+#include "safety.hpp"
+#include <cassert>
+#include <iostream>
+using namespace pnc;
+int main() {
+    std::vector<Point> points;
+    for (int i=0;i<=20;++i) points.emplace_back(Pose{i*.05,0,0},max_v,max_w);
+    Path path(points);
+    auto bad=points;
+    for (double v : {-.15,.16,0.,std::nan("")}) {
+        bad[3].v=v;
+        try { Path x(bad); assert(false); } catch (std::invalid_argument&) {}
+    }
+    bad=points;
+    bad[2].x=bad[1].x;
+    try { Path x(bad); assert(false); } catch (std::invalid_argument&) {}
+    assert(path.project({.9,0,0},0).s<=.220001);
+    Controller c(path);
+    assert(c.step(0,{0,.02,0},{}).w<0);
+    assert(c.step(.02,{0,.101,0},{}).v==0 && c.phase==Phase::fault);
+    assert(c.step(.04,{0,0,0},{}).v==0);
+    Controller late(path);
+    late.step(0,{0,0,0},{});
+    assert(late.step(.13,{0,0,0},{}).v==0 && late.phase==Phase::fault);
+    Grid grid{80,80,-2,-2,.05,std::vector<int8_t>(6400)};
+    assert(gridClear(grid,path));
+    assert(!grid.free({-1.6,0,0}));
+    for (int8_t value : {-1,50,100}) {
+        grid.cells[40*80+60]=value;
+        assert(!gridClear(grid,path));
+    }
+    grid.cells[40*80+60]=0;
+    assert(blocked(path,0,{0,0,0},{{1.15,.1,0}}));
+    assert(!blocked(path,0,{0,0,0},{{1.,.65,0}}));
+    assert(brakeClearance(grid,{{.65,0,0}},{0,0,0},{.15,.4},{.15,.4})<margin);
+    assert(brakeClearance(grid,{{.84,0,0}},{0,0,0},{.15,0},{.15,0})>margin);
+    assert(reflectedTwist({.0175,-.005336},{.035,-.010672},true));
+    assert(reflectedTwist({.0125,0},{.05,0},true));
+    assert(!reflectedTwist({.0175,-.005336},{.035,-.010672},false));
+    assert(!reflectedTwist({.0175,.005336},{.035,-.010672},true));
+    assert(!reflectedTwist({.035,.005336},{.035,.010672},true));
+    DriverEnvelope envelope;
+    envelope.include({.038393,-.103466});
+    assert(envelope.permits({.038393,-.101373}));
+    assert(!envelope.permits({.038393,.101373}));
+    assert(!envelope.permits({.039,-.101373}));
+    assert(!envelope.permits({-.01,0}));
+    assert(!envelope.permits({.038393,-.11}));
+    DriverEnvelope ramp;
+    ramp.include({.12,.006});
+    ramp.decelerating({.12,.186},{.12,.162});
+    assert(ramp.permits({.12,.162}));
+    assert(!ramp.permits({.12,.190}));
+    assert(!ramp.permits({.12,-.162}));
+    Stamp stamp;
+    assert(!stamp.fresh(0) && stamp.update(30,30.1,0));
+    assert(!stamp.update(30,30.1,.1) && !stamp.update(29,30,.1));
+    assert(stamp.fresh(.2) && !stamp.fresh(.26));
+    Interlock lock;
+    lock.heartbeat=1;
+    assert(lock.stop(1,false,true,false));
+    assert(lock.stop(1.1,false,false,true));
+    lock.heartbeat=4;
+    assert(lock.stop(4,false,false,false));
+    assert(!lock.stop(4,false,false,true));
+    assert(lock.stop(4.31,false,false,false));
+    lock.heartbeat=5;
+    assert(lock.stop(5,false,false,true));
+    Interlock hard;
+    hard.heartbeat=5;
+    assert(hard.stop(5,true,false,false) && hard.stop(5,false,false,true));
+    std::cout<<"path, bounds, brake, obstacle, stamps, pause and watchdog OK\n";
+}

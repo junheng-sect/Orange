@@ -73,7 +73,9 @@ class CarMotionNode:
         self.stop_timeout_s = float(stop_timeout_s)
         self.reconnect_interval_s = float(reconnect_interval_s)
 
-        self.link = M65Link(self.url, self.map_id, connect=connect)
+        self.link = M65Link(self.url, self.map_id, connect=connect,
+                            path_backend=rospy.get_param('~path_backend', 'vendor'),
+                            pnc_key=rospy.get_param('~pnc_key', ''))
         self.op_lock = threading.Lock()
         self.state_lock = threading.RLock()
         self.shutdown_event = threading.Event()
@@ -95,6 +97,8 @@ class CarMotionNode:
         self.hb_sub = rospy.Subscriber('/car_motion/heartbeat', String, self._on_heartbeat, queue_size=20, tcp_nodelay=True)
         self.plan_srv = rospy.Service('/car_motion/plan_check', PlanCheck, self._on_plan_check)
         self.prepare_srv = rospy.Service('/car_motion/prepare_motion', PrepareMotion, self._prepare_motion)
+        if self.link.orange:
+            self.resume_srv = rospy.Service('/car_motion/resume_path', Trigger, self._resume_path)
         self.stop_srv = rospy.Service('/car_motion/stop', Trigger, self._on_stop)
         self.action_server = actionlib.SimpleActionServer(
             '/car_motion/go_to', GoToAction, execute_cb=self._on_go_to, auto_start=False
@@ -218,6 +222,8 @@ class CarMotionNode:
             return dict(
                 state=state,
                 online=snap['online'],
+                path_backend=snap['path_backend'],
+                path_held=snap['path_held'],
                 track_id=snap['track_id'],
                 track_phase=snap['track_phase'],
                 segment=snap['segment'],
@@ -440,6 +446,17 @@ class CarMotionNode:
         finally:
             self.op_lock.release()
 
+    def _resume_path(self, _req):
+        try:
+            with self.state_lock:
+                if (not self.lease_active or self._abort_reason or
+                        time.monotonic() - self.lease_last_at > self.lease_timeout_s):
+                    raise MotionError('无有效行车租约')
+            self.link.resume_path()
+            return TriggerResponse(success=True, message='已请求续走，等待车端复核')
+        except Exception as exc:
+            return TriggerResponse(success=False, message=str(exc))
+
     def _on_stop(self, _req):
         with self.state_lock:
             if self.lease_active:
@@ -529,7 +546,7 @@ class CarMotionNode:
                     state=phase,
                     current_xyyaw=[float(pose[0]), float(pose[1]), float(pose[2])],
                     speed_mps=float(speed),
-                    message='小车移动中' if phase == 'MOVING' else '小车到点停稳复核中',
+                    message={'MOVING': '小车移动中', 'HELD': '遇障停等，须明确恢复'}.get(phase, '小车到点停稳复核中'),
                 ))
 
             kwargs = dict(prepared=prepared[2:]) if use_prepared else {}

@@ -3,7 +3,11 @@
   <arg name="frames" default="$(find car_bridge)/config/map_frame_indoor_fly.yaml"/>
   <arg name="heartbeat_timeout_s" default="0.8"/>
   <arg name="status_rate_hz" default="10.0"/>
+  <arg name="path_backend" default="vendor"/>
+  <arg name="pnc_key" default=""/>
   <node pkg="car_motion" type="car_motion_node" name="car_motion" output="screen">
+    <param name="path_backend" value="$(arg path_backend)"/>
+    <param name="pnc_key" type="str" value="$(arg pnc_key)"/>
     <param name="car_rosbridge" value="$(arg car_rosbridge)"/>
     <param name="frames" value="$(arg frames)"/>
     <param name="heartbeat_timeout_s" value="$(arg heartbeat_timeout_s)"/>

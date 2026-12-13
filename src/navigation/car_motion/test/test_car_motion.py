@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from car_motion import scan_track, track
+from car_motion import orange_path, scan_track, track
 from car_motion.lease_time import status_age
 from car_motion.m65_core import (
     ANDROID_LOC, CUSTOM_PATH, DRIVER, FLOOR, GOAL, GRID, LOC, NAV, ODOM, PLAN, POSE, SCAN, STOP,
@@ -409,6 +409,84 @@ class TrackMotionTests(unittest.TestCase):
                 self.assertFalse(self.link.snapshot()['lap_complete'])
                 self.assertAlmostEqual(self.link.route_progress.progress,
                                        self.link.route_progress.arc[69] / track.LENGTH)
+
+    def test_orange_backend_has_no_automatic_vendor_fallback(self):
+        self.assertIsNone(self.link.orange)
+        with self.assertRaises(ValueError):
+            M65Link('ws://mock', track.MAP_ID, path_backend='typo')
+        with self.assertRaises(ValueError):
+            M65Link('ws://mock', track.MAP_ID, path_backend='orange')
+        self.link.orange = orange_path.Session('0123456789abcdef')
+        self.link.observe(orange_path.STATUS, dict(data=json.dumps(
+            dict(id='', drive=False, ready='', stopped=True, state='IDLE'))), self.now)
+        points = self.prepare('track_lap')
+        with self.assertRaisesRegex(ValueError, '未就绪'):
+            self.run_route('track_lap', points, [])
+        self.assertFalse(self.published)
+
+    def test_orange_session_watchdog_and_replay(self):
+        session = orange_path.Session('0123456789abcdef')
+        msg = dict(poseEntrys=[{}, {}])
+        session.start(msg, dict(drive=True, ready='', stopped=True, state='IDLE'), self.now)
+        self.assertTrue(all(point['session_id'] == session.sid for point in msg['poseEntrys']))
+        old = dict(id='previous', drive=True, state='ARRIVED', stopped=True, seq=7)
+        session.observe(json.dumps(old), self.now)
+        self.assertFalse(session.tick(self.now, self.published.append))
+        self.assertFalse(self.published)
+        state = dict(old, id=session.sid, state='HELD')
+        session.observe(json.dumps(state), self.now)
+        session.tick(self.now, self.published.append)
+        session.observe(json.dumps(state), self.now + .3)
+        with self.assertRaisesRegex(ValueError, '状态超时'):
+            session.tick(self.now + .36, self.published.append)
+        self.assertEqual(len(self.published), 1)
+        self.assertEqual(self.published[0]['topic'], orange_path.HEARTBEAT)
+        with self.assertRaisesRegex(ValueError, '提前到达'):
+            session.observe(json.dumps(dict(state, seq=8, state='ARRIVED', stopped=False)), self.now)
+
+    def test_orange_two_legs_and_explicit_resume(self):
+        self.link.orange = orange_path.Session('0123456789abcdef')
+        session = self.link.orange
+        counter = [0, 0]
+        resumed = []
+        def status(state):
+            counter[0] += 1
+            self.link.observe(orange_path.STATUS, dict(data=json.dumps(
+                dict(id=session.sid, drive=True, stopped=self.link.stopped(), state=state,
+                     ready='', seq=counter[0]))), self.now)
+        status('IDLE')
+        points = self.prepare('track_lap')
+        def tick(_dt):
+            start = 0 if self.link.leg['name'] == 'PBCQ' else track.Q_INDEX
+            leg = 0 if not start else 1
+            if leg > counter[1]:
+                counter[:] = [0, leg]
+            i = counter[0]
+            if not leg and i < 15:
+                self.frame(track.START)
+                status('HELD')
+                if i == 10:
+                    self.laser = np.array([[.55, 0.]])
+                    self.link.latest[SCAN] = self.now, self.laser
+                    with self.assertRaisesRegex(MotionError, '激光障碍'):
+                        self.link.resume_path()
+                    self.laser = np.empty((0, 2))
+                if i == 14:
+                    self.link.resume_path()
+                    resumed.append(self.now)
+                return
+            j = i - (0 if leg else 15)
+            self.frame(track.POINTS[start+min(j,69)], .15 if j < 69 else 0.)
+            status('ARRIVED' if j >= 82 else 'TRACKING')
+        self.clock.sleep.side_effect = tick
+        result = self.link.navigate(track.LENGTH, lambda: None, prepared=('track_lap', points))
+        self.assertTrue(track.at_start(result) and self.link.snapshot()['lap_complete'])
+        paths = [f['msg']['poseEntrys'] for f in self.published if f['topic'] == orange_path.PATH]
+        self.assertEqual([len(p) for p in paths], [70, 70])
+        self.assertNotEqual(paths[0][0]['session_id'], paths[1][0]['session_id'])
+        self.assertEqual(len(resumed), 1)
+        self.assertEqual(sum(f['topic'] == orange_path.RESUME for f in self.published), 1)
+        self.assertFalse(any(f['topic'] in (GOAL, CUSTOM_PATH) for f in self.published))
 
     def test_noop_at_start_then_one_lap_with_tangents_and_verified_stop(self):
         self.prepare('track_start')

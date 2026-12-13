@@ -1,0 +1,415 @@
+// ROS Melodic adapter. Only the watchdog thread can write a velocity to the chassis.
+#include "safety.hpp"
+#include <ros/ros.h>
+#include <geometry_msgs/PoseStamped.h>
+#include <geometry_msgs/Twist.h>
+#include <map_msgs/DriverEntry.h>
+#include <map_msgs/RobotFloorMap.h>
+#include <map_msgs/NavigationStatusResult.h>
+#include <map_msgs/PoseEntryList.h>
+#include <nav_msgs/OccupancyGrid.h>
+#include <nav_msgs/Odometry.h>
+#include <sensor_msgs/LaserScan.h>
+#include <std_msgs/Int16.h>
+#include <std_msgs/Int32.h>
+#include <std_msgs/String.h>
+#include <std_srvs/Trigger.h>
+#include <tf2_ros/transform_listener.h>
+#include <tf2_geometry_msgs/tf2_geometry_msgs.h>
+#include <jsoncpp/json/json.h>
+#include <openssl/sha.h>
+#include <atomic>
+#include <chrono>
+#include <fstream>
+#include <deque>
+#include <iomanip>
+#include <mutex>
+#include <set>
+#include <sstream>
+#include <thread>
+#include <sys/file.h>
+#include <fcntl.h>
+
+namespace {
+using namespace pnc;
+using Clock=std::chrono::steady_clock;
+using String=std_msgs::String;
+using I16=std_msgs::Int16;
+using List=map_msgs::PoseEntryList;
+using Velocity=geometry_msgs::Twist;
+using Laser=sensor_msgs::LaserScan;
+double now() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
+std::string frame(std::string s) { return !s.empty() && s[0]=='/' ? s.substr(1) : s; }
+Pose pose(const geometry_msgs::Point& p,const geometry_msgs::Quaternion& q) {
+    if (!(std::abs(q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w-1)<.01 && std::hypot(q.x,q.y)<.10))
+        throw std::invalid_argument("bad_quaternion");
+    return {p.x,p.y,2*std::atan2(q.z,q.w)};
+}
+std::string digest(const std::vector<int8_t>& data) {
+    unsigned char hash[SHA256_DIGEST_LENGTH];
+    SHA256(reinterpret_cast<const unsigned char*>(data.data()),data.size(),hash);
+    std::ostringstream s;
+    for (auto c:hash) s<<std::hex<<std::setw(2)<<std::setfill('0')<<int(c);
+    return s.str();
+}
+struct Output {
+    std::atomic<bool> exit{false},timed_out{false};
+    std::mutex mutex;
+    ros::Publisher publisher;
+    double expiry=-1,idle_at=-1;
+    Twist value;
+    std::thread worker;
+    std::deque<std::pair<double,Twist>> writes;
+    double last_return=-1;
+    Twist returned{};
+    bool reflected(const Velocity& incoming) {
+        std::lock_guard<std::mutex> l(mutex);
+        if (incoming.linear.y || incoming.linear.z || incoming.angular.x || incoming.angular.y) return false;
+        const double t=now();
+        const bool zeroing=!writes.empty() && writes.back().second.v==0 && writes.back().second.w==0;
+        const Twist u{incoming.linear.x,incoming.angular.z};
+        bool matched=zeroing && t-last_return<.12 && reflectedTwist(u,returned,true) &&
+            std::abs(u.v)+std::abs(u.w)<std::abs(returned.v)+std::abs(returned.w);
+        DriverEnvelope envelope;
+        for (auto it=writes.rbegin(); !matched && it!=writes.rend() && t-it->first<.12; ++it) {
+            envelope.include(it->second);
+            matched=reflectedTwist(u,it->second,zeroing);
+        }
+        if (t-last_return<.12) envelope.decelerating(returned,u);
+        if (!zeroing && !writes.empty()) matched=matched || envelope.permits(u);
+        if (matched) { returned=u; last_return=t; }
+        return matched;
+    }
+    void start(ros::NodeHandle& nh) {
+        publisher=nh.advertise<Velocity>("/cmd_vel",1,false);
+        worker=std::thread([this] {
+            while (!exit.load()) {
+                {
+                    std::lock_guard<std::mutex> l(mutex);
+                    double t=now();
+                    if (expiry>0 && t>expiry) {
+                        timed_out=true;
+                        expiry=-1; idle_at=t+1.;
+                    }
+                    if (expiry>0 || t<idle_at) {
+                        Velocity cmd;
+                        if (expiry>0 && ros::ok() && !timed_out) {
+                            cmd.linear.x=value.v; cmd.angular.z=value.w;
+                        }
+                        writes.emplace_back(t,Twist{cmd.linear.x,cmd.angular.z});
+                        if (writes.size()>8) writes.pop_front();
+                        publisher.publish(cmd);
+                    }
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        });
+    }
+    void update(Twist u, double tick) {
+        std::lock_guard<std::mutex> l(mutex);
+        if (now()-tick>.09 || (expiry>0 && now()>expiry)) timed_out=true;
+        value=u; expiry=tick+.11;
+    }
+    void zero() {
+        std::lock_guard<std::mutex> l(mutex);
+        expiry=-1; idle_at=now()+1.; value={};
+    }
+    ~Output() {
+        if (!worker.joinable()) return;
+        zero();
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        exit=true;
+        worker.join();
+    }
+};
+struct Vehicle {
+    ros::NodeHandle nh;
+    tf2_ros::Buffer tf;
+    tf2_ros::TransformListener listener{tf};
+    std::vector<ros::Subscriber> subs;
+    ros::Publisher status=nh.advertise<String>("/orange_pnc/status",1);
+    ros::Publisher cancel;
+    Output out;
+    const bool drive, laser_only;
+    const std::string key;
+    Json::Value cfg;
+    Pose pos{},rest_pose{};
+    Twist velocity{},cmd{};
+    Grid grid;
+    Stamp poses,odoms,scans[3];
+    std::vector<Pose> clouds[3];
+    double driver_at=-10, manager_at=-10, rest_at=-1, sent=-1, busy=-10, last_tick=-1;
+    double min_gap=100, max_loop=0, last_status=-1, terminal_at=-10;
+    int location=-1, task=-1, emergency=-1, charge=-1, mapping=-1, loc_change=-1;
+    double last_catalog=-10;
+    bool map_ok=false,floor_ok=false,driver_ok=false,walls_ok=false,resume=false,nav=false;
+    std::string state="IDLE",id,reason;
+    std::set<std::string> used;
+    std::unique_ptr<Controller> ctl;
+    Interlock lock;
+    long seq=0,ack=-1,reflections=0;
+    std::string conflict_node;
+    bool running() const { return state=="TRACKING" || state=="HELD" || state=="PENDING"; }
+    template<class T,class F> void sub(const std::string& topic,F fn) {
+        subs.push_back(nh.subscribe<T>(topic,3,boost::function<void(const typename T::ConstPtr&)>(
+            [this,fn](const typename T::ConstPtr& m) {
+                try { fn(*m); } catch(const std::exception& e) { abort(e.what()); }
+            })));
+    }
+    void finish(std::string result,std::string why) {
+        if (running() && drive) out.zero();
+        state=result; reason=why; cmd={}; terminal_at=now(); last_status=-1;
+    }
+    void abort(const std::string& why) {
+        if (!running()) return;
+        finish("FAULT",why);
+        if (drive) { I16 m; m.data=5; cancel.publish(m); }
+    }
+    void other() { busy=now(); abort("other_command"); }
+    void manual(const ros::MessageEvent<Velocity const>& e) { conflict(e,false); }
+    void navigation(const ros::MessageEvent<Velocity const>& e) { conflict(e,true); }
+    void conflict(const ros::MessageEvent<Velocity const>& e,bool is_navigation) {
+        if (e.getPublisherName()==ros::this_node::getName()) return;
+        const auto& u=*e.getMessage();
+        if (!running()) {
+            if (u.linear.x!=0 || u.angular.z!=0) busy=now();
+            return;
+        }
+        // The driver republishes the manual input on its own navigation topic.
+        // Do not whitelist the navigation topic itself or a vendor planner.
+        if (is_navigation && e.getPublisherName()=="/robot_driver" && out.reflected(u)) {
+            ++reflections;
+            return;
+        }
+        conflict_node=e.getPublisherName();
+        other();
+    }
+    bool noWalls() {
+        std_srvs::Trigger srv;
+        Json::Reader rd;
+        Json::Value catalog;
+        if (!ros::service::call("/get_maps",srv) || !srv.response.success ||
+            !rd.parse(srv.response.message,catalog)) return false;
+        for (const auto& f:catalog["floors"])
+            for (const auto& m:f["maps"])
+                if (m["mapId"].asString()==cfg["map_id"].asString() &&
+                    f["floorId"].asString()==cfg["floor_id"].asString())
+                    return m["shapeAreas"].isArray() && m["shapeAreas"].empty();
+        return false;
+    }
+    void readGrid(const nav_msgs::OccupancyGrid& m) {
+        auto& g=cfg["grid"];
+        Pose p=pose(m.info.origin.position,m.info.origin.orientation);
+        map_ok=(frame(m.header.frame_id).empty() || frame(m.header.frame_id)=="map") &&
+            m.info.width==g["width"].asUInt() && m.info.height==g["height"].asUInt() &&
+            std::abs(m.info.resolution-g["resolution"].asDouble())<1e-7 &&
+            std::abs(p.x-g["origin"][0].asDouble())<1e-6 && std::abs(p.y-g["origin"][1].asDouble())<1e-6 &&
+            std::abs(wrap(p.yaw))<1e-5 && digest(m.data)==g["sha256"].asString();
+        if (!map_ok) { abort("grid_change"); return; }
+        grid={int(m.info.width),int(m.info.height),p.x,p.y,m.info.resolution,m.data};
+    }
+    void scan(const Laser& m,int i) {
+        auto source=frame(m.header.frame_id);
+        if (i==0 && (source!="scan" || m.ranges.size()<360 ||
+            std::abs(m.angle_increment)*m.ranges.size()<6.1)) {abort("scan_geometry"); return;}
+        geometry_msgs::TransformStamped ext;
+        try { ext=tf.lookupTransform("base_footprint",source,ros::Time(0)); }
+        catch(const tf2::TransformException&) { abort("scan_tf"); return; }
+        tf2::Transform tr;
+        tf2::fromMsg(ext.transform,tr);
+        if (!poses.fresh(now()) || !(m.range_min>=0 && m.range_max>m.range_min)) {abort("scan_pose"); return;}
+        std::vector<Pose> hit;
+        const double c=std::cos(pos.yaw),s=std::sin(pos.yaw);
+        size_t count=0;
+        for (size_t j=0;j<m.ranges.size();j++) {
+            double r=m.ranges[j], a=m.angle_min+j*m.angle_increment;
+            if (!std::isfinite(a) || !std::isfinite(r) || r<=m.range_min || r>=m.range_max) continue;
+            ++count;
+            if (r>6.) continue;
+            auto q=tr*tf2::Vector3(r*std::cos(a),r*std::sin(a),0);
+            hit.push_back({pos.x+c*q.x()-s*q.y(),pos.y+s*q.x()+c*q.y(),0});
+        }
+        if ((i==0 && count<100) || (i>0 && !count)) { abort("bad_ranges"); return; }
+        if (scans[i].update(m.header.stamp.toSec(),ros::Time::now().toSec(),now())) clouds[i].swap(hit);
+    }
+    std::string ready() const {
+        double t=now();
+        if (!driver_ok || t-driver_at>.25) return "driver";
+        if (emergency!=32 || charge!=41 || mapping!=0) return "emergency_charge_map";
+        if (location!=10 || (loc_change!=-1 && loc_change!=3 && loc_change!=13)) return "localization";
+        if ((task!=2 && task!=83) || nav || t-manager_at>2.5 || t-busy<2) return "other_activity";
+        if (!map_ok) return "map_hash";
+        if (!floor_ok) return "floor_id";
+        if (!walls_ok) return "walls_unverified";
+        if (!poses.fresh(t) || !odoms.fresh(t) || !scans[0].fresh(t)) return "stale_sensor";
+        for (int i=1;i<=2;i++)
+            if ((!laser_only || scans[i].rx>0) && !scans[i].fresh(t)) return "camera_scan";
+        if (!valid(pos) || !std::isfinite(velocity.v+velocity.w) || std::abs(velocity.v)>.20 ||
+            std::abs(velocity.w)>.55 || velocity.v<-.035) return "unexpected_velocity";
+        if (drive && (out.timed_out || out.publisher.getNumSubscribers()==0)) return "output_unavailable";
+        return "";
+    }
+    void path(const List& msg) {
+        if (running()) { abort("second_path"); return; }
+        if (msg.poseEntrys.empty()) return;
+        auto sid=msg.poseEntrys[0].session_id;
+        if (sid.size()>96 || sid.find(key+"-")!=0 || used.count(sid)) return;
+        id=sid; used.insert(id); ctl.reset(); state="PENDING"; reason=""; sent=now();
+        lock={}; resume=false; ack=-1; min_gap=100;
+        std::string why=ready();
+        if (!why.empty()) {finish("REJECTED",why); return;}
+        if (rest_at<0 || sent-rest_at<2 || sent-terminal_at<1.1) {finish("REJECTED","not_at_rest");return;}
+        std::vector<Point> pts;
+        for (const auto& e:msg.poseEntrys) {
+            if (e.session_id!=id) { finish("REJECTED","different_session");return; }
+            pts.emplace_back(pose(e.position,e.orientation),e.point_line_speed,e.point_angular_speed);
+        }
+        ctl.reset(new Controller(Path(pts)));
+        if (dist(pos,pts.front())>.05 || std::abs(wrap(pos.yaw-pts[0].yaw))>pi/36 ||
+            !gridClear(grid,ctl->path)) { finish("REJECTED","start_or_map");return; }
+        last_status=-1;
+    }
+    void heartbeat(const String& msg) {
+        std::istringstream in(msg.data);
+        std::string sid; long challenge;
+        if (running() && in>>sid>>challenge && sid==id && challenge>ack && challenge<=seq &&
+            seq-challenge<=2) { ack=challenge; lock.heartbeat=now(); }
+    }
+    void update() {
+        double tick=now();
+        if (last_tick>0 && tick-last_tick>.12) abort("control_overrun");
+        last_tick=tick;
+        if (std::abs(velocity.v)>.01 || std::abs(velocity.w)>.05 || !odoms.fresh(tick) ||
+            !poses.fresh(tick) || dist(pos,rest_pose)>.015 || std::abs(wrap(pos.yaw-rest_pose.yaw))>.035)
+            rest_at=-1;
+        else if (rest_at<0) rest_at=tick;
+        if (rest_at<0) rest_pose=pos;
+        // A latched wall_update is normal on subscription. Re-read the actual
+        // catalog only while idle. Never block an active controller on a service.
+        if (!running() && floor_ok && map_ok && !walls_ok && tick-last_catalog>=2 && rest_at>=0) {
+            last_catalog=tick; walls_ok=noWalls();
+            return;
+        }
+        if (running()) {
+            std::string why=ready();
+            if (!why.empty()) abort(why);
+            else if (tick-sent>45) abort("leg_timeout");
+            else if (state=="PENDING" && lock.heartbeat<0) {
+                if (tick-sent>1.) abort("no_heartbeat");
+            } else if (state=="PENDING" && (!ctl || dist(pos,ctl->path.p.front())>.05 ||
+                std::abs(wrap(pos.yaw-ctl->path.p.front().yaw))>pi/36 || rest_at<0 || tick-rest_at<2)) {
+                abort("moved_before_start");
+            } else run(tick);
+        }
+        max_loop=std::max(max_loop,now()-tick);
+        if (tick-last_status>=.049) {
+            Json::Value j;
+            j["id"]=id; j["state"]=state; j["reason"]=reason; j["ready"]=ready();
+            j["reflections"]=Json::Int64(reflections); j["conflict_node"]=conflict_node;
+            j["floor_ok"]=floor_ok; j["map_ok"]=map_ok; j["walls_ok"]=walls_ok;
+            j["seq"]=Json::Int64(++seq); j["drive"]=drive; j["laser_only"]=laser_only;
+            j["stopped"]=rest_at>=0 && tick-rest_at>=2;
+            j["v"]=cmd.v; j["w"]=cmd.w; j["min_gap_m"]=min_gap;
+            j["max_ms"]=max_loop*1000; j["stamp"]=ros::Time::now().toSec();
+            if (ctl) { j["s"]=ctl->s; j["cross"]=ctl->error.lateral; j["phase"]=int(ctl->phase); }
+            String report; report.data=Json::FastWriter().write(j); status.publish(report); last_status=tick;
+        }
+    }
+    void run(double tick) {
+        if (tick-lock.heartbeat>.30) { abort("heartbeat"); return; }
+        std::vector<Pose> obs;
+        for (const auto& cloud:clouds) obs.insert(obs.end(),cloud.begin(),cloud.end());
+        bool obstacle=blocked(ctl->path,ctl->s,pos,obs);
+        double gap=brakeClearance(grid,obs,pos,velocity,cmd);
+        min_gap=std::min(min_gap,gap);
+        if (gap<0) { abort("brake_map"); return; }
+        bool release=resume && rest_at>=0 && tick-rest_at>=2;
+        resume=false;
+        if (lock.stop(tick,false,obstacle || gap<=margin+.01,release)) {
+            state="HELD"; ctl->pause(); cmd={};
+        } else {
+            state="TRACKING";
+            cmd=ctl->step(tick,pos,velocity);
+            if (ctl->phase==Phase::fault) {abort(ctl->fault);return;}
+            if (ctl->phase==Phase::arrived && rest_at>=0 && tick-rest_at>=2) {
+                finish("ARRIVED",""); return;
+            }
+            if (brakeClearance(grid,obs,pos,velocity,cmd)<=margin+.01) {
+                lock.hold(); ctl->pause(); state="HELD"; cmd={};
+            }
+        }
+        if (drive) out.update(cmd,tick);
+    }
+    Vehicle(const char* file,std::string k,bool enable,bool laser) : drive(enable),laser_only(laser),key(k) {
+        std::ifstream f(file);
+        if (key.size()<12 || !(f>>cfg) || !cfg["grid"].isObject()) throw std::runtime_error("config");
+
+        sub<map_msgs::RobotFloorMap>("/current_floormap",[this](const auto&m){
+            floor_ok=std::to_string(m.mapId)==cfg["map_id"].asString() &&
+                     std::to_string(m.floorId)==cfg["floor_id"].asString();
+            if (!floor_ok) {walls_ok=false;abort("map_change");}
+        });
+        sub<nav_msgs::OccupancyGrid>("/map",[this](const auto&m){readGrid(m);});
+        sub<geometry_msgs::PoseStamped>("/tracked_pose",[this](const auto&m){
+            if (frame(m.header.frame_id)!="map") {abort("frame");return;}
+            if (poses.update(m.header.stamp.toSec(),ros::Time::now().toSec(),now()))
+                pos=pose(m.pose.position,m.pose.orientation);
+        });
+        sub<nav_msgs::Odometry>("/raw_odom",[this](const auto&m){
+            if (frame(m.child_frame_id)!="base_footprint") {abort("odom_frame");return;}
+            if (odoms.update(m.header.stamp.toSec(),ros::Time::now().toSec(),now()))
+                velocity={m.twist.twist.linear.x,m.twist.twist.angular.z};
+        });
+        sub<map_msgs::DriverEntry>("/driver_info",[this](const auto&m){
+            driver_at=now();
+            driver_ok=m.MotorInitStatus==1 && !m.MotorEnabled && !m.EmergencyStatus && !m.Shutdown &&
+                !m.LeftAlarm && !m.RightAlarm && !m.MoveAlarm && !m.StopAlarm && !m.ChargeStatus && m.Power>=20;
+            if (!driver_ok) abort("driver");
+        });
+        sub<I16>("/androidmsg_emergencystatus",[this](const auto&m){emergency=m.data;if(emergency!=32)abort("estop");});
+        sub<I16>("/androidmsg_chargestatus",[this](const auto&m){charge=m.data;if(charge!=41)abort("charging");});
+        sub<I16>("/androidmsg_locationstatus",[this](const auto&m){location=m.data;if(location!=10)abort("lost");});
+        sub<I16>("/location_status",[this](const auto&m){loc_change=m.data;if(m.data!=3&&m.data!=13)abort("lost");});
+        sub<I16>("/map_status",[this](const auto&m){mapping=m.data;if(mapping!=0)abort("mapping");});
+        sub<I16>("/androidmsg_navigationstatus",[this](const auto&m){task=m.data;manager_at=now();if(task!=2&&task!=83)other();});
+        sub<map_msgs::NavigationStatusResult>("/navigation_status",[this](const auto&m){nav=m.status==1;if(nav)other();});
+        sub<geometry_msgs::PoseStamped>("/move_base_simple/goal",[this](const auto&){other();});
+        sub<List>("/custom_path",[this](const auto&){other();});
+        sub<I16>("/navi_stop",[this](const auto&){abort("external_stop");});
+        sub<I16>("/task_op",[this](const auto&){other();});
+        sub<std_msgs::Int32>("/wall_update",[this](const auto&){walls_ok=false;abort("wall_change");});
+        sub<Laser>("/scan",[this](const auto&m){scan(m,0);});
+        sub<Laser>("/camera01_scan",[this](const auto&m){scan(m,1);});
+        sub<Laser>("/camera02_scan",[this](const auto&m){scan(m,2);});
+        subs.push_back(nh.subscribe("/cmd_vel",5,&Vehicle::manual,this));
+        subs.push_back(nh.subscribe("/navi_cmd_vel",5,&Vehicle::navigation,this));
+        sub<List>("/orange_pnc/path",[this](const auto&m){path(m);});
+        sub<String>("/orange_pnc/heartbeat",[this](const auto&m){heartbeat(m);});
+        sub<String>("/orange_pnc/resume",[this](const auto&m){if(state=="HELD" && m.data==id)resume=true;});
+        sub<String>("/orange_pnc/stop",[this](const auto&){abort("cancel");});
+        if (drive) {cancel=nh.advertise<I16>("/navi_stop",1); out.start(nh);}
+    }
+};
+}
+int main(int argc,char**argv) {
+    if (argc<3 || argc>5) return 2;
+    bool enable=false,laser=false;
+    for(int i=3;i<argc;i++) {
+        if (std::string(argv[i])=="--enable-output") enable=true;
+        else if (std::string(argv[i])=="--supervised-laser-only") laser=true;
+        else return 2;
+    }
+    int fd=open("vehicle.lock",O_CREAT|O_RDWR|O_NOFOLLOW,0600);
+    if (fd<0 || flock(fd,LOCK_EX|LOCK_NB)!=0) return 3;
+    ros::init(argc,argv,"orange_pnc",ros::init_options::AnonymousName);
+    try {
+        Vehicle node(argv[1],argv[2],enable,laser);
+        auto next=Clock::now();
+        while (ros::ok()) {
+            ros::spinOnce(); node.update();
+            next+=std::chrono::milliseconds(20);
+            std::this_thread::sleep_until(next);
+            if (Clock::now()>next+std::chrono::milliseconds(20)) next=Clock::now();
+        }
+    } catch(const std::exception& e) { ROS_ERROR("%s",e.what()); return 1; }
+}
