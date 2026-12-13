@@ -361,7 +361,14 @@ class StackConsoleHttpTests(unittest.TestCase):
             stack_mgr.tick()
             task = next(t for t in self.data["tasks"] if t["id"] == "tether_test7")
             scan = dict(id="7"*32, taskId=task["id"], mapKey=self.map_key, attachBase=True, confirmAuto=True,
-                        trackId=task["carTrack"]["track_id"], scanSaveFrames="all")
+                        trackId=task["carTrack"]["track_id"], scanSaveFrames="all", pncMode="laser")
+            self.assertEqual(post("/task/submit", scan)[0], 409)
+            _TelemetryStub.stack_health["car_motion"]["pnc"].update(
+                track_id="", supported_track_ids=[track["trackId"], scan["trackId"]])
+            with opener.open(base + "/telemetry?epoch=scan", timeout=3) as resp:
+                self.assertTrue(json.load(resp)["stackHealth"]["car_motion"]["pnc"]["ready"])
+            self.assertEqual(post("/task/submit", dict(scan, pncMode="full"))[0], 409)
+            self.assertEqual(post("/task/submit", {k: v for k, v in scan.items() if k != "pncMode"})[0], 400)
             for invalid in (dict(trackId=track["trackId"]), dict(scanSaveFrames="invalid"), dict(carMode="path"),
                             dict(attachBase=False), dict(vertical=dict(task["fixedParameters"], hold=9))):
                 with self.subTest(invalid=invalid):
@@ -369,6 +376,7 @@ class StackConsoleHttpTests(unittest.TestCase):
             code, response = post("/task/submit", scan)
             self.assertEqual(code, 202, response)
             stored = board_tasks.get_record(scan["id"])
+            self.assertEqual(stored["pncMode"], "laser")
             self.assertEqual(stored["bagPrefix"], "tether_test7")
             self.assertTrue(stored["expectCarBag"])
             self.assertEqual(stored["vertical"], task["fixedParameters"])

@@ -17,7 +17,9 @@ class LimitsTest(unittest.TestCase):
         for reason, (code, source) in PNC_FAULTS.items():
             self.assertTrue(can_abort(code))
             self.assertEqual(PRIMARY[source], code, reason)
-        for advisory in ('HELD', 'REJECTED', 'leg_timeout', 'not_at_rest'):
+        for reason, expected in (('brake_map', 'E10'), ('other_command', 'E07'), ('heartbeat', 'E08')):
+            self.assertEqual(PNC_FAULTS[reason][0], expected)
+        for advisory in ('HELD', 'REJECTED', 'leg_timeout', 'not_at_rest', 'other_activity'):
             self.assertNotIn(advisory, PNC_FAULTS)
 
     def test_snapshot_and_mismatch(self):
@@ -79,7 +81,7 @@ class LimitsTest(unittest.TestCase):
         values = snapshot()['values']
         follow, car = values['follow'], values['car']
         self.assertEqual((review_level('M20'), review_level('M27')), ('I01', 'W02'))
-        # The fixed parking reference and the nominal P tolerance are separate checks.
+        # The fixed parking reference and the nominal P/P2 tolerance are separate checks.
         self.assertLess(car['rest_pose_m'], car['station_xy_m'])
         self.assertLess(car['rest_yaw_deg'], car['station_yaw_deg'])
         self.assertLessEqual(follow['dispatch_settle_s'], follow['dispatch_timeout_s'])

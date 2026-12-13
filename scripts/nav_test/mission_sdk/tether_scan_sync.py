@@ -1,5 +1,6 @@
 """Two parked shelf scans with one interlocked, shelf-facing roof transfer."""
-from orange_gates import LIMITS
+from orange_gates import LIMITS, snapshot
+from orange_gates.events import ClearanceStop, build_fault_summary, clearance_event, format_error, format_warning
 from argparse import Namespace
 from functools import partial
 import json
@@ -20,13 +21,23 @@ from nav_tether_test3 import ROUTE_MIN_ABOVE_ROOF, SHELF_YAW_DEG, UPPER_Z
 from nav_tether_test4 import TetherScanMission
 from vertical_profile import MAX_MAP_Z, TETHER_SCAN_SYNC, validate_web
 from .roof_follow import RoofFollow, TRACK_SAMPLE_COLUMNS, odom_heading
-from .runtime import MissionAbort, say
+from .car import TrackNotReady
+from .runtime import CarControlFault, MissionAbort, say
 from .tether_sync import FollowSupport
 from .tether_track import FixedRouteSupport, prepare_track, start_error
 from .trip_grid import TripGrid
 
 
-def prepare_transfer(car, call, *, preview):
+def prepare_transfer(car, call, *, preview, guard=None):
+    # The last vendor velocity frame can outlive its arrival. Keep supervising
+    # the P1 lease while OrangePNC waits for the vendor to relinquish control.
+    if preview and car.sent and guard is not None:
+        deadline = time.monotonic() + LIMITS['readiness']['service_wait_s']
+        while (car.backend._fresh_status().get('pnc') or {}).get('reason') == 'other_activity':
+            guard()
+            if time.monotonic() >= deadline:
+                raise TrackNotReady('原厂归位后 OrangePNC 尚未取得控制权')
+            time.sleep(.04)
     start, report = prepare_track(car, 'scan_transfer', call, route=route)
     if report.get('preview_only') is not preview:
         raise MissionAbort('转场预检与本趟执行阶段不一致')
@@ -51,8 +62,9 @@ class TetherScanSyncMission(FixedRouteSupport, FollowSupport, TetherScanMission)
     def _parameters(self, params, hover_s, delay_s):
         return validate_web(self.task, dict(params, hover=hover_s, delay=delay_s))
 
-    def __init__(self, **kwargs):
+    def __init__(self, *, pnc_mode=None, **kwargs):
         super().__init__(**kwargs)
+        self.pnc_mode = self.car.backend.expected_pnc_mode = pnc_mode
         self.grid = TripGrid(self.drone.cfg['map_id'], self.out_dir, self.task)
         self.follow = RoofFollow(self.drone, self.car, self.params['height'], check_service=self.grid.check_name)
         self.follow.track_heading = True
@@ -99,7 +111,7 @@ class TetherScanSyncMission(FixedRouteSupport, FollowSupport, TetherScanMission)
                 xy = float(cached)
             if not math.isfinite(relative_z):
                 relative_z = None
-        payload = dict(track_id=route.TRACK_ID, run_seq=self.run_seq, stage=stage, ready=stage == 'WAIT_ARM',
+        payload = dict(track_id=route.TRACK_ID, pnc_mode=self.pnc_mode, run_seq=self.run_seq, stage=stage, ready=stage == 'WAIT_ARM',
                        lease_id=self.car.backend.lease_id if self.reserved else None,
                        xy_error_m=xy, relative_z_m=relative_z, landing_attempt=len(flight.get('landing_attempts', [])),
                        scan_ok=sum(s['status'] == 'success' for s in scans),
@@ -110,6 +122,8 @@ class TetherScanSyncMission(FixedRouteSupport, FollowSupport, TetherScanMission)
             pass  # best-effort status only
 
     def _on_abort(self, reason):
+        if self.transferring and self.car.report and self.journal.flight is not None:
+            self.journal.flight['m65'] = self.car.report
         try:
             self._publish('ABORTED')
         finally:
@@ -152,13 +166,16 @@ class TetherScanSyncMission(FixedRouteSupport, FollowSupport, TetherScanMission)
                 raise MissionAbort('本趟扫码车位租约已失效')
             if self.right:
                 self.car.landing_allowed()
-            elif not self.car.sent and status.get('state') != 'READY':
-                raise MissionAbort('P1 转场准备状态已失效')
+            elif not self.car.sent:
+                if status.get('state') != 'READY' or status.get('path_backend') != 'orange':
+                    raise MissionAbort('P1 转场准备状态已失效')
+                if phase != 'WAIT_ARM' and not self._lease_confirmed():
+                    raise MissionAbort('OrangePNC 转场就绪或本趟模式已失效')
         stage = self.stage
         if phase == 'WAIT_ARM':
             self._ground_check()
             carried = self.follow.check_carried(self.home[2])
-            if self._waiting_clearance(carried is not False):
+            if self._waiting_clearance(carried is not False and self.reserved and self._lease_confirmed()):
                 stage = 'TAKEOFF' if self.drone.s.fcu.armed else 'WAIT_ARM'
             else:
                 stage = 'VERIFY'
@@ -175,7 +192,9 @@ class TetherScanSyncMission(FixedRouteSupport, FollowSupport, TetherScanMission)
     def _reserve(self, *, preview):
         self.reserved = False
         start, report = prepare_transfer(self.car, partial(self.drone.service_call, guard=self.ctx.guard),
-                                         preview=preview)
+                                         preview=preview, guard=self.ctx.guard)
+        self.pnc_mode = report['pnc_mode']
+        self.journal.flight.update(pnc_mode=self.pnc_mode, pnc_version=report['pnc_version'])
         self._wait(self._lease_confirmed, LIMITS['car']['action_sync_s'], '未确认本趟 P1 转场租约', source='M27')
         self.reserved = True
         distance = float(np.linalg.norm(start[:2] - self.car0[:2]))
@@ -307,6 +326,14 @@ class TetherScanSyncMission(FixedRouteSupport, FollowSupport, TetherScanMission)
         self._record_follow()
         self.journal.save()
 
+    def _roof_odom(self):
+        # P2 was measured once at the end of the transfer. Keep the landing
+        # target fixed while live pose and lease checks supervise the station.
+        if self.right:
+            r, t = self.drone.reference
+            return r.T @ (self._roof_map(self.car0) - t)
+        return super()._roof_odom()
+
     def _pre_land_check(self):
         if not self.right or not self.reserved or not route.at_end(self.car.check()):
             raise MissionAbort('未确认本趟 P2，禁止降落')
@@ -327,7 +354,7 @@ class TetherScanSyncMission(FixedRouteSupport, FollowSupport, TetherScanMission)
         self._scan_pair(2)
         self.camera_ready = False
         self._publish('RETURN')
-        pose = self.car.check()
+        pose = self.car0
         landing_yaw = odom_heading(self.car.car_from_odom, pose[2] + self.car.roof_yaw_offset)
         self.journal.flight.update(return_goal_map=self._roof_map(pose).tolist(), landing_yaw_odom=landing_yaw)
         self._return_and_land(self._roof_odom(), landing_yaw)
@@ -351,7 +378,7 @@ def run_car_only(args):
         out = Path(trip_directory(args.out, 'tether_test7_car'))
         car = CarSkill.from_base(args.frames, task_id='tether_test7_car', prepared_motion=True)
         log = dict(track_id=route.TRACK_ID, grid_sha256=route.GRID['sha256'], start_wall=time.time(),
-                   stages=[], end='ABORTED')
+                   stages=[], end='ABORTED', thresholds=snapshot(), pnc_mode='car')
 
         def guard():
             if rospy.is_shutdown():
@@ -381,7 +408,8 @@ def run_car_only(args):
                 raise MissionAbort('空车未到达 P1')
             log['start_error'] = start_error(start, route.START)
             for preview in (True, False):
-                _, report = prepare_transfer(car, call, preview=preview)
+                _, report = prepare_transfer(car, call, preview=preview, guard=guard)
+                log['pnc_version'] = report['pnc_version']
                 log['stages'].append(report)
             parked = car.go_to(guard, distance=route.LENGTH)
             report.update(car.report)
@@ -398,8 +426,20 @@ def run_car_only(args):
             if preparing:
                 log['stop'] = car.stop_and_verify()
                 say(log['stop'])
+            if car.sent and log['stages']:
+                log['stages'][-1].update(car.report)
+            if isinstance(exc, CarControlFault):
+                log['errors'] = [dict(exc.event, phase='scan_transfer')]
+                say(format_error(exc.event))
+            if isinstance(exc, ClearanceStop):
+                log['car_clearance_stop'] = clearance_event(exc, 'scan_transfer' if log['stages'] else 'scan_start')
+                say(format_error(log['car_clearance_stop']))
+            if isinstance(exc, TrackNotReady):
+                say(format_warning('M27', str(exc), actual='拒绝'))
             raise
         finally:
             car.close()
             log['end_wall'] = time.time()
+            log['warnings'] = [item for stage in log['stages'] for item in stage.get('warnings', [])]
+            log['fault_summary'] = build_fault_summary(log)
             (out / 'car_track.json').write_text(json.dumps(log, ensure_ascii=False, allow_nan=False))

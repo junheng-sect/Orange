@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 import rospy
 from car_bridge.calib import load, yaw
-from car_motion import scan_track as route
+from car_motion import orange_path, scan_track as route
 from drone_navigation.core import wrap
 from mission_sdk.runtime import MissionAbort
 from mission_sdk.tether_scan_sync import TetherScanSyncMission
@@ -51,6 +51,7 @@ class ScanSyncTests(FourPointFlightFixture, unittest.TestCase):
             backend.start_heartbeat = Mock()
             backend.report = {}
             h.lease = {}
+            mode_name = 'full' if scenario == 'full' else 'laser'
 
             def targets(i):
                 origin = np.asarray(mission.route[i][1])
@@ -85,12 +86,22 @@ class ScanSyncTests(FourPointFlightFixture, unittest.TestCase):
                 transfer = mode == 'scan_transfer'
                 goal = route.END if transfer else route.START
                 h.lease = dict(lease_active=True, lease_id=lease_id, track_id=route.TRACK_ID,
-                               track_phase=mode, state='READY', allow_landing=False)
+                               track_phase=mode, state='READY', allow_landing=False,
+                               path_backend='orange' if transfer else 'vendor',
+                               pnc=dict(owned=True, ready=True, mode=mode_name, laser_only=mode_name == 'laser',
+                                        track_id=route.TRACK_ID))
                 status()
                 h.preps.append((mode, lease_id, h.clock.time()))
                 report = dict(mode=mode, track_id=route.TRACK_ID, already_at_start=True,
+                              path_backend=h.lease['path_backend'], pnc_version=orange_path.VERSION,
+                              pnc_mode=mode_name, laser_only=mode_name == 'laser',
                               preview_only=transfer and (len(h.preps) == 2 or scenario == 'expired'),
                               plan_xyyaw=(route.POINTS if transfer else np.array([h.at, goal])).tolist())
+                if transfer and len(h.preps) == 3:
+                    if scenario == 'vendor':
+                        report['path_backend'] = 'vendor'
+                    if scenario == 'mode_changed':
+                        report.update(pnc_mode='full', laser_only=False)
                 return SimpleNamespace(success=True, start_xyyaw=h.at, goal_xyyaw=goal, report_json=json.dumps(report))
             backend.prepare_motion = prepare
 
@@ -144,6 +155,8 @@ class ScanSyncTests(FourPointFlightFixture, unittest.TestCase):
                 h.at[0] += .07
             if scenario == 'lost' and h.state.phase == 'WAIT_ARM':
                 h.lease['lease_active'] = False
+            if scenario == 'pnc_lost' and h.runner.stage == 'SCAN_LEFT':
+                h.lease['pnc']['ready'] = False
             if scenario == 'parking' and h.runner.stage == 'SCAN_RIGHT':
                 h.lease['stopped'] = False
             if (scenario == 'retry' and h.land_calls == 1 and h.land_state == 'DESCENDING'
@@ -178,6 +191,11 @@ class ScanSyncTests(FourPointFlightFixture, unittest.TestCase):
         m.follow.start.assert_called_once()
         m.follow.finish.assert_called_once()
 
+    def test_full_mode(self):
+        h, ok = self.run_scan('full')
+        self.assertTrue(ok, h.runner.journal.flight.get('reason'))
+        self.assertEqual(h.runner.journal.flight['pnc_mode'], 'full')
+
     def test_p2_retry_does_not_go_back_to_p1(self):
         h, ok = self.run_scan('retry')
         self.assertTrue(ok, h.runner.journal.flight.get('reason'))
@@ -187,6 +205,8 @@ class ScanSyncTests(FourPointFlightFixture, unittest.TestCase):
     def test_interlocks(self):
         for scenario, message, dispatched in [('lost', '租约', False), ('shift', '偏移', False),
                                               ('blocked', '净空', False), ('expired', '执行阶段', False),
+                                              ('vendor', 'OrangePNC', False), ('mode_changed', 'OrangePNC', False),
+                                              ('pnc_lost', 'OrangePNC', False),
                                               ('obstacle', '转场障碍', True), ('bad_end', 'P2', True),
                                               ('parking', '停车', True)]:
             with self.subTest(scenario=scenario):

@@ -141,7 +141,7 @@ def catalog(root, cache=None, board=False):
                                   carTrack=transfer, fixedParameters=values,
                                   scanSaveFramesOptions=list(vertical_profile.SCAN_SAVE_FRAMES_VALUES),
                                   scanSaveFramesDefault='off',
-                                  route='上锁随车到 P1，人工解锁起飞 0.70 m。停车精扫左下、左上，回车顶上方以地图高度 1.35 m 随车直移至 P2，停稳后精扫右上、右下。',
+                                  route='上锁随原厂导航到 P1，人工解锁起飞 0.70 m。停车精扫左下、左上，回车顶上方以地图高度 1.35 m 跟随 OrangePNC 直移至 P2，停稳后精扫右上、右下。',
                                   finish='全程按标签去重，读码失败原位补扫一次。回 P2 车顶对准后慢降，偏离且满足重试条件时最多再降 3 次。着地上锁后回 POSCTL。'))
     data['tasks'].append(dict(id=CONTINUOUS_FOLLOW, label='连续跟随', title='多段车机连续跟随',
                               mapId=vertical_profile.MAP, automatic=True, fixed=False, points=[], stops=[],
@@ -174,8 +174,10 @@ def task_for(data, task_id, map_key):
 
 
 def check_track(body, task):
-    if 'pncMode' in body and (task['id'] != vertical_profile.TETHER_TRACK or body['pncMode'] not in ('full', 'laser')):
-        raise ValueError('仅系留 test6 接受载机 OrangePNC 模式')
+    if task['id'] == vertical_profile.TETHER_SCAN_SYNC and 'pncMode' not in body:
+        raise ValueError('请重新确认 test7 载机 OrangePNC 模式')
+    if 'pncMode' in body and (task['id'] not in TRACK_TASKS or body['pncMode'] not in ('full', 'laser')):
+        raise ValueError('系留 test6、test7 仅接受载机 OrangePNC 模式')
     if task['id'] in TRACK_TASKS:
         if body.get('trackId') != task['carTrack']['track_id']:
             raise ValueError(task['label'] + ' 路线版本不匹配，请核对车图和任务配置')
@@ -402,7 +404,7 @@ class Dispatch:
             if (not stack.get("online") or not stack.get("boot") or not stack.get("canOperate")
                     or task['attachProfile'] not in (stack.get("readyProfiles") or [])):
                 raise TaskConflict("附着派发需要在线且空闲的就绪底座；未排队，请刷新后重新确认")
-            if task['id'] == vertical_profile.TETHER_TRACK:
+            if task['id'] in TRACK_TASKS:
                 car = ((stack.get('modules') or {}).get('car_motion') or {}).get('ros') or {}
                 pnc = car.get('pnc') or {}
                 if not vertical_profile.flight_pnc_ready(pnc, task['carTrack']['track_id'], body.get('pncMode', 'full')):

@@ -140,9 +140,9 @@ class StackManager:
 
     def pnc(self, body):
         if (not isinstance(body, dict) or set(body) != {"operation", "taskId", "confirmed"}
-                or body.get("taskId") != "tether_test6" or body.get("confirmed") is not True
+                or body.get("taskId") not in ("tether_test6", "tether_test7") or body.get("confirmed") is not True
                 or body.get("operation") not in ("full", "laser", "car", "release")):
-            raise ValueError("请在 test6 页面确认 OrangePNC 地面操作")
+            raise ValueError("请在 test6 或 test7 页面确认 OrangePNC 地面操作")
         return self._call_mutation("stack_pnc", dict(operation=body["operation"]))
 
     def up(self, body):

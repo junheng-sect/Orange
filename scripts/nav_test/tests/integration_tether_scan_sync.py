@@ -5,7 +5,12 @@ Real car_motion, flight gateway, transfer orchestration and ROS services. The
 vehicle socket, FCU telemetry, planner terminal samples, grid and winch are
 synthetic. No camera or physical flight/tether dynamics are exercised.
 """
+import json
 import math
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from types import SimpleNamespace
 
 import numpy as np
@@ -26,7 +31,7 @@ from mission_sdk.drone import DroneSkill
 from mission_sdk.roof_follow import RoofFollow
 from mission_sdk.runtime import MissionAbort, MissionContext
 from orange_gates.events import WarnTracker
-from mission_sdk.tether_scan_sync import TetherScanSyncMission, prepare_transfer, release_scan
+from mission_sdk.tether_scan_sync import TetherScanSyncMission, prepare_transfer, release_scan, run_car_only
 from mission_sdk.tether_track import prepare_track
 from nav_forward import yaw_of
 from nav_tether_test3 import SHELF_YAW_DEG, UPPER_Z
@@ -122,6 +127,7 @@ def transfer_fixture(fake, car, preview, gateway, status, home, parked, seq, inj
     mission.scanner = SimpleNamespace(preflight_stream_problem=lambda _: '')
     mission.status = rospy.Publisher('/tether_test7/status', String, queue_size=1)
     mission.run_seq, mission.car0, mission.shelf_yaw = seq, parked, SHELF_YAW
+    mission.pnc_mode = fake.pnc_mode
     mission.home = mission.home_map = home
     mission.prepared = mission.reserved = mission.at_start = True
     mission._recovering = mission.transferring = mission.right = mission.camera_ready = mission.roof_approach = False
@@ -185,7 +191,10 @@ def simulate(fake, car):
                     assert result['first_fault']['source'] == 'roof_follow'
                     assert '已复核停车' in result['car_abort_stop'] and fake.v == 0. and fake.stop_count
                     wait(lambda: gateway.vertical_aborted and not gateway.running and np.linalg.norm(gateway.hold_v) < .001)
-                    assert len(fake.paths) == 2 and fake.paths[0] == fake.paths[1]
+                    assert len(fake.paths) == 2
+                    assert fake.paths[0][0]['session_id'] != fake.paths[1][0]['session_id']
+                    assert all(dict(a, session_id='') == dict(b, session_id='')
+                               for a, b in zip(*fake.paths)) and len(fake.paths[1]) == 31
                     print('Obstacle during repeated transfer: gateway and M65 stopped; no new goal', flush=True)
                     continue
                 assert not inject and route.at_end(car.check()) and client.landing_allowed()
@@ -193,6 +202,10 @@ def simulate(fake, car):
                 assert not client.prepare_motion(mode='scan_release', distance=route.LENGTH, lease_id=token).success
                 assert not client.prepare_motion(mode='scan_start', distance=route.LENGTH, lease_id='other#1').success
                 assert len(fake.paths) == 1 and len(fake.paths[0]) == 31
+                assert client.report['path_backend'] == 'orange' and client.report['pnc_mode'] == fake.pnc_mode
+                leg, = client.report['legs']
+                assert leg['name'] == 'P1P2' and leg['path_echo'] and leg['pnc_state'] == 'ARRIVED'
+                assert leg['heartbeat_count'] > 0 and client.status['scan_complete']
                 rows = np.array(mission.follow.samples)
                 np.testing.assert_allclose(rows[:, 9:11], SHELF_YAW, atol=1e-6)
                 np.testing.assert_allclose(rows[:, 13] + ROOF_Z, UPPER_Z, atol=1e-6)
@@ -220,5 +233,25 @@ def simulate(fake, car):
                 mission.status.unregister()
 
 
+def simulate_empty(fake, car):
+    # The private master and the mock client already exist. Keep the real CLI
+    # orchestration, lease, action, report and release, without opening another link.
+    with TemporaryDirectory() as out, patch('rospy.init_node'), patch.object(
+            type(car), 'from_base', return_value=car):
+        assert run_car_only(SimpleNamespace(out=out, frames='fixture')) == 0
+        report = json.loads((Path(out) / 'car_track.json').read_text())
+        start, preview, transfer = report['stages']
+        assert start['path_backend'] == 'vendor' and fake.goal_count == 1
+        assert preview['preview_only'] and not transfer['preview_only']
+        assert report['end'] == 'SUCCEEDED' and transfer['pnc_mode'] == 'car'
+        assert transfer['path_backend'] == 'orange' and transfer['path_echo']
+        assert len(fake.paths) == 1 and len(fake.paths[0]) == 31
+        assert transfer['legs'][0]['pnc_state'] == 'ARRIVED'
+        print('Unloaded CLI P1 → P2, one OrangePNC path, stop and release confirmed', flush=True)
+
+
 if __name__ == '__main__':
-    run_fixture(simulate, 'tether_test7', route)
+    if os.environ.get('FIXTURE_PNC_MODE') == 'car':
+        run_fixture(simulate_empty, 'tether_test7_car', route)
+    else:
+        run_fixture(simulate, 'tether_test7', route)

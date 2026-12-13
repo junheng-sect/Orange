@@ -29,7 +29,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   const track = data.tasks.find(t => t.id === 'tether_test6').carTrack;
   const transfer = data.tasks.find(t => t.id === 'tether_test7').carTrack;
   const car = { pose: track.points[0], mapId: track.map_id, stopped: true, stopConfirmed: true,
-    pnc: {track_id: track.track_id, state:'OFF', ready:false, owned:false} };
+    pnc: {track_id:'', supported_track_ids:[track.track_id,transfer.track_id], state:'OFF', ready:false, owned:false} };
   const recentTrips = [];
   const stackCalls = [];
   const taskSubmits = [];
@@ -107,7 +107,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
 
       case '/api/stack/pnc': {
         const body = route.request().postDataJSON();
-        assert.equal(body.taskId, 'tether_test6');
+        assert.ok(['tether_test6','tether_test7'].includes(body.taskId));
         assert.equal(body.confirmed, true);
         const owned = body.operation !== 'release';
         Object.assign(car.pnc, {owned, ready:owned, mode:owned?body.operation:null,
@@ -426,6 +426,12 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   assert.equal(taskSubmits[5].carMode, undefined);
   assert.equal(taskSubmits[5].vertical, undefined);
   await page.locator('#mission-choice').selectOption('tether_test7');
+  assert.match(await page.locator('#pnc-status').innerText(), /载机监护纯激光/);
+  assert.equal(await page.locator('#btn-mission-dispatch').isEnabled(), true);
+  await pncClick('#pnc-release');
+  assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
+  await page.selectOption('#pnc-mode', 'laser');
+  await pncClick('#pnc-prepare');
   await page.locator('#opt-scan-save-frames').selectOption('all');
   await page.locator('#btn-mission-dispatch').click();
   assert.match(await page.innerText('#mission-confirm-mode'), /车机协同（扫码）/);
@@ -438,6 +444,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   ]);
   assert.equal(taskSubmits[6].taskId, 'tether_test7');
   assert.equal(taskSubmits[6].trackId, transfer.track_id);
+  assert.equal(taskSubmits[6].pncMode, 'laser');
   assert.equal(taskSubmits[6].scanSaveFrames, 'all');
   assert.equal(taskSubmits[6].vertical, undefined);
   // Stop guard block banner renders clearly
@@ -457,6 +464,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
 
   online = true;
   car.pathBackend = 'orange';
+  car.pnc.track_id = track.track_id;
   activeTask = { ...taskSubmits[5], state: 'approach', message: '小车正驶向 P',
     armed: false, mode: 'POSCTL', landed: 1, trackFreshMs: 1700 };
   const notice = page.locator('#track-notice');
@@ -476,6 +484,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   assert.doesNotMatch(await notice.innerText(), /可在 POSCTL/);
   online = true;
   activeTask = { ...taskSubmits[6], state: 'wait_arm', armed: false, mode: 'POSCTL', landed: 1, trackFreshMs: 1700 };
+  car.pnc.track_id = transfer.track_id;
   Object.assign(car, { trackId: transfer.track_id, trackPhase: 'scan_transfer', stopped: true,
     stopConfirmed: true, state: 'READY', driveModeOk: true, online: true });
   await page.waitForSelector('#track-notice[data-level="ok"]');

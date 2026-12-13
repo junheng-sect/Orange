@@ -90,8 +90,7 @@ class TrackServer(_MockM65Server):
             if topic == orange_path.STOP:
                 self.pending, self.sid = None, ''
                 return
-            if self.route_spec is track:
-                assert topic in (GOAL, '/navi_stop'), topic
+            assert topic in (GOAL, '/navi_stop'), topic
             self.goal_pose = pose_xyyaw(frame['msg']) if topic == GOAL else None
         super().on_client_frame(sock, frame)
 
@@ -158,13 +157,12 @@ class TrackServer(_MockM65Server):
                     publish(sock, ODOM, odom)
                     publish(sock, SCAN, scan)
                     publish(sock, DRIVER, dict(MotorEnabled=0))
-                    if self.route_spec is track:
-                        self.sequence += 1
-                        phase = ('PENDING' if self.pending else 'TRACKING' if self.sid and self.moving_goal
-                                 else 'ARRIVED' if self.sid else 'IDLE')
-                        publish(sock, orange_path.STATUS, dict(data=json.dumps(dict(
-                            seq=self.sequence, id=self.sid, drive=True, ready='', stopped=not self.moving_goal,
-                            state=phase, laser_only=self.pnc_mode == 'laser', floor_ok=True, map_ok=True, walls_ok=True))))
+                    self.sequence += 1
+                    phase = ('PENDING' if self.pending else 'TRACKING' if self.sid and self.moving_goal
+                             else 'ARRIVED' if self.sid else 'IDLE')
+                    publish(sock, orange_path.STATUS, dict(data=json.dumps(dict(
+                        seq=self.sequence, id=self.sid, drive=True, ready='', stopped=not self.moving_goal,
+                        state=phase, laser_only=self.pnc_mode in ('laser', 'car'), floor_ok=True, map_ok=True, walls_ok=True))))
                     if arrived and not self.sid:
                         publish(sock, NAV, dict(status=2, x=self.x, y=self.y, z=0.))
 
@@ -392,17 +390,16 @@ def run_fixture(simulation, task, route_spec):
     client = None
     try:
         wait(lambda: vehicle.link.snapshot()["stopped"] and vehicle.link.snapshot()["map_ok"])
-        if route_spec is track:
-            with patch('car_motion.orange_owner.Owner') as owner:
-                owner.return_value.path.exists.return_value = False
-                vehicle._register_pnc()
-            vehicle.owner.start.return_value = orange_path.Session('a'*16, fake.pnc_mode)
-            vehicle.owner.path.exists.return_value = True
-            vehicle._ground_only = Mock()
-            reply = rospy.ServiceProxy('/car_motion/pnc_' + fake.pnc_mode, Trigger)()
-            vehicle._ground_only.assert_called_once_with(False)
-            assert vehicle.link.pnc_status()['mode'] == fake.pnc_mode
-            assert reply.success and not fake.paths and not fake.goal_count, reply.message
+        with patch('car_motion.orange_owner.Owner') as owner:
+            owner.return_value.path.exists.return_value = False
+            vehicle._register_pnc()
+        vehicle.owner.start.return_value = orange_path.Session('a'*16, fake.pnc_mode)
+        vehicle.owner.path.exists.return_value = True
+        vehicle._ground_only = Mock()
+        reply = rospy.ServiceProxy('/car_motion/pnc_' + fake.pnc_mode, Trigger)()
+        vehicle._ground_only.assert_called_once_with(fake.pnc_mode == 'car')
+        assert vehicle.link.pnc_status()['mode'] == fake.pnc_mode
+        assert reply.success and not fake.paths and not fake.goal_count, reply.message
         client = CarMotionClient(task_id=task, expected_map_id=fake.map_id, prepared_motion=True)
         site = dict(drone_map='fixture', car_map_id=int(fake.map_id), height=.2,
                     map_car=np.eye(4), map_drone=np.eye(4), car_drone=np.eye(4))
@@ -412,13 +409,13 @@ def run_fixture(simulation, task, route_spec):
             client.close()
             client = CarMotionClient(task_id=task, expected_map_id=fake.map_id, prepared_motion=True)
             check_scan_stop(fake, CarSkill(client, site))
-            vehicle.owner.path.exists.return_value = False
-            wait(lambda: not vehicle.lease_active and not vehicle.link.track_phase)
-            reply = rospy.ServiceProxy('/car_motion/pnc_release', Trigger)()
-            assert reply.success, reply.message
-            vehicle.owner.release.assert_called_once()
-            assert not vehicle.link.pnc_status()['ready']
-            print('OrangePNC ground lifecycle mock: prepared and released without dispatch', flush=True)
+        vehicle.owner.path.exists.return_value = False
+        wait(lambda: not vehicle.lease_active and not vehicle.link.track_phase)
+        reply = rospy.ServiceProxy('/car_motion/pnc_release', Trigger)()
+        assert reply.success, reply.message
+        vehicle.owner.release.assert_called_once()
+        assert not vehicle.link.pnc_status()['ready']
+        print('OrangePNC ground lifecycle mock: prepared and released without dispatch', flush=True)
     finally:
         if client:
             client.close()

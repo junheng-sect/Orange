@@ -30,17 +30,22 @@ WARN 不等于动作成功。缺少动作依据时等待可用输入，重新验
 
 车位固定在 10.21 车图，绑定栅格、车机标定与飞行地图指纹。`src/navigation/car_motion/config/tether_test7.json` 的 `shelf_edge_xy` 是历史点云估计的连续横梁前沿，车中心到这条线的垂距为 1.00 m。现场须复核前沿和低位突出物、载机归位路径、整条系留线及急停条件。若有出入，停止本次验收，重新标定并更新路线版本。禁止按当前车姿临时平移路线。
 
-**以下入口会实际动车。** 经现场确认后先移开无人机和系留线，在板端启动 `car_motion` 后用 `./scripts/nav_tether_test7.sh --car-only` 验证空车自动归位和 P1 → P2 停车。每条命令只跑一趟，分别核对三趟 `car_track.json` 的起终点误差。再做载机上锁归位检查。失联不能保证车辆自行停止。
+**准备控制器。** 原厂导航负责归位 P1，OrangePNC 只跟踪 P1 → P2。控制器与 test6 共用同一车图和程序，`pnc.supported_track_ids` 列出支持的路线。仅在上一趟停车锚点与租约都已释放、底座未重启且模式一致时复用已准备的进程。每趟重新核对路线、模式及车图，生成新租约和路径会话。变更模式必须先在地面释放再准备。准备不会发车，派发不会自动准备。
+
+**以下入口会实际动车。** 经现场确认后先移开无人机和系留线，在板端启动 `car_motion`，网页选择「空车 · 监护纯激光」并准备。经单独授权后用 `./scripts/nav_tether_test7.sh --car-only` 验证空车自动归位和 P1 → P2 停车。每条命令只跑一趟，分别核对三趟 `car_track.json` 的起终点误差。再做载机上锁归位检查。失联不能保证车辆自行停止。
+
+**载机。** 着地上锁、小车停稳后选择「载机 · 激光和双深度」（默认 `full`）或「载机 · 监护纯激光」（`laser`）。后者允许 M65 无深度相机，须人工核对全高度净空、系留线及急停监护。双深度缺帧时不会自动降级。两种模式均要求无人机扫码相机工作。网页派发绑定 `pncMode`，CLI 可用 `--pnc-mode laser` 或 `--pnc-mode full` 核对已准备的模式，省略时采用本趟归位预检确认的载机模式。
 
 正式任务通过网页派发，或在同一底座上执行 `./scripts/nav_tether_test7.sh`，两者只选一个。允许 `--scan-save-frames off|failed|all`，默认关闭。飞机和车头同向，保持着地上锁和 POSCTL，确认后小车可能立即归位。两站均要求位置误差 ≤5 cm、航向误差 ≤5° 并停稳 2 s。只有本趟网页就绪时才拨通道 6 录包、人工解锁。解锁 3 s 后升至车顶上方 0.70 m，再悬停 3 s。
 
 - 两站停车时由 EGO 飞往固定观察点。地图下排 Z=0.95 m、上排 Z=1.35 m，朝货架 −89.5°，每点观察 3 s。沿用 test4 全视野标签规划及 0.80 m 光心停距。按家族和 ID 全程去重，普通失败在原地取新帧补一次。空观察点也记录到访。任务完成与成功读码数分别统计。
 - 左上精扫后退出读码位，回实测车顶上方。地面预览票不能发车。重新核验直线和实时空中栅格、确认网关随动指令流并对准后，按 31 个点直行 0.900 m，速度字段 0.15 m/s、0.40 rad/s。50 Hz `shaped-pva` 按实测车顶移动，机头朝架，地图高度维持 1.35 m。转场期间保留车体横偏、切向误差、车顶水平跟随误差、机头朝向与高度偏差的采样，飞后在 Bag Review 分析精度。这些精度偏差不单独触发运行期告警。净空和限高仍实时检查。
-- P2 停车并退出随动后重新交给 EGO。右下完成后等高回 P2 车顶、恢复起飞相对航向，锚定停稳 1 s 后以 0.10 m/s 慢降。偏移重试也使用 P2 的首次下降位置。着地上锁并确认 POSCTL 后释放停车占用，不返回 P1。
+- 仅在正式转场发送一次 `/orange_pnc/path`，收到完整回显后才应答心跳。可恢复的 `HELD` 保留随动、监视与租约。现场确认清障后由操作员显式请求 `/car_motion/resume_path`，服务仍核对当前会话、停稳和净空。故障或超时中止后禁止续走、厂家补位或自动降落。
+- P2 确认本段实际运动、到达、剩余路径和停稳后，固定本趟实测车姿。此后偏移超过 15 mm 或 2° 即失去停稳及下降许可。退出随动后重新交给 EGO。右下完成后等高回 P2 车顶、恢复起飞相对航向，锚定停稳 1 s 后以 0.10 m/s 慢降。偏移重试也使用 P2 的首次下降位置。着地上锁并确认 POSCTL 后释放停车占用，不返回 P1。
 
-板端地面装参使用 `/drone_nav/configure_scan_run`，复用 `ConfigureRun`。同一趟只允许一次随动。车端 `PrepareMotion` 增加 `scan_start`、`scan_transfer`、`scan_release`，执行仍走 `/car_motion/execute_prepared`。通道 6 录入 `/tether_test7/status`，趟次目录保存 `flight_*.json`、`goal_*.json` 和 `barcode/`。每个标签的 `attempts` 保存各次解码结果。
+板端地面装参使用 `/drone_nav/configure_scan_run`，复用 `ConfigureRun`。同一趟只允许一次随动。车端 `PrepareMotion` 增加 `scan_start`、`scan_transfer`、`scan_release`，执行仍走 `/car_motion/execute_prepared`。通道 6 录入 `/tether_test7/status`，趟次目录保存 `flight_*.json`、`goal_*.json` 和 `barcode/`。每个标签的 `attempts` 保存各次解码结果。联飞查 `m65.legs[0]`，空车查 `car_track.json` 的转场阶段。结束后确认飞控着地上锁、车辆停稳，需要关闭底座或切换模式时先在页面释放 OrangePNC。
 
-离线验收用 `test_tether_scan_sync.py` 和 `test_tether_scan_retry.py` 覆盖完整模拟任务与补扫。在空的回环私有 ROS Master 上运行 `scripts/nav_test/tests/integration_tether_scan_sync.py`，使用模拟 M65、合成飞控状态和预览网关检查转场、降落交接和遇障双停。此测试不验证实际飞行动力学、物理线缆或相机成像。
+离线验收用 `test_tether_scan_sync.py` 和 `test_tether_scan_retry.py` 覆盖完整模拟任务与补扫。在空的回环私有 ROS Master 上运行 `scripts/nav_test/tests/integration_tether_scan_sync.py`，分别设置 `FIXTURE_PNC_MODE=car`、`laser`、`full`，以模拟 M65、合成飞控状态和预览网关检查空车、转场、降落交接和遇障双停。此测试不验证实际飞行动力学、物理线缆或相机成像。
 
 ### 系留 test6 固定跑道随动
 

@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 import test_car_motion as harness
-from car_motion import orange_path as wire, track
+from car_motion import orange_path as wire, scan_track, track
 from car_motion.orange_owner import Owner, command
 from car_motion.m65_core import CarClearanceStop, MotionError, GOAL, CUSTOM_PATH
 from orange_gates.events import clearance_event
@@ -40,6 +40,89 @@ class TestOrangePath(unittest.TestCase):
         self.link.report.update(legs=[])
         self.link._start_leg(False, lambda: None)
         self.assertEqual(self.h.published[0]['topic'], wire.PATH)
+
+    def transfer(self, *, mode='full', fault=None):
+        self.link.orange = wire.Session(self.key, mode)
+        self.h.hold(scan_track.START)
+        self.status('IDLE')
+        points = self.h.prepare('scan_transfer')
+        samples = iter(scan_track.POINTS)
+
+        def tick(_):
+            pose = next(samples, None)
+            if fault:
+                self.status('FAULT', reason=fault)
+            elif pose is None:
+                self.h.frame(scan_track.END)
+                self.status('ARRIVED')
+            else:
+                self.h.frame(pose, .15)
+                self.status('TRACKING')
+
+        self.link.pnc_wake.wait = tick
+        return self.link.navigate(scan_track.LENGTH, lambda: None, prepared=('scan_transfer', points))
+
+    def test_transfer_single_path_fixed_pose_and_shared_controller(self):
+        pnc = self.link.pnc_status()
+        self.assertEqual(pnc['track_id'], '')
+        self.assertCountEqual(pnc['supported_track_ids'], [track.TRACK_ID, scan_track.TRACK_ID])
+        parked = self.transfer(mode='laser')
+        self.assertEqual(self.link.snapshot()['path_backend'], 'orange')
+        self.assertEqual(self.link.pnc_status()['track_id'], scan_track.TRACK_ID)
+        self.assertTrue(self.link.snapshot()['scan_complete'])
+        self.assertEqual([x['topic'] for x in self.h.published if x['topic'] != wire.HEARTBEAT], [wire.PATH])
+        self.assertEqual(len(self.h.published[0]['msg']['poseEntrys']), 31)
+        self.assertEqual(self.link.report['legs'][0]['name'], 'P1P2')
+        self.assertNotIn(self.key, json.dumps(self.link.report))
+        self.assertTrue(self.link.report['path_echo'])
+        self.h.hold(parked + [.016, 0., 0.])
+        self.assertFalse(self.link.stopped())
+        self.assertFalse(self.link.snapshot()['scan_complete'])
+        np.testing.assert_array_equal(self.link.rest_pose, parked)
+        self.link.reset_trip()
+        self.h.hold(track.START)
+        self.status('ARRIVED')
+        self.h.prepare('track_lap')
+        self.assertEqual(self.link.pnc_status()['track_id'], track.TRACK_ID)
+        self.assertEqual(self.link.report['pnc_mode'], 'laser')
+        self.assertFalse(self.link.orange.sid)
+
+    def test_transfer_fault_is_not_arrival_or_vendor_fallback(self):
+        for fault, code in [('brake_map', 'E10'), ('other_command', 'E07'), ('heartbeat', 'E08')]:
+            with self.subTest(fault=fault):
+                self.link.reset_trip()
+                self.h.published.clear()
+                with self.assertRaises(CarClearanceStop if code == 'E10' else MotionError):
+                    self.transfer(fault=fault)
+                self.assertEqual(self.link.snapshot()['pnc_fault']['code'], code)
+                self.assertFalse(self.link.snapshot()['scan_complete'])
+                self.assertEqual([x['topic'] for x in self.h.published], [wire.PATH])
+
+    def test_transfer_mode_checks_and_held_requires_explicit_current_lease(self):
+        node = self.h.make_node()
+        self.h.hold(scan_track.START)
+        self.link.orange = wire.Session(self.key, 'car')
+        self.status('IDLE')
+        with self.assertRaises(MotionError):
+            node._require_route_pnc('scan_start', 'tether_test7-flight#1')
+        node._require_route_pnc('scan_start', 'tether_test7_car-test#1')
+        self.link.orange = wire.Session(self.key, 'laser')
+        self.status('IDLE')
+        with self.assertRaises(MotionError):
+            node._require_route_pnc('scan_transfer', 'tether_test7_car-test#3')
+        self.h.prepare('scan_transfer')
+        self.link.sent = True
+        self.link.orange.sid = 'held'
+        self.link.leg = dict(name='P1P2')
+        self.status('HELD')
+        self.assertFalse(self.link.snapshot()['scan_complete'])
+        self.assertFalse(self.h.published)
+        node.lease_active, node.lease_last_at, node.lease_timeout_s = True, self.h.now, .8
+        with patch('car_motion.node.time', self.h.clock):
+            self.assertTrue(node._resume_path(None).success)
+            node.lease_last_at -= 1.
+            self.assertFalse(node._resume_path(None).success)
+        self.assertEqual([x['topic'] for x in self.h.published], [wire.RESUME])
 
     def test_timeout_wrong_session_duplicate_echo(self):
         self.start()

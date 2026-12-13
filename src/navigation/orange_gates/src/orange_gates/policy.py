@@ -19,7 +19,7 @@ PRIMARY = {source: code for code, (_, _, _, ids) in ERRORS.items() for source in
 AIRBORNE = frozenset(('TAKEOFF', 'ROUTE', 'HOVER', 'LAND_REQUEST', 'LANDING'))
 
 
-# Only explicit controller faults, never a pending start, a hold or an advisory timeout.
+# Shared by track_lap and scan_transfer. Only explicit faults in the active session.
 PNC_FAULTS = MappingProxyType({
     'brake_map': ('E10', 'M10'),
     'other_command': ('E07', 'G06'), 'second_path': ('E07', 'G06'),
@@ -44,8 +44,8 @@ def can_abort(code):
 
 
 # Warnings report a condition. The guarded action may still need fresh evidence.
-# M27 covers pending authorization. Loss of the confirmed P reference during
-# active test6 descent invalidates the landing target; it is not a retry warning.
+# M27 covers pending authorization. Losing the fixed P (test6) or P2 (test7)
+# parking reference invalidates the landing target, including during descent.
 WARNS = MappingProxyType({
     'W01': ('阶段或动作超时', 'D23 D24 D26 D27 D29 F29 F31 F32 G17 M24 M29 P09 P18 P24 S27'),
     'W02': ('阶段切换或控制请求被拒', 'D03 D16 D18 D20 D21 D22 D25 D28 F01 F13 F18 F19 G07 G10 G16 G18 G19 G20 M03 M21 M27 M28 S11 X20 X21'),

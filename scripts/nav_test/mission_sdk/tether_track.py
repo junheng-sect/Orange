@@ -15,7 +15,7 @@ from car_motion import track
 from drone_navigation.core import BoundaryError, wrap
 from drone_navigation.ros_common import boundary_measurement
 from nav_forward import path_of
-from vertical_profile import MAX_MAP_Z, TETHER_TRACK, flight_pnc_ready
+from vertical_profile import MAX_MAP_Z, TETHER_SCAN_SYNC, TETHER_TRACK, flight_pnc_ready
 from .car import TrackNotReady
 from .roof_follow import TRACK_SAMPLE_COLUMNS, odom_heading
 from .runtime import CarControlFault, FlightPathFault, MissionAbort, check_map_height, say
@@ -50,12 +50,23 @@ def prepare_track(car, mode, call, *, route=track):
             or path.ndim != 2 or path.shape[1] != 3 or len(path) < 2 or not np.isfinite(path).all()
             or report.get('already_at_start') is not route.at_start(start)):
         raise TrackNotReady('小车预检结果与固定路线不匹配')
-    if mode == 'track_lap':
+    if mode in ('track_lap', 'scan_start', 'scan_transfer'):
         pnc_mode = report.get('pnc_mode')
-        allowed = ('full', 'laser', 'car') if getattr(backend, 'task_id', None) == TETHER_TRACK + '_car' else ('full', 'laser')
-        if (report.get('path_backend') != 'orange' or pnc_mode not in allowed
-                or report.get('laser_only') is not (pnc_mode != 'full')):
+        task = getattr(backend, 'task_id', None)
+        allowed = ('full', 'laser')
+        if task == TETHER_TRACK + '_car':
+            allowed += ('car',)
+        elif task == TETHER_SCAN_SYNC + '_car':
+            allowed = ('car',)
+        if (report.get('path_backend') != ('vendor' if mode == 'scan_start' else 'orange')
+                or pnc_mode not in allowed or report.get('laser_only') is not (pnc_mode != 'full')
+                or getattr(backend, 'expected_pnc_mode', None) not in (None, pnc_mode)):
             raise TrackNotReady('OrangePNC 未确认或传感器模式不符')
+        if mode in ('scan_start', 'scan_transfer'):
+            from car_motion.orange_path import VERSION
+            if report.get('pnc_version') != VERSION:
+                raise TrackNotReady('OrangePNC 车端版本与转场任务不符')
+            backend.expected_pnc_mode = pnc_mode
     if mode in ('track_lap', 'scan_transfer') and (
             not route.at_start(start) or not np.array_equal(path, route.POINTS)):
         raise TrackNotReady('固定路线预检起点或轨迹不符')
@@ -154,11 +165,10 @@ class FixedRouteSupport:
 
     def _lease_confirmed(self):
         status = self.car.backend._fresh_status()
-        if self.drive_mode == 'track_lap':
-            pnc = status.get('pnc') or {}
-            if not (status.get('path_backend') == 'orange'
-                    and flight_pnc_ready(pnc, track.TRACK_ID, self.pnc_mode)):
-                return False
+        pnc = status.get('pnc') or {}
+        if not (status.get('path_backend') == 'orange' and pnc.get('track_id') == self.route_spec.TRACK_ID
+                and flight_pnc_ready(pnc, self.route_spec.TRACK_ID, self.pnc_mode)):
+            return False
         return (status.get('lease_active') is True and status.get('state') == 'READY'
                 and status.get('lease_id') == self.car.backend.lease_id
                 and status.get('track_id') == self.route_spec.TRACK_ID and status.get('track_phase') == self.drive_mode)

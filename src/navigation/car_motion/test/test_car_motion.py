@@ -751,6 +751,7 @@ class TrackMotionTests(unittest.TestCase):
 
     def test_scan_heartbeat_rejects_old_replayed_and_foreign_pulses(self):
         node = self.make_node()
+        self.link.require_pnc = Mock()
         self.hold(scan_track.START)
 
         def pulse(stamp, lease_id='job#1'):
@@ -783,6 +784,7 @@ class TrackMotionTests(unittest.TestCase):
 
     def test_scan_preview_expiry_exclusive_p1_p2_and_owner_release(self):
         node = self.make_node()
+        self.link.require_pnc = Mock()  # Offline vendor replay exercises only lease sequencing.
         server = Mock()
         server.is_preempt_requested.return_value = False
         a, b = scan_track.START, scan_track.END

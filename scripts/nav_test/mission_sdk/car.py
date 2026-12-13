@@ -44,6 +44,7 @@ class CarMotionClient:
 
         self._GoToGoal = GoToGoal
         self.task_id = str(task_id or 'mission')
+        self.expected_pnc_mode = None
         self.heartbeat_timeout_s = float(heartbeat_timeout_s)
         self.expected_map_id = None if expected_map_id is None else str(expected_map_id)
         if self.expected_map_id is not None:
@@ -162,6 +163,7 @@ class CarMotionClient:
                 raise TripError('尚未确认本趟在 Q、P 依次停稳，禁止自动下降')
         if self._scan_client and (st.get('lease_id') != self.lease_id or st.get('lease_active') is not True
                                   or st.get('track_phase') != 'scan_transfer' or st.get('state') != 'STOPPED'
+                                  or st.get('path_backend') != 'orange' or st.get('scan_complete') is not True
                                   or not st.get('stopped') or not st.get('stop_confirmed')):
             raise TripError('未确认本趟 P2 租约和停车状态，禁止自动下降')
         if st.get('state') == 'STOP_UNCONFIRMED' or st.get('allow_landing') is not True:
@@ -182,12 +184,12 @@ class CarMotionClient:
             fault = st.get('pnc_fault')
             if (isinstance(fault, dict) and fault.get('node') == 'car_motion'
                     and fault.get('code') in ('E07', 'E08') and fault.get('reason')
-                    and st.get('track_phase') == 'track_lap' and st.get('lease_active') is True
+                    and st.get('track_phase') in ('track_lap', 'scan_transfer') and st.get('lease_active') is True
                     and self.lease_id and st.get('lease_id') == self.lease_id):
                 raise CarControlFault(fault)
             hit = st.get('waiting_clearance_hit')
             if (isinstance(hit, dict) and hit and st.get('lease_active') is True
-                    and st.get('track_phase') == 'track_lap' and st.get('lease_id') == self.lease_id):
+                    and st.get('track_phase') in ('track_lap', 'scan_transfer') and st.get('lease_id') == self.lease_id):
                 raise ClearanceStop(st['error'], report=dict(hit=hit, lease_id=self.lease_id, stage='waiting'))
             raise TripError('M65 故障：%s' % st['error'])
         if not st.get('online'):
@@ -292,7 +294,7 @@ class CarMotionClient:
             if not result.success:
                 fault = self.report.get('pnc_fault') or {}
                 if (self.report.get('pnc_lease') == self.lease_id and fault.get('code') in ('E07', 'E08')
-                        and self.report.get('mode') == 'track_lap' and fault.get('node') == 'car_motion'):
+                        and self.report.get('mode') in ('track_lap', 'scan_transfer') and fault.get('node') == 'car_motion'):
                     raise CarControlFault(fault)
                 reason = result.message or ('car_motion 导航失败（%s）' % result.state)
                 if getattr(self, 'on_track_warning', None) is not None:
@@ -300,6 +302,18 @@ class CarMotionClient:
                 raise TripError(reason)
             mode = self.report.get('mode')
             scan = mode in ('scan_start', 'scan_transfer')
+            if self._scan_client:
+                from car_motion import scan_track
+                if (mode != ('scan_start' if approach else 'scan_transfer')
+                        or self.report.get('track_id') != scan_track.TRACK_ID
+                        or self.report.get('pnc_mode') != self.expected_pnc_mode
+                        or self.report.get('path_backend') != ('vendor' if approach else 'orange')):
+                    raise TripError('本趟扫码路线或控制器回执不符')
+                if not approach:
+                    legs = self.report.get('legs') or []
+                    if (len(legs) != 1 or legs[0].get('name') != 'P1P2'
+                            or legs[0].get('path_echo') is not True or legs[0].get('pnc_state') != 'ARRIVED'):
+                        raise TripError('本趟 OrangePNC 转场回显或到站证据缺失')
             self.parked = np.array(result.parked_xyyaw, dtype=float)
             if mode in ('track_start', 'track_lap') and getattr(self, 'on_track_warning', None) is not None:
                 self._await_track_stop(guard, mode)

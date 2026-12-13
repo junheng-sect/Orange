@@ -16,7 +16,7 @@ from car_motion.srv import PlanCheck, PlanCheckResponse, PrepareMotion, PrepareM
 
 from . import scan_track, track, orange_path
 from .lease_time import source_age
-from .m65_core import (APPROACH_MODES, SCAN_MODES, TRACK_MODES, FLOOR, M65Link, MotionError, CarClearanceStop,
+from .m65_core import (APPROACH_MODES, FIXED_MODES, SCAN_MODES, TRACK_MODES, FLOOR, M65Link, MotionError, CarClearanceStop,
                        prepared_distance, validate_distance)
 
 DEFAULT_HEARTBEAT_TIMEOUT_S = LIMITS['car']['heartbeat_timeout_s']
@@ -204,11 +204,12 @@ class CarMotionNode:
 
     def _resume_path(self, _req):
         try:
-            with self.state_lock:
-                if (not self.lease_active or self._abort_reason or self.link.track_phase != 'track_lap'
+            # Do not let the active leg change between checking the lease and using its SID.
+            with self.link.lock, self.state_lock:
+                if (not self.lease_active or self._abort_reason or self.link.track_phase not in FIXED_MODES
                         or time.monotonic() - self.lease_last_at > self.lease_timeout_s):
                     raise MotionError('无有效行车租约')
-            self.link.resume_path()
+                self.link.resume_path()
             return TriggerResponse(True, '已请求本段恢复，等待车端复核')
         except Exception as exc:
             return TriggerResponse(False, format_warning('M27', str(exc), actual='拒绝'))
@@ -329,7 +330,7 @@ class CarMotionNode:
                 lap_leg=snap['lap_leg'],
                 correcting=snap['correcting'],
                 lap_owner=snap['lap_owner'],
-                lap_complete=snap['lap_complete'],
+                lap_complete=snap['lap_complete'], scan_complete=snap['scan_complete'],
                 stop_confirmed=bool(stop_confirmed and not stop_unconfirmed),
                 allow_landing=bool(allow_landing and not stop_unconfirmed and not self.clearance_stop),
                 clearance_stop=self.clearance_stop, thresholds_sha256=DIGEST,
@@ -495,6 +496,12 @@ class CarMotionNode:
                 return '未确认本趟 P1 已停稳或转场已执行', False
             return '', phase == 'scan_start'
 
+    def _require_route_pnc(self, mode, lease_id):
+        unloaded = lease_id.startswith('tether_test7_car-' if mode in SCAN_MODES else 'tether_test6_car-')
+        self.link.require_pnc(unloaded)
+        if mode in SCAN_MODES and unloaded and self.link.pnc_status()['mode'] != 'car':
+            raise MotionError('test7 空车验收请先在地面准备空车模式')
+
     def _prepare_motion(self, req):
         if not self.op_lock.acquire(blocking=False):
             return PrepareMotionResponse(success=False, message='小车运动控制器正忙')
@@ -524,9 +531,9 @@ class CarMotionNode:
                 return PrepareMotionResponse(success=False, message='小车正在等待跑道发车')
             if self.link.stop_unconfirmed or not self.link.connected:
                 return PrepareMotionResponse(success=False, message='M65 未连接或停车未确认')
-            if req.mode in ('track_start', 'track_lap'):
+            if req.mode in TRACK_MODES:
                 try:
-                    self.link.require_pnc(req.lease_id.startswith('tether_test6_car-'))
+                    self._require_route_pnc(req.mode, req.lease_id)
                 except MotionError as exc:
                     return PrepareMotionResponse(success=False, message=str(exc))
             self.prepared_route = None
@@ -605,9 +612,9 @@ class CarMotionNode:
                     success=False, state='ABORTED', message='heartbeat_timeout_s 必须在 [%g, %g] 秒内'
                     % (MIN_HEARTBEAT_TIMEOUT_S, MAX_HEARTBEAT_TIMEOUT_S)))
                 return
-            if use_prepared and prepared[2] in ('track_start', 'track_lap'):
+            if use_prepared and prepared[2] in TRACK_MODES:
                 try:
-                    self.link.require_pnc(goal.lease_id.startswith('tether_test6_car-'))
+                    self._require_route_pnc(prepared[2], goal.lease_id)
                 except MotionError as exc:
                     self.prepared_route = None
                     server.set_aborted(GoToResult(success=False, state='ABORTED', message=str(exc)))
@@ -661,6 +668,8 @@ class CarMotionNode:
             parked = self.link.navigate(distance, _guard, on_feedback=_feedback, **kwargs)
             if mode in SCAN_MODES or mode == 'track_lap':
                 _guard()
+            if mode == 'scan_transfer' and not self.link.snapshot()['scan_complete']:
+                raise MotionError('未确认本趟在 P2 停稳')
             if mode == 'track_lap':
                 with self.link.lock:
                     if not self.link.snapshot()['lap_complete']:
@@ -683,7 +692,7 @@ class CarMotionNode:
             preempted = server.is_preempt_requested()
             release_lease = True  # Release the lease even for failures before activation.
             fault = self.link.report.get('pnc_fault')
-            if fault and mode == 'track_lap' and fault.get('code') in ('E07', 'E08'):
+            if fault and mode in FIXED_MODES and fault.get('code') in ('E07', 'E08'):
                 self.link.report['pnc_lease'] = lease_id
                 rospy.logerr('%s', format_error(fault))
             if isinstance(exc, CarClearanceStop):

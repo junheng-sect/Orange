@@ -48,13 +48,22 @@ SCAN_PARAMETERS = dict(FOUR_POINT_PARAMETERS, hold=dict(FOUR_POINT_PARAMETERS['h
 SCAN_SAVE_FRAMES_VALUES = ('off', 'failed', 'all')
 
 
+def pnc_supports(pnc, track_id):
+    if not isinstance(pnc, dict) or not track_id:
+        return False
+    # Older test6 adapters advertise a single route, including while idle.
+    bound = pnc.get('track_id')
+    routes = pnc.get('supported_track_ids', [bound])
+    return bound in ('', track_id) and isinstance(routes, list) and track_id in routes
+
+
 def flight_pnc_ready(pnc, track_id, expected_mode=None):
     """A supervised flight and an unloaded test share a binary flag, not a ground authorization."""
     if not isinstance(pnc, dict):
         return False
     mode = pnc.get('mode')
     return (mode in ('full', 'laser') and (expected_mode is None or mode == expected_mode)
-            and pnc.get('laser_only') is (mode == 'laser') and pnc.get('track_id') == track_id
+            and pnc.get('laser_only') is (mode == 'laser') and pnc_supports(pnc, track_id)
             and pnc.get('owned') is True and pnc.get('ready') is True)
 
 

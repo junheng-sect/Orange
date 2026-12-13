@@ -474,7 +474,7 @@ def initial_checks(task_id, skip_prewind=False):
 
 
 def script_command(task, damper_deg=None, vertical=None, attach_base=False, out_dir=None, follow=None,
-                   skip_prewind=False, scan_save_frames="off", car_mode="path"):
+                   skip_prewind=False, scan_save_frames="off", car_mode="path", pnc_mode=None):
     if task.get("mission"):
         return ["rosrun", "drone_inspection", "run_mission", "--mission", "missions/" + task["mission"]]
     if task["id"] == MANUAL_FASTLIO:
@@ -516,6 +516,10 @@ def script_command(task, damper_deg=None, vertical=None, attach_base=False, out_
             command += ["--car-mode", vertical_profile.validate_car_mode(car_mode)]
         if task["id"] == vertical_profile.TETHER_SCAN_SYNC:
             command += ["--scan-save-frames", vertical_profile.validate_scan_save_frames(scan_save_frames)]
+            if pnc_mode is not None:
+                if pnc_mode not in ("laser", "full"):
+                    raise ValueError("test7 载机模式无效")
+                command += ["--pnc-mode", pnc_mode]
         if out_dir:
             command += ["--out", str(out_dir)]
         return command
@@ -1052,8 +1056,10 @@ class Progress:
                      and gw.get("state") in ("ALIGNING", "PREPARED") and not gw.get("reason")
                      and not gw.get("vertical_aborted") and not self.car_stop_unconfirmed
                      and car.get("state") in ("READY", "IDLE", "STOPPED") and not car.get("error")
-                     and (scanning or (car.get("path_backend") == "orange"
-                                       and vertical_profile.flight_pnc_ready(car.get("pnc"), spec["track_id"])))
+                     and car.get("path_backend") == "orange"
+                     and vertical_profile.flight_pnc_ready(car.get("pnc"), spec["track_id"], status.get("pnc_mode"))
+                     and car["pnc"].get("track_id") == spec["track_id"]
+                     and (not scanning or status.get("pnc_mode") in ("laser", "full"))
                      and (not scanning or (gw.get("scan_run") is True and car.get("state") == "READY"
                                            and car.get("lease_active") is True and status.get("lease_id")
                                            and status["lease_id"] == car.get("lease_id")))
@@ -1119,6 +1125,8 @@ class Progress:
                     details.append("原位补扫")
         if (stage == "TRANSFER" and car.get("track_id") == status["track_id"]
                 and car.get("track_phase") == "scan_transfer"):
+            if (car.get("pnc") or {}).get("held"):
+                details.append("OrangePNC 遇障停等，须人工复核恢复")
             fraction = car.get("progress")
             if type(fraction) in (float, int) and 0 <= fraction <= 1:
                 details.append(f"{fraction:.0%}")
@@ -1398,7 +1406,7 @@ def supervise(request_id):
         launch_health = flight.snapshot(task)
         if not can_start_on_ground(launch_health, require_posctl):
             raise ValueError("启动时飞控地面上锁状态已变化")
-        if task["id"] == vertical_profile.TETHER_TRACK and not vertical_profile.flight_pnc_ready(
+        if task["id"] in TRACK_TASKS and not vertical_profile.flight_pnc_ready(
                 (launch_health.get("car_motion") or {}).get("pnc"), value["trackId"], value.get("pncMode", "full")):
             raise ValueError("启动时 OrangePNC 未就绪或载机模式已变化，请重新确认")
         if attach_base:
@@ -1425,7 +1433,7 @@ def supervise(request_id):
             follow=value.get("follow"),
             skip_prewind=bool(value.get("skipPrewind", False)),
             scan_save_frames=value.get("scanSaveFrames", "off"),
-            car_mode=value.get("carMode", "path"),
+            car_mode=value.get("carMode", "path"), pnc_mode=value.get("pncMode"),
         )
         child = subprocess.Popen(cmd, cwd=SCRIPTS, env=env, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

@@ -417,8 +417,11 @@ class BoardStackTests(unittest.TestCase):
                           "tether_test7 阶段：PREFLIGHT"])
         car = dict(online=True, map_ok=True, map_id=spec["map_id"], track_id=spec["track_id"], localized=True,
                    stopped=True, stop_confirmed=True, drive_mode_ok=True, state="READY",
+                   path_backend="orange", pnc=dict(ready=True, owned=True, mode="laser", laser_only=True,
+                                                    track_id=spec["track_id"]),
                    lease_active=True, lease_id="scan#2", track_phase="scan_transfer")
-        status = dict(run_seq=8, stage="APPROACH", track_id=spec["track_id"], ready=False, lease_id="scan#2")
+        status = dict(run_seq=8, stage="APPROACH", track_id=spec["track_id"], ready=False, lease_id="scan#2",
+                      pnc_mode="laser")
         health = dict(ready=True, ground=True, mode="POSCTL", gateway=dict(run_seq=8, state="PREPARED", scan_run=True),
                       track=status, car_motion=car)
 
@@ -430,6 +433,11 @@ class BoardStackTests(unittest.TestCase):
         self.assertNotEqual(stage()[0], "wait_arm")
         status.update(stage="WAIT_ARM", ready=True)
         self.assertEqual(stage()[0], "wait_arm")
+        for changed in (dict(mode="car"), dict(mode="full", laser_only=False), dict(ready=False),
+                        dict(track_id=""), dict(owned=False), dict(track_id="previous")):
+            self.assertNotEqual(stage(car_motion=dict(car, pnc=dict(car["pnc"], **changed)))[0], "wait_arm")
+        self.assertNotEqual(stage(car_motion=dict(car, path_backend="vendor"))[0], "wait_arm")
+        self.assertIn("--pnc-mode", board_tasks.script_command(task, attach_base=True, pnc_mode="laser"))
         for change in (dict(track={}), dict(track=dict(status, run_seq=7)), dict(track=dict(status, ready=False)),
                        dict(gateway=dict(health["gateway"], scan_run=False)), dict(car_motion=dict(car, lease_id="old")),
                        dict(car_motion=dict(car, track_phase="scan_start")), dict(car_motion=dict(car, stopped=False)),

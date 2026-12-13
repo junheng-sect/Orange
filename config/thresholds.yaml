@@ -178,7 +178,7 @@ car:
   station_yaw_deg: 5.0        # M23 最终车位航向
   correction_limit_m: 0.08    # M22 补位半径
   scan_status_age_s: 0.50     # M26 扫码租约状态
-  rest_pose_m: 0.015          # M04 静止位置，test6 回 P 复核后固定以实测停车位置为准
+  rest_pose_m: 0.015          # M04 静止位置，test6 回 P、test7 到 P2 复核后固定以实测停车位置为准
   rest_yaw_deg: 2.0           # M04 静止航向，与静止位置使用同一参考帧
   rest_speed_mps: 0.01        # M04 停车线速度
   rest_yaw_rate_radps: 0.05   # M04 停车角速度

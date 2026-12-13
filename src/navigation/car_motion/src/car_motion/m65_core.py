@@ -364,7 +364,7 @@ class M65Link:
     """Resident M65 rosbridge link supporting multi-trip reuse and stop-only recovery."""
 
     def __init__(self, url, map_id, connect=None, *, lap_backend='orange'):
-        # Only the historical vendor replay opts out. The resident node always uses OrangePNC for laps.
+        # Only the historical vendor replay opts out. Both resident fixed routes use OrangePNC.
         if lap_backend not in ('orange', 'vendor'):
             raise ValueError('unknown lap backend')
         self.lap_backend = lap_backend
@@ -544,9 +544,9 @@ class M65Link:
         if topic == POSE:
             require(m['header']['frame_id'].strip('/') == 'map', '车姿不在 M65 map 帧')
             m = np.array(pose_xyyaw(m))
-            # After the final P stop, never qualify a displaced landing target
+            # After the final P or P2 stop, never qualify a displaced landing target
             # by waiting there. An explicit stop must still verify rest anywhere.
-            fixed = self.track_phase == 'track_lap' and self.parked is not None and not self.cancelled
+            fixed = self.track_phase in FIXED_MODES and self.parked is not None and not self.cancelled
             ref = self.parked if fixed else self.rest_pose
             if (ref is None or np.linalg.norm(m[:2] - ref[:2]) > LIMITS['car']['rest_pose_m']
                     or abs(wrap(m[2] - ref[2])) > math.radians(LIMITS['car']['rest_yaw_deg'])):
@@ -927,12 +927,14 @@ class M65Link:
             self.report.update(mode=mode, track_id=route.TRACK_ID, already_at_start=aligned,
                                start_map=self.start.tolist(), goal_map=self.goal.tolist(),
                                distance_m=self.distance, plan_xyyaw=path.tolist(), plan_map=points.tolist())
-            if mode == 'track_lap':
-                self.report['path_backend'] = self.lap_backend
-                if self.lap_backend == 'orange':
-                    require(self.orange and self.pnc_status()['ready'], 'OrangePNC 未就绪')
-                    self.report.update(laser_only=self.orange.laser_only, pnc_mode=self.orange.mode,
-                                       pnc_version=orange_path.VERSION)
+            self.report['path_backend'] = self.lap_backend if mode in FIXED_MODES else 'vendor'
+            if self.lap_backend == 'orange' and (mode in FIXED_MODES or mode == 'scan_start'):
+                # The node checks the client role. Capture the prepared session here,
+                # including the first test7 goal which still goes to the vendor.
+                status = self.pnc_status()
+                require(status['owned'] and status['ready'], 'OrangePNC ' + status['reason'])
+                self.report.update(laser_only=self.orange.laser_only, pnc_mode=self.orange.mode,
+                                   pnc_version=orange_path.VERSION)
             return points
 
     def check_waiting_lap(self):
@@ -1011,7 +1013,9 @@ class M65Link:
         with self.lock:
             session = self.orange
             status = dict(owned=self.pnc_owner, ready=False, state='OFF', reason='尚未准备',
-                          version=orange_path.VERSION, track_id=track.TRACK_ID, mode=None, laser_only=None)
+                          version=orange_path.VERSION, mode=None, laser_only=None,
+                          supported_track_ids=[track.TRACK_ID, scan_track.TRACK_ID],
+                          track_id=track_for_mode(self.track_phase).TRACK_ID if self.track_phase else '')
             if not session:
                 if self.pnc_owner:
                     status.update(state='UNKNOWN', reason='进程待复核，请释放后重新准备')
@@ -1022,7 +1026,10 @@ class M65Link:
             except MotionError:
                 return dict(status, state='STALE', reason='等待车端新鲜状态')
             reason = session.blocked(item)
-            if not self.connected or self.link_error or self.track_grid_error:
+            floor = self.latest.get(FLOOR)
+            if (not self.connected or self.link_error or self.track_grid_error or not floor
+                    or str(floor[1].get('floorId')) != track.FLOOR_ID
+                    or str(floor[1].get('mapId')) != track.MAP_ID):
                 reason = '车图或连接未就绪'
             return dict(status, state=item.get('state', 'UNKNOWN'), ready=not reason, reason=reason,
                         held=session.state == 'HELD' and self.sent and not self.cancelled)
@@ -1045,8 +1052,8 @@ class M65Link:
                       record=self.report)
             self._send(dict(op='publish', topic=orange_path.RESUME, msg=dict(data=session.sid)))
 
-    def _send_lap_command(self, guard, topic, msg):
-        """Start a new command without releasing the full-lap lease or watchdog."""
+    def _send_fixed_command(self, guard, topic, msg):
+        """Start a new command without releasing the route lease or watchdog."""
         guard()
         self.active = self.arrived = False
         self.motion_at = None
@@ -1056,6 +1063,7 @@ class M65Link:
         self.report['goal_attempts'] += 1
         if self.lap_backend == 'orange':
             require(topic == CUSTOM_PATH and self.orange, '未准备 OrangePNC，禁止厂家补位')
+            require(self.orange.mode == self.report['pnc_mode'], 'OrangePNC 本趟传感器模式已变化')
             self.orange.start(msg, self.get(orange_path.STATUS, MAX_GAP), self.command_at)
             topic = orange_path.PATH
             self.leg.update(path_backend='orange', session=self.orange.sid.split('-')[-1])
@@ -1079,7 +1087,7 @@ class M65Link:
                         goal_map=self.goal.tolist(), indices=[begin, end], length_m=route.to_goal)
         self.report['legs'].append(self.leg)
         points = track.POINTS[begin:end + 1]
-        self._send_lap_command(guard, CUSTOM_PATH, custom_path_msg(points[:, :2], points[:, 2]))
+        self._send_fixed_command(guard, CUSTOM_PATH, custom_path_msg(points[:, :2], points[:, 2]))
 
     def _correct_station(self, guard):
         p = self._stationary_pose()
@@ -1099,7 +1107,7 @@ class M65Link:
         target = [float(xy[0]), float(xy[1]), yaw]
         self.leg['correction'] = dict(before=p.tolist(), before_position_m=error, remaining_m=remaining,
                                       before_yaw_deg=math.degrees(diff), move_xy=move_xy, target=target)
-        self._send_lap_command(guard, GOAL, pose_msg(target))
+        self._send_fixed_command(guard, GOAL, pose_msg(target))
 
     def _station_ready(self, p, guard):
         """Called only after active navigation, motion, vendor arrival and fresh rest."""
@@ -1165,20 +1173,25 @@ class M65Link:
             self.sent, self.sent_at = True, time.monotonic()
             self.command_at = self.sent_at
             self.report.update(goal_attempts=1, goal_wall=time.time(), plan_map=pts.tolist())
-            if mode == 'track_lap':
+            if mode in FIXED_MODES:
                 self.report.update(legs=[], goal_attempts=0)
-                self._start_leg(False, guard)
-            elif mode == 'path' or mode in FIXED_MODES:
-                yaw = track_for_mode(mode).POINTS[:, 2] if mode in FIXED_MODES else self.start[2]
-                self.path_command = custom_path_msg(pts, yaw)
+                if mode == 'track_lap':
+                    self._start_leg(False, guard)
+                else:
+                    self.leg = dict(name='P1P2', start_map=p.tolist(), goal_map=self.goal.tolist(),
+                                    indices=[0, len(pts) - 1], length_m=self.route_progress.length)
+                    self.report['legs'].append(self.leg)
+                    self._send_fixed_command(guard, CUSTOM_PATH, custom_path_msg(pts, scan_track.POINTS[:, 2]))
+            elif mode == 'path':
+                self.path_command = custom_path_msg(pts, self.start[2])
                 self._send(dict(op='publish', topic=CUSTOM_PATH, msg=self.path_command))
             else:
                 self._send(dict(op='publish', topic=GOAL, msg=pose_msg(self.goal)))
-        orange_lap = mode == 'track_lap' and self.lap_backend == 'orange'
+        orange_fixed = mode in FIXED_MODES and self.lap_backend == 'orange'
         while True:
             guard()
             with self.lock:
-                if orange_lap:
+                if orange_fixed:
                     self.pnc_wake.clear()
                 fault = self.report.get('pnc_fault')
                 if fault and fault['code'] == 'E10':
@@ -1197,12 +1210,13 @@ class M65Link:
                 if recheck:
                     self.require_drive_mode()
                     if not self.active and time.monotonic() - self.command_at >= LIMITS['car']['activation_timeout_s']:
-                        self.warn('M24', '厂家未确认本趟导航正在运行', metric='activation_elapsed',
+                        source = 'OrangePNC' if orange_fixed else '厂家'
+                        self.warn('M24', source + ' 未确认本趟导航正在运行', metric='activation_elapsed',
                               actual=time.monotonic()-self.command_at, limit=LIMITS['car']['activation_timeout_s'], unit='s')
                 remaining = (self.route_progress.remaining(p) if self.route_progress is not None
                              else np.array([p[:2], self.goal[:2]]))
                 clearance(remaining, self.get(GRID), self.get(SCAN, MAX_GAP), p, record=self.report)
-                if orange_lap:
+                if orange_fixed:
                     require(self.orange and self.orange.sid, 'OrangePNC 会话失效')
                     if self.leg.get('path_echo'):
                         self.arrived = self.orange.tick(time.monotonic(), self._send, self.leg)
@@ -1220,6 +1234,11 @@ class M65Link:
                     require(self.route_progress.length - self.route_progress.s <= track.XY_TOL + 1e-6,
                             '未走完整条路线，禁止确认到达')
                     arrived_now = self.stopped_at(station)
+                if arrived_now and mode == 'scan_transfer' and orange_fixed:
+                    final = self.get(orange_path.STATUS, MAX_GAP)
+                    require(final.get('id') == self.orange.sid and final.get('state') == 'ARRIVED'
+                            and final.get('seq') == self.orange.last_seq and final.get('stopped') is True,
+                            'OrangePNC P2 到站会话不符')
                 if arrived_now:
                     error = float(np.linalg.norm(p[:2] - self.goal[:2]))
                     self.report.update(
@@ -1236,15 +1255,20 @@ class M65Link:
                     if mode == 'track_lap':
                         self.report['motion_to_rest_s'] = (max(self.quiet, self.pose_since) - self.sent_at
                                                           - self.report['legs'][0]['motion_s'])
+                    if mode == 'scan_transfer':
+                        require(self.leg.get('path_echo'), '转场路径未收到一致回显')
+                        self.leg.update({key: self.report[key] for key in
+                                         ('parked_map', 'confirmed_wall', 'stop_error_m', 'stop_yaw_error_deg')})
+                    if mode in FIXED_MODES:
                         self.report['path_echo'] = all(leg['path_echo'] for leg in self.report['legs'])
-                        # Carry the confirmed P reference through release without
+                        # Carry the confirmed P or P2 reference through release without
                         # discarding the fresh rest window just verified above.
                         self.rest_pose = self.parked
                     return self.parked.copy()
             if on_feedback is not None:
-                held = mode == 'track_lap' and self.orange and self.orange.state == 'HELD'
+                held = orange_fixed and self.orange and self.orange.state == 'HELD'
                 on_feedback('HELD' if held else ('SETTLING' if self.arrived else 'MOVING'), p, speed)
-            if orange_lap:
+            if orange_fixed:
                 self.pnc_wake.wait(0.04)
             else:
                 time.sleep(0.04)
@@ -1356,17 +1380,17 @@ class M65Link:
                           and str(floor_item[1].get('floorId')) == track.FLOOR_ID)
             route = self.route_progress
             progress = route.progress if route else 0.
-            leg = self.leg if self.track_phase == 'track_lap' and self.sent else None
+            leg = self.leg if self.track_phase in FIXED_MODES and self.sent else None
             if route and (self.parked is not None or (not route.fixed and self.report.get('already_at_start'))):
                 progress = 1.
             return dict(
-                path_backend=self.lap_backend if self.track_phase == 'track_lap' else 'vendor',
+                path_backend=self.lap_backend if self.track_phase in FIXED_MODES else 'vendor',
                 pnc=self.pnc_status(),
                 pnc_fault=self.report.get('pnc_fault') if leg and self.error else None,
                 track_id=track_for_mode(self.track_phase).TRACK_ID if self.track_phase else '',
                 track_phase=self.track_phase,
                 waiting_clearance_hit=(self.report.get('clearance_hit')
-                                       if self.track_phase == 'track_lap' and not self.sent and self.error else None),
+                                       if self.track_phase in FIXED_MODES and not self.sent and self.error else None),
                 warnings=self.report.get('warnings', []),
                 segment=route.segment if route else '',
                 progress=progress,
@@ -1377,6 +1401,7 @@ class M65Link:
                                   and self.leg and self.leg['name'] == 'QDAP' and pose_fresh
                                   and self.stopped_at(track.at_start) and drive_ok),
                 scan_complete=bool(self.track_phase == 'scan_transfer' and self.arrived and self.parked is not None
+                                   and self.leg and self.leg.get('path_echo') and not self.error
                                    and pose_fresh and self.stopped_at(scan_track.at_end) and drive_ok),
                 online=bool(self.connected and not self.link_error),
                 stop_unconfirmed=bool(self.stop_unconfirmed),
