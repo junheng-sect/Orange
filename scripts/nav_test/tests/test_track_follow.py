@@ -70,7 +70,7 @@ class TrackWorkerTests(unittest.TestCase):
         self.odom.pose.pose.position.z = .7
         self.odom.pose.pose.orientation.w = 1.
         drone = SimpleNamespace(
-            cfg=dict(max_vel=.5, max_acc=.5, bounds_min=[-4., -4., 0.], bounds_max=[4., 4., 1.7]),
+            warn=Mock(), cfg=dict(max_vel=.5, max_acc=.5, bounds_min=[-4., -4., 0.], bounds_max=[4., 4., 1.7]),
             s=SimpleNamespace(odom=self.odom, odom_at=self.now, phase='ROUTE'),
             reference=(np.eye(3), np.zeros(3)))
         car = SimpleNamespace(car_from_odom=np.eye(4), roof_offset=np.zeros(2), roof_yaw_offset=.05)
@@ -131,15 +131,19 @@ class TrackWorkerTests(unittest.TestCase):
         self.follow.shelf_map_z = .7
         self.observations(car_yaw=.2)
         self.run_ticks(yaw=math.pi / 2.)
-        self.assertIn('货架航向', self.follow.error)
-        self.follow.cancel.publish.assert_called_once()
+        self.follow.drone.warn.assert_not_called()
+        self.assertTrue(self.follow.samples)
+        self.follow.command.publish.assert_called_once()
+        self.follow.cancel.publish.assert_not_called()
 
-    def test_shelf_guard_rejects_altitude_excursion(self):
+    def test_shelf_samples_altitude_excursion(self):
         self.follow.shelf_map_z = 1.35
         self.observations()
         self.run_ticks()
-        self.assertIn('地图高度', self.follow.error)
-        self.follow.cancel.publish.assert_called_once()
+        self.follow.drone.warn.assert_not_called()
+        self.assertTrue(self.follow.samples)
+        self.follow.command.publish.assert_called_once()
+        self.follow.cancel.publish.assert_not_called()
 
     def test_same_stamp_guard_and_error_axes_use_actual_heading(self):
         self.observations(math.pi / 2., math.radians(-14.), lag=.2, turn=.4)
@@ -181,28 +185,51 @@ class TrackWorkerTests(unittest.TestCase):
         self.odom.pose.pose.position.y = .08
         self.follow.check_carried(.7)
         self.odom.pose.pose.position.y = -.08
-        with self.assertRaisesRegex(MissionAbort, '归位期间'):
-            self.follow.check_carried(.7)
+        self.follow.check_carried(.7)
+        self.follow.drone.warn.assert_not_called()
+        self.assertIn('carry_xy_m', self.follow.input_times)
         self.odom.pose.pose.position.y = .08
         set_yaw(self.odom.pose.pose, 0.)
-        with self.assertRaisesRegex(MissionAbort, '归位期间'):
-            self.follow.check_carried(.7)
+        self.follow.check_carried(.7)
+        self.follow.drone.warn.assert_not_called()
+        self.assertIn('carry_xy_m', self.follow.input_times)
 
-    def test_yaw_fault_cancels_before_command(self):
+    def test_yaw_excursion_kept_in_samples(self):
         self.observations(car_yaw=3.13, error=math.radians(-15.1))
         self.run_ticks()
-        self.assertIn('相对航向', self.follow.error)
-        self.follow.command.publish.assert_not_called()
-        self.follow.cancel.publish.assert_called_once()
-        self.assertAlmostEqual(self.follow.first_fault['inputs']['relative_yaw_error_rad'], math.radians(-15.1))
+        self.follow.drone.warn.assert_not_called()
+        self.assertTrue(self.follow.samples)
+        self.follow.command.publish.assert_called_once()
+        self.follow.cancel.publish.assert_not_called()
+        self.assertAlmostEqual(self.follow.input_times['relative_yaw_error_rad'], math.radians(-15.1))
 
     def test_xy_fault_uses_euclidean_distance(self):
         self.observations()
         self.odom.pose.pose.position.x = self.odom.pose.pose.position.y = .142
         self.run_ticks()
-        self.assertIn('车顶水平', self.follow.error)
-        self.follow.command.publish.assert_not_called()
-        self.follow.cancel.publish.assert_called_once()
+        self.follow.drone.warn.assert_not_called()
+        self.assertTrue(self.follow.samples)
+        self.follow.command.publish.assert_called_once()
+        self.follow.cancel.publish.assert_not_called()
+
+    def test_stale_car_brakes_and_fresh_data_resumes(self):
+        self.observations(speed=.15)
+        self.follow.poses.clear()
+        self.run_ticks()
+        self.assertEqual(self.follow.drone.warn.call_args[0][0], 'F20')
+        self.follow.cancel.publish.assert_not_called()
+        self.assertEqual(self.follow.command.publish.call_args[0][0].velocity.x, 0)
+        self.observations(speed=.15)
+        self.run_ticks(2)
+        self.assertGreater(self.follow.command.publish.call_args[0][0].velocity.x, 0)
+
+    def test_e10_cannot_resume_by_telemetry(self):
+        self.observations(speed=.15)
+        self.follow.emergency_hold.set()
+        self.run_ticks(3)
+        self.assertEqual(self.follow.command.publish.call_count, 3)
+        self.assertEqual(self.follow.command.publish.call_args[0][0].velocity.x, 0)
+        self.follow.cancel.publish.assert_not_called()
 
     def test_exact_limits_are_allowed(self):
         self.observations(error=math.radians(15.))

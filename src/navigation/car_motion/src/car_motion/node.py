@@ -1,4 +1,5 @@
 """Resident L2 ROS node for M65 motion control, heartbeat stop watchdog and recovery."""
+from orange_gates import LIMITS, DIGEST
 import json
 import threading
 import time
@@ -14,10 +15,10 @@ from car_motion.srv import PlanCheck, PlanCheckResponse, PrepareMotion, PrepareM
 
 from . import scan_track, track
 from .lease_time import source_age
-from .m65_core import (APPROACH_MODES, SCAN_MODES, TRACK_MODES, M65Link, MotionError,
+from .m65_core import (APPROACH_MODES, SCAN_MODES, TRACK_MODES, M65Link, MotionError, CarClearanceStop,
                        prepared_distance, validate_distance)
 
-DEFAULT_HEARTBEAT_TIMEOUT_S = 0.8
+DEFAULT_HEARTBEAT_TIMEOUT_S = LIMITS['car']['heartbeat_timeout_s']
 MIN_HEARTBEAT_TIMEOUT_S = 0.2
 MAX_HEARTBEAT_TIMEOUT_S = 5.0
 DEFAULT_STATUS_RATE_HZ = 10.0
@@ -42,6 +43,7 @@ def _lease_parts(value):
 
 
 class CarMotionNode:
+    clearance_stop = None
     """Manages one M65 connection and exposes /car_motion/{plan_check,stop,go_to,status,heartbeat}."""
 
     def __init__(self, url=None, map_id=None, connect=None, heartbeat_timeout_s=None,
@@ -59,6 +61,7 @@ class CarMotionNode:
             if url is None:
                 url = normalize_ws_url(endpoint)
 
+        self.clearance_stop = None
         self.url = normalize_ws_url(url)
         self.map_id = str(map_id)
         self.default_hb_timeout = float(
@@ -227,7 +230,8 @@ class CarMotionNode:
                 lap_owner=snap['lap_owner'],
                 lap_complete=snap['lap_complete'],
                 stop_confirmed=bool(stop_confirmed and not stop_unconfirmed),
-                allow_landing=bool(allow_landing and not stop_unconfirmed),
+                allow_landing=bool(allow_landing and not stop_unconfirmed and not self.clearance_stop),
+                clearance_stop=self.clearance_stop, thresholds_sha256=DIGEST,
                 lease_active=bool(self.lease_active),
                 lease_id=self.lease_id,
                 lease_age_s=round(lease_age, 3) if lease_age is not None else None,
@@ -510,6 +514,7 @@ class CarMotionNode:
             reason = {'track_start': '小车正前往固定起点', 'track_lap': '小车正沿固定跑道行驶',
                       'scan_start': '小车正前往 P1', 'scan_transfer': '小车正从 P1 驶向 P2'}.get(
                 mode, '小车单目标跟进中（%.2f m）' % distance)
+            self.clearance_stop = None
             self._set_state('MOVING', reason, stop_confirmed=False, allow_landing=False)
 
             def _guard():
@@ -558,12 +563,20 @@ class CarMotionNode:
             rospy.logwarn('car_motion go_to 中止：%s，立即执行停车复核', err_msg)
             preempted = server.is_preempt_requested()
             release_lease = True  # Release the lease even for failures before activation.
+            if isinstance(exc, CarClearanceStop):
+                self.clearance_stop = dict(code='E10', lease_id=lease_id, confirmed=False, reason=err_msg,
+                                           hit=self.link.report.get('clearance_hit'))
+                self.link.report['clearance_stop'] = self.clearance_stop
             confirmed, stop_msg = self._perform_stop_locked(err_msg)
+            if isinstance(exc, CarClearanceStop):
+                self.clearance_stop = dict(self.clearance_stop, confirmed=confirmed)
+                self.link.report['clearance_stop'] = self.clearance_stop
+                self.publish_status(force=True)
             rospy.logwarn('car_motion 停车复核结果（confirmed=%s）：%s', confirmed, stop_msg)
             final_state = 'STOPPED' if confirmed else 'STOP_UNCONFIRMED'
             result = GoToResult(
                 success=False,
-                state=final_state,
+                state='CAR_CLEARANCE_STOP' if isinstance(exc, CarClearanceStop) else final_state,
                 message='%s；%s' % (err_msg, stop_msg),
                 parked_xyyaw=[0.0, 0.0, 0.0],
                 report_json=json.dumps(self.link.report, ensure_ascii=False),

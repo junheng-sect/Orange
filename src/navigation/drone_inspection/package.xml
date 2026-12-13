@@ -4,6 +4,7 @@
   <description>Configuration-driven warehouse inspection missions.</description>
   <maintainer email="junhengsect+1647307223@qq.com">zjh</maintainer>
   <license>GPL-3.0</license>
+  <exec_depend>orange_gates</exec_depend>
   <buildtool_depend>catkin</buildtool_depend>
   <exec_depend>actionlib</exec_depend>
   <exec_depend>rospy</exec_depend>

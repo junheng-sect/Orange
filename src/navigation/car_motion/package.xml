@@ -6,6 +6,7 @@
   <maintainer email="orange@example.com">orange</maintainer>
   <license>MIT</license>
 
+  <exec_depend>orange_gates</exec_depend>
   <buildtool_depend>catkin</buildtool_depend>
   <build_depend>message_generation</build_depend>
   <depend>actionlib</depend>

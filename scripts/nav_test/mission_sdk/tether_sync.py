@@ -1,4 +1,6 @@
 """Mission lifecycle shared by both M65 navigation modes."""
+from orange_gates import LIMITS
+FOLLOW = LIMITS['follow']
 from argparse import Namespace
 import json
 import math
@@ -44,7 +46,7 @@ class FollowSupport:
             self.follow.abort()
         finally:
             self.winch.publish_permit(False)
-        thread.join(12.)
+        thread.join(LIMITS['car']['stop_wait_s'])
         g = self.drone.s.st.get('gateway_status', {})
         cancel = g.get('first_follow_cancel') or g.get('first_cancel')
         if flight is not None and cancel:
@@ -63,19 +65,30 @@ class FollowSupport:
 
     def _record_follow(self):
         samples = list(self.follow.samples)
+        if isinstance(getattr(self.follow, 'carry_samples', None), list) and self.follow.carry_samples:
+            self.journal.flight['carry_samples'] = list(self.follow.carry_samples)
         self.journal.flight['follow'] = dict(
             columns=['ros_time', 'along_m', 'cross_m', 'roof_mps', 'reference_mps', 'drone_mps',
                      'pose_age_s', 'twist_age_s'] + self.extra_columns,
             samples=samples, metrics=summarize(samples))
 
     def _wait(self, condition, limit, reason):
-        deadline = time.monotonic() + limit
+        started = time.monotonic()
+        deadline = started + limit
         while time.monotonic() < deadline:
             self.ctx.guard()
             if condition():
                 return
             time.sleep(.02)
-        raise MissionAbort(reason)
+        if self.drone.s.phase == 'LANDING' and self.drone.fc.on_ground() and not self.drone.s.fcu.armed and self.car.arrived:
+            self.ctx.warn('F32', reason, metric='wait_elapsed', actual=time.monotonic()-started, limit=limit, unit='s')
+            return
+        self.ctx.warn('F29', reason, metric='wait_elapsed', actual=time.monotonic()-started, limit=limit, unit='s')
+        while True:
+            self.ctx.guard()
+            if condition():
+                return
+            time.sleep(.04)
 
     def _inputs_ready(self, z=None):
         try:
@@ -99,7 +112,6 @@ class TetherSyncMission(FollowSupport):
         self.height, self.hover_s, self.delay_s, self.land_vel = height, hover_s, delay_s, land_vel
         self.out_dir, self.car_mode = out_dir, car_mode
         self.home = self.home_yaw = self.car_start = None
-        self.landing_armed = False
         self.grid = TripGrid(drone.cfg['map_id'], out_dir, self.task)
         self.entry_path = None
         self.follow = RoofFollow(drone, car, height, follow_profile, check_service=self.grid.check_name)
@@ -123,12 +135,12 @@ class TetherSyncMission(FollowSupport):
 
     def _ground_check(self):
         p, yaw, speed = self.drone.pose()
-        if speed > .10 or np.linalg.norm(p - self.home) > .05 or abs(wrap(yaw - self.home_yaw)) > math.radians(5):
+        if speed > .10 or np.linalg.norm(p - self.home) > LIMITS['readiness']['ground_motion_m'] or abs(wrap(yaw - self.home_yaw)) > math.radians(LIMITS['readiness']['ground_yaw_deg']):
             raise MissionAbort('地面预检后飞机起飞位姿已改变')
         return p
 
     def _cruise_yaw_ok(self, yaw):
-        return abs(wrap(yaw - self.home_yaw)) <= math.radians(8.)
+        return abs(wrap(yaw - self.home_yaw)) <= math.radians(FOLLOW['cruise_yaw_deg'])
 
     def _guard(self):
         self.follow.guard()
@@ -142,17 +154,6 @@ class TetherSyncMission(FollowSupport):
         self.car.check()
         if phase in ('COUNTDOWN', 'OFFBOARD_ENTRY'):
             self._ground_check()
-        if phase in ('TAKEOFF', 'HOVER') and np.linalg.norm(p[:2] - self.home[:2]) > .15:
-            raise MissionAbort('车顶起飞或起飞悬停期间偏离起飞点')
-        if phase == 'ROUTE' and (abs(p[2] - self.home[2] - self.height) > .10
-                                 or not self._cruise_yaw_ok(yaw)):
-            raise MissionAbort('随动期间飞机偏离巡航高度或起飞航向')
-        if self.landing_armed:
-            self.car.landing_allowed()
-            error = np.linalg.norm(p[:2] - self._roof()[:2])
-            limit = .08 if phase == 'LANDING' or self.drone.s.land_requested else .05
-            if error > limit:
-                raise MissionAbort('车顶降落偏差 %.1f mm，超过 %.0f mm' % (1e3 * error, 1e3 * limit))
         self.winch.guard()
 
     def _prepare_route(self):
@@ -165,10 +166,6 @@ class TetherSyncMission(FollowSupport):
         if not reply.success:
             raise MissionAbort(reply.message)
         start = np.asarray(reply.start_xyyaw)
-        if self.car_start is not None:
-            if (np.linalg.norm(start[:2] - self.car_start[:2]) > .02
-                    or abs(wrap(start[2] - self.car_start[2])) > math.radians(2.)):
-                raise MissionAbort('M65 起飞后偏离地面预检起点')
         report = json.loads(reply.report_json)
         xy = np.asarray(report['plan_map'])
         # Check against the first pose's nominal heading and each nondegenerate
@@ -221,7 +218,7 @@ class TetherSyncMission(FollowSupport):
         self.car_start = self.car.capture(self.distance)
         self.car.capture_roof_offset(self.home, self.home_yaw, self.car_start, max_yaw_diff_deg=5.)
         self.follow.setup()
-        self._wait(lambda: self._inputs_ready(), 3., '未获得已对时的车位姿和车速')
+        self._wait(lambda: self._inputs_ready(), LIMITS['readiness']['carry_wait_s'], '未获得已对时的车位姿和车速')
         self._ground_check()
         self._prepare_route()
         takeoff = self.home + [0., 0., self.height]
@@ -239,36 +236,30 @@ class TetherSyncMission(FollowSupport):
         self._wait(lambda: self.follow.clearance_ready.is_set()
                    and self.drone.s.get('gateway_status', 'roof_follow_streaming') is True
                    and self.drone.s.get('gateway_status', 'follow_profile') == self.follow.profile,
-                   1.5, '未确认网关随动配置、指令流和运行期净空')
+                   FOLLOW['handoff_timeout_s'], '未确认网关随动配置、指令流和运行期净空')
         self.journal.flight['gateway_follow_profile'] = self.follow.profile
-        self.drone.wait_settled(self._roof, .05, height_ref_z=self.home[2], target_height=self.height,
+        self.drone.wait_settled(self._roof, LIMITS['roof_landing']['alignment_xy_m'], height_ref_z=self.home[2], target_height=self.height,
                                 yaw_ref=self.home_yaw, seconds=.20, speed_limit=.10,
                                 guard=self.ctx.guard, timeout_s=3., stopped=False)
-        parked = self.car.go_to(self.ctx.guard, distance=self.distance)
+        parked = self.ctx.move_car(self.car, self.winch, follow=self.follow, grid=self.grid, distance=self.distance)
         self.car.landing_allowed()
         say('M65 已到达 %s 并复核停车，等待飞机对准车顶' % self.destination)
         self.journal.flight['m65'] = self.car.report
         landing_yaw = self._park_heading(parked)
         self.follow.parked = self._roof(parked)
-        self._wait(lambda: np.linalg.norm(self.follow.reference[1]) <= .01
-                   and np.linalg.norm(self.follow.reference[0] - self.follow.parked[:2]) <= .015,
-                   10., '停车后随动参考未对准')
-        self.drone.wait_settled(self._roof, .05, height_ref_z=self.home[2], target_height=self.height,
+        self._wait(lambda: np.linalg.norm(self.follow.reference[1]) <= FOLLOW['park_speed_mps']
+                   and np.linalg.norm(self.follow.reference[0] - self.follow.parked[:2]) <= FOLLOW['park_error_m'],
+                   FOLLOW['park_timeout_s'], '停车后随动参考未对准')
+        self.drone.wait_settled(self._roof, LIMITS['roof_landing']['alignment_xy_m'], height_ref_z=self.home[2], target_height=self.height,
                                 yaw_ref=landing_yaw, seconds=0., speed_limit=.10,
                                 guard=self.ctx.guard, stopped=False)
         self.follow.finish(self.ctx.guard)
         self._record_follow()
-        self.drone.anchor_hold(self._roof()[:2], landing_yaw, guard=self.ctx.guard)
-        self.drone.wait_settled(self._roof, .05, height_ref_z=self.home[2], target_height=self.height,
-                                yaw_ref=landing_yaw, seconds=1., speed_limit=.10,
-                                guard=self.ctx.guard, stopped=False)
-        self.landing_armed = True
         say('[ OK ] 本趟小车已复核停车，允许车顶下降')
-        self.drone.land(test_name=self.task, guard=self.ctx.guard,
-                        pre_land_check=self.car.landing_allowed, prepare_mode='ready_only')
-        self.landing_armed = False
+        self.ctx.skills.land_on_roof(self._roof, landing_yaw, check_parked=self.car.landing_allowed,
+                                     roof_map_z=(r @ self.home + t)[2])
         self._wait(lambda: (self.drone.fc.on_ground() and not self.drone.s.fcu.armed
-                            and self.drone.s.fcu.mode == 'POSCTL'), 8., '着地上锁后未确认 POSCTL')
+                            and self.drone.s.fcu.mode == 'POSCTL'), LIMITS['landing']['posctl_timeout_s'], '着地上锁后未确认 POSCTL')
 
     def _create_records(self):
         self.journal.create(self.out_dir, self.task, self.drone.cfg['map_id'], self.drone.real,

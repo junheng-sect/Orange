@@ -17,7 +17,9 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 WEB_DIR = ROOT / 'tools' / 'car_web'
 sys.path.insert(0, str(WEB_DIR))
+sys.path.append(str(ROOT / "src/navigation/orange_gates/src"))
 sys.path.append(str(ROOT / 'src/drivers/tether_winch_control/src'))  # Offline --describe.
+from orange_gates import LIMITS
 from winch import WinchClient, resolve_winch_config
 from tether_winch_control.ownership import Authority
 
@@ -200,14 +202,14 @@ def prepare_winch(settings, env, prewind_duty, no_prewind):
     if settings['transport'] == 'tcp':
         host, port = resolve_winch_config(None, None, WEB_DIR)
         socket.inet_pton(socket.AF_INET, host)
-        probe_fixed_winch(host, port, settings['tcp']['timeout_sec'])
+        probe_fixed_winch(host, port, LIMITS['winch']['tcp_timeout_s'])
         env.update(ORANGE_FIXED_WINCH_HOST=host, ORANGE_FIXED_WINCH_PORT=str(port))
         show('[ OK ] 绞盘 %s:%s TCP 已连通' % (host, port))
         if no_prewind:
             show('按 --no-prewind 跳过预收')
         else:
             with prewind_guard() as check:
-                prewind(WinchClient(host, port, settings['tcp']['timeout_sec']), prewind_duty, check)
+                prewind(WinchClient(host, port, LIMITS['winch']['tcp_timeout_s']), prewind_duty, check)
     else:
         show('绞盘传输模式 %s，跳过预收' % settings['transport'])
 

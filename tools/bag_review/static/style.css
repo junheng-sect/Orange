@@ -257,3 +257,13 @@ details[open]>summary{margin-bottom:12px}
  .recording-plan table{table-layout:fixed}
  .recording-plan th:last-child{width:60px}
 }
+.faults summary .badge{margin:2px 0 2px 6px}
+.faults .tablebox{margin-top:12px}
+.faults td,.faults th{padding:10px 12px;vertical-align:top;text-align:left}
+.faults td{white-space:normal;min-width:6em;overflow-wrap:anywhere}
+.faults td:first-child{min-width:10em}
+.faults td:nth-child(4){min-width:10em;font-variant-numeric:tabular-nums}
+.faults td:last-child{min-width:15em;max-width:36em}
+.faults small,.fault-jump{display:block;margin-top:4px}
+.faults .over{color:#ac410c}
+.fault-jump{color:#146398;background:none;border:0;padding:0;font:12px var(--mono);min-height:22px}

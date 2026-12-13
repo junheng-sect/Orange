@@ -16,6 +16,14 @@ from drone_navigation.core import heading
 from vertical_profile import validate_scan_save_frames
 
 
+from orange_gates import LIMITS
+SCAN = LIMITS['inspection']
+
+
+class ScanUnavailable(ValueError):
+    """An observation failed independently of the motion guard."""
+
+
 class ShelfScannerSkill:
     def __init__(self, drone, *, clock=time, say_fn=say):
         from barcode_reader_camera.srv import SetSession
@@ -28,6 +36,7 @@ class ShelfScannerSkill:
         self._clock, self._say = clock, say_fn
         self.attempted = set()
         self.session_dir = ''
+        self.save_frames = 'off'
         self._decode_done = None
 
     def record_setup(self, yaw_deg, max_map_z):
@@ -77,6 +86,7 @@ class ShelfScannerSkill:
         session = Path(response.session_dir)
         if not session.is_absolute() or session.resolve().parent != root:
             raise MissionAbort('读码节点返回的会话目录与本趟目录不匹配')
+        self.save_frames = mode
         self.session_dir = str(session)
         self._say('[ OK ] 扫码会话切换成功：%s（存图=%s）' % (self.session_dir, mode))
         return self.session_dir
@@ -99,7 +109,7 @@ class ShelfScannerSkill:
 
         if not self.session_dir:
             raise MissionAbort('本趟扫码会话尚未切换')
-        if shutil.disk_usage(out_dir).free < 1024 ** 3:
+        if self.save_frames != 'off' and shutil.disk_usage(out_dir).free < SCAN['min_disk_gib'] * 1024 ** 3:
             raise MissionAbort('可用空间不足 1 GiB，无法开始扫码')
         label = self.tracker.layout['label']
         width, height, size, offset_x, offset_y = (
@@ -116,7 +126,7 @@ class ShelfScannerSkill:
         missing = set(SERVICES) - set(online)
         if missing:
             raise MissionAbort('扫码服务未就绪：' + '、'.join(sorted(missing)))
-        deadline = self._clock.monotonic() + 3.
+        deadline = self._clock.monotonic() + SCAN['camera_ready_s']
         while True:
             guard()
             problem = self._stream_problem()
@@ -134,7 +144,7 @@ class ShelfScannerSkill:
     def _require_stream(self):
         problem = self._stream_problem()
         if problem:
-            raise MissionAbort(problem)
+            raise ScanUnavailable(problem)
 
     def _precheck(self, goal_map, goal_odom, current, min_map_z, max_map_z, ctx):
         ctx.guard(stopped=True)
@@ -183,14 +193,15 @@ class ShelfScannerSkill:
         self._save(journal)
         self.drone.pause(1., guard=ctx.guard, stopped=True)
         start = rospy.Time.now()
-        seconds = max(2., hold_s - 1.)
-        self.drone.pause(seconds + .20, guard=ctx.guard, stopped=True)
+        seconds = max(SCAN['min_window_s'], hold_s - 1.)
+        self.drone.pause(seconds + SCAN['frame_slack_s'], guard=ctx.guard, stopped=True)
         frames = vision.window(start, start + rospy.Duration(seconds))
         batch['frames'] = len({frame.header.stamp.to_nsec() for frame in frames})
-        if batch['frames'] < 3:
+        problem = self._stream_problem()
+        if batch['frames'] < SCAN['min_frames'] or problem:
+            batch.update(status='failed', reason=problem or '观察窗口内 AprilTag 相机数据断流')
             self._save(journal)
-            raise MissionAbort('观察窗口内 AprilTag 相机数据断流')
-        self._require_stream()
+            return False
         samples = self.tracker.observe(frames, batch['observations'], guard=lambda: ctx.guard(stopped=True))
         targets = {}
         for key in sorted({(item['family'], item['id']) for item in batch['observations']}):
@@ -212,6 +223,9 @@ class ShelfScannerSkill:
         r, t = self.drone.reference
         start_map = r @ self.drone.pose()[0] + t
         finish = np.asarray(next_xyz_map)
+        if len(targets) > SCAN['max_tags']:
+            for key in sorted(targets)[SCAN['max_tags']:]:
+                targets.pop(key)[3].update(status='skipped', reason='tag_count_limit')
         order, distance = shortest_order(start_map, {key: target[0] for key, target in targets.items()}, finish)
         ctx.guard(stopped=True)
         batch.update(order=[key[1] for key in order], distance_m=distance,
@@ -249,16 +263,25 @@ class ShelfScannerSkill:
                 scan['attempts'].append(attempt)
             self._event(batch, '读取 QR', tagId=key[1], attempt=number)
             self._save(journal)
+            started = self._clock.monotonic()
             try:
                 # Each call resets the selected tag's pose buffer and requires
                 # a full-resolution QR frame captured after its own start.
                 result = self._decode_once(key, ctx)
                 if retry_failed and result.get('reason') in ('busy', 'cancelled', 'disabled', 'no_formats'):
-                    raise MissionAbort('读码服务不可用：' + result['reason'])
+                    raise ScanUnavailable('读码服务不可用：' + result['reason'])
                 attempt.update(result)
                 retry = retry_failed and number == 1 and result['status'] == 'failed'
                 if not retry:
                     scan.update(result)
+            except ScanUnavailable as error:
+                result = dict(status='failed', reason=str(error))
+                attempt.update(result)
+                scan.update(result)
+                ctx.warn('S20', '标签 #%s 第 %d 次读码，%s' % (key[1], number, error),
+                         metric='decode_elapsed', actual=self._clock.monotonic()-started,
+                         limit=SCAN['decode_timeout_s'], unit='s')
+                retry = False
             except BaseException as error:
                 attempt.update(status='aborted', reason=str(error))
                 scan.update(status='aborted', reason=str(error))
@@ -287,28 +310,28 @@ class ShelfScannerSkill:
 
         vision.select(key)
         try:
-            self.drone.pause(.25, guard=ctx.guard, stopped=True)
+            self.drone.pause(SCAN['settle_s'], guard=ctx.guard, stopped=True)
             check()
             start = rospy.Time.now()
-            deadline = self._clock.monotonic() + 6.
+            deadline = self._clock.monotonic() + SCAN['decode_timeout_s']
             self._decode_done = done
             threading.Thread(target=decode, daemon=True).start()
             while not done.is_set():
                 check()
                 remaining = deadline - self._clock.monotonic()
                 if remaining <= 0:
-                    raise MissionAbort('读码服务超时')
+                    raise ScanUnavailable('读码服务超时')
                 self._clock.sleep(min(.025, remaining))
             check()
             if self._clock.monotonic() >= deadline:
-                raise MissionAbort('读码服务超时')
+                raise ScanUnavailable('读码服务超时')
             if 'error' in result:
-                raise MissionAbort('读码服务断开：' + str(result['error']))
+                raise ScanUnavailable('读码服务断开：' + str(result['error']))
             response = result['response']
             if response.error in ('no_image', 'no_camera_info'):
-                raise MissionAbort('全分辨率读码链路断流：' + response.error)
+                raise ScanUnavailable('全分辨率读码链路断流：' + response.error)
             if response.session_dir != self.session_dir:
-                raise MissionAbort('读码返回的会话与本趟扫码会话不一致：' + response.error)
+                raise ScanUnavailable('读码返回的会话与本趟扫码会话不一致：' + response.error)
             return self.tracker.decode_result(response, start)
         finally:
             vision.select(None)

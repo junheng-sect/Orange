@@ -3,6 +3,7 @@
 Source stamps and source_now share the localization clock; now is a monotonic
 receipt clock. All mutation must be serialized by the caller.
 """
+from orange_gates import LIMITS
 from collections import deque
 from dataclasses import dataclass
 import math
@@ -42,23 +43,23 @@ class Config:
     mid_duty: int = 130
     high_duty: int = 140
     fallback_duty: int = 0
-    window_sec: float = 0.30
-    min_samples: int = 3
-    enter_speed_mps: float = -0.05
-    exit_speed_mps: float = -0.02
-    enter_hold_sec: float = 0.15
-    high_enter_speed_mps: float = -0.13
-    high_exit_speed_mps: float = -0.10
-    high_enter_hold_sec: float = 0.15
-    timeout_sec: float = 0.5
-    future_tolerance_sec: float = 0.05
-    near_anchor_m: float = 0.1
-    max_position_speed_mps: float = 3.0
-    position_jump_slack_m: float = 0.05
-    max_samples: int = 1000
-    slack_enter_m: float = 0.15
-    slack_retract_sec: float = 1.0
-    slack_abort_depart_speed_mps: float = 0.03
+    window_sec: float = LIMITS['winch_fixed']['window_sec']
+    min_samples: int = LIMITS['winch_fixed']['min_samples']
+    enter_speed_mps: float = LIMITS['winch_fixed']['enter_speed_mps']
+    exit_speed_mps: float = LIMITS['winch_fixed']['exit_speed_mps']
+    enter_hold_sec: float = LIMITS['winch_fixed']['enter_hold_sec']
+    high_enter_speed_mps: float = LIMITS['winch_fixed']['high_enter_speed_mps']
+    high_exit_speed_mps: float = LIMITS['winch_fixed']['high_exit_speed_mps']
+    high_enter_hold_sec: float = LIMITS['winch_fixed']['high_enter_hold_sec']
+    timeout_sec: float = LIMITS['winch_fixed']['timeout_sec']
+    future_tolerance_sec: float = LIMITS['winch_fixed']['future_tolerance_sec']
+    near_anchor_m: float = LIMITS['winch_fixed']['near_anchor_m']
+    max_position_speed_mps: float = LIMITS['winch_fixed']['max_position_speed_mps']
+    position_jump_slack_m: float = LIMITS['winch_fixed']['position_jump_slack_m']
+    max_samples: int = LIMITS['winch_fixed']['max_samples']
+    slack_enter_m: float = LIMITS['winch_fixed']['slack_enter_m']
+    slack_retract_sec: float = LIMITS['winch_fixed']['slack_retract_sec']
+    slack_abort_depart_speed_mps: float = LIMITS['winch_fixed']['slack_abort_depart_speed_mps']
 
     def __post_init__(self):
         object.__setattr__(self, 'anchor', vector(self.anchor, 3, 'anchor'))

@@ -204,13 +204,13 @@ class RoofFollowTests(unittest.TestCase):
             s=SimpleNamespace(phase='ROUTE', land_requested=False))
         mission.car, mission.follow, mission.winch = Mock(), Mock(), Mock()
         mission._roof = lambda: np.array([.5, 0., .70])
-        mission.landing_armed = False
+        mission.ctx = Mock(recovering=False)
         mission._guard()
         self.assertGreater(summarize([[1., -.25, .1, .15]])['max_xy_m'], .25)
-        mission.landing_armed = True
-        mission.drone.s.phase = 'LAND_REQUEST'
-        with self.assertRaisesRegex(MissionAbort, '车顶降落偏差'):
-            mission._guard()
+        mission.ctx.warn.assert_not_called()
+        mission.drone.pose = lambda: (np.array([.25, .1, .5]), 0., .05)
+        mission._guard()
+        mission.ctx.warn.assert_not_called()
 
 
 if __name__ == '__main__':

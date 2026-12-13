@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 
+from vertical_profile import roof_landing_description
 from vertical_profile import (DEFAULT_FOLLOW_PROFILE, MAP, TETHER_FOLLOW_PROFILES, TETHER_SYNC,
                               TETHER_SYNC_MODES, TETHER_SYNC_VALUES)
 
@@ -25,7 +26,7 @@ def main(argv=None):
     if args.dry_run:
         mode = '/custom_path，31 点，0.15 m/s' if args.car_mode == 'path' else '/move_base_simple/goal，厂家自动速度'
         print(f'{TETHER_SYNC} DRY RUN · tether_test2_base · {args.car_mode}（{mode}） · {args.follow_profile}'
-              ' · 车顶上方 0.70 m 悬停 3 s → 同步直行 1 m → 对准后以 0.10 m/s 慢降')
+              ' · 车顶上方 0.70 m 悬停 3 s → 同步直行 1 m → %.2f m/s 慢降 · %s' % (args.land_vel, roof_landing_description()))
         return 0
 
     from mission_sdk.entry import run_example

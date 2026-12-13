@@ -24,7 +24,7 @@
   <!-- Replan knot span = control point distance / path speed limit * this. Upstream 1.5 planned 2/3 of the limit -->
   <arg name="replan_ts_scale" default="1.0"/>
   <!-- Odometry/cloud wall-clock age (s) before the map reports stale and the FSM drops its target -->
-  <arg name="odom_timeout" default="0.5"/>
+  <arg name="odom_timeout" default=""/>
   <arg name="show_occ_time" default="false"/>
   <arg name="planning_horizon" default="3.0"/>
 
@@ -78,14 +78,25 @@
     <remap from="~check_trajectory" to="/drone_nav/check_trajectory"/>
     <param name="grid_map/nav_radius" value="$(arg radius)"/>
     <param name="grid_map/nav_half_height" value="$(arg half_height)"/>
-    <param name="grid_map/odom_depth_timeout" value="$(arg odom_timeout)"/>
+    <param name="grid_map/odom_depth_timeout" if="$(eval arg('odom_timeout') != '')" value="$(arg odom_timeout)" type="double"/>
+    <param name="grid_map/odom_depth_timeout" if="$(eval arg('odom_timeout') == '')" command="$(find orange_gates)/scripts/threshold localization.odom_timeout_s" type="double"/>
     <!-- planning fsm -->
     <param name="fsm/flight_type" value="$(arg flight_type)" type="int"/>
     <param name="fsm/thresh_replan_time" value="1.0" type="double"/>
     <param name="fsm/thresh_no_replan_meter" value="1.0" type="double"/>
     <param name="fsm/planning_horizon" value="$(arg planning_horizon)" type="double"/> <!--always set to 1.5 times grater than sensing horizen-->
     <param name="fsm/planning_horizen_time" value="3" type="double"/>
-    <param name="fsm/emergency_time" value="1.0" type="double"/>
+    <param name="grid_map/entry_length_m" command="$(find orange_gates)/scripts/threshold navigation.entry_length_m" type="double"/>
+    <param name="grid_map/entry_frames" command="$(find orange_gates)/scripts/threshold navigation.entry_frames" type="int"/>
+    <param name="grid_map/max_path_points" command="$(find orange_gates)/scripts/threshold navigation.max_path_points" type="int"/>
+    <param name="fsm/odom_age_s" command="$(find orange_gates)/scripts/threshold navigation.planner_odom_s" type="double"/>
+    <param name="fsm/waypoint_m" command="$(find orange_gates)/scripts/threshold navigation.waypoint_xy_m" type="double"/>
+    <param name="fsm/settled_mps" command="$(find orange_gates)/scripts/threshold navigation.waypoint_speed_mps" type="double"/>
+    <param name="fsm/start_drift_m" command="$(find orange_gates)/scripts/threshold navigation.start_drift_m" type="double"/>
+    <param name="fsm/short_leg_m" command="$(find orange_gates)/scripts/threshold navigation.short_leg_m" type="double"/>
+    <param name="fsm/max_path_goals" command="$(find orange_gates)/scripts/threshold navigation.max_path_goals" type="int"/>
+    <param name="fsm/future_s" command="$(find orange_gates)/scripts/threshold localization.future_s" type="double"/>
+    <param name="fsm/emergency_time" command="$(find orange_gates)/scripts/threshold navigation.emergency_time_s" type="double"/>
     <param name="fsm/realworld_experiment" value="false"/>
     <param name="fsm/fail_safe" value="false"/>
     <param name="fsm/fail_fast_retries" value="10" type="int"/> <!-- consecutive failed 10 ms ticks retried at once -->

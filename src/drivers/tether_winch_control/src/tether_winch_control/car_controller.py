@@ -1,5 +1,6 @@
 """Time-aligned moving tether anchor. Callbacks and watchdog share the node lock."""
 
+from orange_gates import LIMITS
 from collections import deque
 from dataclasses import dataclass
 import math
@@ -10,12 +11,14 @@ from .controller import ACTIVE_MODES, Config, Controller, attachment_position, f
 @dataclass(frozen=True)
 class CarConfig(Config):
     frame_id: str = 'map'
+    window_sec: float = LIMITS['winch_car']['window_sec']
+    min_samples: int = LIMITS['winch_car']['min_samples']
     car_anchor_offset: tuple = (0.0, 0.0, 0.20)
-    car_timeout_sec: float = 1.0
-    status_timeout_sec: float = 2.5
-    pair_gap_sec: float = 0.30
-    car_max_position_speed_mps: float = 2.5
-    car_position_jump_slack_m: float = 0.15
+    car_timeout_sec: float = LIMITS['winch_car']['car_timeout_sec']
+    status_timeout_sec: float = LIMITS['winch_car']['status_timeout_sec']
+    pair_gap_sec: float = LIMITS['winch_car']['pair_gap_sec']
+    car_max_position_speed_mps: float = LIMITS['winch_car']['car_max_position_speed_mps']
+    car_position_jump_slack_m: float = LIMITS['winch_car']['car_position_jump_slack_m']
 
     def __post_init__(self):
         super().__post_init__()

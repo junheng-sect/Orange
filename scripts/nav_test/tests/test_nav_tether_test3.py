@@ -234,7 +234,9 @@ class FourPointTests(FourPointFlightFixture, unittest.TestCase):
                 self.assertEqual(h.land_calls, 1)
                 self.assertAlmostEqual(h.runner.journal.flight['landing_max_xy_error_m'], peak)
                 if not expected:
-                    self.assertIn('超过 80 mm', h.runner.journal.flight['reason'])
+                    self.assertIn('未确认可暂停', h.runner.journal.flight['reason'])
+                    self.assertEqual(h.runner.journal.flight['fault_summary']['retry_count'], 0)
+                    self.assertAlmostEqual(h.runner.journal.flight['landing_attempts'][0]['error_m'], peak)
                     car.stop_and_verify.assert_called_once()
                     winch.publish_permit.assert_called_once_with(False)
 
@@ -245,8 +247,9 @@ class FourPointTests(FourPointFlightFixture, unittest.TestCase):
 
     def test_touchdown_without_posctl_confirmation_does_not_report_closed_loop(self):
         h, _, _, _, _, ok = self.flight('no_posctl', hold_s=.05)
-        self.assertFalse(ok)
-        self.assertIn('自动切回 POSCTL 未确认', h.runner.journal.flight['reason'])
+        self.assertTrue(ok)
+        self.assertNotIn('posctl_confirmed_wall', h.runner.journal.flight)
+        self.assertIn(('W01', 'F31', 's'), {(w['code'], w['source'], w['unit']) for w in h.runner.journal.flight['warnings']})
         self.assertIn('touchdown_disarmed', h.runner.journal.flight)
         self.assertEqual([mode for _, mode in h.mode_calls], ['OFFBOARD'])
 

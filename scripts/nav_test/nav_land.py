@@ -11,6 +11,7 @@ Ctrl+C：只停本脚本，不动飞控模式；已经在降落的话 PX4 继续
 
 用法: nav_land.py [--hover 3] [--out DIR]
 """
+from orange_gates import LIMITS
 import argparse, json, math, os, sys, threading, time
 import numpy as np
 import rospy
@@ -234,20 +235,20 @@ def land(a, s, fc, set_mode, out, t_entry):
             elif mode() not in ('', 'OFFBOARD', 'AUTO.LAND') or (confirmed and mode() == 'OFFBOARD'):
                 end = 'TAKEOVER'
             elif not confirmed and now >= next_try:
-                if len(tries) == 3:
+                if len(tries) == LIMITS['landing']['auto_mode_attempts']:
                     end = 'SET_MODE_FAILED'
                 else:
                     try:
                         tries.append('已发出' if set_mode(base_mode=0, custom_mode='AUTO.LAND').mode_sent else 'MAVROS 没发出去')
                     except rospy.ServiceException as e:
                         tries.append('服务调用失败：%s' % e)
-                    next_try = now + 2.5
+                    next_try = now + LIMITS['landing']['auto_mode_retry_s']
             elif confirmed and now - last >= 0.5:
                 last = now
                 print('%5.1f s｜%s｜%s｜离地 %s｜下降 %s｜水平偏离 %s' % (
                     now - t0, mode() or '?', fc.landed_name(), '%.2f m' % h if h is not None else '?',
                     '%.2f m/s' % v if v is not None else '?', '%.3f m' % drift(p0, p) if p is not None else '?'), flush=True)
-            if touch and not warned and now - touch > 10:
+            if touch and not warned and now - touch > LIMITS['landing']['auto_disarm_wait_s']:
                 warned = True
                 say('着地 10 s 还没自动上锁：检查 COM_DISARM_LAND，或手动上锁')
             time.sleep(0.05)

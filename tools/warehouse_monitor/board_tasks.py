@@ -43,6 +43,7 @@ from task_dispatch import (
     vertical_profile,
 )
 
+READY = vertical_profile.LIMITS['readiness']
 ROOT = Path(__file__).resolve().parent
 HOME = Path.home()
 WORKSPACE = ROOT.parents[1]
@@ -348,7 +349,9 @@ def submit(body):
         modules = board_stack.collect_modules()
         map_dir = MAPS / task["mapId"] if task["mapId"] is not None else None
         board_stack.verify_base_for_task(task["id"], modules, map_dir=map_dir)
-        expect_car_bag = modules["recorder"]["meta"]["car_bag"] is True
+        recorder = modules.get("recorder") or {}
+        expect_car_bag = (recorder.get("state") == "RUNNING" and
+                          (recorder.get("meta") or {}).get("car_bag") is True)
     value = dict(id=request_id, seq=next_seq, taskId=body["taskId"], mapKey=body["mapKey"],
                  confirmAuto=body["confirmAuto"], boot=BOOT, state="waiting_fcu",
                  message=WAIT_FCU, deadline=time.monotonic() + body["remaining"],
@@ -358,6 +361,9 @@ def submit(body):
     if attach_base:
         value["checks"] = initial_checks(task["id"], skip_prewind=bool(body.get("skipPrewind", False)))
     append_log(value["logs"], value["message"], "info")
+    if attach_base and (recorder.get("state") != "RUNNING"
+                        or type((recorder.get("meta") or {}).get("car_bag")) is not bool):
+        append_log(value["logs"], "录包模块未就绪，可能缺少本趟 bag", "info")
     for field in OPTIONAL_SUBMIT_FIELDS:
         if field in body:
             value[field] = body[field]
@@ -663,12 +669,12 @@ class FlightStatus:
             landed = ext.landed_state if ext else None
             ground = connected and not armed and landed == 1
             if task["id"] == MANUAL_FASTLIO:
-                odom = fresh("vision_odom", .6, stamped=True)
+                odom = fresh("vision_odom", READY["nav_age_s"], stamped=True)
                 ready = (connected and odom is not None and odom.header.frame_id == "px4_odom"
                          and odom.child_frame_id == "drone_base")
                 return dict(connected=connected, mode=mode, armed=armed, landed=landed, ground=ground, ready=ready)
             if task["id"] == HANDFLY_WINCH:
-                odom = fresh("fastlio", .6, stamped=True)
+                odom = fresh("fastlio", READY["nav_age_s"], stamped=True)
                 w = fresh("winch", .5, stamped=True)
                 winch_ok = bool(w and (w._connection_header or {}).get("anchor_mode") == "fixed"
                                 and w.transport == "tcp" and w.enabled and w.input_valid and w.command_valid
@@ -684,14 +690,14 @@ class FlightStatus:
                             and est.velocity_vert_status_flag
                             and (est.pos_horiz_rel_status_flag or est.pos_horiz_abs_status_flag)
                             and (est.pos_vert_abs_status_flag or est.pos_vert_agl_status_flag))
-            nav, gateway = fresh("input", .6) or {}, fresh("gateway", .6) or {}
-            car_motion = fresh("car_motion", .65 if task["id"] in TRACK_TASKS else 2.5) or {}
-            loc = fresh("reloc", 2.5) or {}
+            nav, gateway = fresh("input", READY["nav_age_s"]) or {}, fresh("gateway", READY["nav_age_s"]) or {}
+            car_motion = fresh("car_motion", READY["track_age_s"] if task["id"] in TRACK_TASKS else READY["reloc_age_s"]) or {}
+            loc = fresh("reloc", READY["reloc_age_s"]) or {}
             result = self.latest.get("result", (0, {}))[1]
             localized = (connected and loc.get("state") == "LOCALIZED" and loc.get("valid") is True
                          and result.get("confirmed") is True and result.get("map") == str(MAPS / task["mapId"]))
             if manual:
-                odom = fresh("fastlio", .6, stamped=True)
+                odom = fresh("fastlio", READY["nav_age_s"], stamped=True)
                 ready = (localized and odom is not None and odom.header.frame_id == "drone_odom"
                          and odom.child_frame_id == "drone_base")
                 ywl = task.get("observer") == "ywl"
@@ -716,7 +722,7 @@ class FlightStatus:
             return dict(connected=connected, mode=mode, armed=armed, landed=landed, ground=ground,
                         ready=ready, stream=stream, estimate=estimate, observer_tracking=observer_tracking, observer_note=observer_note,
                         postflight_mode=gateway.get('postflight_mode', ''),
-                        gateway=gateway, car_motion=car_motion, track=fresh("track", .65) or {},
+                        gateway=gateway, car_motion=car_motion, track=fresh("track", READY["track_age_s"]) or {},
                         **recorder_snapshot(self.latest, now))
 
 

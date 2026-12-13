@@ -85,7 +85,25 @@ echo resumed
             h.anchor_calls.append(request)
             return NS(success=scenario != 'anchor_reject', message='anchor denied', applied_offset_m=.02)
 
-        services.side_effect = lambda name, kind: anchor if name == '/drone_nav/anchor_hold' else services.return_value
+        def pause(**request):
+            h.land_state = 'PAUSED'
+            return NS(success=True, message='hold')
+
+        services.side_effect = lambda name, kind: {
+            '/drone_nav/anchor_hold': anchor,
+            '/drone_nav/pause_landing': pause,
+        }.get(name, services.return_value)
+        if scenario == 'retry':
+            # Publish the session on every status, including service callbacks.
+            publish = h.publish
+
+            def with_session():
+                publish()
+                h.state.st['gateway_status'].update(
+                    run_seq=7, stamp=rospy.Time.now().to_sec(), vertical_aborted=False,
+                    land_session=len(h.prepare_calls), land_disarm_requests=0,
+                    land_limit_reached=False, land_z_velocity_only=False)
+            h.publish = with_session
         displaced = False
         def telemetry():
             nonlocal displaced
@@ -107,6 +125,10 @@ echo resumed
             if scenario == 'takeover' and runner.car.sent:
                 h.mode = 'POSCTL'
             h.state.st['gateway_status'].update(vertical_test_height=1., vertical_test_land_vel=.10, run_seq=7)
+            if scenario == 'retry':
+                if h.land_state == 'DESCENDING' and h.land_calls == 1 and h.clock.t - h.land_at > 1.6:
+                    h.position[0] = runner.landing_goal[0] + .081
+                    h.publish()
             if odom_hook is not None:
                 odom_hook(h)
         h.inject = telemetry
@@ -138,6 +160,13 @@ echo resumed
         self.assertAlmostEqual(car.report['stop_error_m'], .06)
         np.testing.assert_allclose(h.runner.landing_goal[:2],
                                    .94*np.array([math.cos(h.yaw), math.sin(h.yaw)]), atol=1e-6)
+
+    def test_roof_descent_drift_repeats_only_landing(self):
+        h, success = self.run_flight(1., 'retry')
+        self.assertTrue(success, h.runner.flight.get('reason'))
+        self.assertEqual((h.takeoff_calls, h.land_calls), (1, 2))
+        self.assertEqual(h.runner.car.report['goal_attempts'], 1)
+        self.assertEqual([a['result'] for a in h.runner.flight['landing_attempts']], ['drift', 'landed'])
 
     def test_anchor_rejection_aborts_before_land(self):
         h, result = self.run_flight(.94, scenario='anchor_reject')
@@ -191,10 +220,15 @@ echo resumed
         def miss(h):
             if h.runner.step == '飞机前飞' and h.client.goals and h.client.get_state() == 3:
                 h.state.odom.pose.pose.position.x = h.runner.forward_goal[0] + .101
+                if any(e['source'] == 'D27' for e in h.runner.journal.warnings.summary()):
+                    h.mode = 'POSCTL'
 
         h, success = self.run_flight(1., odom_hook=miss)
         self.assertFalse(success)
-        self.assertIn('10 cm 对准及停稳', h.runner.flight['reason'])
+        event = next(w for w in h.runner.flight['warnings'] if w['source'] == 'D27')
+        self.assertEqual((event['code'], event['unit'], event['limit']), ('W01', 's', 10.))
+        self.assertGreaterEqual(event['actual'], event['limit'])
+        self.assertAlmostEqual(event['detail']['xy_mm'], 101.)
         waited = h.runner.flight['end_wall'] - h.runner.record['legs'][0]['hold_end_wall']
         self.assertAlmostEqual(waited, 10., delta=.1)
         self.assertEqual(h.runner.car.report['goal_attempts'], 0)
@@ -212,11 +246,11 @@ echo resumed
         self.assertTrue(samples)
         self.assertTrue(success, h.runner.flight.get('reason'))
 
-    def test_drone_outside_follow_limits_stops_car(self):
+    def test_drone_outside_follow_limits_is_offline(self):
         for limit in ('position', 'speed'):
             with self.subTest(limit=limit):
                 def violate(h):
-                    if h.runner.car.motion_at is None:
+                    if h.runner.car.motion_at is None or h.runner.step != '小车跟进':
                         return
                     if limit == 'position':
                         h.state.odom.pose.pose.position.x = h.runner.forward_goal[0] - .151
@@ -224,11 +258,9 @@ echo resumed
                         h.state.odom.twist.twist.linear.x = .201
 
                 h, success = self.run_flight(1., odom_hook=violate)
-                self.assertFalse(success)
-                self.assertIn('小车跟进期间飞机未保持到点悬停', h.runner.flight['reason'])
-                self.assertEqual(h.runner.car.report['goal_attempts'], 1)
-                self.assertTrue(any(frame.get('topic') == m.STOP for frame in h.vendor.frames))
-                self.assertEqual(h.land_calls, 0)
+                self.assertTrue(success, h.runner.flight.get('reason'))
+                self.assertNotIn('S04', {w['source'] for w in h.runner.flight['warnings']})
+                self.assertEqual(h.land_calls, 1)
 
     def test_roof_boundary_and_speed_on_final_hold(self):
         ready_at = None
@@ -381,15 +413,24 @@ echo resumed
             self.assertEqual(env['WINCH_PORT'], '18081')
             self.assertEqual(env['ORANGE_FUSION_INHERITED_LOCK'], '1')
 
+    def test_winch_warnings_and_roof_correction_keep_trip(self):
+        for scenario, stop_x in [('manual_winch', 1.), ('winch_fault', 1.), ('roof_error', .92)]:
+            with self.subTest(scenario=scenario):
+                h, success = self.run_flight(stop_x, scenario)
+                self.assertTrue(success, h.runner.flight.get('reason'))
+                self.assertEqual(h.land_calls, 1)
+                if scenario == 'manual_winch':
+                    self.assertNotIn('J17', {w['source'] for w in h.runner.flight['warnings']})
+                    self.assertEqual([e['source'] for e in h.runner.flight['fault_summary']['manual_events']], ['J17'])
+                elif scenario == 'winch_fault':
+                    self.assertIn(('W04', 'J16'), {(w['code'], w['source']) for w in h.runner.flight['warnings']})
+
     def test_rejects_bad_landing_or_interruption(self):
         for scenario, stop_x in [('ok', 1.12), ('disconnect', 1.), ('old_only', 1.),
-                                 ('takeover', 1.), ('manual_winch', 1.), ('winch_fault', 1.), ('roof_error', .92)]:
+                                 ('takeover', 1.)]:
             with self.subTest(scenario=scenario):
                 h, success = self.run_flight(stop_x, scenario)
                 self.assertFalse(success)
-                if scenario == 'roof_error':
-                    self.assertIn('落点误差', h.runner.flight['reason'])
-                    self.assertEqual(len(h.client.goals), 1)
                 self.assertEqual(h.land_calls, 0)
                 self.assertEqual(h.runner.car.report['goal_attempts'], 1)
                 self.assertFalse(h.runner.permit.publish.call_args[0][0])

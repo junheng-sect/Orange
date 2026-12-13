@@ -1,4 +1,5 @@
 """L3 RecorderSession: non-truncating /recorder/set_session client and read-only status watcher."""
+from orange_gates import LIMITS
 from pathlib import Path
 import threading
 
@@ -6,7 +7,7 @@ import rospy
 from std_msgs.msg import String
 
 
-def switch_recorder_session(bag_dir, bag_prefix, timeout_s=5.0):
+def switch_recorder_session(bag_dir, bag_prefix, timeout_s=LIMITS['recording']['switch_timeout_s']):
     """Switch resident recorder session without truncating any active CH6 bag."""
     from recorder_msgs.srv import SetRecorderSession
     rospy.wait_for_service('/recorder/set_session', timeout=timeout_s)
@@ -27,7 +28,7 @@ def switch_recorder_session(bag_dir, bag_prefix, timeout_s=5.0):
 class RecorderSession:
     """Composable L3 handle for resident CH6 + M65 paired recorder (never stops recorder)."""
 
-    def __init__(self, bag_dir='', bag_prefix='', *, timeout_s=5.0, enabled=True):
+    def __init__(self, bag_dir='', bag_prefix='', *, timeout_s=LIMITS['recording']['switch_timeout_s'], enabled=True):
         self.bag_dir = str(bag_dir or '')
         self.bag_prefix = str(bag_prefix or '')
         self.timeout_s = float(timeout_s)

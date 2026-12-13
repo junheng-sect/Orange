@@ -4,11 +4,15 @@
 No arming publisher/service, no automatic retry of a flight. --dry-run uses no ROS.
 The six map goals intentionally turn only after translation (existing executor).
 """
+# CLI dry runs and the desktop monitor intentionally do not source catkin.
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src/navigation/orange_gates/src'))
+from orange_gates import LIMITS, DIGEST
 import argparse
 import json
 import math
 import os
-import sys
 import time
 import threading
 
@@ -18,16 +22,16 @@ ROUTE = ((2., 0., 1., -90.), (2., -2., 1., -90.),
 HOLDS = (0., 0., 1., 0., 1., 2.)
 NAMES = ('前进后右转90°', '朝前沿-y前进', '上升后左转90°',
          '保持机头后退', '原地下降', '向左侧飞返回')
-TAKEOFF_TIMEOUT = 20.
-LEG_TIMEOUT = 20.
-LAND_TIMEOUT = 40.  # ~1.1 m at 0.1 m/s, plus the prepare/READY window and COM_DISARM_LAND
-STABLE_SECONDS = 2.
-SERVICE_TIMEOUT = 2.
-PREFLIGHT_MAP_TIMEOUT = 10.
-PREFLIGHT_MAP_RETRY = .5
-LEG_COVERAGE_TIMEOUT = 10.
-STARTUP_READY_TIMEOUT = 60.
-STARTUP_READY_STABLE = 2.
+TAKEOFF_TIMEOUT = LIMITS['takeoff']['timeout_s']
+LEG_TIMEOUT = LIMITS['navigation']['leg_timeout_s']
+LAND_TIMEOUT = LIMITS['landing']['timeout_s']
+STABLE_SECONDS = LIMITS['takeoff']['stable_duration_s']
+SERVICE_TIMEOUT = LIMITS['navigation']['rpc_timeout_s']
+PREFLIGHT_MAP_TIMEOUT = LIMITS['readiness']['map_timeout_s']
+PREFLIGHT_MAP_RETRY = LIMITS['readiness']['map_retry_s']
+LEG_COVERAGE_TIMEOUT = LIMITS['readiness']['coverage_timeout_s']
+STARTUP_READY_TIMEOUT = LIMITS['readiness']['startup_s']
+STARTUP_READY_STABLE = LIMITS['readiness']['stable_s']
 EXIT_REASON = 'OFFBOARD exited; explicit prepare/start required'
 
 
@@ -99,6 +103,9 @@ from nav_forward import State, path_of, say
 from nav_square import SquareState, SquareRunner, Stopped, STOP_REASON
 from nav_global import GlobalRunner
 from nav_land import Fc, precheck
+from orange_gates import snapshot as threshold_snapshot
+from orange_gates.events import WarnTracker, capture_node_warnings, format_warning, update_journal, record_info
+from drone_flight_skills.runtime import FullFlightAdapter
 
 
 class FullState(SquareState):
@@ -218,6 +225,17 @@ class FullState(SquareState):
                 self.stop('网关输出模式改变')
 
 
+def check_frozen_transform(reference, current, airborne, warn):
+    for metric, delta, unit in (('map_rotation_norm', current[0] - reference[0], ''),
+                                ('map_translation_m', current[1] - reference[1], 'm')):
+        actual, limit = float(np.linalg.norm(delta)), LIMITS['localization'][metric]
+        if actual > limit:
+            if not airborne:
+                raise Stopped('地图变换已重置，保持本趟冻结参考')
+            warn('D09', '地图变换已重置，保持本趟冻结参考', metric=metric,
+                 actual=actual, limit=limit, unit=unit)
+
+
 class FullRunner(GlobalRunner):
     test_name = 'test10'
     route_name = '完整室外综合测试'
@@ -246,6 +264,8 @@ class FullRunner(GlobalRunner):
         self.prepare_takeoff, self.takeoff, self.set_mode = prepare_takeoff, takeoff, set_mode
         self.used = False
         self.flight = None
+        self.warnings = WarnTracker(time)
+        self.s.record_warning = self.warn
         self.flight_path = None
         self.ground_z = None
         self.deadline = None
@@ -273,7 +293,7 @@ class FullRunner(GlobalRunner):
         done, abandoned, result = threading.Event(), threading.Event(), {}
         start = time.monotonic()
         until = min(start + SERVICE_TIMEOUT, self.stage_deadline or math.inf,
-                    self.deadline or math.inf, self.map_deadline or math.inf)
+                    self.map_deadline or math.inf)
         event = dict(service=name, request=kwargs, wall=time.time(), phase=self.s.phase)
         if name == 'check_trajectory' and args:
             path = args[0]
@@ -320,7 +340,8 @@ class FullRunner(GlobalRunner):
     def snapshot(self):
         p, fp, f = self.s.pose(), self.fc.pos(), self.s.fcu
         valid_pose = p is not None and np.isfinite(np.r_[p[0], p[1], p[2]]).all()
-        return dict(mode=f.mode if f else None, armed=bool(f.armed) if f else None,
+        return dict(error_code=self.s.get('gateway_status', 'error_code') or self.s.get('executor_status', 'error_code'),
+                    mode=f.mode if f else None, armed=bool(f.armed) if f else None,
                     landed=self.fc.landed if self.fc.ext_fresh() else None,
                     fc_position=fp.tolist() if fp is not None and np.isfinite(fp).all() else None,
                     odom_position=p[0].tolist() if valid_pose else None,
@@ -337,7 +358,16 @@ class FullRunner(GlobalRunner):
                     land_disarm_requests=self.s.get('gateway_status', 'land_disarm_requests'),
                     land_disarm_result=self.s.get('gateway_status', 'land_disarm_result'))
 
+    def warn(self, code, message, detail=None, **kw):
+        if self.warnings.record(code, message, self.s.phase, detail, **kw):
+            say(format_warning(code, message, **kw))
+
     def save(self):
+        if self.flight is not None:
+            if 'thresholds' not in self.flight:
+                self.flight['thresholds'] = threshold_snapshot()
+            capture_node_warnings(self.flight, self.s.get)
+            update_journal(self.flight, self.warnings)
         super().save()
         if self.flight_path:
             temp = self.flight_path + '.tmp'
@@ -357,14 +387,19 @@ class FullRunner(GlobalRunner):
     def guard(self, stopped=False, preparing=False):
         if rospy.is_shutdown():
             raise Stopped('ROS 已退出')
+        capture_node_warnings(self.flight, self.s.get)
         why = self.s.issue or self.inputs_problem()
         if why:
             raise Stopped(why)
         if self.reference is not None:
-            r, t = self.transform()
-            if np.linalg.norm(r - self.reference[0]) > .01 or np.linalg.norm(t - self.reference[1]) > .01:
-                self.s.stop('地图变换已重置，本轮作废')
-                raise Stopped(self.s.issue)
+            try:
+                r, t = self.transform()
+            except (Stopped, tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException) as exc:
+                if not self.s.in_flight():
+                    raise
+                self.warn('D09', str(exc), metric='transform_status', actual=str(exc))
+            else:
+                check_frozen_transform(self.reference, (r, t), self.s.in_flight(), self.warn)
         if self.real:
             # on_fcu updates the mode and its entry latch together. Keep this check on one heartbeat.
             with self.s.lock:
@@ -416,7 +451,9 @@ class FullRunner(GlobalRunner):
                               (TAKEOFF_TIMEOUT, STABLE_SECONDS, pose[0][2], self.takeoff_min_odom_z))
             raise Stopped(self.s.phase + ' 阶段等待超时')
         if self.deadline is not None and time.monotonic() >= self.deadline:
-            raise Stopped('单段任务超时（%g s）' % self.leg_timeout)
+            self.warn('D26', '单段任务超时，继续等待', metric='leg_elapsed',
+                      actual=time.monotonic() - self.deadline + self.leg_timeout, limit=self.leg_timeout, unit='s')
+            self.deadline = None
         if self.holding and self.current == len(self.route) - 1:
             self.check_return()
 
@@ -638,64 +675,7 @@ class FullRunner(GlobalRunner):
         self.flight.update(arm_wall=time.time(), ground_z=self.ground_z)
 
     def trigger_takeoff(self):
-        self.phase('COUNTDOWN')
-        self.guard()
-        self.stage_deadline = time.monotonic() + 1.
-        result = None
-        for attempt in range(3):
-            self.guard()
-            result = self.prepare_takeoff()
-            if result.success:
-                break
-            if attempt < 2:
-                time.sleep(.2)
-        if not result.success:
-            raise Stopped('prepare_takeoff 被拒：' + result.message)
-        self.stage_deadline = None
-        while time.monotonic() - self.s.arm_at < self.a.delay:
-            self.guard()
-            time.sleep(.05)
-        self.phase('OFFBOARD_ENTRY')
-        started, next_try, tries = time.monotonic(), time.monotonic(), 0
-        self.stage_deadline = started + 4.5
-        while not self.s.offboard() or self.s.get('gateway_status') != 'READY':
-            self.guard()
-            if time.monotonic() - started > 4.5:
-                raise Stopped('切 OFFBOARD 超时')
-            if tries < 3 and time.monotonic() >= next_try:
-                self.guard()
-                self.set_mode(base_mode=0, custom_mode='OFFBOARD')
-                tries += 1
-                next_try = time.monotonic() + 1.5
-            time.sleep(.05)
-        self.phase('TAKEOFF')
-        self.guard()
-        if not self.fc.on_ground():
-            raise Stopped('发起飞请求前不在地面')
-        self.stage_deadline = time.monotonic() + TAKEOFF_TIMEOUT
-        reply = self.takeoff()
-        if not reply.success:
-            raise Stopped('takeoff 被拒：' + reply.message)
-        self.flight['takeoff_request_wall'] = time.time()
-        stable_at = None
-        while True:
-            self.guard()
-            now, p = time.monotonic(), self.s.pose()
-            h = float(self.fc.pos()[2] - self.ground_z)
-            map_z = float((self.reference[0] @ p[0] + self.reference[1])[2])
-            ok = (self.s.get('gateway_status', 'takeoff') == 'DONE' and
-                  self.fc.landed == ExtendedState.LANDED_STATE_IN_AIR and
-                  p[0][2] >= self.takeoff_min_odom_z and
-                  abs(h - self.cfg['takeoff_height']) <= .10 and
-                  abs(map_z - self.expected_takeoff_map_z()) <= .10 and p[2] <= .1)
-            stable_at = (now if stable_at is None else stable_at) if ok else None
-            if stable_at is not None and now - stable_at >= STABLE_SECONDS:
-                check_goal_bounds([p[0]], self.cfg, ['实测起飞终点'])
-                self.record_takeoff_stable(p[0])
-                self.save()
-                self.stage_deadline = None
-                return
-            time.sleep(.05)
+        FullFlightAdapter(self, time, Stopped, precheck).takeoff()
 
     def record_takeoff_stable(self, position):
         self.flight['takeoff_stable'] = self.snapshot()
@@ -733,45 +713,7 @@ class FullRunner(GlobalRunner):
         # Check the last action really succeeded; never clear an arbitrary fault.
         if not self.route_finished():
             raise Stopped('路线没有全部成功，不自动降落')
-        self.phase('LAND_REQUEST')
-        start = time.monotonic()
-        self.stage_deadline = start + LAND_TIMEOUT
-        self.flight['land_request_wall'] = time.time()
-        # The completed route leaves the gateway in its normal STOPPED fault, and a stopped gateway streams
-        # nothing. Prepare it again (1 s to READY) and let /drone_nav/land descend inside OFFBOARD at ~0.1 m/s
-        # to the takeoff reference, then bounded near-ground velocity press. Fresh PX4 touchdown
-        # permits ordinary disarm requests from the gateway (never force-disarm or automatic arm).
-        self.prepare_for_landing()
-        self.guard()
-        reply = self.land_start()
-        if not reply.success:
-            raise Stopped('慢速降落被拒：' + reply.message)
-        self.s.land_requested = True
-        self.flight['land_service_wall'] = time.time()
-        last_land_status = None
-        while True:
-            self.guard()
-            now = time.monotonic()
-            land_status = (self.s.get('gateway_status', 'land'),
-                           self.s.get('gateway_status', 'land_limit_reached'),
-                           self.s.get('gateway_status', 'land_disarm_requests'),
-                           self.s.get('gateway_status', 'land_disarm_result'))
-            if land_status != last_land_status:
-                self.flight.setdefault('landing_states', []).append(dict(
-                    wall=time.time(), ros=rospy.Time.now().to_sec(), state=self.snapshot()))
-                self.save()
-                last_land_status = land_status
-            if self.s.land_confirmed_at is not None and self.s.phase != 'LANDING':
-                self.flight['land_confirmed_wall'] = time.time()
-                self.phase('LANDING')
-            if self.s.land_confirmed_at is not None and self.fc.on_ground() and not self.s.fcu.armed:
-                self.flight.update(touchdown_disarmed=self.snapshot(), landed_wall=time.time(),
-                                   landing_s=now - start)
-                self.stage_deadline = None
-                return
-            if now - start >= LAND_TIMEOUT:
-                raise Stopped(self.land_timeout_reason())
-            time.sleep(.05)
+        FullFlightAdapter(self, time, Stopped, precheck).land()
 
     def run_once(self):
         if self.used:
@@ -807,6 +749,8 @@ class FullRunner(GlobalRunner):
                 self.record.update(end='INTERRUPTED' if isinstance(e, KeyboardInterrupt) else 'ABORTED', reason=reason)
                 if self.record['legs'] and self.record['legs'][-1]['end'] == 'RUNNING':
                     self.record['legs'][-1].update(end=self.record['end'], reason=reason)
+            if isinstance(e, KeyboardInterrupt):
+                record_info(self.flight, 'D14', '用户主动取消任务', self.s.phase, time.time())
             self.flight.update(end='INTERRUPTED' if isinstance(e, KeyboardInterrupt) else 'ABORTED', reason=reason,
                                stop_state=self.snapshot())
             if (self.s.fcu is not None and not self.s.fcu.armed and self.fc.on_ground() and

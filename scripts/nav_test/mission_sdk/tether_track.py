@@ -1,4 +1,5 @@
 """Pilot-armed, single-lap follow mission on the surveyed M65 track."""
+from orange_gates import LIMITS
 from functools import partial
 import json
 import math
@@ -78,7 +79,7 @@ class FixedRouteSupport:
             raise MissionAbort('飞机实测位置超出 M65 车顶投影，请检查摆放和标定')
         self.follow.setup()
         self.carry_z = p[2]
-        self._wait(lambda: self._inputs_ready(p[2]), 3., '归位前缺少车桥对时及位姿')
+        self._wait(lambda: self._inputs_ready(p[2]), LIMITS['readiness']['carry_wait_s'], '归位前缺少车桥对时及位姿')
         self._publish('VERIFY')
         self.prepared = True
         start, report = prepare_track(self.car, self.start_mode, route=self.route_spec,
@@ -90,7 +91,7 @@ class FixedRouteSupport:
             say('无人机保持上锁，小车即将前往起点 ' + self.start_label)
             carry = CarryClearance(self.drone, self.car, report['plan_xyyaw'], p[2])
             try:
-                self._wait(carry.ready, 3., '未获得新鲜载机净空点云')
+                self._wait(carry.ready, LIMITS['readiness']['carry_wait_s'], '未获得新鲜载机净空点云')
                 self.carry = carry
                 self._publish('APPROACH')
                 self.car.backend.navigate(self.ctx.guard, distance=self.route_spec.LENGTH, approach=True)
@@ -107,18 +108,25 @@ class FixedRouteSupport:
         say('小车已在起点 %s 对准并停稳，复核路线净空，请勿提前解锁' % self.start_label)
 
     def _waiting_clearance(self):
-        # Do not retain a green prompt if the occupancy service stops responding.
+        # A late reply cannot renew readiness. Keep at most one live RPC, and
+        # require a fresh, positive response before accepting a new arm edge.
         now = time.monotonic()
-        if self.pending is not None:
-            if now - self.checked_at > .5:
-                raise MissionAbort('等待解锁期间净空查询超时')
-            if self.pending:
-                if self.pending[0]['reason']:
-                    raise MissionAbort('等待解锁期间空中净空失效：' + self.pending[0]['reason'])
-                self.pending = None
-        if self.pending is None and now - self.checked_at >= .2:
+        max_age = LIMITS['readiness']['grid_response_s']
+        if self.pending is None and now - self.checked_at >= LIMITS['readiness']['grid_poll_s']:
             self.checked_at = now
             self.pending = self.follow._check_async(self.entry_path)
+        if self.pending:
+            answer = self.pending[0]
+            self.pending = None
+            self.clearance_at = (self.checked_at if not answer['reason'] and now - self.checked_at <= max_age
+                                 else -math.inf)
+        ready = now - self.clearance_at <= max_age
+        if not ready and (now-self.checked_at >= max_age or self.pending is None):
+            self.ctx.record_info('F12', '等待本趟净空复核', metric='clearance_elapsed',
+                                 actual=now-self.checked_at, limit=max_age, unit='s')
+        if not ready and self.drone.s.fcu.armed:
+            raise MissionAbort('本趟净空尚未复核就解锁，禁止继续起飞')
+        return ready
 
     def _lease_confirmed(self):
         status = self.car.backend._fresh_status()
@@ -147,6 +155,7 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
         self.stage = ''
         self.published_at = self.checked_at = 0.
         self.pending = None
+        self.clearance_at = -math.inf
         self.lap_lease = None
 
     def _create_records(self):
@@ -169,7 +178,10 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
         self.published_at = now
         payload = dict(track_id=track.TRACK_ID, run_seq=self.run_seq, stage=stage,
                        ready=stage == 'WAIT_ARM', xy_error_m=self.follow.xy_error_m)
-        self.status.publish(String(data=json.dumps(payload, allow_nan=False)))
+        try:
+            self.status.publish(String(data=json.dumps(payload, allow_nan=False)))
+        except (ValueError, TypeError, rospy.ROSException):
+            pass  # best-effort status only
 
     def _cruise_yaw_ok(self, yaw):
         ref = self.follow.yaw_reference
@@ -204,12 +216,14 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
         if phase == 'WAIT_ARM':
             self._ground_check()
             self.follow.check_carried(self.home[2])
-            self._waiting_clearance()
-            self._publish('TAKEOFF' if self.drone.s.fcu.armed else 'WAIT_ARM')
+            if self._waiting_clearance():
+                self._publish('TAKEOFF' if self.drone.s.fcu.armed else 'WAIT_ARM')
+            else:
+                self._publish('VERIFY')
         elif phase in ('COUNTDOWN', 'OFFBOARD_ENTRY', 'TAKEOFF', 'HOVER'):
             self._publish('TAKEOFF')
         elif phase == 'ROUTE':
-            self._publish('LAP' if self.car.sent else 'TAKEOFF')
+            self._publish('LANDING' if self.ctx.recovering else ('LAP' if self.car.sent else 'TAKEOFF'))
         elif phase in ('LAND_REQUEST', 'LANDING'):
             self._publish('LANDING')
         else:
@@ -221,9 +235,12 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
                                       partial(self.drone.service_call, guard=self.ctx.guard))
         self._wait(self._lease_confirmed, 1., '未确认本趟跑道预检租约')
         self.lap_lease = self.car.backend.lease_id
-        if (np.linalg.norm(start[:2] - self.car_start[:2]) > .02
-                or abs(wrap(start[2] - self.car_start[2])) > math.radians(2.)):
-            raise MissionAbort('小车偏离本趟起飞位置')
+        distance = float(np.linalg.norm(start[:2] - self.car_start[:2]))
+        angle = math.degrees(abs(wrap(start[2] - self.car_start[2])))
+        for metric, actual, unit in (('departure_m', distance, 'm'), ('departure_deg', angle, 'deg')):
+            if actual > LIMITS['follow'][metric]:
+                self.ctx.warn('F19', '小车偏离起飞位置，按实时测量复核', metric=metric,
+                              actual=actual, limit=LIMITS['follow'][metric], unit=unit)
         path = [self._roof(start)] + [self._roof(p) for p in track.POINTS]
         r, t = self.drone.reference
         if any((r @ p + t)[2] > MAX_MAP_Z for p in path):

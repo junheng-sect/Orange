@@ -73,6 +73,12 @@ void GridMap::initMap(ros::NodeHandle &nh, const ros::NodeHandle& params, bool t
   params.param("grid_map/ground_height", mp_.ground_height_, 1.0);
 
   params.param("grid_map/odom_depth_timeout", mp_.odom_depth_timeout_, 1.0);
+  // Non-Orange EGO launches do not load the Orange navigation profile.
+  params.getParam("grid_map/entry_length_m", mp_.entry_length_m_);
+  params.getParam("grid_map/entry_frames", mp_.entry_frames_);
+  params.getParam("grid_map/max_path_points", mp_.max_path_points_);
+  if (!(mp_.entry_length_m_ > 0.) || mp_.entry_frames_ < 1 || mp_.max_path_points_ < 2)
+    throw std::runtime_error("invalid trajectory validation thresholds");
 
   if( mp_.virtual_ceil_height_ - mp_.ground_height_ > z_size)
   {
@@ -1031,8 +1037,7 @@ bool GridMap::checkEntry(traj_utils::CheckTrajectory::Request& req, traj_utils::
 {
   checkPath(req,res);
   if (!res.valid) return true;
-  // Sample the first 20 cm of the planned corridor, including its starting cell.
-  const double length = .20;
+  const double length = mp_.entry_length_m_;
   double covered = 0.;
   const auto position = [](const geometry_msgs::PoseStamped& pose) {
     const auto& p = pose.pose.position;
@@ -1046,7 +1051,7 @@ bool GridMap::checkEntry(traj_utils::CheckTrajectory::Request& req, traj_utils::
     const int steps = std::max(1, int(std::ceil(distance/(.5*mp_.resolution_))));
     for (int i=0; i<=steps; ++i) {
       const double fraction = segment > 0. ? distance*i/(steps*segment) : 0.;
-      if (trip_frames_ < 3 || !entryObserved(prev + (p-prev)*fraction)) {
+      if (trip_frames_ < static_cast<unsigned>(mp_.entry_frames_) || !entryObserved(prev + (p-prev)*fraction)) {
         res.valid = false;
         res.reason = "waiting for fresh trip observations in launch corridor";
         return true;
@@ -1062,14 +1067,14 @@ bool GridMap::checkEntry(traj_utils::CheckTrajectory::Request& req, traj_utils::
 bool GridMap::checkPath(traj_utils::CheckTrajectory::Request &req, traj_utils::CheckTrajectory::Response &res)
 {
  res.valid=false;res.reason="stale map or invalid frame";
- if(getOdomDepthTimeout() || req.path.header.frame_id!=mp_.frame_id_ || req.path.poses.empty() || req.path.poses.size()>2000) return true;
+ if(getOdomDepthTimeout() || req.path.header.frame_id!=mp_.frame_id_ || req.path.poses.empty() || req.path.poses.size()>static_cast<size_t>(mp_.max_path_points_)) return true;
  Eigen::Vector3d prev; bool first=true;
  for(const auto &pose:req.path.poses) {
   Eigen::Vector3d p(pose.pose.position.x,pose.pose.position.y,pose.pose.position.z);
   if(!p.allFinite()) {res.reason="nonfinite path";return true;}
   if(first) prev=p;
   int steps=std::max(1,int(ceil((p-prev).norm()/(mp_.resolution_*0.5))));
-  if(steps>2000) {res.reason="path segment too long";return true;}
+  if(steps>mp_.max_path_points_) {res.reason="path segment too long";return true;}
   for(int k=0;k<=steps;++k) {
    Eigen::Vector3d c=prev+(p-prev)*(double(k)/steps);
    // Obstacles anywhere in the radius/half_height footprint are caught by the inflation layer.

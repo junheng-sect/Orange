@@ -1,4 +1,5 @@
 """Fixed upright shelf geometry and shortest in-batch visit order."""
+from orange_gates import LIMITS
 import cv2
 import numpy as np
 from drone_navigation.core import heading, rotation, rz
@@ -22,7 +23,7 @@ def shortest_order(start, points, finish):
     """Return the ID order and total 3D Euclidean distance, including the fixed finish."""
     keys = sorted(points)
     n = len(keys)
-    if n > 10:
+    if n > LIMITS['inspection']['max_tags']:
         raise ValueError('more than 10 distinct tags at one observation point')
     if not n:
         return (), float(np.linalg.norm(start - finish))

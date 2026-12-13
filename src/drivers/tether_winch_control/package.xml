@@ -5,6 +5,7 @@
   <description>Three-level tether winch integer DUTY controller with TCP and mock transports.</description>
   <maintainer email="junhengsect+1647307223@qq.com">zjh</maintainer>
   <license>Apache-2.0</license>
+  <exec_depend>orange_gates</exec_depend>
   <buildtool_depend>catkin</buildtool_depend>
   <build_depend>message_generation</build_depend>
   <depend>geometry_msgs</depend>

@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 
+from vertical_profile import roof_landing_description
 from vertical_profile import MAP, TETHER_TRACK, TETHER_TRACK_VALUES
 
 
@@ -31,7 +32,7 @@ def main(argv=None):
         print('P → B → C → Q 停稳，Q → D → A → P 停稳。每站按需补位或对向一次，复核 5 cm / 5° / 2 s。')
         print('空车归位 P → 分段行驶一圈 → 停车' if args.car_only else
               '上锁随车归位 → 预检 → POSCTL 人工解锁 → 3 s 后起飞 0.70 m → 悬停 3 s → '
-              '随车转向一圈 → P 点停稳对准 → 0.10 m/s 慢降')
+              '随车转向一圈 → P 点停稳对准 → %.2f m/s 慢降 · %s' % (args.land_vel, roof_landing_description()))
         return 0
 
     import rospy

@@ -140,7 +140,7 @@ def verify_base_for_task(task_id, modules=None, *, map_dir=None):
         raise ValueError(f"底座 {profile} 未就绪：{', '.join(state['missing'] + state['degraded'])}")
     if state["state"] != "ready":
         raise ValueError(f"底座工况与任务 {task_id} 不匹配（禁止调试态误派实飞）：{state['detail']}")
-    if type(mods['recorder']['meta'].get('car_bag')) is not bool:
+    if profile == 'handfly_winch_base' and type(mods['recorder']['meta'].get('car_bag')) is not bool:
         raise ValueError("无法确认录包器的车包配置，请核对底座")
     if map_dir is not None:
         expected = map_dir.resolve()

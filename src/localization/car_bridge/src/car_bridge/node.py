@@ -8,6 +8,7 @@
 Source timestamps are translated with /rosapi/get_time. Receive time tracks link health.
 A car map id other than the calibrated one (or no car map registered for the site) withholds car_base and /car/pose; status says why.
 """
+from orange_gates import LIMITS
 import argparse
 import importlib.util
 import json
@@ -18,8 +19,8 @@ import time
 from . import calib
 from .clock import ClockMonitor, ros_seconds
 
-CAR_STALE_S=1.  # telemetry link timeout
-MAX_POSE_AGE_S = 0.5
+CAR_STALE_S = LIMITS['bridge']['stale_s']
+MAX_POSE_AGE_S = LIMITS['bridge']['pose_age_s']
 TOPICS=(('/tracked_pose',0),('/current_floormap',0),('/location_status',0),('/androidmsg_locationstatus',0),('/local_global_score',1000))
 RAW_ODOM = '/raw_odom'
 

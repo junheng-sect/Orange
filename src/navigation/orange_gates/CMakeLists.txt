@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.0.2)
+project(orange_gates)
+find_package(catkin REQUIRED)
+catkin_python_setup()
+catkin_package()
+if(CATKIN_ENABLE_TESTING)
+  catkin_add_nosetests(test)
+endif()
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../../../config/thresholds.yaml
+        DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}/config)
+install(PROGRAMS scripts/threshold DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}/scripts)

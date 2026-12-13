@@ -91,7 +91,19 @@ def run_example(args, task_name, mission_cls, *, prepare_mission=None, prepared_
                 DroneSkill.verify_reloc(str(map_path), key)
             drone = DroneSkill.connect(test_name=task_name, use_planner=True, journal=journal)
             if args.attach_base:
-                rec_info = recorder.activate()
+                try:
+                    rec_info = recorder.activate()
+                except (RuntimeError, OSError, rospy.ROSException, rospy.ServiceException) as exc:
+                    rec_info = dict(enabled=False, message=str(exc))
+                    say('录包会话切换未确认 ' + str(exc))
+                if recorder.enabled:
+                    def recorder_status(text):
+                        if 'healthy=False' in text.split():
+                            if journal.warnings.record('O03', '录包节点报告故障', drone.s.phase,
+                                                       metric='recorder_health', actual='failed',
+                                                       limit='healthy', detail=text):
+                                say('[WARN][W05/O03] 录包节点报告故障 ' + text)
+                    recorder.watch(on_status=recorder_status)
                 if rec_info.get('enabled'):
                     tag = '（活动包未封口，延后至下一新包生效）' if rec_info.get('deferred') else '（立即生效）'
                     say('[ OK ] 录包会话切换成功%s：%s / %s' % (tag, out, task_name))

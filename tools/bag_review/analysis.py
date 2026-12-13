@@ -96,7 +96,7 @@ def recording_summary(quality):
 
 
 def analyze(data, progress=lambda *a: None):
-    from . import degeneracy, flight, tether
+    from . import degeneracy, flight, tether, faults
 
     r = Report()
     selected = frozenset(data.sections)
@@ -150,6 +150,7 @@ def analyze(data, progress=lambda *a: None):
                 traceback.print_exc()
                 issues[key] = f"{SPECS[key]['name']} 无法解析。{str(exc)[:180]}"
                 r.warn(issues[key])
+    run_section(r, '运行期故障与告警', faults.attach, data.extras.get('flight'))
     restrict(r, data.sections)
     r.events.sort(key=lambda event: event['t'])
     r.ranges.sort(key=lambda s: s['start'])

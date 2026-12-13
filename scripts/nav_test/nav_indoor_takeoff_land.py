@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Single, pilot-armed vertical flight above the measured indoor takeoff point (composable L3 SDK)."""
+from orange_gates import LIMITS
 import argparse
 import math
 from pathlib import Path
@@ -175,8 +176,6 @@ class VerticalFlight:
             self.journal.flight['max_horizontal_drift_m'] = max(
                 drift, self.journal.flight['max_horizontal_drift_m']
             )
-            if drift > 0.15:
-                raise MissionAbort('原地起降水平偏移 %.3f m，超过 0.15 m' % drift)
             if (self.drone.reference[0] @ p + self.drone.reference[1])[2] > MAX_MAP_Z:
                 raise MissionAbort('超过室内地图限高 1.70 m')
         self.winch_skill.guard()

@@ -226,14 +226,16 @@ class GatewayTakeoffTests(unittest.TestCase):
         self.refresh(g, p=(1., 2., 1.05), at_rest=True); g.tick()
         self.assertEqual(g.fault, 'PX4 local estimate unavailable')
 
-    def test_never_lifting_off_faults_and_returns_ground_hold(self):
+    def test_never_lifting_off_warns_and_returns_ground_hold(self):
         g = self.gateway(); self.assertTrue(g.prepare_takeoff(None).success); g.tick(); self.offboard(g)
         self.assertTrue(g.takeoff(None).success)
         self.climb(g, airborne_at=1e9)
         self.assertEqual(g.takeoff_state, 'HOLD')
         for _ in range(170):  # 3.4 s more, still landed at ground height
             self.now += .02; self.refresh(g, at_rest=True); self.landed(g); g.tick()
-        self.assertEqual(g.fault, 'takeoff not detected by PX4'); self.assertEqual(g.takeoff_state, 'STOPPED')
+        self.assertFalse(g.fault)
+        self.assertEqual(g.takeoff_state, 'WAIT_GROUND')
+        self.assertFalse(g.takeoff(None).success)
         self.assertAlmostEqual(self.sent(g).position.z, .05 - GROUND_DROP)
 
     def test_offboard_exit_mid_climb_brakes_from_last_climb_setpoint(self):
@@ -255,6 +257,19 @@ class GatewayTakeoffTests(unittest.TestCase):
         self.assertIsNone(g.climb); self.assertEqual(g.takeoff_state, 'STOPPED')
         g.on_state(State(connected=True, armed=True, mode='OFFBOARD')); g.tick()
         self.assertLess(abs(self.sent(g).position.z - z), .02)  # brakes from the last climb point, no jump ahead
+
+    def test_late_heartbeat_does_not_revoke_connected_supervisor(self):
+        g = self.gateway(dict(CONFIG, vertical_test_guard=True))
+        g.vertical_permit(Bool(True))
+        self.assertTrue(g.prepare_takeoff(None).success)
+        self.now += .51
+        self.refresh(g, at_rest=True)
+        self.landed(g)
+        g.supervisor.get_num_connections.return_value = 1
+        g.tick()
+        self.assertFalse(g.vertical_aborted)
+        g.vertical_permit(Bool(False))
+        self.assertTrue(g.vertical_aborted)
 
     def test_vertical_permit_stops_climb_and_landing(self):
         for landing in (False, True):
@@ -279,6 +294,7 @@ class GatewayTakeoffTests(unittest.TestCase):
                     self.assertTrue(g.land_start(None).success)
                     g.vertical_permit(Bool(False))
                 else:
+                    g.supervisor.get_num_connections.return_value = 0
                     self.now += .51
                     self.refresh(g, p=(1., 2., .5))
                 g.tick()

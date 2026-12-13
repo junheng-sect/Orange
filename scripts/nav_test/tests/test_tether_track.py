@@ -2,6 +2,7 @@
 import json
 import math
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -63,6 +64,7 @@ class TrackMissionTests(unittest.TestCase):
         drone.cancel_active_goal.return_value = ''
         drone.snapshot.return_value = {}
         backend = self.backend = Mock(spec=CarMotionClient)
+        backend.lock = threading.RLock()
         backend.prepare_motion = Mock()
         backend.check.side_effect = lambda: self.at.copy()
         backend.capture.side_effect = lambda _: self.at.copy()
@@ -186,6 +188,24 @@ class TrackMissionTests(unittest.TestCase):
             self.assertEqual(msg['ready'], msg['stage'] == 'WAIT_ARM')
         self.assertFalse(self.messages[-1]['ready'])
 
+    def test_clearance_stop_never_counts_as_arrival(self):
+        from orange_gates.events import ClearanceStop
+
+        for confirmed in (False, True):
+            with self.subTest(confirmed=confirmed):
+                self.backend.navigate.side_effect = ClearanceStop('obstacle', confirmed, {'source': 'grid'})
+                self.mission.journal.flight = {}
+                self.mission.journal.save = Mock()
+                self.mission.ctx.hold_for_pilot = Mock(side_effect=MissionAbort('pilot'))
+                with self.assertRaisesRegex(MissionAbort, 'pilot'):
+                    self.mission.ctx.move_car(self.mission.car, self.mission.winch, distance=track.LENGTH,
+                                              follow=self.mission.follow, grid=self.mission.grid)
+                self.assertEqual(self.mission.journal.flight['car_clearance_stop']['confirmed'], confirmed)
+                self.assertEqual(self.mission.ctx.hold_for_pilot.call_args[0][0], 'E10')
+                self.mission.follow.emergency_hold.set.assert_called()
+                self.drone.land.assert_not_called()
+                self.mission.follow.abort.assert_not_called()
+
     def test_approach_capture_after_parking_and_lap(self):
         self.at[0] -= .25
         self.check_run(True)
@@ -247,18 +267,28 @@ class TrackMissionTests(unittest.TestCase):
         self.drone.takeoff.assert_not_called()
 
     def test_loaded_clearance_uses_full_segments_and_height(self):
+        from orange_gates.events import ClearanceStop
         path = np.array([[0., 0., .7], [2., 0., .7]])
         check_swept(np.array([[1., 0., 0.], [1., 0., 1.5]]), path, .52, .28)
-        with self.assertRaises(MissionAbort):
+        with self.assertRaises(ClearanceStop):
             check_swept(np.array([[1., .4, .7]]), path, .52, .28)
-        with self.assertRaises(MissionAbort):
+        with self.assertRaises(ClearanceStop):
             check_swept(np.array([[0., .4, .7]]), path[[0, 0]], .52, .28)
 
-    def test_supervised_wait_rejects_stale_clearance(self):
+    def test_ground_recheck_rejects_late_response_then_recovers(self):
         self.mission.pending = []
         self.mission.checked_at = 0.
-        with self.assertRaisesRegex(MissionAbort, '超时'):
-            self.mission._waiting_clearance()
+        self.mission.entry_path = []
+        with patch('time.monotonic', return_value=10.):
+            self.assertFalse(self.mission._waiting_clearance())
+            self.mission.pending.append(dict(reason=''))
+            self.assertFalse(self.mission._waiting_clearance())
+            self.assertTrue(self.mission._waiting_clearance())
+            self.mission.pending = [dict(reason='occupied')]
+            self.assertFalse(self.mission._waiting_clearance())
+            self.fcu.armed = True
+            with self.assertRaisesRegex(MissionAbort, '禁止继续起飞'):
+                self.mission._waiting_clearance()
 
 
 if __name__ == '__main__':

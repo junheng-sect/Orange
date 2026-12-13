@@ -64,7 +64,7 @@ class ScanSyncTests(FourPointFlightFixture, unittest.TestCase):
                 h.state.st['gateway_status'].update(
                     scan_arrived=h.gw == 'FAULT', scan_run=True, roof_follow=h.following,
                     roof_follow_streaming=h.following, follow_profile=follow.profile, vertical_aborted=False,
-                    stamp=rospy.Time.now().to_sec(), land_session=h.land_calls)
+                    stamp=rospy.Time.now().to_sec(), land_session=len(h.prepare_calls))
             h.scan_status = status
             publish = h.publish
 

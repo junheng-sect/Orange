@@ -3,15 +3,14 @@ import math
 import os
 import yaml
 
-DEFAULTS=dict(res=.05,sigma=.05,max_cands=6000,yaw_step_deg=2.,nn_reach=.15,
-              min_range=1.,score_ok=.45,inlier_ok=.25,fit_ok=.8,rmse_ok=.02,
-              degen_ok=.12,amb_max=.9,candidate_ratio=.6,n_candidates=8,max_tilt_deg=3.,
-              window=2.,confirmations=2,consensus_m=.05,consensus_deg=1.,
-              still_m=.03,still_deg=2.,freshness=.5,timeout=60.,tries=3,
+from orange_gates import LIMITS
+
+DEFAULTS=dict(LIMITS['relocalization'], res=.05, sigma=.05, max_cands=6000, yaw_step_deg=2.,
+              nn_reach=.15, min_range=1., n_candidates=8,
               max_grid_cells=50000000,max_expand_bytes=1073741824,
               # 室外大图（11-05 加）：0 = 不用，室内配置不受影响
               crop_radius=0.,crop_below=.5,crop_above=4.,map_voxel=0.,ground_voxel=0.,
-              zone_radius=0.,zone_height=.5,max_range=0.,split_ground=0,fit_v_ok=.65)
+              zone_radius=0.,zone_height=.5,max_range=0.,split_ground=0)
 ZERO_OFF={'crop_radius','map_voxel','ground_voxel','zone_radius','max_range','split_ground'}
 
 

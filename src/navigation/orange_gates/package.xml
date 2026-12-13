@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>orange_gates</name>
+  <version>0.1.0</version>
+  <description>Shared Orange orange_gates library</description>
+  <maintainer email="junhengsect+1647307223@qq.com">zjh</maintainer>
+  <license>GPL-3.0</license>
+  <buildtool_depend>catkin</buildtool_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <test_depend>python3-nose</test_depend>
+</package>

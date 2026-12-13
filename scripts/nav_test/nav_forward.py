@@ -93,7 +93,7 @@ class State:
         self.est = None
         self.est_at = 0.0
         rospy.Subscriber('/drone_nav/odom', Odometry, self.on_odom, queue_size=1)
-        for name in ('input_status', 'gateway_status', 'executor_status', 'planner_status'):
+        for name in ('input_status', 'gateway_status', 'executor_status', 'planner_status', 'mission_status'):
             rospy.Subscriber('/drone_nav/' + name, String, self.on_status, callback_args=name, queue_size=5)
         rospy.Subscriber('/drone_reloc/status', String, self.on_status, callback_args='reloc', queue_size=5)
         self.result = {}

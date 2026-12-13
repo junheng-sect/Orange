@@ -12,6 +12,7 @@ from board_connection import fingerprint
 from map_cloud import display_map
 from viewer_walls import pack_display, viewer_payload
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/navigation/orange_gates/src"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/localization/drone_relocalization/src"))
 from drone_relocalization.cache import cache_key
 from drone_relocalization.settings import load

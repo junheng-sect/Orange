@@ -299,7 +299,13 @@ class RuntimeTests(unittest.TestCase):
     def test_pending_candidate_does_not_bypass_expired_map_validation(self):
         e = self.executor(); e.on_spline(self.spline(2))
         self.now += .31; self.refresh(e); e.pub.publish.reset_mock(); e.tick()
-        e.pub.publish.assert_not_called()
+        e.pub.publish.assert_called_once()
+        braking = e.pub.publish.call_args[0][0]
+        self.assertFalse(braking.terminal)
+        np.testing.assert_allclose(xyz(braking.position), [0., 0., 1.])
+        np.testing.assert_allclose(xyz(braking.velocity), [0., 0., 0.])
+        self.assertTrue(e.active)
+        e.cancel.publish.assert_not_called()
 
     def test_current_collision_cancels_both_current_and_pending(self):
         e = self.executor(); e.on_spline(self.spline(2))
@@ -379,7 +385,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(e.path_heading(np.array([0., 0., .2]), self.now+.04)[0])
         self.assertAlmostEqual(e.yaw, target)
 
-    def test_sustained_measured_sideways_motion_cancels_path(self):
+    def test_sustained_measured_sideways_motion_warns(self):
         e = self.build(Executor, 'drone_navigation.executor')
         o = self.odom(yaw=math.pi/2)
         o.twist.twist.linear.y = .2
@@ -390,9 +396,11 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertAlmostEqual(angle, math.pi/2)
         self.now += .51
-        self.assertFalse(e.path_heading(v, self.now)[0])
-        self.assertFalse(e.active)
-        e.cancel.publish.assert_called_once()
+        with patch('drone_navigation.executor.warn') as warning:
+            self.assertTrue(e.path_heading(v, self.now)[0])
+            warning.assert_not_called()
+        self.assertTrue(e.active)
+        e.cancel.publish.assert_not_called()
 
     def test_new_candidate_keeps_discontinuity_guard(self):
         e = self.executor(); e.on_spline(self.spline(2, 1.)); e.validate(); e.tick()

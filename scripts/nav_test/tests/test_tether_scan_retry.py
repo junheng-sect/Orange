@@ -1,4 +1,5 @@
 """Test7 scanner and short EGO handoffs with synthetic telemetry, no ROS master."""
+from orange_gates import DIGEST
 from collections import Counter
 import json
 from types import SimpleNamespace
@@ -81,24 +82,35 @@ class ScanRetryTests(FourPointFlightFixture, unittest.TestCase):
         self.assertEqual(len(scan['attempts']), 2)
         self.assertNotIn('qr', scan)
 
-    def test_cancelled_or_cross_session_retry_aborts_in_place(self):
+    def test_cancelled_or_cross_session_retry_rejected_without_failing_flight(self):
         for scenario in ('cancel', 'wrong_session'):
             with self.subTest(scenario=scenario):
                 h, _, _, _, _, ok = self.scan_flight(scenario)
-                self.assertFalse(ok)
-                self.assertEqual(h.scan_rig.calls, {1: 2})
-                scan, = h.runner.journal.record['scans']
-                self.assertEqual(scan['status'], 'aborted')
-                self.assertEqual([a['status'] for a in scan['attempts']], ['failed', 'aborted'])
-                self.assertEqual(h.land_calls, 0)
+                self.assertTrue(ok, h.runner.journal.flight.get('reason'))
+                self.assertEqual(h.scan_rig.calls[1], 2)
+                scan = h.runner.journal.record['scans'][0]
+                self.assertEqual(scan['status'], 'failed')
+                self.assertNotIn('qr', scan)
+                self.assertEqual([a['status'] for a in scan['attempts']], ['failed', 'failed'])
+                self.assertEqual(h.land_calls, 1)
 
 
 class ScanRunClientTests(unittest.TestCase):
+    def test_mismatched_gateway_thresholds_are_not_accepted(self):
+        def subscribe(topic, kind, callback, **options):
+            callback(String(json.dumps(dict(run_seq=7, thresholds_sha256='stale', scan_run=False))))
+            return Mock()
+        with patch.object(rospy, 'wait_for_service'), patch.object(rospy, 'ServiceProxy') as proxy, \
+                patch.object(rospy, 'Subscriber', side_effect=subscribe):
+            proxy.return_value.return_value = SimpleNamespace(success=True, run_seq=7)
+            with self.assertRaisesRegex(RuntimeError, '门限配置'):
+                configure_gateway_run(.7, .1, 'map', timeout_s=.01)
+
     def test_uses_scan_endpoint_and_requires_matching_gateway_echo(self):
         for scan, echo in ((False, False), (True, True), (True, False), (False, True)):
             with self.subTest(scan=scan, echo=echo):
                 def subscribe(topic, kind, callback, **_):
-                    callback(String(json.dumps(dict(run_seq=7, vertical_aborted=False, vertical_test_height=.70,
+                    callback(String(json.dumps(dict(run_seq=7, thresholds_sha256=DIGEST, vertical_aborted=False, vertical_test_height=.70,
                                                     vertical_test_land_vel=.1, allow_short_goals=True, scan_run=echo))))
                     return Mock()
 
@@ -139,11 +151,11 @@ class ScanRunClientTests(unittest.TestCase):
         self.client.send_goal.assert_called_once()
         self.assertGreater(self.guard.call_count, 5)
 
-    def test_short_leg_never_sends_after_two_second_timeout(self):
-        with self.assertRaisesRegex(MissionAbort, '短航段起速'):
-            self.short_leg(settle_after=5.)
-        self.assertAlmostEqual(self.clock.t, 102.)
-        self.client.send_goal.assert_not_called()
+    def test_short_leg_waits_for_fresh_speed_past_warning(self):
+        self.short_leg(settle_after=5.)
+        self.assertGreaterEqual(self.clock.t, 105.)
+        self.check.assert_called_once()
+        self.client.send_goal.assert_called_once()
 
     def test_non_scan_and_long_goals_keep_existing_thresholds(self):
         for case in (dict(scan=False), dict(distance=.21)):

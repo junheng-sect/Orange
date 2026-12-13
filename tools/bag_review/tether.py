@@ -87,7 +87,96 @@ def _phase_axis(r, flight, events):
             r.event(start, phase)
 
 
+def _precision(r, flight, group, key, t, values, label, unit, source, section, parameter, peak_label=None):
+    """Use only the settings captured for this flight. Old trips can still show peaks."""
+    values = np.asarray(values, dtype=float)
+    valid = np.isfinite(values)
+    if not valid.any():
+        return
+    r.add(key, t, values, label, unit, source)
+    peak = float(np.max(np.abs(values[valid])))
+    r.metric(group, peak_label or label + ' · 绝对峰值', peak, unit)
+    limits = (flight.get('thresholds') or {}).get('values', {})
+    limit = limits.get(section, {}).get(parameter)
+    if not _number(limit):
+        return
+    if unit == 'mm':
+        limit *= 1000
+    over = int(np.count_nonzero(np.abs(values[valid]) > limit))
+    r.metric(group, f'{label} · 超过 {limit:g} {unit} 的样本占比', 100 * over / int(valid.sum()), '%')
+
+
+def _carry(r, flight):
+    rows = flight.get('carry_samples') or []
+    rows = [row for row in rows if isinstance(row, list) and len(row) == 4 and all(map(_number, row))]
+    if not rows:
+        return
+    t, xy, z, angle = np.array(sorted(rows)).T
+    t -= r.start_ns / 1e9
+    for key, y, label, unit in [('carry_xy_m', xy*1000, '载机归位水平偏差', 'mm'),
+                                ('carry_z_m', z*1000, '载机归位高度偏差', 'mm'),
+                                ('carry_yaw_deg', angle, '载机归位航向偏差', '°')]:
+        _precision(r, flight, FOLLOW, key, t, y, label, unit, 'flight.carry_samples', 'follow', key)
+    _plot(r, FOLLOW, '载机归位 · 位置', ['carry_xy_m', 'carry_z_m'])
+    _plot(r, FOLLOW, '载机归位 · 航向', ['carry_yaw_deg'])
+
+
+def _car_deviation(r, flight, m65):
+    if _number(m65.get('stop_yaw_error_deg')):
+        r.metric(CAR, '停车航向误差', m65['stop_yaw_error_deg'], '°')
+    start = _time(r, m65, 'goal_wall')
+    if start is None:
+        return
+    path = [p[:2] for p in m65.get('plan_map') or [] if isinstance(p, list)
+            and len(p) >= 2 and all(map(_number, p[:2]))]
+    rows = [(row[0], *row[3][:2]) for row in m65.get('samples') or []
+            if isinstance(row, list) and len(row) >= 4 and _number(row[0])
+            and isinstance(row[3], list) and len(row[3]) >= 2 and all(map(_number, row[3][:2]))]
+    if len(path) < 2 or not rows:
+        return
+    # M65 source stamps are on the car clock. The mission supplies monotonic time since goal.
+    data = np.asarray(sorted(rows))
+    p = data[:, 1:]
+    distance = np.full(len(p), np.inf)
+    for a, b in zip(np.asarray(path)[:-1], np.asarray(path)[1:]):
+        delta = b - a
+        u = np.clip(((p-a) @ delta) / max(1e-12, delta @ delta), 0, 1)
+        distance = np.minimum(distance, np.linalg.norm(p-a-u[:, None]*delta, axis=1))
+    limit = 'lap_cross_m' if m65.get('mode') == 'track_lap' else 'corridor_y_m'
+    _precision(r, flight, CAR, 'car.plan_distance', data[:, 0]+start, distance*1000,
+               '小车距计划线', 'mm', 'flight.m65.samples + plan_map', 'car', limit)
+    _plot(r, CAR, '小车走线偏差', ['car.plan_distance'],
+          '采用车姿到计划折线的最近距离。时间按发车时刻和相对秒数还原。')
+
+
+def _takeoff_drift(r, flight):
+    home = flight.get('home_odom')
+    if not (isinstance(home, list) and len(home) >= 2 and all(map(_number, home[:2]))):
+        return
+    if not all(k in r.series and r.info[k]['frame'] in ('', 'drone_odom') for k in ('nav.x', 'nav.y')):
+        return
+    t, x = r.series['nav.x']
+    ty, y = r.series['nav.y']
+    if not np.array_equal(t, ty):
+        return
+    drift = np.full_like(t, np.nan)
+    for span in r.ranges:
+        if span['kind'] == 'phase' and span['label'] in ('TAKEOFF', 'HOVER'):
+            mask = (t >= span['start']) & (t < span['end'])
+            drift[mask] = 1000 * np.hypot(x[mask] - home[0], y[mask] - home[1])
+        if span['kind'] == 'phase' and span['label'] == 'ROUTE':
+            break
+    _precision(r, flight, MISSION, 'takeoff.drift', t, drift, '起飞与初始悬停水平漂移',
+               'mm', 'flight.home_odom + /drone_nav/odom', 'takeoff', 'hover_xy_m')
+    _plot(r, MISSION, '相对起飞点的水平漂移', ['takeoff.drift'])
+
+
 def _mission(r, flight, goal):
+    _takeoff_drift(r, flight)
+    for key, label in [('return_max_z_error_m', '返航高度最大偏差'), ('max_horizontal_drift_m', '任务记录的最大水平漂移'),
+                       ('takeoff_xy_error_m', '起飞停稳水平偏差')]:
+        if _number(flight.get(key)):
+            r.metric(MISSION, label, flight[key]*1000, 'mm')
     for step in _records(flight, 'tether_steps'):
         t = _time(r, step, 'wall')
         if t is not None:
@@ -141,6 +230,10 @@ def _legs(r, goal):
             targets.append((start, *point))
             active = (t >= start) & (t <= stop)
             distance[active] = np.linalg.norm(track[active] - point, axis=1)
+        for field, label, scale, unit in [('hold_peak_error_m', '停留位置偏差峰值', 1000, 'mm'),
+                                          ('hold_peak_yaw_deg', '停留航向偏差峰值', 1, '°')]:
+            if _number(leg.get(field)):
+                r.metric(MISSION, name+' '+label, leg[field]*scale, unit)
         hold = _time(r, leg, 'hold_start_ros', 'hold_start_wall')
         if hold is not None and _number(leg.get('hold_elapsed_s')) and leg['hold_elapsed_s'] >= .1:
             r.span(hold, hold + leg['hold_elapsed_s'], name + ' 悬停', 'hold')
@@ -484,6 +577,7 @@ def _car(r, rows, paired, meta, flight):
         r.plot(CAR, 'M65 原图轨迹', [['m65.x', 'm65.y']], kind='xy', unit='m')
     m65 = flight.get('m65')
     if isinstance(m65, dict):
+        _car_deviation(r, flight, m65)
         if _number(m65.get('stop_error_m')):
             r.metric(CAR, '任务记录的停车误差', m65['stop_error_m'] * 1000, 'mm')
         for key, name in [('goal_wall', '发送目标'), ('confirmed_wall', '停车确认')]:
@@ -585,8 +679,18 @@ def _follow(r, flight, rows):
         r.metric(FOLLOW, '跟随模式', f"{flight['car_mode']} · {flight.get('follow_profile') or '未记录参考类型'}")
     for key, y, name in [('along', along, '飞机 − 车顶 · 纵向'), ('cross', cross, '飞机 − 车顶 · 横向'),
                          ('xy', xy, '水平距离')]:
-        r.add('follow.' + key, t, y, name, 'mm', 'flight.follow.samples')
-    for label, value in [('跟随 XY P95', np.percentile(xy[valid], 95)), ('跟随 XY 峰值', max(xy[valid])),
+        if key == 'xy':
+            _precision(r, flight, FOLLOW, 'follow.xy', t, y, name, 'mm', 'flight.follow.samples', 'follow',
+                       'xy_error_m', peak_label='跟随 XY 峰值')
+        else:
+            r.add('follow.' + key, t, y, name, 'mm', 'flight.follow.samples')
+    for key in ('relative_yaw_error_rad', 'shelf_yaw_error_rad'):
+        if key in data:
+            _precision(r, flight, FOLLOW, 'follow.yaw_error', t, np.degrees(data[key]),
+                       '随动航向误差', '°', 'flight.follow.samples', 'follow', 'yaw_error_deg')
+            _plot(r, FOLLOW, '随动航向误差', ['follow.yaw_error'])
+            break
+    for label, value in [('跟随 XY P95', np.percentile(xy[valid], 95)),
                          ('最大滞后', max(0, -min(along[valid]))), ('最大超前', max(0, max(along[valid]))),
                          ('最大横向偏差', max(abs(cross[valid])))]:
         r.metric(FOLLOW, label, float(value), 'mm')
@@ -691,5 +795,6 @@ def analyze(report: Report, rows, car_rows, flight, goal, car_meta, sections=Non
         _car(report, rows, car_rows, car_meta, flight)
         _map_tracks(report, rows)
         _follow(report, flight, rows)
+        _carry(report, flight)
         if rows.get(COMMAND) or flight.get('follow'):
             _smoothness(report, rows)

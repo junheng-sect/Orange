@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """飞行与 M65 单目标跟进，停车后以实测车姿重建车顶落点（组合式 L3 SDK 实现）。"""
+from orange_gates import LIMITS
 import argparse
 import math
 from pathlib import Path
@@ -26,11 +27,11 @@ from vertical_profile import FOLLOW_PARAMETERS, MAX_MAP_Z, PARAMETERS, TETHER_FO
 
 
 FORWARD_XY_TOLERANCE = 0.10
-ROOF_XY_TOLERANCE = 0.05
-ROOF_SETTLE_SEC = 1.0
-HOVER_SPEED_LIMIT = 0.10
-FOLLOW_XY_TOLERANCE = 0.15
-FOLLOW_SPEED_LIMIT = 0.20
+ROOF_XY_TOLERANCE = LIMITS['roof_landing']['alignment_xy_m']
+ROOF_SETTLE_SEC = LIMITS['roof_landing']['alignment_duration_s']
+HOVER_SPEED_LIMIT = LIMITS['roof_landing']['alignment_speed_mps']
+FOLLOW_XY_TOLERANCE = LIMITS['follow']['hover_xy_m']
+FOLLOW_SPEED_LIMIT = LIMITS['follow']['hover_speed_mps']
 
 
 class FollowFlight:
@@ -207,29 +208,7 @@ class FollowFlight:
             self._ground_geometry()
         if (self.drone.reference[0] @ p + self.drone.reference[1])[2] > MAX_MAP_Z:
             raise MissionAbort('超过室内地图限高 1.70 m')
-        car = self.car_skill.check()
-        if self.s.phase in ('TAKEOFF', 'HOVER') and np.linalg.norm(p[:2] - self.home[:2]) > 0.15:
-            raise MissionAbort('车顶起飞或悬停期间偏离起飞点')
-        if self.s.phase == 'ROUTE':
-            if not self._height_yaw_ok(p, yaw, yaw_tolerance_deg=8.0):
-                raise MissionAbort('飞机偏离前飞高度或起飞航向')
-            d = self.forward_goal[:2] - self.home[:2]
-            along = np.clip(np.dot(p[:2] - self.home[:2], d) / np.dot(d, d), 0.0, 1.0)
-            if np.linalg.norm(p[:2] - self.home[:2] - along * d) > 0.15:
-                raise MissionAbort('飞机偏离前飞直线')
-            if self.step == '小车跟进' and (
-                np.linalg.norm(p[:2] - self.forward_goal[:2]) > FOLLOW_XY_TOLERANCE + 1e-9
-                or speed > FOLLOW_SPEED_LIMIT
-            ):
-                raise MissionAbort('小车跟进期间飞机未保持到点悬停')
-        if self.landing_goal is not None:
-            error = np.linalg.norm(p[:2] - self.target_above(car)[:2])
-            if error > 0.10 + 1e-9:
-                raise MissionAbort('车顶落点误差 %.3f m 超过 10 cm' % error)
-            if self.aligned and error > ROOF_XY_TOLERANCE + 1e-9:
-                raise MissionAbort('车顶落点误差 %.2f mm 超过下降许可 %.0f mm' % (
-                    error * 1000, ROOF_XY_TOLERANCE * 1000
-                ))
+        self.car_skill.check()
         self.winch_skill.guard()
 
     def _check_hover_stable(self):
@@ -350,7 +329,7 @@ class FollowFlight:
         self.journal.flight['forward_settled_wall'] = time.time()
 
         self._set_step('小车跟进')
-        parked = self.car_skill.go_to(lambda: self.ctx.guard(stopped=True))
+        parked = self.ctx.move_car(self.car_skill, self.winch_skill)
         self.landing_goal = self.target_above(parked)
         self.journal.flight.update(landing_goal_odom=self.landing_goal.tolist())
 
@@ -375,23 +354,10 @@ class FollowFlight:
             guard=self.ctx.guard,
         )
         self.drone.reprepare(guard=self.ctx.guard)
-        self.drone.anchor_hold(roof_target()[:2], self.home_yaw, guard=self.ctx.guard)
-        self.drone.wait_settled(
-            roof_target, ROOF_XY_TOLERANCE,
-            height_ref_z=self.home[2], target_height=self.a.height,
-            yaw_ref=self.home_yaw, seconds=ROOF_SETTLE_SEC, speed_limit=HOVER_SPEED_LIMIT,
-            guard=self.ctx.guard, stopped=False,
-        )
         self.aligned = True
-        self.journal.flight['aligned_wall'] = time.time()
-        self.journal.save()
-
-        self.drone.land(
-            test_name=self.test_name,
-            guard=self.ctx.guard,
-            pre_land_check=self._pre_land_check,
-            prepare_mode='ready_only',
-        )
+        self.ctx.skills.land_on_roof(roof_target, self.home_yaw, check_parked=self.car_skill.landing_allowed,
+                                     roof_map_z=self.journal.flight['home_map'][2],
+                                     before_descent=self._pre_land_check)
         self.journal.record.update(end='SUCCEEDED', end_wall=time.time())
         self.journal.save()
 

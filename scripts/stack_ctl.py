@@ -13,6 +13,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'scripts'
 NT_DIR = SCRIPTS / 'nav_test'
+sys.path.insert(0, str(ROOT / 'src/navigation/orange_gates/src'))
+from orange_gates import LIMITS, DIGEST
 
 TETHER_TEST2_MODULES = (
     'fusion',
@@ -350,10 +352,12 @@ def _prepare_nav_config(nav_config_path, map_dir, preview):
     doc = yaml.safe_load(Path(nav_config_path).read_text(encoding='utf-8'))
     cfg = doc['config']
     cfg['map_id'] = str(Path(map_dir).expanduser().resolve())
+    cfg['thresholds_sha256'] = DIGEST
+    cfg['odom_timeout'] = LIMITS['localization']['odom_timeout_s']
     cfg['bounds_min'] = [*cfg['bounds_min'][:2], -0.20]
     cfg['takeoff_height'] = float(cfg.get('takeoff_height', 0.70))
     cfg['vertical_test_guard'] = True
-    cfg['vertical_test_land_vel'] = float(cfg.get('vertical_test_land_vel', 0.10))
+    cfg['vertical_test_land_vel'] = float(cfg.get('vertical_test_land_vel', LIMITS['landing']['default_velocity_mps']))
     if not preview and cfg.get('deployment_verified') is not True:
         raise ValueError('导航配置 deployment_verified 不是 true，真实输出会被网关拒绝（离线预览加 --preview）')
     return doc, cfg
@@ -483,7 +487,7 @@ def build_module_specs(module, opts):
 
     if module == 'car_motion':
         car_ep = _resolve_car_endpoint(opts.get('car'))
-        hb_timeout = str(opts.get('car_hb_timeout') or '0.8')
+        hb_timeout = str(opts.get('car_hb_timeout') or LIMITS['car']['heartbeat_timeout_s'])
         cmd = [
             'roslaunch', 'car_motion', 'car_motion.launch',
             'car_rosbridge:=%s' % car_ep,

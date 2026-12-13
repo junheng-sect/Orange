@@ -1,4 +1,6 @@
 """One camera action shared by all shelf waypoints in a mission."""
+from orange_gates import LIMITS
+SCAN = LIMITS['inspection']
 from collections import Counter, defaultdict
 import math
 from pathlib import Path
@@ -123,11 +125,11 @@ class ShelfScanTracker:
         return samples
 
     def target(self, samples):
-        if len(samples) < 3:
+        if len(samples) < SCAN['min_frames']:
             raise ValueError('fewer than 3 time-aligned observations')
         points = np.array(list(samples.values()))
         center = np.median(points,axis=0)
-        if np.linalg.norm(points-center,axis=1).max() > .10:
+        if np.linalg.norm(points-center,axis=1).max() > SCAN['sample_variation_m']:
             raise ValueError('tag positions vary by more than 0.10 m from the median')
         g, odom, angle, camera, paper = scan_target(center,self.axes,self.layout['label'],self.motion.reference,
                                                    self.cam_translation-self.lever, self.yaw)
@@ -189,11 +191,18 @@ class ShelfScan(ShelfScanTracker):
         try:
             img = np.frombuffer(frame.data, np.uint8).reshape(SIZE[1], frame.step)[:, :SIZE[0]]
             if path.exists() or not cv2.imwrite(str(temp), img, [cv2.IMWRITE_PNG_COMPRESSION, 1]):
-                raise OSError('cannot save observation photograph: ' + path.name)
+                rospy.logwarn('[WARN][S22] 照片保存失败 %s', path.name)
+                return dict(status='failed', reason='photo_write_failed')
             self.stopped()
             temp.replace(path)
+        except (OSError, cv2.error, ValueError) as error:
+            rospy.logwarn('[WARN][S22] 照片保存失败 %s', error)
+            return dict(status='failed', reason=str(error))
         finally:
-            temp.unlink(missing_ok=True)
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError as error:
+                rospy.logwarn('[WARN][S22] 临时图像清理失败 %s', error)
         photo = dict(file=path.name, stamp_ns=frame.header.stamp.to_nsec(), frame_id=FRAME)
         nav = self.pose_at(frame.header.stamp)
         if nav is not None:
@@ -241,9 +250,11 @@ class ShelfScan(ShelfScanTracker):
         self.motion.record['batches'].append(batch)
         frames = self.vision.window(start, end)
         batch['frames'] = len(frames)
-        if len({frame.header.stamp.to_nsec() for frame in frames}) < 3:
+        if len({frame.header.stamp.to_nsec() for frame in frames}) < SCAN['min_frames']:
+            batch.update(status='failed', reason='观察窗口内 AprilTag 相机数据断流')
+            rospy.logwarn('[WARN][S16] %s', batch['reason'])
             self.motion.save()
-            raise Stopped('观察窗口内 AprilTag 相机数据断流')
+            return
         samples = self.observe(frames, batch['observations'])
         observed = {(item['family'], item['id']) for item in batch['observations']}
         targets = {}
@@ -266,6 +277,11 @@ class ShelfScan(ShelfScanTracker):
         next_index = min(i + 1, len(self.points) - 1)
         finish = np.asarray(self.points[next_index]['xyz'])
         start_map = r @ self.motion.s.pose()[0] + t
+        if len(targets) > SCAN['max_tags']:
+            for key in sorted(targets)[SCAN['max_tags']:]:
+                del targets[key]
+            batch['warning'] = 'S19'
+            rospy.logwarn('[WARN][S19] 单点标签超出排序上限')
         order, distance = shortest_order(start_map, {k: v[0] for k, v in targets.items()}, finish)
         batch.update(order=[k[1] for k in order], distance_m=distance,
                      start_map=start_map.tolist(), finish_map=finish.tolist())
@@ -323,11 +339,11 @@ class ShelfScan(ShelfScanTracker):
             start = rospy.Time.now()
             worker = threading.Thread(target=decode, daemon=True)
             worker.start()
-            deadline = time.monotonic() + 6.
+            deadline = time.monotonic() + SCAN['decode_timeout_s']
             while not done.wait(.025):
                 self.stopped()
                 if time.monotonic() >= deadline:
-                    raise Stopped('读码服务超时')
+                    return dict(status='failed', reason='读码服务超时')
             self.stopped()
             if not result or isinstance(result[0], Exception):
                 return dict(status='failed', reason='decode_service_error: ' + str(result[0] if result else 'no response'))

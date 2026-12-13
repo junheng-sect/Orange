@@ -63,6 +63,7 @@ class Indoor6Survey(Indoor5Runner):
             super().hold_at_point(i, leg, seconds)
 
 
+from vertical_profile import LIMITS
 class Indoor6Flight(FullRunner):
     test_name = record_prefix = 'test_indoor6'
     route_name = Indoor6Survey.route_name
@@ -107,8 +108,6 @@ class Indoor6Flight(FullRunner):
             if self.returning:
                 error = abs(map_z - self.record['return_map'][2])
                 self.flight['return_max_z_error_m'] = max(error, self.flight.get('return_max_z_error_m', 0.))
-                if error > .15:
-                    raise Stopped('等高返航偏离右下点高度超过 0.15 m')
             if map_z > self.survey.route['max_control_z']:
                 raise Stopped('test6 超过巡检地图限高')
 
@@ -160,8 +159,7 @@ class Indoor6Flight(FullRunner):
         self.yaws = np.array([heading(r.T, yaw) for yaw in yaw_map])
         pos = self.s.pose()[0]
         takeoff_xy_error = np.linalg.norm(pos[:2] - np.array(self.flight['home_odom'][:2]))
-        if takeoff_xy_error > .15:
-            raise Stopped('原地起飞水平偏差超过 0.15 m')
+        self.flight['takeoff_xy_error_m'] = float(takeoff_xy_error)
         check_goal_bounds(np.vstack([pos, self.goals]), self.cfg, ('起飞停稳点',) + scan.names)
         self.record.update(goals_map=goals_map.tolist(), goals_odom=self.goals.tolist(),
                            goal_yaw_map_deg=np.degrees(yaw_map).tolist(), goal_yaw_odom_deg=np.degrees(self.yaws).tolist(),

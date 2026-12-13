@@ -25,11 +25,12 @@ from vertical_profile import MAX_MAP_Z, PARAMETERS  # noqa: E402
 
 TASK_NAME = 'continuous_follow'
 FORWARD_XY_TOL = 0.10
-ROOF_XY_TOL = 0.05
-ROOF_SETTLE_S = 1.0
-HOVER_SPEED_LIMIT = 0.10
-FOLLOW_XY_TOL = 0.15
-FOLLOW_SPEED_LIMIT = 0.20
+from vertical_profile import LIMITS
+ROOF_XY_TOL = LIMITS['roof_landing']['alignment_xy_m']
+ROOF_SETTLE_S = LIMITS['roof_landing']['alignment_duration_s']
+HOVER_SPEED_LIMIT = LIMITS['roof_landing']['alignment_speed_mps']
+FOLLOW_XY_TOL = LIMITS['follow']['hover_xy_m']
+FOLLOW_SPEED_LIMIT = LIMITS['follow']['hover_speed_mps']
 
 
 class ContinuousFollowMission:
@@ -37,7 +38,7 @@ class ContinuousFollowMission:
 
     def __init__(self, *, drone, car, winch, recorder=None, journal=None,
                  height=0.70, step_distance=0.60, steps=2, hover_s=2.0,
-                 delay_s=3.0, land_vel=0.10, out_dir='', clock=time, say_fn=say):
+                 delay_s=3.0, land_vel=LIMITS['landing']['default_velocity_mps'], out_dir='', clock=time, say_fn=say):
         validate_profile(height, hover_s, delay_s, land_vel, step_distance, steps=steps)
         self.drone = drone
         self.car = car
@@ -97,29 +98,7 @@ class ContinuousFollowMission:
             self._ground_check()
         if (self.drone.reference[0] @ p + self.drone.reference[1])[2] > MAX_MAP_Z:
             raise MissionAbort('超过室内地图限高 1.70 m')
-        car_pose = self.car.check()
-        if self.drone.s.phase in ('TAKEOFF', 'HOVER') and np.linalg.norm(p[:2] - self.home[:2]) > 0.15:
-            raise MissionAbort('起飞或悬停期间偏离起飞点')
-        if self.drone.s.phase == 'ROUTE':
-            if not self._height_yaw_ok(p, yaw):
-                raise MissionAbort('连续跟随期间偏离高度或航向')
-            if self.corridor_start is not None and self.corridor_end is not None:
-                d = self.corridor_end[:2] - self.corridor_start[:2]
-                if float(np.dot(d, d)) > 1e-6:
-                    along = np.clip(np.dot(p[:2] - self.corridor_start[:2], d) / np.dot(d, d), 0.0, 1.0)
-                    if np.linalg.norm(p[:2] - self.corridor_start[:2] - along * d) > 0.15:
-                        raise MissionAbort('飞机偏离本段前飞直线走廊')
-            if self.step_label == 'car_follow' and (
-                np.linalg.norm(p[:2] - self.corridor_end[:2]) > FOLLOW_XY_TOL + 1e-9
-                or speed > FOLLOW_SPEED_LIMIT
-            ):
-                raise MissionAbort('小车跟进期间飞机未保持到点悬停')
-        if self.landing_goal is not None:
-            err = np.linalg.norm(p[:2] - self.car.target_above(car_pose, self.home[2], self.height)[:2])
-            if err > 0.10 + 1e-9:
-                raise MissionAbort('车顶落点误差 %.3f m 超过 10 cm' % err)
-            if self.aligned and err > ROOF_XY_TOL + 1e-9:
-                raise MissionAbort('车顶落点误差超限（>5 cm）')
+        self.car.check()
         self.winch.guard()
 
     def _on_abort(self, reason):
@@ -211,7 +190,7 @@ class ContinuousFollowMission:
                 guard=self.ctx.guard,
             )
             self.step_label = 'car_follow'
-            parked = self.car.go_to(lambda: self.ctx.guard(stopped=True), distance=self.step_distance)
+            parked = self.ctx.move_car(self.car, self.winch, distance=self.step_distance)
             current_car = parked
             self.journal.flight['follow_segments'].append(dict(
                 segment=idx, forward_goal_odom=seg_goal.tolist(), parked_map=parked.tolist(),
@@ -234,15 +213,10 @@ class ContinuousFollowMission:
             yaw_ref=self.home_yaw, seconds=0.0, speed_limit=HOVER_SPEED_LIMIT, guard=self.ctx.guard,
         )
         self.drone.reprepare(guard=self.ctx.guard)
-        self.drone.wait_settled(
-            roof_fn, ROOF_XY_TOL, height_ref_z=self.home[2], target_height=self.height,
-            yaw_ref=self.home_yaw, seconds=ROOF_SETTLE_S, speed_limit=HOVER_SPEED_LIMIT, guard=self.ctx.guard,
-        )
         self.aligned = True
-        self.drone.land(
-            test_name=TASK_NAME, guard=self.ctx.guard,
-            pre_land_check=self._pre_land_check, prepare_mode='ready_only',
-        )
+        r, t = self.drone.reference
+        self.ctx.skills.land_on_roof(roof_fn, self.home_yaw, check_parked=self.car.landing_allowed,
+                                     roof_map_z=(r @ self.home + t)[2])
         self.journal.record.update(end='SUCCEEDED', end_wall=self._clock.time())
         self.journal.save()
 

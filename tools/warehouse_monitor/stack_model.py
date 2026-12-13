@@ -69,6 +69,7 @@ def evaluate_profiles(modules):
         req_mods = list(spec["modules"])
         expected_meta = _profile_expected_meta(name)
         missing = []
+        optional = []
         degraded = []
         conflicts = []
         map_dirs = set()
@@ -76,6 +77,10 @@ def evaluate_profiles(modules):
         for mod in req_mods:
             info = modules.get(mod) or {}
             st = info.get("state", "STOPPED")
+            if (mod == "recorder" and name in ("tether_test2_base", "tether_scan_base", "tether_fixed_base")
+                    and (st != "RUNNING" or type((info.get("meta") or {}).get("car_bag")) is not bool)):
+                optional.append(mod)
+                continue
             if st == "RUNNING":
                 running_count += 1
                 if mod in MAP_MODULES:
@@ -97,7 +102,7 @@ def evaluate_profiles(modules):
             detail = "工况冲突：" + "；".join(conflicts)
         elif not missing and not degraded:
             state = "ready"
-            detail = f"全部 {len(req_mods)} 个模块运行中"
+            detail = ("飞行模块就绪，录包未确认" if optional else f"全部 {len(req_mods)} 个模块运行中")
             ready_profiles.append(name)
         elif running_count > 0 or degraded:
             state = "partial"
@@ -114,7 +119,7 @@ def evaluate_profiles(modules):
             state=state,
             runningCount=running_count,
             totalCount=len(req_mods),
-            missing=missing,
+            missing=missing, optional=optional,
             degraded=degraded,
             conflicts=conflicts,
             mapId=Path(next(iter(map_dirs))).name if len(map_dirs) == 1 else None,

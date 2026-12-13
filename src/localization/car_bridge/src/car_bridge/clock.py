@@ -1,15 +1,16 @@
 """Estimate board minus M65 ROS time using the read-only rosapi/GetTime service."""
+from orange_gates import LIMITS
 import json
 import threading
 import time
 from contextlib import closing
 
 PROBE_COUNT = 8
-PROBE_TIMEOUT_S = 0.5
-MAX_RTT_S = 0.040
-REFRESH_S = 10.0
-MAX_HOLD_S = 20.0
-STEP_S = 0.025
+PROBE_TIMEOUT_S = LIMITS['bridge']['probe_timeout_s']
+MAX_RTT_S = LIMITS['bridge']['max_roundtrip_s']
+REFRESH_S = LIMITS['bridge']['refresh_s']
+MAX_HOLD_S = LIMITS['bridge']['max_hold_s']
+STEP_S = LIMITS['bridge']['step_s']
 
 
 def ros_seconds(stamp):

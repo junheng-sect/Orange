@@ -50,6 +50,15 @@ class BoardStackTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.data = catalog(board_tasks.ROOT)
 
+    def test_optional_recording_is_separate_from_flight_prerequisites(self):
+        for state in ('STOPPED', 'DEGRADED', 'DEAD'):
+            raw = _fake_running_modules('tether_test2_base', {'recorder': dict(state=state, meta={})})
+            self.assertEqual(board_stack.verify_base_for_task(vertical_profile.TETHER_FOLLOW, raw),
+                             'tether_test2_base')
+            raw['drone_gateway']['state'] = state
+            with self.assertRaises(ValueError):
+                board_stack.verify_base_for_task(vertical_profile.TETHER_FOLLOW, raw)
+
     def test_verify_idle_allows_managed_base_nodes_for_attach_task(self):
         task = task_for(self.data, vertical_profile.TETHER_FOLLOW, self.data["maps"][vertical_profile.MAP]["key"])
         raw = _fake_running_modules("tether_test2_base")

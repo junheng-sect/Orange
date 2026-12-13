@@ -259,6 +259,7 @@ class MissionSdkUnitTests(unittest.TestCase):
                 journal=journal, real_output=True, use_planner=True, clock=h.clock, say_fn=lambda _: None,
             )
             winch = WinchSkill(anchor_mode='car', enabled=True, state=state, clock=h.clock, subscribe=False)
+            drone._anchor_hold_srv = Mock(return_value=NS(success=True, applied_offset_m=.0))
             mission, car_backend = make_mission(h, drone, winch, journal)
             holder.update(mission=mission, drone=drone, winch=winch, car_backend=car_backend)
             return mission
@@ -282,7 +283,7 @@ class MissionSdkUnitTests(unittest.TestCase):
             winch.on_status(status)
             if mode_takeover_at is not None and len(car_backend.go_to_calls) >= mode_takeover_at:
                 h.mode = 'POSCTL'
-            h.state.st['gateway_status'].update(vertical_test_height=1.0, vertical_test_land_vel=0.10)
+            h.state.st['gateway_status'].update(run_seq=7, vertical_test_height=1.0, vertical_test_land_vel=0.10)
 
         h.inject = telemetry
         h.clock.hook = h.tick
@@ -313,7 +314,7 @@ class MissionSdkUnitTests(unittest.TestCase):
         self.assertEqual(h.land_calls, 1)
         self.assertEqual(holder['mission'].journal.flight['end'], 'SUCCEEDED')
 
-    def test_continuous_follow_aborts_and_stops_car_on_winch_fault_during_leg2(self):
+    def test_continuous_follow_warns_on_winch_fault_during_leg2(self):
         def factory(h, drone, winch, journal):
             backend = _MultiStepCarBackend(h.clock)
             car = CarSkill(backend, dict(car_drone=np.eye(4)))
@@ -326,11 +327,10 @@ class MissionSdkUnitTests(unittest.TestCase):
             return mission, backend
 
         h, holder, ok = self._run_composed_mission(factory, winch_fault_at=2)
-        self.assertFalse(ok)
-        self.assertIn('绞盘', holder['mission'].journal.flight['reason'])
-        self.assertEqual(h.land_calls, 0)
-        self.assertGreaterEqual(holder['car_backend'].stop_calls, 1)
-        self.assertIn('停车', holder['mission'].journal.flight['car_abort_stop'])
+        self.assertTrue(ok, holder['mission'].journal.flight.get('reason'))
+        self.assertIn(('W04', 'J16'), {(e['code'], e['source']) for e in holder['mission'].journal.flight['warnings']})
+        self.assertEqual(h.land_calls, 1)
+        self.assertEqual(holder['car_backend'].stop_calls, 0)
 
     def test_inspection_shuttle_visits_waypoints_and_lands_on_car(self):
         visited = []
@@ -449,6 +449,18 @@ class MissionSafetyTests(unittest.TestCase):
                 with entry.trip_lock():  # Released only after the abort and close hooks.
                     pass
 
+    def test_report_is_embedded_in_existing_journal_only(self):
+        with tempfile.TemporaryDirectory() as out, patch('rospy.Time.now', return_value=rospy.Time(5)):
+            journal = FlightJournal()
+            journal.create(out, 'summary', 'test', False)
+            self.assertNotIn('fault_summary', journal.flight)
+            journal.warnings.record('D26', 'timeout', 'ROUTE', metric='leg_elapsed', actual=11., limit=10., unit='s')
+            journal.flight.update(end='SUCCEEDED')
+            journal.save()
+            self.assertEqual(set(Path(out).iterdir()), {Path(journal.flight_path), Path(journal.record_path)})
+            event = json.loads(Path(journal.flight_path).read_text())['fault_summary']['warnings'][0]
+            self.assertEqual((event['code'], event['source'], event['excess']), ('W01', 'D26', 1.))
+
     def test_write_failure_does_not_suppress_abort_or_close(self):
         journal = FlightJournal()
         journal.flight, journal.record = {'end': 'RUNNING'}, {'end': 'RUNNING', 'legs': []}
@@ -505,12 +517,12 @@ class MissionSafetyTests(unittest.TestCase):
                 heartbeats.append(clock.t)
                 if clock.t >= .7:
                     release.set()
-            mission.ctx = NS(guard=guard)
+            mission.ctx = NS(guard=guard, warn=Mock())
             try:
                 with patch.object(inspection_shuttle, 'WAYPOINT_SAMPLE_TIMEOUT_S', timeout):
                     if timeout < .7:
-                        with self.assertRaisesRegex(MissionAbort, '采样超时'):
-                            mission._sample_waypoint(1, (), ())
+                        self.assertEqual(mission._sample_waypoint(1, (), ())['status'], 'failed')
+                        self.assertEqual(mission.ctx.warn.call_args[0][0], 'S22')
                     else:
                         self.assertEqual(mission._sample_waypoint(1, (), ()), 'sample')
                         self.assertGreaterEqual(clock.t, .7)

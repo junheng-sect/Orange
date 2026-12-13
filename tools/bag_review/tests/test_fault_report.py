@@ -1,0 +1,72 @@
+"""Offline-only trip reports. No ROS master or board filesystem."""
+import json
+import unittest
+
+from tools.bag_review import cache, faults, tether
+from tools.bag_review.model import Report
+from src.navigation.orange_gates.src.orange_gates.events import build_fault_summary, WarnTracker
+
+
+class FaultReportTests(unittest.TestCase):
+    def setUp(self):
+        self.report = Report(100_000_000_000, 20.)
+
+    def test_new_journal_and_timeline(self):
+        tracker = WarnTracker()
+        tracker.record('D27', 'alignment', metric='elapsed', actual=10.2, limit=10, unit='s')
+        entry = dict(tracker.summary()[0], first_wall=101.5, last_wall=103.)
+        flight = dict(end='ABORTED', reason='handover', handover=dict(code='E11', wall=112.),
+                      warnings=[entry], info_events=[dict(code='I02', source='J17', wall=105.),
+                                                   dict(code='I03', source='S09', wall=106.),
+                                                   dict(code='I01', source='F12', wall=90.)])
+        summary = build_fault_summary(flight)
+        faults.attach(self.report, dict(fault_summary=summary))
+        self.assertEqual([e['t'] for e in self.report.events], [12., 1.5, 5., 6.])
+        self.assertEqual([e['level'] for e in self.report.events], ['error', 'warn', 'info', 'info'])
+        data = json.loads(cache.pack(self.report)['metadata'].tobytes())['fault_report']
+        self.assertEqual(data['retry_count'], 1)
+        self.assertEqual(data['errors'][0]['code'], 'E11')
+        self.assertEqual(data['manual_events'][0]['source'], 'J17')
+        self.assertAlmostEqual(data['warnings'][0]['excess'], .2)
+        self.assertNotIn('t', summary['warnings'][0])
+
+    def test_legacy_repeated_snapshots_and_drift(self):
+        node = dict(code='P24', first_wall=125., count=4, last_message='late')
+        flight = dict(end='ABORTED', reason='cancelled', first_fault=dict(reason='original cause', phase='ROUTE'),
+                      warnings=[dict(code=x, count=2) for x in ('J17', 'F25', 'G04', 'D06', 'S09', 'F28')],
+                      node_warnings=dict(executor=[node, node]), m65=dict(warnings=[dict(code='M24')]),
+                      landing_attempts=[dict(error_m=.09, drift_wall=107), dict(error_m=.10, drift_wall=113)])
+        faults.attach(self.report, flight)
+        data = self.report.fault_report
+        self.assertFalse(data['clean'])
+        self.assertEqual(data['first_reason'], 'original cause')
+        self.assertEqual(data['retry_count'], 1)
+        self.assertEqual([(e['code'], e['source']) for e in data['warnings']],
+                         [('W01', 'P24'), ('W01', 'M24'), ('W03', 'F28')])
+        self.assertEqual(data['warnings'][0]['node'], 'executor')
+        self.assertEqual(data['warnings'][0]['count'], 4)
+        self.assertEqual([e['t'] for e in self.report.events], [7.])
+
+    def test_unknown_is_distinct_from_no_faults(self):
+        faults.attach(self.report, {})
+        self.assertIsNone(self.report.fault_report)
+        for flight in [dict(end='SUCCEEDED'), dict(end='ABORTED', warnings=[]), dict(end='RUNNING', warnings=[])]:
+            self.assertFalse(build_fault_summary(flight)['clean'])
+        data = build_fault_summary(dict(end='SUCCEEDED', warnings=[]))
+        self.assertTrue(data['clean'])
+        self.assertIn('本趟无运行期故障或告警', data['conclusion'])
+
+    def test_precision_uses_trip_limits_only(self):
+        f = dict(end='SUCCEEDED', warnings=[], home_odom=[0, 0, 0],
+                 phases=[dict(phase='TAKEOFF', wall=100), dict(phase='ROUTE', wall=102)],
+                 thresholds=dict(values=dict(takeoff=dict(hover_xy_m=.1))),
+                 carry_samples=[[101, .01, .02, 3]],
+                 m65=dict(goal_wall=101, samples=[[1., 0., 0., [.3, .02, 0.]]],
+                          plan_map=[[0, 0], [1, 0]], stop_yaw_error_deg=2.))
+        for axis in 'xyz':
+            self.report.add('nav.'+axis, [0, 1, 2], [0., .12 if axis == 'x' else 0., 2.], axis)
+        tether.analyze(self.report, {}, {}, f, {}, {}, ('mission', 'car'))
+        self.assertAlmostEqual(self.report.series['car.plan_distance'][1][0], 20.)
+        self.assertAlmostEqual(self.report.series['carry_xy_m'][1][0], 10.)
+        self.assertEqual([x['value'] for x in self.report.metrics if '样本占比' in x['label']], [50.])
+        self.assertFalse(any(e['level'] == 'warn' for e in self.report.events))

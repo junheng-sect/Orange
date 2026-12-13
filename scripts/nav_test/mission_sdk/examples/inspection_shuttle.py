@@ -25,11 +25,12 @@ from vertical_profile import MAX_MAP_Z, PARAMETERS  # noqa: E402
 
 TASK_NAME = 'inspection_shuttle'
 RENDEZVOUS_XY_TOL = 0.10
-ROOF_XY_TOL = 0.05
-ROOF_SETTLE_S = 1.0
-HOVER_SPEED_LIMIT = 0.10
-FOLLOW_XY_TOL = 0.15
-FOLLOW_SPEED_LIMIT = 0.20
+from vertical_profile import LIMITS
+ROOF_XY_TOL = LIMITS['roof_landing']['alignment_xy_m']
+ROOF_SETTLE_S = LIMITS['roof_landing']['alignment_duration_s']
+HOVER_SPEED_LIMIT = LIMITS['roof_landing']['alignment_speed_mps']
+FOLLOW_XY_TOL = LIMITS['follow']['hover_xy_m']
+FOLLOW_SPEED_LIMIT = LIMITS['follow']['hover_speed_mps']
 WAYPOINT_SAMPLE_TIMEOUT_S = 5.0
 
 
@@ -45,7 +46,7 @@ class InspectionShuttleMission:
 
     def __init__(self, *, drone, car, winch, waypoints, recorder=None, journal=None,
                  height=0.70, shuttle_distance=0.80, waypoint_hold_s=1.0,
-                 hover_s=1.0, delay_s=3.0, land_vel=0.10, out_dir='',
+                 hover_s=1.0, delay_s=3.0, land_vel=LIMITS['landing']['default_velocity_mps'], out_dir='',
                  on_waypoint=None, clock=time, say_fn=say):
         validate_profile(height, hover_s, delay_s, land_vel, shuttle_distance, waypoint_hold=waypoint_hold_s)
         if not waypoints:
@@ -105,20 +106,7 @@ class InspectionShuttleMission:
             self._ground_check()
         if (self.drone.reference[0] @ p + self.drone.reference[1])[2] > MAX_MAP_Z:
             raise MissionAbort('巡检接驳超过室内地图限高 1.70 m')
-        car_pose = self.car.check()
-        if self.drone.s.phase in ('TAKEOFF', 'HOVER') and np.linalg.norm(p[:2] - self.home[:2]) > 0.15:
-            raise MissionAbort('起飞或悬停期间偏离起飞点')
-        if self.stage == 'car_shuttle' and (
-            np.linalg.norm(p[:2] - self.shuttle_goal[:2]) > FOLLOW_XY_TOL + 1e-9
-            or speed > FOLLOW_SPEED_LIMIT
-        ):
-            raise MissionAbort('小车接驳期间飞机未保持在接驳点悬停')
-        if self.landing_goal is not None:
-            err = np.linalg.norm(p[:2] - self.car.target_above(car_pose, self.home[2], self.height)[:2])
-            if err > 0.10 + 1e-9:
-                raise MissionAbort('车顶接驳落点误差 %.3f m 超过 10 cm' % err)
-            if self.aligned and err > ROOF_XY_TOL + 1e-9:
-                raise MissionAbort('车顶接驳落点误差超限（>5 cm）')
+        self.car.check()
         self.winch.guard()
 
     def _on_abort(self, reason):
@@ -141,7 +129,8 @@ class InspectionShuttleMission:
     def _sample_waypoint(self, idx, wp, pose):
         """Read-only sampling: a late worker cannot advance the mission or update its journal."""
         self.ctx.guard(stopped=True)
-        deadline = self._clock.monotonic() + WAYPOINT_SAMPLE_TIMEOUT_S
+        started = self._clock.monotonic()
+        deadline = started + WAYPOINT_SAMPLE_TIMEOUT_S
         done, result = threading.Event(), {}
 
         def sample():
@@ -157,10 +146,14 @@ class InspectionShuttleMission:
             finished = done.wait(0.01)
             self.ctx.guard(stopped=True)
             if self._clock.monotonic() >= deadline:
-                raise MissionAbort('巡检点 #%d 采样超时，本轮终止' % idx)
+                self.ctx.warn('S22', '巡检点 #%d 采样超时' % idx, metric='sample_elapsed',
+                                  actual=self._clock.monotonic()-started, limit=WAYPOINT_SAMPLE_TIMEOUT_S, unit='s')
+                return dict(status='failed', reason='sampling_timeout')
             if finished:
                 if 'error' in result:
-                    raise MissionAbort('巡检点 #%d 采样失败：%s' % (idx, result['error'])) from result['error']
+                    self.ctx.warn('S22', '巡检点 #%d 采样失败 %s' % (idx, result['error']), metric='sample_elapsed',
+                                  actual=self._clock.monotonic()-started, limit=WAYPOINT_SAMPLE_TIMEOUT_S, unit='s')
+                    return dict(status='failed', reason=str(result['error']))
                 return result['value']
             self._clock.sleep(0.03)
 
@@ -242,7 +235,7 @@ class InspectionShuttleMission:
         )
 
         self.stage = 'car_shuttle'
-        parked = self.car.go_to(lambda: self.ctx.guard(stopped=True), distance=self.shuttle_distance)
+        parked = self.ctx.move_car(self.car, self.winch, distance=self.shuttle_distance)
         self.landing_goal = self.car.target_above(parked, self.home[2], self.height)
         self.journal.flight['landing_goal_odom'] = self.landing_goal.tolist()
 
@@ -259,15 +252,10 @@ class InspectionShuttleMission:
             yaw_ref=self.home_yaw, seconds=0.0, speed_limit=HOVER_SPEED_LIMIT, guard=self.ctx.guard,
         )
         self.drone.reprepare(guard=self.ctx.guard)
-        self.drone.wait_settled(
-            roof_fn, ROOF_XY_TOL, height_ref_z=self.home[2], target_height=self.height,
-            yaw_ref=self.home_yaw, seconds=ROOF_SETTLE_S, speed_limit=HOVER_SPEED_LIMIT, guard=self.ctx.guard,
-        )
         self.aligned = True
-        self.drone.land(
-            test_name=TASK_NAME, guard=self.ctx.guard,
-            pre_land_check=self.car.landing_allowed, prepare_mode='ready_only',
-        )
+        r, t = self.drone.reference
+        self.ctx.skills.land_on_roof(roof_fn, self.home_yaw, check_parked=self.car.landing_allowed,
+                                     roof_map_z=(r @ self.home + t)[2])
         self.journal.record.update(end='SUCCEEDED', end_wall=self._clock.time())
         self.journal.save()
 

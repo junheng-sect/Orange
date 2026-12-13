@@ -449,8 +449,25 @@ class TrackMotionTests(unittest.TestCase):
         self.assertTrue(all(leg['path_echo'] and leg['correction']['goal_echo'] for leg in (q, p)))
         self.assertTrue(self.link.snapshot()['lap_complete'])
 
+    def test_motion_timeout_is_a_measured_warning(self):
+        with patch('car_motion.m65_core.LAP_TIMEOUT_S', .01):
+            path = self.prepare('track_lap')
+            self.run_route('track_lap', path, self.lap_samples((0., 0., .22)))
+        event = next(e for e in self.link.report['warnings'] if e['metric'] == 'motion_elapsed')
+        self.assertEqual((event['code'], event['source'], event['unit'], event['limit']), ('W01', 'M24', 's', .01))
+        self.assertGreater(event['peak'], .01)
+
+    def test_q_drift_retains_samples_and_rechecks_station_before_return(self):
+        path = self.prepare('track_lap')
+        self.run_route('track_lap', path, self.lap_samples((0., 0., .22), fault='drift'))
+        self.assertTrue(self.link.snapshot()['lap_complete'])
+        self.assertNotIn('M18', {event['source'] for event in self.link.report.get('warnings', [])})
+        self.assertIn('stop_error_m', self.link.report)
+        self.assertIn('stop_yaw_error_deg', self.link.report)
+        self.assertTrue(self.link.report['samples'])
+
     def test_q_fault_never_releases_return_leg(self):
-        for fault, reason in [('stale', '提前报告到达'), ('drift', '离开原地'),
+        for fault, reason in [('stale', '提前报告到达'),
                               ('bad_yaw', '停车误差'), ('obstacle', '激光障碍')]:
             with self.subTest(fault=fault):
                 self.link.reset_trip()

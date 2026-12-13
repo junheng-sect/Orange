@@ -1,4 +1,6 @@
 """Clearance while the disarmed aircraft rides on the vehicle below the flight volume."""
+from orange_gates import LIMITS
+from orange_gates.events import ClearanceStop
 import math
 from pathlib import Path
 import time
@@ -24,7 +26,7 @@ def check_swept(points, path, radius, half_height):
         v = xy - a
         u = np.clip(np.sum(v * d, axis=1) / max(1e-12, d @ d), 0., 1.)
         if np.any(np.sum((v - u[:, None] * d) ** 2, axis=1) <= radius ** 2):
-            raise MissionAbort('前往起点的载机高度净空不足')
+            raise ClearanceStop('E10 前往起点的载机高度净空不足')
 
 
 class CarryClearance:
@@ -57,11 +59,11 @@ class CarryClearance:
         self.latest = message, time.monotonic()
 
     def ready(self):
-        return self.latest is not None and is_msg_fresh(*self.latest, .35)
+        return self.latest is not None and is_msg_fresh(*self.latest, LIMITS['follow']['pose_age_s'])
 
     def check(self):
         item = self.latest
-        if not item or not is_msg_fresh(*item, .35) or item[0].header.frame_id != 'drone_odom':
+        if not item or not is_msg_fresh(*item, LIMITS['follow']['pose_age_s']) or item[0].header.frame_id != 'drone_odom':
             raise MissionAbort('载机归位点云过期或坐标系错误')
         if item is self.checked:
             return

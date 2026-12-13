@@ -31,13 +31,18 @@ from nav_land import Fc, precheck  # noqa: E402
 import nav_outdoor_full as _nav_full  # noqa: E402
 from nav_square import STOP_REASON  # noqa: E402
 
+from orange_gates.events import format_warning, capture_node_warnings, record_info
 from .runtime import FlightJournal, MissionAbort, is_msg_fresh, say  # noqa: E402
 
-RELOC_STATUS_MAX_AGE = 1.5
-RELOC_POSE_MAX_AGE = 0.5
+from drone_flight_skills.takeoff import takeoff
+from drone_flight_skills.landing import land
+from orange_gates import LIMITS, DIGEST
+NAV, LOC = LIMITS['navigation'], LIMITS['localization']
+RELOC_STATUS_MAX_AGE = LIMITS['localization']['reloc_status_s']
+RELOC_POSE_MAX_AGE = LIMITS['localization']['reloc_pose_s']
 
 
-def verify_reloc_ready(expected_map, expected_key, timeout_s=5.0):
+def verify_reloc_ready(expected_map, expected_key, timeout_s=LIMITS['readiness']['configure_wait_s']):
     """Cross-run relocalization freshness & map fingerprint verification (never trusts stale TF)."""
     if not expected_key:
         raise ValueError('缺少本趟本地地图指纹，拒绝附着')
@@ -122,7 +127,7 @@ def verify_reloc_ready(expected_map, expected_key, timeout_s=5.0):
 
 
 def configure_gateway_run(takeoff_height, land_vel, map_id, *, vertical_test_guard=True,
-                          allow_short_goals=True, reset_aborted=True, timeout_s=5.0, scan_run=False):
+                          allow_short_goals=True, reset_aborted=True, timeout_s=LIMITS['readiness']['configure_wait_s'], scan_run=False):
     """Configure on the ground and verify the run mode and parameters echoed by the gateway."""
     endpoint = '/drone_nav/configure_scan_run' if scan_run else '/drone_nav/configure_run'
     rospy.wait_for_service(endpoint, timeout=timeout_s)
@@ -150,6 +155,10 @@ def configure_gateway_run(takeoff_height, land_vel, map_id, *, vertical_test_gua
             return
         if int(data.get('run_seq', -1)) != expected_seq or data.get('scan_run', False) is not scan_run:
             return
+        if data.get('thresholds_sha256') != DIGEST:
+            matched['error'] = '门限配置与底座不一致，请在地面重新加载相关模块'
+            event.set()
+            return
         if bool(data.get('vertical_aborted', True)) is not False:
             return
         if vertical_test_guard:
@@ -171,6 +180,8 @@ def configure_gateway_run(takeoff_height, land_vel, map_id, *, vertical_test_gua
                                % (expected_seq, takeoff_height, land_vel))
     finally:
         sub.unregister()
+    if 'error' in matched:
+        raise RuntimeError(matched['error'])
     return dict(
         run_seq=expected_seq,
         takeoff_height=float(takeoff_height),
@@ -236,7 +247,7 @@ class DroneSkill:
         listener = tf2_ros.TransformListener(buf)  # keep listener alive on instance
         if wait_release is not None:
             wait_release(s)
-        end = clock.monotonic() + 15.0
+        end = clock.monotonic() + LIMITS['readiness']['connect_s']
         while s.fcu is None or not rospy.has_param('/drone_nav/config'):
             if rospy.is_shutdown() or clock.monotonic() >= end:
                 raise MissionAbort('15 s没收到配置/飞控状态')
@@ -254,11 +265,11 @@ class DroneSkill:
         if use_planner:
             required.insert(1, '/drone_nav/check_trajectory')
         for srv_name in required:
-            rospy.wait_for_service(srv_name, timeout=10.0)
+            rospy.wait_for_service(srv_name, timeout=LIMITS['readiness']['service_wait_s'])
         client = None
         if use_planner:
             client = actionlib.SimpleActionClient('/drone_nav/execute_route', ExecuteRouteAction)
-            if not client.wait_for_server(rospy.Duration(10.0)):
+            if not client.wait_for_server(rospy.Duration(LIMITS['readiness']['service_wait_s'])):
                 raise MissionAbort('10 s没等到 execute_route')
         check_srv = rospy.ServiceProxy('/drone_nav/check_trajectory', CheckTrajectory) if use_planner else None
         skill = cls(
@@ -283,11 +294,11 @@ class DroneSkill:
     # ------------------------------------------------------------------ Base attach helpers ---
 
     @staticmethod
-    def verify_reloc(expected_map, expected_key, timeout_s=5.0):
+    def verify_reloc(expected_map, expected_key, timeout_s=LIMITS['readiness']['configure_wait_s']):
         return verify_reloc_ready(expected_map, expected_key, timeout_s=timeout_s)
 
     def configure_run(self, takeoff_height, land_vel, map_id, *, vertical_test_guard=True,
-                      allow_short_goals=True, reset_aborted=True, timeout_s=5.0, scan_run=False):
+                      allow_short_goals=True, reset_aborted=True, timeout_s=LIMITS['readiness']['configure_wait_s'], scan_run=False):
         info = configure_gateway_run(
             takeoff_height, land_vel, map_id,
             vertical_test_guard=vertical_test_guard,
@@ -327,6 +338,9 @@ class DroneSkill:
         p, fp, f = self.s.pose(), self.fc.pos(), self.s.fcu
         valid_pose = p is not None and np.isfinite(np.r_[p[0], p[1], p[2]]).all()
         return dict(
+            error_code=next((self.s.get(name, 'error_code') for name in
+                             ('gateway_status', 'input_status', 'executor_status')
+                             if self.s.get(name, 'error_code')), None),
             mode=f.mode if f else None,
             armed=bool(f.armed) if f else None,
             landed=self.fc.landed if self.fc.ext_fresh() else None,
@@ -349,17 +363,31 @@ class DroneSkill:
 
     def inputs_problem(self, extra_checks=()):
         s = self.s
+        if s.phase in ('PREFLIGHT', 'WAIT_ARM'):
+            for topic in ('input_status', 'executor_status', 'gateway_status'):
+                digest = s.get(topic, 'thresholds_sha256')
+                if digest and digest != DIGEST:
+                    return topic + ' 门限配置与本趟不一致'
         if s.get('input_status') != 'READY':
             return '导航输入未就绪：' + hint(str(s.get('input_status', 'reason')))
+        airborne = self.reference is not None and s.phase in ('TAKEOFF', 'ROUTE', 'HOVER', 'LAND_REQUEST', 'LANDING')
         if s.get('reloc') != 'LOCALIZED' or s.get('reloc', 'valid') is not True:
-            return '重定位未就绪'
+            if not airborne:
+                return '重定位未就绪'
+            self.warn('D07', '重定位未就绪，保持本趟冻结参考', metric='relocation_state',
+                      actual=s.get('reloc'), limit='LOCALIZED', detail=dict(valid=s.get('reloc', 'valid')))
         if s.result.get('confirmed') is not True or s.result.get('map') != self.cfg['map_id']:
-            return '重定位结果与地图不一致'
+            if not airborne:
+                return '重定位结果与地图不一致'
+            self.warn('D07', '重定位结果与地图不一致，禁止切换参考', metric='map_id',
+                      actual=s.result.get('map'), limit=self.cfg['map_id'], detail=dict(confirmed=s.result.get('confirmed')))
         p = s.pose()
         if p is None or not np.isfinite(np.r_[p[0], p[1], p[2]]).all():
             return '/drone_nav/odom 断流或数值无效'
-        for name, age in (('input_status', 0.3), ('reloc', 1.5), ('gateway_status', 0.3)):
+        for name, age in (('input_status', NAV['status_timeout_s']), ('reloc', RELOC_STATUS_MAX_AGE), ('gateway_status', NAV['status_timeout_s'])):
             if self._clock.monotonic() - s.st.get(name, {}).get('_at', 0) > age:
+                if name == 'reloc' and airborne:
+                    continue
                 return name + ' 断流'
         if s.get('gateway_status', 'real_output') is not self.real:
             return '网关 real_output 与要求不一致'
@@ -375,7 +403,7 @@ class DroneSkill:
     def transform(self):
         msg = self.buf.lookup_transform('drone_map', 'drone_odom', rospy.Time(0), rospy.Duration(0.05))
         delta = rospy.Time.now().to_sec() - msg.header.stamp.to_sec()
-        if msg.header.stamp.to_sec() <= 0 or not -0.05 <= delta <= 0.5:
+        if msg.header.stamp.to_sec() <= 0 or not -LOC['future_s'] <= delta <= RELOC_POSE_MAX_AGE:
             raise MissionAbort('drone_map <- drone_odom 变换过期')
         tr = msg.transform
         r = rot(tr.rotation)
@@ -421,19 +449,24 @@ class DroneSkill:
     def guard(self, stopped=False, preparing=False, extra_input_checks=()):
         if rospy.is_shutdown():
             raise MissionAbort('ROS 已退出')
+        capture_node_warnings(self.journal.flight, self.s.get)
         why = self.s.issue or self.inputs_problem(extra_checks=extra_input_checks)
         if why:
             raise MissionAbort(why)
         if self.reference is not None:
-            r, t = self.transform()
-            if np.linalg.norm(r - self.reference[0]) > 0.01 or np.linalg.norm(t - self.reference[1]) > 0.01:
-                self.s.stop('地图变换已重置，本轮作废')
-                raise MissionAbort(self.s.issue)
+            airborne = self.s.phase in ('TAKEOFF', 'ROUTE', 'HOVER', 'LAND_REQUEST', 'LANDING')
+            try:
+                current = self.transform()
+            except (MissionAbort, tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException):
+                if not airborne:
+                    raise
+            else:
+                _nav_full.check_frozen_transform(self.reference, current, airborne, self.warn)
         if self.real:
             with self.s.lock:
                 f, fcu_at = self.s.fcu, self.s.fcu_at
                 offboard_entered_at = self.s.offboard_entered_at
-            if f is None or self._clock.monotonic() - fcu_at >= 2.0 or not f.connected:
+            if f is None or self._clock.monotonic() - fcu_at >= NAV['fcu_timeout_s'] or not f.connected:
                 raise MissionAbort('飞控状态断流或连接断开')
             if not self.fc.ext_fresh() or self.fc.pos() is None or self.fc.descent() is None:
                 raise MissionAbort('飞控着地/位置/速度状态断流')
@@ -495,7 +528,9 @@ class DroneSkill:
                 ))
             raise MissionAbort(self.s.phase + ' 阶段等待超时')
         if self.leg_deadline is not None and now >= self.leg_deadline:
-            raise MissionAbort('单段任务超时（%g s）' % self._last_leg_timeout)
+            self.warn('D26', '单段任务超时，继续等待', metric='leg_elapsed',
+                      actual=now - self.leg_deadline + self._last_leg_timeout, limit=self._last_leg_timeout, unit='s')
+            self.leg_deadline = None
 
     # ------------------------------------------------------------------ Bounded RPC ---
 
@@ -509,7 +544,6 @@ class DroneSkill:
         until = min(
             start + (_nav_full.SERVICE_TIMEOUT if rpc_timeout_s is None else rpc_timeout_s),
             self.stage_deadline or math.inf,
-            self.leg_deadline or math.inf,
             self.map_deadline or math.inf,
         )
         event = dict(service=name, request=kwargs, wall=self._clock.time(), phase=self.s.phase)
@@ -554,6 +588,9 @@ class DroneSkill:
         except BaseException as exc:
             abandoned.set()
             event['error'] = str(exc)
+            if self._clock.monotonic() >= until or 'error' in result:
+                self.warn('D18', str(exc), metric='rpc_' + name, actual=self._clock.monotonic()-start,
+                          limit=until-start, unit='s')
             raise
         finally:
             event.update(end_wall=self._clock.time(), elapsed_s=self._clock.monotonic() - start)
@@ -577,7 +614,7 @@ class DroneSkill:
                 raise MissionAbort('启动时不在地面，不触发自动起飞')
             est_why = s.ekf_problem()
             why = input_check() if input_check is not None else self.inputs_problem()
-            if f is None or not f.connected or self._clock.monotonic() - s.fcu_at >= 2.0:
+            if f is None or not f.connected or self._clock.monotonic() - s.fcu_at >= NAV['fcu_timeout_s']:
                 why = '飞控状态未就绪或断流'
             elif not fc.ext_fresh() or fc.pos() is None or fc.descent() is None or fc.ground_z is None:
                 why = '飞控位置/速度/着地状态未就绪'
@@ -592,6 +629,9 @@ class DroneSkill:
                     return
             else:
                 healthy_at = None
+                target = self.journal.flight if self.journal.flight is not None else self.journal.pending_info
+                record_info(target, 'D01', why, 'PREFLIGHT', self._clock.time(),
+                            metric='startup_elapsed', actual=self._clock.monotonic() - end + timeout, unit='s')
                 if why != last_note:
                     self._say('%s；等待就绪后自动继续预检（最多 %g s），不要提前解锁，无需重启脚本' % (why, timeout))
                     last_note = why
@@ -735,85 +775,8 @@ class DroneSkill:
             self.fc.takeoff_transition = TakeoffTransition(self.s.est)
         return srv()
 
-    def takeoff(self, target_height, expected_map_z, *, delay_s=3.0, min_odom_z=-math.inf,
-                test_name='mission', guard, pre_takeoff_check=None, on_stable=None, clearance_check=None):
-        self.takeoff_min_odom_z = float(min_odom_z)
-        self.set_phase('COUNTDOWN', test_name=test_name)
-        guard()
-        self.stage_deadline = self._clock.monotonic() + 1.0
-        result = None
-        for attempt in range(3):
-            guard()
-            result = self.service_call('prepare_takeoff', self._prepare_takeoff_srv, guard=guard)
-            if result.success:
-                break
-            if attempt < 2:
-                self._clock.sleep(0.2)
-        if not result.success:
-            raise MissionAbort('prepare_takeoff 被拒：' + result.message)
-        self.stage_deadline = None
-        while self._clock.monotonic() - self.s.arm_at < delay_s:
-            guard()
-            self._clock.sleep(0.05)
-
-        self.set_phase('OFFBOARD_ENTRY', test_name=test_name)
-        started, next_try, tries = self._clock.monotonic(), self._clock.monotonic(), 0
-        self.stage_deadline = started + 4.5
-        while not self.s.offboard() or self.s.get('gateway_status') != 'READY':
-            guard()
-            if self._clock.monotonic() - started > 4.5:
-                raise MissionAbort('切 OFFBOARD 超时')
-            if tries < 3 and self._clock.monotonic() >= next_try:
-                guard()
-                self.service_call('set_mode', self._set_mode_srv, guard=guard,
-                                  base_mode=0, custom_mode='OFFBOARD')
-                tries += 1
-                next_try = self._clock.monotonic() + 1.5
-            self._clock.sleep(0.05)
-
-        self.set_phase('TAKEOFF', test_name=test_name)
-        guard()
-        if not self.fc.on_ground():
-            raise MissionAbort('发起飞请求前不在地面')
-        self.stage_deadline = self._clock.monotonic() + _nav_full.TAKEOFF_TIMEOUT
-        if clearance_check is not None:
-            clearance_check()
-        reply = self.service_call(
-            'takeoff',
-            lambda: self.dispatch_takeoff(self._takeoff_srv, pre_check=pre_takeoff_check),
-            guard=guard,
-        )
-        if not reply.success:
-            raise MissionAbort('takeoff 被拒：' + reply.message)
-        if self.journal.flight is not None:
-            self.journal.flight['takeoff_request_wall'] = self._clock.time()
-            self.journal.save()
-
-        stable_at = None
-        while True:
-            guard()
-            now, p = self._clock.monotonic(), self.s.pose()
-            h = float(self.fc.pos()[2] - self.ground_z)
-            map_z = float((self.reference[0] @ p[0] + self.reference[1])[2])
-            ok = (
-                self.s.get('gateway_status', 'takeoff') == 'DONE'
-                and self.fc.landed == ExtendedState.LANDED_STATE_IN_AIR
-                and p[0][2] >= self.takeoff_min_odom_z
-                and abs(h - target_height) <= 0.10
-                and abs(map_z - expected_map_z) <= 0.10
-                and p[2] <= 0.1
-            )
-            stable_at = (now if stable_at is None else stable_at) if ok else None
-            if stable_at is not None and now - stable_at >= _nav_full.STABLE_SECONDS:
-                check_goal_bounds([p[0]], self.cfg, ['实测起飞终点'])
-                if self.journal.flight is not None:
-                    self.journal.flight['takeoff_stable'] = self.snapshot()
-                if on_stable is not None:
-                    on_stable(p[0])
-                self.journal.save()
-                self.stage_deadline = None
-                return p[0].copy()
-            self._clock.sleep(0.05)
+    def takeoff(self, target_height, expected_map_z, **options):
+        return takeoff(self, target_height, expected_map_z, **options)
 
     # ------------------------------------------------------------------ Hover & Route ---
 
@@ -871,7 +834,7 @@ class DroneSkill:
                 raise MissionAbort('下一段 prepare 后网关未 READY')
             self._clock.sleep(0.05)
 
-    def anchor_hold(self, target_xy_odom, yaw_odom=None, *, max_offset_m=.06, guard):
+    def anchor_hold(self, target_xy_odom, yaw_odom=None, *, max_offset_m=LIMITS['roof_landing']['anchor_request_m'], guard):
         guard()
         status = self.s.st.get('gateway_status', {})
         run_seq = status.get('run_seq')
@@ -943,12 +906,13 @@ class DroneSkill:
     def _check_leg_departure(self, leg_index, goal, check_segment, guard):
         # A long EGO leg may settle at 0.10 m/s, but a new short goal
         # requires <= 0.05 m/s. Recheck the segment after any waiting.
+        started = self._clock.monotonic()
         deadline = None
         while True:
             guard()
             position, _, speed = self.s.pose()
-            short = self.scan_run_seq is not None and np.linalg.norm(position - goal) < .20
-            if not short or speed <= .05:
+            short = self.scan_run_seq is not None and np.linalg.norm(position - goal) < NAV['short_leg_m']
+            if not short or speed <= NAV['short_speed_mps']:
                 points = [position, goal] if check_segment or short else [goal]
                 response = self.check_trajectory(points, guard=guard)
                 if not response.valid:
@@ -960,13 +924,16 @@ class DroneSkill:
                 if self.scan_run_seq is None:
                     return
                 current, _, speed = self.s.pose()
-                if np.linalg.norm(current - goal) >= .20 or (short and speed <= .05):
+                if np.linalg.norm(current - goal) >= NAV['short_leg_m'] or (short and speed <= NAV['short_speed_mps']):
                     return
             now = self._clock.monotonic()
             if deadline is None:
-                deadline = now + 2.
+                deadline = now + LIMITS['readiness']['short_start_s']
             if now >= deadline:
-                raise MissionAbort('#%d 短航段起速等待 2 s 未降至 0.05 m/s，取消发令' % (leg_index + 1))
+                self.warn('D24', '#%d 短航段已等待 %.2f s' % (leg_index + 1, now - started),
+                          metric='departure_speed', actual=speed, limit=NAV['short_speed_mps'], unit='m/s',
+                          detail=dict(elapsed_s=now-started, timeout_s=LIMITS['readiness']['short_start_s']))
+                deadline = now + LIMITS['readiness']['short_start_s']
             self._clock.sleep(min(.04, deadline - now))
 
     def fly_to(self, goal_odom, yaw_odom, *, name, guard, check_segment=False,
@@ -1032,8 +999,9 @@ class DroneSkill:
                     stop_at = stop_at or self._clock.monotonic()
                     if self._clock.monotonic() - stop_at > 0.5:
                         raise MissionAbort('网关已停止，但未收到单点成功结果')
-                if self._clock.monotonic() - start > 125.0:
-                    raise MissionAbort('单点任务超时')
+                if self._clock.monotonic() - start > NAV['segment_timeout_s']:
+                    self.warn('D26', '单点任务超时，等待动作结果', metric='waypoint_elapsed',
+                              actual=self._clock.monotonic() - start, limit=NAV['segment_timeout_s'], unit='s')
                 if self._clock.monotonic() >= next_note:
                     p = self.s.pose()
                     self._say('#%d｜%s/%s｜离目标 %.3f m｜速度 %.2f m/s' % (
@@ -1090,11 +1058,12 @@ class DroneSkill:
         )
 
     def wait_settled(self, target_or_fn, xy_tolerance, *, height_ref_z, target_height,
-                     yaw_ref, seconds=1.0, speed_limit=0.10, guard, timeout_s=10.0,
+                     yaw_ref, seconds=1.0, speed_limit=0.10, guard, timeout_s=NAV['alignment_timeout_s'],
                      stopped=True):
-        until = self._clock.monotonic() + float(timeout_s)
+        started = self._clock.monotonic()
+        until = started + float(timeout_s)
         since = None
-        while self._clock.monotonic() < until:
+        while True:
             guard(stopped=stopped)
             p, yaw, speed = self.s.pose()
             actual = target_or_fn() if callable(target_or_fn) else target_or_fn
@@ -1105,85 +1074,30 @@ class DroneSkill:
                 and np.linalg.norm(p[:2] - actual[:2]) <= xy_tolerance + 1e-9
             )
             now = self._clock.monotonic()
+            if now >= until:
+                detail = dict(xy_mm=float(np.linalg.norm(p[:2] - actual[:2])) * 1000,
+                              dz_mm=float(abs(p[2] - height_ref_z - target_height)) * 1000,
+                              yaw_deg=math.degrees(abs(wrap(yaw - yaw_ref))), speed_mps=float(speed))
+                self.warn('D27', '对准停稳超时，xy=%.1f/%.1f mm，dz=%.1f/100 mm，偏航=%.1f/5°，速度=%.3f/%.3f m/s' %
+                          (detail['xy_mm'], xy_tolerance*1000, detail['dz_mm'], detail['yaw_deg'], speed, speed_limit),
+                          detail=detail, metric='alignment_elapsed', actual=now-started, limit=timeout_s, unit='s')
+                until = now + timeout_s
             since = (now if since is None else since) if ok else None
             if since is not None and now - since >= seconds:
                 return p.copy()
             self._clock.sleep(0.04)
-        raise MissionAbort('飞机未达到 %.0f cm 对准及停稳条件' % (100 * xy_tolerance))
 
     # ------------------------------------------------------------------ Land & Cancel ---
 
-    def land(self, *, test_name='mission', guard, pre_land_check=None,
-             prepare_mode='reprepare'):
-        guard(stopped=True)
-        why = precheck(self.s, self.fc)
-        if why:
-            raise MissionAbort('降落预检拒绝：' + why)
-        if pre_land_check is not None:
-            pre_land_check()
-        self.set_phase('LAND_REQUEST', test_name=test_name)
-        start = self._clock.monotonic()
-        timeout = _nav_full.LAND_TIMEOUT
-        self.stage_deadline = start + timeout
-        if self.journal.flight is not None:
-            self.journal.flight['land_request_wall'] = self._clock.time()
-            self.journal.save()
+    def land(self, **options):
+        return land(self, **options)
 
-        if prepare_mode == 'reprepare':
-            self.reprepare(guard=guard)
-        elif prepare_mode == 'ready_only':
-            if self.s.get('gateway_status') != 'READY':
-                raise MissionAbort('悬停后网关未 READY，取消慢降')
-        else:
-            raise ValueError('未知 prepare_mode：%r' % (prepare_mode,))
+    abort_error = MissionAbort
+    landing_precheck = staticmethod(precheck)
 
-        guard()
-        if pre_land_check is not None:
-            pre_land_check()
-        reply = self.service_call('land', self._land_srv, guard=guard)
-        if not reply.success:
-            raise MissionAbort('慢速降落被拒：' + reply.message)
-        self.s.land_requested = True
-        if self.journal.flight is not None:
-            self.journal.flight['land_service_wall'] = self._clock.time()
-            self.journal.save()
-
-        last_land_status = None
-        while True:
-            guard()
-            now = self._clock.monotonic()
-            land_status = (
-                self.s.get('gateway_status', 'land'),
-                self.s.get('gateway_status', 'land_limit_reached'),
-                self.s.get('gateway_status', 'land_disarm_requests'),
-                self.s.get('gateway_status', 'land_disarm_result'),
-            )
-            if land_status != last_land_status:
-                if self.journal.flight is not None:
-                    self.journal.flight.setdefault('landing_states', []).append(dict(
-                        wall=self._clock.time(),
-                        ros=rospy.Time.now().to_sec(),
-                        state=self.snapshot(),
-                    ))
-                    self.journal.save()
-                last_land_status = land_status
-            if self.s.land_confirmed_at is not None and self.s.phase != 'LANDING':
-                if self.journal.flight is not None:
-                    self.journal.flight['land_confirmed_wall'] = self._clock.time()
-                self.set_phase('LANDING', test_name=test_name)
-            if self.s.land_confirmed_at is not None and self.fc.on_ground() and not self.s.fcu.armed:
-                if self.journal.flight is not None:
-                    self.journal.flight.update(
-                        touchdown_disarmed=self.snapshot(),
-                        landed_wall=self._clock.time(),
-                        landing_s=now - start,
-                    )
-                    self.journal.save()
-                self.stage_deadline = None
-                return True
-            if now - start >= timeout:
-                raise MissionAbort(self.land_timeout_reason())
-            self._clock.sleep(0.05)
+    def warn(self, code, message, detail=None, **kw):
+        if self.journal.warnings.record(code, message, self.s.phase, detail, **kw):
+            self._say(format_warning(code, message, **kw))
 
     def cancel_active_goal(self):
         if not self.active or self.client is None:

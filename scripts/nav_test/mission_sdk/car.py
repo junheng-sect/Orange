@@ -1,4 +1,6 @@
 """L3 CarSkill & CarMotionClient: resident car_motion orchestration, heartbeat lease and roof geometry."""
+from orange_gates import LIMITS, DIGEST
+from orange_gates.events import ClearanceStop
 import json
 import math
 import sys
@@ -22,9 +24,9 @@ from vertical_profile import MAP, TETHER_SCAN_SYNC, TETHER_TRACK  # noqa: E402
 
 from .runtime import MissionAbort  # noqa: E402
 
-CAR_STATUS_MAX_AGE = 1.0
-HEARTBEAT_PERIOD_S = 0.2
-DEFAULT_HEARTBEAT_TIMEOUT_S = 0.8
+CAR_STATUS_MAX_AGE = LIMITS['car']['status_age_s']
+HEARTBEAT_PERIOD_S = LIMITS['car']['heartbeat_period_s']
+DEFAULT_HEARTBEAT_TIMEOUT_S = LIMITS['car']['heartbeat_timeout_s']
 
 
 class CarMotionClient:
@@ -42,7 +44,10 @@ class CarMotionClient:
         self.expected_map_id = None if expected_map_id is None else str(expected_map_id)
         if self.expected_map_id is not None:
             msg = rospy.wait_for_message('/car_motion/status', String, timeout=5.0)
-            self._check_map_id(json.loads(msg.data))
+            status = json.loads(msg.data)
+            self._check_map_id(status)
+            if status.get('thresholds_sha256') != DIGEST:
+                raise TripError('小车与任务门限配置不一致，请在地面重载底座')
         self.lease_id = '%s-%s' % (self.task_id, uuid.uuid4().hex[:12])
         self._lease_root, self._lease_seq = self.lease_id, 0
         self.lock = threading.RLock()
@@ -262,6 +267,11 @@ class CarMotionClient:
                 self.report.update(json.loads(result.report_json))
             except ValueError:
                 pass
+            if getattr(result, 'state', '') == 'CAR_CLEARANCE_STOP':
+                event = self.report.get('clearance_stop', {})
+                if event.get('lease_id') != self.lease_id:
+                    raise TripError('停车结果的租约不匹配')
+                raise ClearanceStop(result.message, event.get('confirmed') is True, event)
             if not result.success:
                 raise TripError(result.message or ('car_motion 导航失败（%s）' % result.state))
             mode = self.report.get('mode')
@@ -269,7 +279,7 @@ class CarMotionClient:
             self.arrived = True
             self.parked = np.array(result.parked_xyyaw, dtype=float)
             # Wait briefly for /car_motion/status topic to catch up with the Action result.
-            deadline = time.monotonic() + 1.0
+            deadline = time.monotonic() + LIMITS['car']['action_sync_s']
             while time.monotonic() < deadline:
                 st = self._fresh_status()
                 if st.get('state') == 'STOP_UNCONFIRMED':
@@ -296,6 +306,9 @@ class CarMotionClient:
             self.landing_allowed()
             keep_lease = scan
             return self.parked.copy()
+        except ClearanceStop:
+            # The node already executed the stop. Cancellation must not overwrite its result.
+            raise
         except BaseException:
             try:
                 self._action.cancel_goal()

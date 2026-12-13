@@ -107,9 +107,12 @@ def cmd_prepare_run(args, *, allow_short_goals=True, default_check_car=True):
         raise RuntimeError('网关的规划运动许可与本趟底座不匹配，拒绝开趟')
 
     if not args.no_recorder_session:
-        rec_info = switch_recorder_session(args.out, args.prefix, timeout_s=args.timeout)
-        tag = '（活动包未封口，延后至下一新包生效）' if rec_info['deferred'] else '（立即生效）'
-        print('[ OK ] 录包会话切换成功%s：%s / %s' % (tag, args.out, args.prefix), flush=True)
+        try:
+            rec_info = switch_recorder_session(args.out, args.prefix, timeout_s=args.timeout)
+            tag = '（活动包未封口，延后至下一新包生效）' if rec_info['deferred'] else '（立即生效）'
+            print('[ OK ] 录包会话切换成功%s：%s / %s' % (tag, args.out, args.prefix), flush=True)
+        except (RuntimeError, OSError, rospy.ServiceException, rospy.ROSException) as exc:
+            print('本趟录包会话切换未确认 ' + str(exc), flush=True)
 
     gw_info = configure_gateway_run(
         args.height,

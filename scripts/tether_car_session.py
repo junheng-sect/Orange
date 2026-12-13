@@ -330,7 +330,7 @@ def prepare_flight_prewind(args, cfg, host, port):
     if args.no_prewind:
         prewind_console.show('按 --no-prewind 跳过预收')
         return
-    timeout_sec = cfg.get('tcp', {}).get('timeout_sec', 0.5)
+    timeout_sec = cfg.get('tcp', {}).get('timeout_sec', prewind_console.LIMITS['winch']['tcp_timeout_s'])
     try:
         with socket.create_connection((host, port), timeout=timeout_sec):
             pass

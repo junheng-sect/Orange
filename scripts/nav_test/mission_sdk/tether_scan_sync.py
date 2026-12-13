@@ -1,4 +1,5 @@
 """Two parked shelf scans with one interlocked, shelf-facing roof transfer."""
+from orange_gates import LIMITS
 from argparse import Namespace
 from functools import partial
 import json
@@ -63,6 +64,7 @@ class TetherScanSyncMission(FixedRouteSupport, FollowSupport, TetherScanMission)
         self.run_seq = self.carry = self.pending = self.entry_path = None
         self.stage = ''
         self.published_at = self.checked_at = 0.
+        self.clearance_at = -math.inf
         self.prepared = self.at_start = self.reserved = self.transferring = self.right = False
         self.camera_ready = False
 
@@ -87,18 +89,25 @@ class TetherScanSyncMission(FixedRouteSupport, FollowSupport, TetherScanMission)
             return
         self.published_at = now
         scans = self.journal.record.get('scans', [])
-        xy = relative_z = None
-        if self.home is not None and stage != 'ABORTED':
-            p = self.drone.pose()[0]
-            relative_z = float(p[2] - self.home[2])
-            roof = self.car.target_above(self.car.check(), self.home[2], 0.)
-            xy = float(np.linalg.norm(p[:2] - roof[:2]))
+        # Publishing status must never call a control guard or wait on a service.
+        odom = self.drone.s.odom
+        relative_z = xy = None
+        if self.home is not None and stage != 'ABORTED' and odom is not None:
+            relative_z = float(odom.pose.pose.position.z - self.home[2])
+            cached = self.follow.xy_error_m
+            if isinstance(cached, (float, int)) and math.isfinite(cached):
+                xy = float(cached)
+            if not math.isfinite(relative_z):
+                relative_z = None
         payload = dict(track_id=route.TRACK_ID, run_seq=self.run_seq, stage=stage, ready=stage == 'WAIT_ARM',
                        lease_id=self.car.backend.lease_id if self.reserved else None,
                        xy_error_m=xy, relative_z_m=relative_z, landing_attempt=len(flight.get('landing_attempts', [])),
                        scan_ok=sum(s['status'] == 'success' for s in scans),
                        scan_failed=sum(s['status'] == 'failed' for s in scans))
-        self.status.publish(String(data=json.dumps(payload, allow_nan=False)))
+        try:
+            self.status.publish(String(data=json.dumps(payload, allow_nan=False)))
+        except (ValueError, TypeError, rospy.ROSException):
+            pass  # best-effort status only
 
     def _on_abort(self, reason):
         try:
@@ -122,8 +131,6 @@ class TetherScanSyncMission(FixedRouteSupport, FollowSupport, TetherScanMission)
                 raise MissionAbort('同步转场期间飞行阶段异常')
         else:
             super()._guard()
-        if self.camera_ready:
-            self.scanner._require_stream()
         if self.run_seq is None:
             return
         if self.drone.s.get('gateway_status', 'run_seq') != self.run_seq:
@@ -151,8 +158,10 @@ class TetherScanSyncMission(FixedRouteSupport, FollowSupport, TetherScanMission)
         if phase == 'WAIT_ARM':
             self._ground_check()
             self.follow.check_carried(self.home[2])
-            self._waiting_clearance()
-            stage = 'TAKEOFF' if self.drone.s.fcu.armed else 'WAIT_ARM'
+            if self._waiting_clearance():
+                stage = 'TAKEOFF' if self.drone.s.fcu.armed else 'WAIT_ARM'
+            else:
+                stage = 'VERIFY'
         elif phase in ('COUNTDOWN', 'OFFBOARD_ENTRY', 'TAKEOFF', 'HOVER'):
             stage = 'TAKEOFF'
         elif phase in ('LAND_REQUEST', 'LANDING'):
@@ -169,9 +178,12 @@ class TetherScanSyncMission(FixedRouteSupport, FollowSupport, TetherScanMission)
                                          preview=preview)
         self._wait(self._lease_confirmed, 1., '未确认本趟 P1 转场租约')
         self.reserved = True
-        if (np.linalg.norm(start[:2] - self.car0[:2]) > .02
-                or abs(wrap(start[2] - self.car0[2])) > math.radians(2.)):
-            raise MissionAbort('小车偏离 P1 起飞位置')
+        distance = float(np.linalg.norm(start[:2] - self.car0[:2]))
+        angle = math.degrees(abs(wrap(start[2] - self.car0[2])))
+        for metric, actual, unit in (('departure_m', distance, 'm'), ('departure_deg', angle, 'deg')):
+            if actual > LIMITS['follow'][metric]:
+                self.ctx.warn('F19', '小车偏离起飞位置，按实时测量复核', metric=metric,
+                              actual=actual, limit=LIMITS['follow'][metric], unit=unit)
         path = [self._above(start)] + [self._above(p) for p in route.POINTS]
         self.drone.check_targets_bounds(path, ['上排转场'] * len(path))
         if preview:
@@ -209,7 +221,7 @@ class TetherScanSyncMission(FixedRouteSupport, FollowSupport, TetherScanMission)
         self.follow.setup()
         self.shelf_yaw = odom_heading(r, math.radians(SHELF_YAW_DEG))
         self._ground_check()
-        if self.params['low_z'] < self.home_map[2] + .25:
+        if self.params['low_z'] < self.home_map[2] + LIMITS['inspection']['min_roof_height_m']:
             raise MissionAbort('下排航点和返航高度须高于车顶至少 0.25 m')
         self.journal.flight.update(home_map=self.home_map.tolist(), car0=self.car0.tolist(),
                                    roof_offset=self.car.roof_offset.tolist(),
@@ -272,11 +284,11 @@ class TetherScanSyncMission(FixedRouteSupport, FollowSupport, TetherScanMission)
         self._wait(lambda: self.follow.clearance_ready.is_set()
                    and self.drone.s.get('gateway_status', 'roof_follow_streaming') is True
                    and self.drone.s.get('gateway_status', 'follow_profile') == self.follow.profile,
-                   1.5, '未确认本趟随动指令流及净空，禁止发车')
+                   LIMITS['follow']['handoff_timeout_s'], '未确认本趟随动指令流及净空，禁止发车')
         self._settle_above(stopped=False, duration=.2)
         self._publish('TRANSFER')
         self.transferring = True
-        parked = self.car.go_to(self.ctx.guard, distance=route.LENGTH)
+        parked = self.ctx.move_car(self.car, self.winch, follow=self.follow, grid=self.grid, distance=route.LENGTH)
         if not route.at_end(parked):
             raise MissionAbort('未在固定 P2 车位停稳')
         self.car0 = parked.copy()
@@ -285,13 +297,13 @@ class TetherScanSyncMission(FixedRouteSupport, FollowSupport, TetherScanMission)
         self.journal.flight.update(stop_error=start_error(parked, route.END), m65=self.car.report,
                                    parked_xyyaw=parked.tolist())
         self.follow.parked = self._above(parked)
-        self._wait(lambda: np.linalg.norm(self.follow.reference[1]) <= .01
-                   and np.linalg.norm(self.follow.reference[0] - self.follow.parked[:2]) <= .015,
-                   10., 'P2 停车后随动参考未对准')
+        self._wait(lambda: np.linalg.norm(self.follow.reference[1]) <= LIMITS['follow']['park_speed_mps']
+                   and np.linalg.norm(self.follow.reference[0] - self.follow.parked[:2]) <= LIMITS['follow']['park_error_m'],
+                   LIMITS['follow']['park_timeout_s'], 'P2 停车后随动参考未对准')
         self._settle_above(stopped=False, duration=1.)
         self.follow.finish(self.ctx.guard)
         self._wait(lambda: self.drone.s.get('gateway_status', 'roof_follow') is False
-                   and self.drone.s.get('gateway_status') == 'READY', 1.5, 'P2 未确认退出随动')
+                   and self.drone.s.get('gateway_status') == 'READY', LIMITS['follow']['handoff_timeout_s'], 'P2 未确认退出随动')
         self._record_follow()
         self.journal.save()
 

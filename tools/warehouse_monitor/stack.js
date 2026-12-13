@@ -381,6 +381,9 @@ function admission(task) {
     return [false, `需要「${baseName(profile)}」底座 · ${state?.detail || "尚未启动"}`, profile];
   }
   if (!stackSnap.canOperate) return [false, "等待底座空闲。"];
+  if (state?.optional?.includes("recorder")) {
+    return [true, `「${baseName(profile)}」飞行模块已就绪，录包未确认`];
+  }
   return [true, `「${baseName(profile)}」底座已就绪`];
 }
 

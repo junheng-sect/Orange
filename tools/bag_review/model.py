@@ -11,6 +11,7 @@ class Report:
         self.info = {}  # key -> label, unit, source, step, frame
         self.charts = []
         self.events = []
+        self.fault_report = None
         self.metrics = []
         self.ranges = []
         self.warnings = []

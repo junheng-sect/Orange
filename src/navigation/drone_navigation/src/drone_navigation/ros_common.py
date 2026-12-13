@@ -1,3 +1,5 @@
+from orange_gates import LIMITS, DIGEST
+from orange_gates.events import WarnTracker, format_warning
 import copy,json,math,threading,time
 import numpy as np
 import rospy
@@ -7,14 +9,18 @@ from nav_msgs.msg import Path
 from .core import rotation,yaw,finite
 
 
-def config():return rospy.get_param('/drone_nav/config')
+def config():
+    values = rospy.get_param('/drone_nav/config')
+    if values.get('thresholds_sha256', DIGEST) != DIGEST:
+        raise ValueError('导航模块门限配置与底座不一致')
+    return values
 def xyz(v):return np.array([v.x,v.y,v.z],dtype=float)
 def quat(q):return [q.x,q.y,q.z,q.w]
 def put(v,a):v.x,v.y,v.z=map(float,a)
-def fresh(m,receipt,age=.3):
+def fresh(m,receipt,age=LIMITS['navigation']['command_timeout_s']):
     if m is None or time.monotonic()-receipt>age:return False
     stamp=m.header.stamp.to_sec();delta=rospy.Time.now().to_sec()-stamp
-    return stamp>0 and -.05<=delta<=age
+    return stamp>0 and -LIMITS['localization']['future_s']<=delta<=age
 
 class TakeoffTransition:
     """One vertical climb request. All updates run under the consumer's state lock."""
@@ -58,11 +64,26 @@ class TakeoffTransition:
 def odom_timeout(c):
     # Age limit for everything paced by the 10 Hz LIO odometry/cloud, including PX4 samples paired with them.
     # 0.3 s left ~0.15 s for a board-wide stall; a 0.2 s one (11-07) aborted a flight. navigation.launch sets it.
-    t=float(c.get('odom_timeout',.5))
+    t=float(c.get('odom_timeout',LIMITS['localization']['odom_timeout_s']))
     if not .1<=t<=1.:raise ValueError('odom_timeout must be in [0.1, 1] s')
     return t
 
+_warnings = WarnTracker()
+
+
+def reset_warnings():
+    global _warnings
+    _warnings = WarnTracker()
+
+
+def warn(code, message, detail=None, *, phase='', **kw):
+    if _warnings.record(code, message, phase, detail, **kw):
+        rospy.logwarn('%s', format_warning(code, message, **kw))
+
+
 def status(pub,state,**kw):
+    warnings = _warnings.summary()
+    kw.update(warnings=warnings, warn_count=sum(w['count'] for w in warnings), thresholds_sha256=DIGEST)
     kw.update(state=state,stamp=rospy.Time.now().to_sec());pub.publish(String(json.dumps(kw,allow_nan=False)))
 
 def read_status(m):
@@ -85,7 +106,7 @@ def path_of(points):
     return p
 
 def tf_matrix(buf,target,source,stamp):
-    tr=buf.lookup_transform(target,source,stamp,rospy.Duration(.04)).transform
+    tr=buf.lookup_transform(target,source,stamp,rospy.Duration(LIMITS['localization']['tf_wait_s'])).transform
     return rotation(quat(tr.rotation)),xyz(tr.translation)
 
 

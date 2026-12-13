@@ -370,6 +370,8 @@ void standard_pcl_cbk(const sensor_msgs::PointCloud2::ConstPtr &msg)
     {
         ROS_ERROR("lidar loop back, clear buffer");
         lidar_buffer.clear();
+        time_buffer.clear();
+        lidar_pushed = false;
         lidar_timings.clear();
     }
 
@@ -396,6 +398,8 @@ void livox_pcl_cbk(const livox_ros_driver2::CustomMsg::ConstPtr &msg)
     {
         ROS_ERROR("lidar loop back, clear buffer");
         lidar_buffer.clear();
+        time_buffer.clear();
+        lidar_pushed = false;
         lidar_timings.clear();
     }
     last_timestamp_lidar = msg->header.stamp.toSec();

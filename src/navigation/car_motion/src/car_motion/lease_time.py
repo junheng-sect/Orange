@@ -1,11 +1,12 @@
 """Freshness limits for test7 scan telemetry. Never compare ROS time to wall time."""
 
-MAX_AGE = .50
+from orange_gates import LIMITS
+MAX_AGE = LIMITS['car']['scan_status_age_s']
 
 
 def source_age(stamp, now, previous=0.):
     """Reject old, repeated or implausible timestamps before accepting a receipt."""
-    if type(stamp) not in (int, float) or not previous < stamp <= now + .05:
+    if type(stamp) not in (int, float) or not previous < stamp <= now + LIMITS['localization']['future_s']:
         return None
     age = now - stamp
     return max(0., age) if age <= MAX_AGE else None

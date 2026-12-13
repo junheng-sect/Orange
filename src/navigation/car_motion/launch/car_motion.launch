@@ -1,12 +1,13 @@
 <launch>
   <arg name="car_rosbridge" default="$(optenv CAR_HOST spirit.local):9090"/>
   <arg name="frames" default="$(find car_bridge)/config/map_frame_indoor_fly.yaml"/>
-  <arg name="heartbeat_timeout_s" default="0.8"/>
+  <arg name="heartbeat_timeout_s" default=""/>
   <arg name="status_rate_hz" default="10.0"/>
   <node pkg="car_motion" type="car_motion_node" name="car_motion" output="screen">
     <param name="car_rosbridge" value="$(arg car_rosbridge)"/>
     <param name="frames" value="$(arg frames)"/>
-    <param name="heartbeat_timeout_s" value="$(arg heartbeat_timeout_s)"/>
+    <param name="heartbeat_timeout_s" if="$(eval arg('heartbeat_timeout_s') != '')" value="$(arg heartbeat_timeout_s)" type="double"/>
+    <param name="heartbeat_timeout_s" if="$(eval arg('heartbeat_timeout_s') == '')" command="$(find orange_gates)/scripts/threshold car.heartbeat_timeout_s" type="double"/>
     <param name="status_rate_hz" value="$(arg status_rate_hz)"/>
   </node>
 </launch>

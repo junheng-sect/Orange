@@ -12,7 +12,7 @@ sys.path.insert(0, str(SCRIPTS))
 from tether_car_session import resolve_car_endpoint
 from tether_fixed_console import (ROOT, WEB_DIR, WinchClient, prewind, prewind_guard,
                                   probe_fixed_winch, resolve_winch_config, startup_lock)
-from vertical_profile import FOLLOW_PARAMETERS, MAP, TETHER_FOLLOW, arguments, validate_web
+from vertical_profile import LIMITS, FOLLOW_PARAMETERS, MAP, TETHER_FOLLOW, arguments, validate_web
 
 
 def open_trip(frames):
@@ -96,7 +96,7 @@ def start_fusion(frames, args):
     if not host:
         raise ValueError('缺少移动锚点绞盘地址')
     with startup_lock('/tmp/mid360s_fusion.lock') as lock:
-        timeout = settings['tcp']['timeout_sec']
+        timeout = LIMITS['winch']['tcp_timeout_s']
         probe_fixed_winch(host, port or 8080, timeout)
         car, _ = open_trip(frames)
         try:

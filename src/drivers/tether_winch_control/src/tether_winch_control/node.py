@@ -1,4 +1,6 @@
 """ROS adapter. Wall-clock watchdog keeps running when /clock stops."""
+from orange_gates import LIMITS
+WINCH = LIMITS['winch']
 from contextlib import nullcontext
 import json
 import math
@@ -62,9 +64,9 @@ class WinchNode:
         self.transport = make_transport(
             transport_name, authority=self.authority,
             fallback_duty=self.controller.config.fallback_duty,
-            on_error=self.on_transport_error, **dict(rospy.get_param('~tcp', {})))
+            on_error=self.on_transport_error, **dict({'timeout_sec': WINCH['tcp_timeout_s']}, **rospy.get_param('~tcp', {})))
         rate = finite_number(rospy.get_param('~status_rate_hz', 20.0), 'status_rate_hz')
-        if not 1 <= rate <= 100:
+        if not 1 <= rate <= WINCH['max_status_hz']:
             raise ValueError('status_rate_hz must be between 1 and 100')
         self.period = 1.0 / rate
         self.last_mode = None
@@ -125,18 +127,18 @@ class WinchNode:
             auth = self.authority.read()
             if auth['mode'] != 'auto' or auth.get('handoffs', 0) != epoch:
                 raise AuthorityLostError('绞盘已被桌面手动接管')
-        if self._fcu_state is None or now - self._fcu_state_at > 2.0:
+        if self._fcu_state is None or now - self._fcu_state_at > WINCH['prewind_fcu_s']:
             raise RuntimeError('缺少新鲜的 /mavros/state，拒绝预收')
         if not self._fcu_state.connected:
             raise RuntimeError('飞控未连接，拒绝预收')
         if self._fcu_state.armed:
             raise RuntimeError('飞控已解锁，禁止预收')
-        if self._fcu_ext is None or now - self._fcu_ext_at > 1.5:
+        if self._fcu_ext is None or now - self._fcu_ext_at > WINCH['prewind_landed_s']:
             raise RuntimeError('缺少新鲜的 /mavros/extended_state，拒绝预收')
         if self._fcu_ext.landed_state != ExtendedState.LANDED_STATE_ON_GROUND:
             raise RuntimeError('飞控未确认着地，禁止预收')
         if check_car_stopped:
-            if not isinstance(self._car_motion_status, dict) or now - self._car_motion_at > 1.0:
+            if not isinstance(self._car_motion_status, dict) or now - self._car_motion_at > WINCH['prewind_car_s']:
                 raise RuntimeError('缺少新鲜的 /car_motion/status，拒绝预收')
             car = self._car_motion_status
             if not car.get('online'):
@@ -164,11 +166,11 @@ class WinchNode:
             if duty <= 0:
                 raise ValueError('prewind duty 必须大于 0')
             duration = float(request.duration_sec) if request.duration_sec else PREWIND_DEFAULT_DURATION_S
-            if not (0.0 < duration <= 10.0):
+            if not (0.0 < duration <= WINCH['prewind_duration_s']):
                 raise ValueError('prewind duration_sec 必须在 (0, 10] 秒内')
             settle = float(request.settle_sec) if request.settle_sec > 0 else (
                 PREWIND_DEFAULT_SETTLE_S if request.settle_sec == 0 else -1.0)
-            if not (0.0 <= settle <= 5.0):
+            if not (0.0 <= settle <= WINCH['prewind_settle_s']):
                 raise ValueError('prewind settle_sec 必须在 [0, 5] 秒内')
             check_car = self.moving or bool(request.check_car_stopped)
 

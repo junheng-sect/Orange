@@ -1,4 +1,5 @@
 """Immutable M65 map-frame route shared with both read-only web overlays."""
+from orange_gates import LIMITS
 import hashlib
 import json
 import math
@@ -36,9 +37,9 @@ if (not np.allclose(POINTS[[0, Q_INDEX, -1], :2], [[1.30, .85], [.45, 1.20], [1.
         or _ds.min() <= 0 or _ds.max() > .031 or not math.isclose(_ds.sum(), LENGTH)
         or np.max(np.abs(np.diff(POINTS[:, 2]))) > .08):
     raise ValueError('固定跑道的停车坐标、方向或连续性不符')
-XY_TOL = .05
-YAW_TOL = math.radians(5.)
-CORRECTION_LIMIT = .08
+XY_TOL = LIMITS['car']['station_xy_m']
+YAW_TOL = math.radians(LIMITS['car']['station_yaw_deg'])
+CORRECTION_LIMIT = LIMITS['car']['correction_limit_m']
 
 
 def at_pose(p, goal):

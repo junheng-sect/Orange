@@ -24,6 +24,13 @@ namespace ego_planner
     nh.param("fsm/planning_horizon", planning_horizen_, -1.0);
     nh.param("fsm/planning_horizen_time", planning_horizen_time_, -1.0);
     nh.param("fsm/emergency_time", emergency_time_, 1.0);
+    nh.param("fsm/odom_age_s", odom_age_s_, 0.3);
+    nh.param("fsm/waypoint_m", waypoint_m_, 0.15);
+    nh.param("fsm/settled_mps", settled_mps_, 0.1);
+    nh.param("fsm/start_drift_m", start_drift_m_, 0.1);
+    nh.param("fsm/short_leg_m", short_leg_m_, 0.2);
+    nh.param("fsm/max_path_goals", max_path_goals_, 50);
+    nh.param("fsm/future_s", future_s_, 0.05);
     nh.param("fsm/realworld_experiment", flag_realworld_experiment_, false);
     nh.param("fsm/fail_safe", enable_fail_safe_, true);
     // A short run of failures is retried every 10 ms tick (random init often succeeds quickly).
@@ -223,8 +230,8 @@ namespace ego_planner
   {
     auto &info = planner_manager_->local_data_;
     if (!have_requested_goal_ || !have_odom_ || info.traj_id_ <= 0 || info.duration_ <= 0.0 ||
-        (ros::WallTime::now()-odom_wall_).toSec()>0.3 ||
-        (odom_pos_-requested_goal_).norm()>0.15 || odom_vel_.norm()>0.1 ||
+        (ros::WallTime::now()-odom_wall_).toSec()>odom_age_s_ ||
+        (odom_pos_-requested_goal_).norm()>waypoint_m_ || odom_vel_.norm()>settled_mps_ ||
         (info.position_traj_.evaluateDeBoorT(info.duration_)-requested_goal_).norm()>1e-6)
       return;
     arrived_wall_ = ros::WallTime::now();
@@ -258,7 +265,7 @@ namespace ego_planner
     short_goal_ = allow_short_goals_ && (odom_pos_ - end_wp).norm() < 0.2;
     if (short_goal_) {
       if (exec_state_ != WAIT_TARGET || odom_vel_.norm() > 0.05 ||
-          (ros::WallTime::now() - odom_wall_).toSec() > 0.3)
+          (ros::WallTime::now() - odom_wall_).toSec() > odom_age_s_)
         return;
       have_completed_anchor_ = false;
       planner_manager_->planShortGoal(odom_pos_, end_wp);
@@ -275,8 +282,8 @@ namespace ego_planner
 
     if (have_completed_anchor_ && exec_state_ == WAIT_TARGET &&
         (end_wp - completed_anchor_).norm() <= 1e-6 &&
-        (odom_pos_ - end_wp).norm() <= 0.15 && odom_vel_.norm() <= 0.1 &&
-        (ros::WallTime::now() - odom_wall_).toSec() <= 0.3)
+        (odom_pos_ - end_wp).norm() <= waypoint_m_ && odom_vel_.norm() <= settled_mps_ &&
+        (ros::WallTime::now() - odom_wall_).toSec() <= odom_age_s_)
     {
       // Position stays at the last completed reference; the executor owns yaw.
       // Use a fresh trajectory id and the normal validation/heartbeat path.
@@ -297,10 +304,10 @@ namespace ego_planner
   {
     const auto &header = path->header;
     const double age = (ros::Time::now() - header.stamp).toSec();
-    if (header.frame_id != "drone_odom" || age < -0.05 || age > 0.3 ||
+    if (header.frame_id != "drone_odom" || age < -future_s_ || age > odom_age_s_ ||
         header.stamp <= path_identity_.path_stamp || exec_state_ != WAIT_TARGET ||
-        !have_odom_ || odom_vel_.norm() > 0.1 || path->poses.size() < 2 ||
-        path->poses.size() > 50 || planner_manager_->grid_map_->getOdomDepthTimeout())
+        !have_odom_ || odom_vel_.norm() > settled_mps_ || path->poses.size() < 2 ||
+        path->poses.size() > static_cast<size_t>(max_path_goals_) || planner_manager_->grid_map_->getOdomDepthTimeout())
       return;
 
     std::vector<Eigen::Vector3d> points;
@@ -309,7 +316,7 @@ namespace ego_planner
     {
       const auto &p = pose.pose.position;
       Eigen::Vector3d point(p.x, p.y, p.z);
-      if (!point.allFinite() || (point - prev).norm() < 0.2)
+      if (!point.allFinite() || (point - prev).norm() < short_leg_m_)
         return;
       points.push_back(point);
       prev = point;
@@ -339,9 +346,11 @@ namespace ego_planner
     if (!path_pending_ || !have_target_ || exec_state_ != EXEC_TRAJ ||
         ack->path_stamp != path_identity_.path_stamp || ack->path_seq != path_identity_.path_seq ||
         ack->trajectory_id != info.traj_id_ || planner_manager_->grid_map_->getOdomDepthTimeout() ||
-        (ros::WallTime::now() - odom_wall_).toSec() > 0.3 ||
-        (info.start_pos_ - odom_pos_).norm() > 0.1 || odom_vel_.norm() > 0.1)
+        (ros::WallTime::now() - odom_wall_).toSec() > odom_age_s_ ||
+        odom_vel_.norm() > settled_mps_)
       return;
+    if ((info.start_pos_ - odom_pos_).norm() > start_drift_m_)
+      ROS_WARN_THROTTLE(2.0, "[WARN][P19] drift during path alignment");
 
     path_pending_ = false;
     info.start_time_ = ros::Time::now();

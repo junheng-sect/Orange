@@ -1,6 +1,11 @@
 """Parameters shared by the indoor vertical test, its CLI and the web dispatcher."""
-import argparse
+# CLI dry runs and the desktop monitor intentionally do not source catkin.
+from pathlib import Path
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src/navigation/orange_gates/src'))
+from orange_gates import LIMITS, DIGEST
+LAND, TK = LIMITS['landing'], LIMITS['takeoff']
+import argparse
 
 TASK = 'test_indoor_takeoff_land'
 TETHER_TASK = 'tether_test1'
@@ -13,24 +18,24 @@ TETHER_SCAN_SYNC = 'tether_test7'
 TETHER_SYNC_MODES = ('path', 'goal')
 TETHER_FOLLOW_PROFILES = ('legacy-pva', 'legacy-pv', 'shaped-pva')
 DEFAULT_FOLLOW_PROFILE = 'shaped-pva'
-TETHER_SYNC_VALUES = dict(height=.70, hover=3., delay=3., land_vel=.10, distance=1.)
-TETHER_TRACK_VALUES = dict(height=.70, hover=3., delay=3., land_vel=.10)
+TETHER_SYNC_VALUES = dict(height=.70, hover=3., delay=TK['delay_s'], land_vel=LAND['default_velocity_mps'], distance=1.)
+TETHER_TRACK_VALUES = dict(height=.70, hover=3., delay=TK['delay_s'], land_vel=LAND['default_velocity_mps'])
 TETHER_SCAN_SYNC_VALUES = dict(TETHER_TRACK_VALUES, low_z=.95, hold=3.)
 VERTICAL_TASKS = (TASK, TETHER_TASK, TETHER_FOLLOW, TETHER_FOUR_POINT, TETHER_SCAN, TETHER_SYNC, TETHER_TRACK,
                   TETHER_SCAN_SYNC)
 MAP = '20261114_101654_indoor_fly_raw_000001'
-MAX_MAP_Z = 1.70
+MAX_MAP_Z = LIMITS['navigation']['indoor_max_map_z_m']
 PARAMETERS = {
-    'height': dict(default=.50, min=.30, max=2.50, label='起飞高度', unit='m'),
+    'height': dict(default=.50, min=TK['min_height_m'], max=TK['max_height_m'], label='起飞高度', unit='m'),
     'hover': dict(default=3., min=0., max=30., label='额外悬停', unit='s'),
-    'delay': dict(default=3., min=1., max=4., label='解锁倒计时', unit='s'),
-    'land_vel': dict(default=.10, min=.10, max=.20, label='降落速度', unit='m/s'),
+    'delay': dict(default=TK['delay_s'], min=TK['min_delay_s'], max=TK['max_delay_s'], label='解锁倒计时', unit='s'),
+    'land_vel': dict(default=LAND['default_velocity_mps'], min=LAND['min_velocity_mps'], max=LAND['max_velocity_mps'], label='降落速度', unit='m/s'),
 }
 TETHER_PARAMETERS = {'height': dict(PARAMETERS['height'], default=.70), 'land_vel': PARAMETERS['land_vel']}
 FOLLOW_PARAMETERS = {
     'height': dict(TETHER_PARAMETERS['height'], label='相对车顶起飞高度'),
     # The M65 arrival feedback already accepts poses within 0.18 m of its goal.
-    'distance': dict(default=1., min=.20, label='车机共用前进距离', unit='m'),
+    'distance': dict(default=1., min=LIMITS['car']['min_distance_m'], label='车机共用前进距离', unit='m'),
     'land_vel': TETHER_PARAMETERS['land_vel'],
 }
 FOUR_POINT_PARAMETERS = {
@@ -41,6 +46,13 @@ FOUR_POINT_PARAMETERS = {
 }
 SCAN_PARAMETERS = dict(FOUR_POINT_PARAMETERS, hold=dict(FOUR_POINT_PARAMETERS['hold'], min=3., label='观察点停留时长'))
 SCAN_SAVE_FRAMES_VALUES = ('off', 'failed', 'all')
+
+
+def roof_landing_description():
+    r = LIMITS['roof_landing']
+    return ('对准 %g mm / %g s · 慢降偏离 %g mm 时满足恢复条件最多重试 %d 次' %
+            (1000 * r['alignment_xy_m'], r['alignment_duration_s'],
+             1000 * r['descent_xy_m'], r['max_retries']))
 
 
 def validate_car_mode(value):

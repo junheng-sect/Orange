@@ -77,6 +77,9 @@ class SquareState(State):
             if self.real and not off:
                 self.stop('已切出 OFFBOARD、上锁或飞控连接断开')
 
+    def in_flight(self):
+        return getattr(self, 'phase', None) in ('TAKEOFF', 'HOVER', 'ROUTE', 'LAND_REQUEST', 'LANDING')
+
     def on_status(self, m, name):
         with self.lock:
             super().on_status(m, name)
@@ -84,7 +87,8 @@ class SquareState(State):
             if name == 'input_status' and state.get('state') != 'READY':
                 self.stop('导航输入失效：' + str(state.get('reason', '')))
             if name == 'reloc' and (state.get('state') != 'LOCALIZED' or state.get('valid') is not True):
-                self.stop('重定位失效')
+                if not self.in_flight():
+                    self.stop('重定位失效')
             if name == 'gateway_status':
                 if state.get('state') == 'FAULT' and state.get('reason') != STOP_REASON:
                     self.stop('网关故障：' + hint(str(state.get('reason', ''))))
@@ -101,7 +105,11 @@ class SquareState(State):
             except (ValueError, TypeError):
                 self.result = {}
             if self.result.get('confirmed') is not True or (self.monitor and self.result.get('map') != self.map_id):
-                self.stop('重定位结果失效或地图改变')
+                if not self.in_flight():
+                    self.stop('重定位结果失效或地图改变')
+                elif hasattr(self, 'record_warning'):
+                    self.record_warning('D07', '重定位结果失效或地图改变', metric='map_id',
+                                        actual=self.result.get('map'), limit=self.map_id)
 
     def on_est(self, m):
         with self.lock:
@@ -156,14 +164,22 @@ class SquareRunner:
         if s.get('input_status') != 'READY':
             return '导航输入未就绪：' + hint(str(s.get('input_status', 'reason')))
         if s.get('reloc') != 'LOCALIZED' or s.get('reloc', 'valid') is not True:
-            return '重定位未就绪'
+            if not s.in_flight():
+                return '重定位未就绪'
+            self.warn('D07', '重定位未就绪，沿用已冻结变换', metric='relocation_state',
+                      actual=s.get('reloc'), limit='LOCALIZED', detail=dict(valid=s.get('reloc', 'valid')))
         if s.result.get('confirmed') is not True or s.result.get('map') != self.cfg['map_id']:
-            return '重定位结果与地图不一致'
+            if not s.in_flight():
+                return '重定位结果与地图不一致'
+            self.warn('D07', '重定位结果与地图不一致，禁止切换参考', metric='map_id',
+                      actual=s.result.get('map'), limit=self.cfg['map_id'], detail=dict(confirmed=s.result.get('confirmed')))
         p = s.pose()
         if p is None or not np.isfinite(np.r_[p[0], p[1], p[2]]).all():
             return '/drone_nav/odom 断流或数值无效'
         for name, age in (('input_status', .3), ('reloc', 1.5), ('gateway_status', .3)):
             if time.monotonic() - s.st.get(name, {}).get('_at', 0) > age:
+                if name == 'reloc' and s.in_flight():
+                    continue
                 return name + ' 断流'
         if s.get('gateway_status', 'real_output') is not self.real:
             return '网关 real_output 与要求不一致'
@@ -199,6 +215,8 @@ class SquareRunner:
             raise Stopped('网关 %s：%s' % (g or '无消息', hint(str(reason))))
         if self.s.get('executor_status') == 'FAULT':
             raise Stopped('执行器故障：' + hint(str(self.s.get('executor_status', 'reason'))))
+        if self.s.in_flight():
+            return  # FullRunner has already checked the frozen reference.
         r, t = self.transform()
         if self.reference is not None:
             r0, t0 = self.reference

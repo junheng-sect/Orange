@@ -8,15 +8,16 @@ import time
 
 import yaml
 
+from vertical_profile import LIMITS
 HERE = Path(__file__).resolve().parent
 with (HERE / 'inspection_route.yaml').open() as stream:
     ROUTE = yaml.safe_load(stream)
 SEGMENTS = ROUTE['segments']
 FINAL_HOLD = 2.
-ROUTE_TIMEOUT = 240.
-INSPECTION_RECOVERY_S = 5.
-INSPECTION_STABLE_SPEED = .10
-INSPECTION_ABORT_SPEED = .15
+ROUTE_TIMEOUT = LIMITS['inspection']['route_timeout_s']
+INSPECTION_RECOVERY_S = LIMITS['inspection']['recovery_s']
+INSPECTION_STABLE_SPEED = LIMITS['inspection']['hold_speed_mps']
+INSPECTION_ABORT_SPEED = LIMITS['inspection']['hold_warning_mps']
 
 
 def profile(config):
@@ -80,7 +81,7 @@ from nav_square import STOP_REASON, Stopped
 
 
 class InspectionState(FullState):
-    odom_receive_timeout = 0.50
+    odom_receive_timeout = LIMITS['localization']['odom_timeout_s']
 
 
 class InspectionRunner(FullRunner):
@@ -89,7 +90,7 @@ class InspectionRunner(FullRunner):
     route = tuple(tuple(s['points'][-1]) + (0.,) for s in SEGMENTS)
     holds = tuple(s['hold_s'] for s in SEGMENTS[:-1]) + (FINAL_HOLD,)
     names = tuple(s['name'] for s in SEGMENTS[:-1]) + ('返回后恢复 0°',)
-    leg_timeout = 90.
+    leg_timeout = LIMITS['navigation']['path_timeout_s']
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -117,7 +118,9 @@ class InspectionRunner(FullRunner):
     def guard(self, **options):
         super().guard(**options)
         if self.route_deadline is not None and time.monotonic() >= self.route_deadline:
-            raise Stopped('航线总超时（240 s）')
+            self.warn('S27', '航线超时，继续监视本段', metric='route_elapsed',
+                      actual=time.monotonic()-self.route_deadline+ROUTE_TIMEOUT, limit=ROUTE_TIMEOUT, unit='s')
+            self.route_deadline = None
 
     def trace_leg(self):
         # During the final stationary turn the test10 tracing is still applicable.
@@ -199,9 +202,8 @@ class InspectionRunner(FullRunner):
             position_error = np.linalg.norm(actual - target)
             yaw_error = math.degrees(abs(wrap(actual_yaw - yaw)))
             leg['hold_peak_speed_mps'] = max(leg['hold_peak_speed_mps'], speed)
-            if not (position_error <= .15 and yaw_error <= 5. and speed <= INSPECTION_ABORT_SPEED):
-                raise Stopped('%s 停留超限：位置 %.3f m、航向 %.1f°、速度 %.3f m/s' %
-                              (leg['direction'], position_error, yaw_error, speed))
+            leg['hold_peak_error_m'] = max(leg.get('hold_peak_error_m', 0.), float(position_error))
+            leg['hold_peak_yaw_deg'] = max(leg.get('hold_peak_yaw_deg', 0.), yaw_error)
             if speed > INSPECTION_STABLE_SPEED:
                 if stable_since is not None:
                     leg['hold_speed_resets'] += 1
@@ -213,8 +215,12 @@ class InspectionRunner(FullRunner):
                 leg['hold_elapsed_s'] = now - start
                 return
             if now >= deadline:
-                raise Stopped('%s 停留超时：%.1f s 内未连续稳定 %.1f s（速度峰值 %.3f m/s）' %
-                              (leg['direction'], now - start, seconds, leg['hold_peak_speed_mps']))
+                self.warn('S27', '%s 停留超时：%.1f s 内未连续稳定 %.1f s（速度峰值 %.3f m/s）' %
+                              (leg['direction'], now - start, seconds, leg['hold_peak_speed_mps']),
+                          metric='hold_elapsed', actual=now-start, limit=deadline-start, unit='s')
+                leg['hold_elapsed_s'] = now - start
+                leg['hold_stable'] = False
+                return
             time.sleep(min(.05, deadline - now))
 
     def route_finished(self):

@@ -7,6 +7,7 @@ import sys
 
 from nav_indoor3 import load_route, verify_map
 from nav_tether_test3 import SHELF_YAW_DEG, UPPER_Z, load_tether_four_point_route
+from vertical_profile import roof_landing_description
 from vertical_profile import MAP, SCAN_SAVE_FRAMES_VALUES, TETHER_SCAN_SYNC, TETHER_SCAN_SYNC_VALUES
 
 
@@ -57,7 +58,7 @@ def main(argv=None):
             print('回车顶上方 → Z=%.2f m 航向 %.1f° 朝货架同步移至 P2 → 停稳' % (UPPER_Z, SHELF_YAW_DEG))
             print(' → '.join('%s Z=%.2f' % (name, xyz[2]) for name, xyz in points[2:]))
             print('观察 3 s/点，整趟去重，普通漏码补扫一次，存图=' + args.scan_save_frames)
-            print('回 P2 车顶恢复相对航向 → 对准 50 mm / 1 s → 0.10 m/s 慢降，满足条件最多重试 3 次')
+            print('回 P2 车顶恢复相对航向 → %.2f m/s 慢降 · %s' % (args.land_vel, roof_landing_description()))
         return 0
 
     import rospy

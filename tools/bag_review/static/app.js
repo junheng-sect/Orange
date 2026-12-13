@@ -395,6 +395,57 @@ function details(r,i){
     table(['来源','Topic','消息类型','消息数','Hz','P95 ms','最大 ms','断档','回退','重复'],topics)+'</details>'+
     (r.warnings.length?'<div class="box warntext">'+r.warnings.map(x=>'<div>'+esc(tag(r,i)+x)+'</div>').join('')+'</div>':'');
 }
+const faultMetrics={
+  leg_elapsed:'航段用时',waypoint_elapsed:'航点用时',route_elapsed:'航线用时',hold_elapsed:'停留用时',
+  alignment_elapsed:'对准停稳等待',departure_speed:'起步速度',takeoff_elapsed:'起飞等待',landing_elapsed:'着地上锁等待',
+  posctl_elapsed:'切回 POSCTL 等待',liftoff_elapsed:'离地等待',wait_elapsed:'阶段等待',startup_elapsed:'启动等待',
+  start_elapsed:'起步复验等待',candidate_elapsed:'候选轨迹等待',validation_age:'轨迹复验龄期',
+  clearance_lease:'净空复验龄期',clearance_rpc:'净空查询耗时',clearance_elapsed:'净空等待',permit_age:'监护心跳龄期',
+  owner_age:'发布权复核龄期',car_status_age:'车况龄期',relocation_age:'重定位龄期',relocation_state:'重定位状态',
+  map_id:'地图 ID',map_rotation_norm:'旋转矩阵差范数',map_translation_m:'地图平移差',transform_status:'地图变换',
+  follow_telemetry:'随动遥测',pose_twist_skew:'位姿与速度时间差',head_skew_duration:'时间偏差持续时间',
+  motion_elapsed:'小车行驶与停车用时',correction_elapsed:'小车补位用时',activation_elapsed:'导航激活等待',
+  xy_error:'水平偏差',departure_m:'起点位置偏差',departure_deg:'起点航向偏差',
+  winch_controller:'绞盘控制器',winch_status_gap:'绞盘状态间隔',sample_elapsed:'采样用时',decode_elapsed:'读码用时',
+  takeoff_request:'起飞请求',landing_request:'降落请求',prepare_attempt:'起飞准备次数',recorder_health:'录包状态'
+};
+
+function faultReport(r,i,both){
+  const f=r.fault_report, title=esc(tag(r,both?i:undefined))+'运行期故障与告警报告';
+  if(!f)return '<details class="box faults"><summary>'+title+' '+badge('缺少单趟记录')+
+    '</summary><p>未加载任务故障数据。可选择包含 flight 记录的归档重新分析。</p></details>';
+  const rows=[...f.errors,...f.warnings,...f.info_events], alerts=f.errors.length||f.warnings.length;
+  const heading=[f.end?badge(f.end):'',f.clean?badge('无运行期故障','good'):'',
+    f.errors.length?badge('故障 '+f.errors.length+' 项','cov-missing'):'',
+    f.warnings.length?badge('告警 '+f.warnings.length+' 项','warn'):'',
+    !alerts&&!f.clean?badge('需核对','warn'):'',
+    f.manual_events?.length?badge('接管或取消 '+f.manual_events.length+' 次'):'',
+    f.handover?.code?badge('请求接管 · '+f.handover.code,'warn'):'',
+    f.retry_count?badge('车顶慢降重试 '+f.retry_count+' 次'):''].filter(Boolean).join(' ');
+  const summary='<summary>'+title+' '+heading+'</summary>';
+  const reason=f.first_reason||f.reason;
+  const notes=[reason?'首因 · '+[f.first_phase,reason].filter(Boolean).map(esc).join(' · '):'', f.reason&&f.reason!==reason?'终止说明 · '+esc(f.reason):'',
+    f.handover?.reason&&f.handover.reason!==reason?'请求接管 · '+esc(f.handover.reason):'',
+    esc(f.conclusion)].filter(Boolean).map(x=>'<p>'+x+'</p>').join('');
+  const body=rows.map(e=>{
+    const kind=String(e.code).slice(0,1), unit=esc(e.unit);
+    const display=x=>x==null||x===''?'—':val(x,4)+(unit?' '+unit:'');
+    const primary=e.peak??e.actual, excess=e.excess>0?'<small class="over">超出 '+display(e.excess)+'</small>':'';
+    const evidence=display(primary)+(e.limit!=null?' / '+display(e.limit):'')+excess+
+      (e.actual!=null&&e.actual!==primary?'<small>最近 '+display(e.actual)+'</small>':'');
+    const metric=Object.hasOwn(faultMetrics,e.metric)?'<span title="'+esc(e.metric)+'">'+esc(faultMetrics[e.metric])+'</span>':esc(e.metric||'—');
+    const where=[e.phase,e.node].filter(Boolean).map(esc).join('<br>')||'—';
+    const text=esc(e.first_message||e.last_message)+(e.last_message&&e.first_message&&e.last_message!==e.first_message?
+      '<small>末次 · '+esc(e.last_message)+'</small>':'');
+    const jump=Number.isFinite(e.t)?'<button type="button" class="fault-jump" data-report="'+i+
+      '" data-time="'+e.t+'" title="定位到对应曲线">'+fmt(e.t,2)+' s ↗</button>':'';
+    return [badge([e.code,e.source].filter(Boolean).join('/'),kind==='E'?'cov-missing':kind==='W'?'warn':'')+
+      '<small>'+esc(e.name)+'</small>',where+jump,metric,evidence,esc(e.count??1),text];
+  });
+  return '<details class="box faults" '+(alerts||!f.clean?'open':'')+'>'+summary+notes+
+    (body.length?table(['等级 / 码','阶段 · 首次','指标','实测峰值 / 门限','次数','首次 / 末次说明'],body):'')+'</details>';
+}
+
 function metrics(reports){
   const map=new Map();
   reports.forEach((r,i)=>{
@@ -559,6 +610,7 @@ function reportView(reports,ids){
     '<button id="metrics">'+icon('download')+'指标 CSV</button>'+
     (!offline?'<a class="button primary" download href="/api/export?ids='+ids.join(',')+'">'+icon('download')+'离线 HTML</a>':'')+
     '</div></div><div id="report-scope" hidden></div><div id="align" class="row"></div><div id="summary"></div>'+
+    reports.map((r,i)=>faultReport(r,i,both)).join('')+
     reports.map((r,i)=>reportCoverage(r,both?i:undefined)+details(r,both?i:undefined)).join('')+
     (!offline&&!both&&m.choices.length?'<div class="box row"><strong>已匹配的 λ 回放</strong>'+m.choices.map(x=>'<button data-replay="'+esc(x.run)+'">'+esc(x.title)+'</button>').join('')+'</div>':'')+
     '<div class="box"><div class="row"><h3>事件时间轴</h3><span class="count">'+events.length+'</span><label class="push"><input type="checkbox" id="alerts">仅异常</label></div><div class="events"></div></div>'+
@@ -583,6 +635,11 @@ function reportView(reports,ids){
         $('aside').scrollTop=Math.max(0,toc[i].offsetTop-140);
     }
   };
+  $$('.fault-jump').forEach(btn=>btn.onclick=()=>{
+    const r=reports[Number(btn.dataset.report)];
+    v.focus(Number(btn.dataset.time)-r.offset);
+    if(sections.length)go(Math.max(0,sections.indexOf('位置与速度'))+1);
+  });
   const updateEvents=()=>{
     const container=$('.events');
     const filtered=events.filter(x=>!$('#alerts').checked||x.e.level!=='info').sort((a,b)=>a.e.t-a.r.offset-(b.e.t-b.r.offset));

@@ -23,6 +23,7 @@ from mavros_msgs.srv import SetMode
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from nav_forward import State, hint, say  # noqa: E402
+from drone_flight_skills.takeoff import manual_test
 from nav_land import Fc, drift  # noqa: E402  飞控本地位置、着地状态、上锁时记的地面高度
 
 
@@ -131,49 +132,9 @@ def fly(a, s, fc, prepare, takeoff, set_mode, h, out):
         say('%s｜记录在 %s' % (msg, path))
         return rec
 
-    if mode(s) != 'POSCTL':
-        return stop('NOT_POSCTL', '解锁时模式是 %s，不是定点：不起飞（10 s 后飞控自动上锁）' % (mode(s) or '?'))
-    if not fc.on_ground() or fc.ground_z is None:
-        return stop('NOT_ON_GROUND', '飞控不报在地面或没记到地面高度：不起飞')
-    ok, msg = False, ''
-    while time.monotonic() - t_arm < 1.0 and not ok:
-        ok, msg = call(prepare)
-        if not ok:
-            time.sleep(0.2)
-    if not ok:
-        return stop('PREPARE_FAILED', 'prepare_takeoff 被拒：%s。不起飞（10 s 后飞控自动上锁）' % hint(msg))
-    say('已解锁、网关在地面预发送。%.0f s 后切 OFFBOARD 起飞；现在上锁或拨模式开关即取消' % a.delay)
-    while time.monotonic() - t_arm < a.delay:
-        if not armed(s) or mode(s) not in ('', 'POSCTL') or s.get('gateway_status') == 'FAULT':
-            return stop('CANCELLED', '倒计时中%s：取消起飞' % ('上锁了' if not armed(s) else '网关故障（%s）' % hint(
-                s.get('gateway_status', 'reason')) if s.get('gateway_status') == 'FAULT' else '模式变成 %s' % mode(s)))
-        time.sleep(0.05)
-
-    # 切 OFFBOARD：模式要等 1 Hz 的 /mavros/state 才看得到，网关 READY 同理；最多试 3 次、每次等 1.5 s
-    t0, tries = time.monotonic(), []
-    while s.get('gateway_status') != 'READY':
-        if not armed(s):
-            return stop('DISARMED', '切 OFFBOARD 前飞控上锁了：不起飞')
-        if s.get('gateway_status') == 'FAULT':
-            return stop('GATEWAY_FAULT', '网关故障：%s。不起飞' % hint(s.get('gateway_status', 'reason')))
-        if mode(s) not in ('', 'POSCTL', 'OFFBOARD'):
-            return stop('TAKEOVER', '模式变成 %s：飞手接管，不起飞' % mode(s))
-        if len(tries) < 3 and time.monotonic() - t0 >= 1.5 * len(tries):
-            try:
-                tries.append('已发出' if set_mode(base_mode=0, custom_mode='OFFBOARD').mode_sent else 'MAVROS 没发出去')
-            except rospy.ServiceException as e:
-                tries.append('服务调用失败：%s' % e)
-        if time.monotonic() - t0 > 4.5:
-            return stop('OFFBOARD_FAILED', '切 OFFBOARD 没成功（%s）：不起飞，飞机还在地面（10 s 后飞控自动上锁）' % '，'.join(tries))
-        time.sleep(0.05)
-    rec.update(offboard_s=time.monotonic() - t_arm, set_mode_tries=tries)
-    ok, msg = call(takeoff)
-    if not ok:
-        return stop('TAKEOFF_REFUSED', '网关拒绝起飞：%s。飞机在 OFFBOARD 地面怠速：拨回定点上锁' % msg)
-    t_climb = time.monotonic()
-    rec.update(takeoff_request_wall=time.time(), takeoff_after_arm_s=t_climb - t_arm)
-    say('开始爬升 %.2f m（解锁后 %.1f s）。推杆即切回定点接管' % (h, t_climb - t_arm))
-    return watch(s, fc, h, rec, t_climb, stop)
+    return manual_test(a, s, fc, prepare, takeoff, set_mode, h, rec, t_arm, clock=time,
+                       mode=mode, armed=armed, call=call, say=say, hint=hint, stop=stop,
+                       watch=lambda start: watch(s, fc, h, rec, start, stop))
 
 
 def watch(s, fc, h, rec, t0, stop):

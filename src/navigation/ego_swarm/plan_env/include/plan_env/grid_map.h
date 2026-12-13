@@ -64,6 +64,9 @@ struct MappingParameters {
 
   /* time out */
   double odom_depth_timeout_;
+  // Safe initialisation for direct construction outside a ROS launch.
+  double entry_length_m_ = .20;
+  int entry_frames_ = 3, max_path_points_ = 2000;
 
   /* depth image projection filtering */
   double depth_filter_maxdist_, depth_filter_mindist_, depth_filter_tolerance_;

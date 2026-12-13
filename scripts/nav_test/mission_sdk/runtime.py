@@ -11,6 +11,9 @@ _NT_DIR = str(Path(__file__).resolve().parents[1])
 if _NT_DIR not in sys.path:
     sys.path.insert(0, _NT_DIR)
 
+from orange_gates import LIMITS, snapshot
+from orange_gates.events import WarnTracker, ClearanceStop, format_warning, record_info, update_journal
+from drone_flight_skills import FlightSkills
 from nav_forward import say as _default_say  # noqa: E402
 from nav_square import Stopped  # noqa: E402
 
@@ -35,6 +38,8 @@ class FlightJournal:
 
     def __init__(self, *, clock=time):
         self._clock = clock
+        self.warnings = WarnTracker(clock)
+        self.pending_info = {}
         self.flight = None
         self.flight_path = None
         self.record = None
@@ -56,17 +61,22 @@ class FlightJournal:
             test=test_name,
             map_id=map_id,
             real_output=bool(real_output),
+            thresholds=snapshot(), warnings=[],
             phases=[],
             end='RUNNING',
             start_wall=now_wall,
             start_ros=now_ros,
         )
+        if self.pending_info:
+            self.flight.update(self.pending_info)
+            self.pending_info = {}
         if extra_flight:
             self.flight.update(extra_flight)
         self.record = dict(
             test=test_name,
             map_id=map_id,
             real_output=bool(real_output),
+            thresholds_sha256=self.flight['thresholds']['sha256'],
             trigger=trigger,
             goals_map=[list(p[:3]) for p in route],
             goal_yaw_map_deg=[p[3] for p in route],
@@ -82,6 +92,8 @@ class FlightJournal:
         return self.flight, self.record
 
     def save(self):
+        if self.flight is not None:
+            update_journal(self.flight, self.warnings)
         if self.record_path and self.record is not None:
             temp = self.record_path + '.tmp'
             with open(temp, 'w') as fh:
@@ -114,10 +126,89 @@ class MissionContext:
         self._clock = clock
         self._say = say_fn or say
         self.used = False
+        self.recovering = False
+        self.roof_landing = None
+        self.skills = FlightSkills(self)
+        # Status callbacks are shared with the control loop, never write files from them.
+        self.drone.s.record_warning = self.warn
+        self.drone.s.record_info = self.record_info
         self._input_checks = []
         self._runtime_guards = []
         self._abort_hooks = []
         self._cleanup_hooks = []
+
+    abort_error = MissionAbort
+
+    def warn(self, code, message, detail=None, **kw):
+        if self.journal.warnings.record(code, message, self.drone.s.phase, detail, **kw):
+            self._say(format_warning(code, message, **kw))
+
+    def record_info(self, code, message, **extra):
+        target = self.journal.flight if self.journal.flight is not None else self.journal.pending_info
+        record_info(target, code, message, self.drone.s.phase, self._clock.time(), **extra)
+
+    def hold_for_pilot(self, code, reason, guard, verify):
+        # Keep the supervisor and the gateway alive. Do not issue another goal
+        # or start a new landing when the pilot leaves OFFBOARD.
+        self._say('[ERROR][%s] %s' % (code, reason))
+        self.journal.flight['handover'] = dict(code=code, reason=reason, phase=self.drone.s.phase, wall=self._clock.time())
+        self.journal.save()
+        while True:
+            guard()
+            if not verify():
+                raise MissionAbort(reason + '，悬停状态已改变')
+            self._clock.sleep(.04)
+
+    def move_car(self, car, winch, *, distance=None, follow=None, grid=None):
+        # The car action has its own result channel. A stopped vehicle is never
+        # an arrived waypoint or a permit to descend.
+        def guard():
+            # While moving, the action owns parking. If the vehicle status is
+            # missing, supervise flight without reading an old parking pose.
+            if car.sent and not car.arrived:
+                problem = car.problem(require_stopped_before_start=False)
+                if problem:
+                    received = getattr(car.backend, 'status_at', None)
+                    self.warn('M26', problem, metric='car_status_age',
+                              actual=self._clock.monotonic() - received if isinstance(received, (int, float)) else None,
+                              limit=LIMITS['car']['status_age_s'], unit='s')
+                    if follow is not None:
+                        follow.input_hold.set()
+                        follow.guard()
+                    self.drone.guard(stopped=follow is None)
+                    winch.guard()
+                    if grid is not None:
+                        grid.guard()
+                    return
+                if follow is not None:
+                    follow.input_hold.clear()
+            self.guard(stopped=follow is None)
+
+        try:
+            try:
+                result = car.go_to(guard, distance=distance)
+            finally:
+                report = getattr(car, 'report', None)
+                if self.journal.flight is not None and isinstance(report, dict) and report.get('warnings'):
+                    self.journal.flight.setdefault('node_warnings', {})['car_motion'] = report['warnings']
+            if follow is not None:
+                follow.input_hold.clear()
+            return result
+        except ClearanceStop as stop:
+            if follow is not None:
+                follow.emergency_hold.set()
+            self.journal.flight['car_clearance_stop'] = dict(
+                code='E10', confirmed=stop.confirmed, message=str(stop), report=stop.report)
+            def supervise():
+                self.drone.guard(stopped=follow is None)
+                winch.guard()
+                if grid is not None:
+                    grid.guard()
+                if follow is not None:
+                    follow.guard()
+            detail = '已确认停车' if stop.confirmed else '停车未确认，请现场复核'
+            self.hold_for_pilot('E10', '小车净空急停，' + detail + '，等待接管', supervise, lambda: True)
+            raise MissionAbort('E10 车辆急停，禁止自动下降')
 
     def add_input_check(self, fn):
         self._input_checks.append(fn)
@@ -188,6 +279,9 @@ class MissionContext:
                 return True
             except BaseException as exc:
                 interrupted = isinstance(exc, KeyboardInterrupt)
+                if isinstance(exc, ClearanceStop) and self.journal.flight is not None:
+                    self.journal.flight['car_clearance_stop'] = dict(code='E10', message=str(exc),
+                                                                     confirmed=exc.confirmed, report=exc.report)
                 reason = str(exc) or ('Ctrl+C，本轮永久终止' if interrupted else type(exc).__name__)
                 end_state = 'INTERRUPTED' if interrupted else 'ABORTED'
                 # Safety actions must also run without a journal, with a full disk,
@@ -197,12 +291,15 @@ class MissionContext:
                     if self.journal.flight is not None:
                         # Capture the failure instant, not the completion of the parking check.
                         flight = self.journal.flight
+                        if interrupted:
+                            self.record_info('D14', '用户主动取消任务')
                         flight.update(end=end_state, reason=reason, end_wall=self._clock.time())
                         try:
                             flight['end_ros'] = rospy.Time.now().to_sec()
                             flight['stop_state'] = self.drone.snapshot()
                         except Exception as snapshot_error:
                             flight['stop_state_error'] = str(snapshot_error)
+                            self.warn('O07', '中止快照保存失败', metric='stop_snapshot', actual=str(snapshot_error))
                 finally:
                     self._run_abort_hooks(reason)
                 if self.journal.record is not None and self.journal.record.get('end') == 'RUNNING':

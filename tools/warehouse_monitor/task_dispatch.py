@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/nav_test')
 import vertical_profile
 
 REQUEST_ID = re.compile(r"[0-9a-f]{32}")
-TTL = 15 * 60
+TTL = vertical_profile.LIMITS['readiness']['dispatch_ttl_s']
 TERMINAL = {"done", "failed", "cancelled", "expired"}
 REMOTE = "tools/warehouse_monitor/board_tasks.py"
 MAX_LOGS = 250
@@ -45,6 +45,8 @@ def _log_time():
 
 
 def _level_for(state, text=""):
+    if "[WARN][" in text and state not in {"failed", "expired"}:
+        return "warn"
     if state in {"failed", "expired"} or any(token in text for token in ("失败", "故障", "异常", "错误", "终止", "超时", "退出", "中断")):
         return "error"
     if state in {"cancelled", "stopping", "waiting_fcu", "queued"} or any(token in text for token in ("取消", "等待", "接管")):

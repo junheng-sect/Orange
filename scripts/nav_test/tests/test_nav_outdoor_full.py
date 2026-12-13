@@ -517,6 +517,7 @@ class FullTests(unittest.TestCase):
     def test_done_but_low_height_never_sends_route(self):
         h = self.harness()
         h.climb_converges=False
+        h.inject = lambda: setattr(h, 'mode', 'POSCTL') if h.climb_at and h.clock.t - h.climb_at > 21 else None
         self.assertFalse(h.runner.run_once())
         self.assertEqual(h.client.goals, [])
         self.assertEqual([x[1] for x in h.mode_calls], ['OFFBOARD'])
@@ -559,6 +560,10 @@ class FullTests(unittest.TestCase):
                             h.state.on_result(String(json.dumps(dict(confirmed=True,map='wrong'))))
                             h.state.on_result(String(json.dumps(dict(confirmed=True,map='synthetic'))))
                 h.inject=inject
+                if kind == 'map':
+                    self.assertTrue(h.runner.run_once(), h.runner.flight.get('reason'))
+                    self.assertEqual(h.land_calls, 1)
+                    continue
                 self.assertFalse(h.runner.run_once())
                 self.assertEqual(len(h.client.goals),1)
                 self.assertEqual(h.client.cancelled,1)
@@ -570,16 +575,18 @@ class FullTests(unittest.TestCase):
             if h.climb_at and h.clock.t-h.climb_at>.2:
                 h.translation[0]=.02
         h.inject=inject
-        self.assertFalse(h.runner.run_once())
-        self.assertEqual(h.client.goals,[])
+        self.assertTrue(h.runner.run_once(), h.runner.flight.get('reason'))
+        self.assertIn(('W03', 'D09', 'm'), {(e['code'], e['source'], e['unit']) for e in h.runner.flight['warnings']})
         self.assertEqual(h.runner.reference[1][0],0.)
 
     def test_leg_deadline_does_not_wait_125_seconds(self):
         h=self.harness()
         h.freeze_action=True
         start=h.clock.t
+        h.inject = lambda: setattr(h, 'mode', 'POSCTL') if h.clock.t-start>28 else None
         self.assertFalse(h.runner.run_once())
         self.assertLess(h.clock.t-start,30)
+        self.assertIn(('W01', 'D26', 's'), {(e['code'], e['source'], e['unit']) for e in h.runner.flight['warnings']})
         self.assertEqual(h.client.cancelled,1)
 
     def test_false_route_result_never_lands(self):
@@ -596,15 +603,15 @@ class FullTests(unittest.TestCase):
                 h.land_accepts = kind != 'service'
                 h.auto_disarm = kind != 'disarm'
                 h.never_touch = kind == 'touch'
+                h.inject = lambda: setattr(h, 'mode', 'POSCTL') if h.land_at and h.clock.t-h.land_at>41 else None
                 self.assertFalse(h.runner.run_once())
                 self.assertEqual(len(h.client.goals), 6)
                 self.assertEqual(h.runner.flight['end'], 'ABORTED')
                 self.assertEqual([x[1] for x in h.mode_calls], ['OFFBOARD'])
                 self.assertEqual(h.land_calls, 1)
                 if kind != 'service':
-                    self.assertIn('超时', h.runner.flight['reason'])
-                    self.assertIn('已确认着地但尚未上锁' if kind == 'disarm' else '未检测到新鲜着地确认',
-                                  h.runner.flight['reason'])
+                    self.assertIn(('W01', 'D29', 's'), {(e['code'], e['source'], e['unit']) for e in h.runner.flight['warnings']})
+                    self.assertIn('接管', h.runner.flight['reason'])
 
     def test_land_limit_failure_preserves_reason_and_never_retries(self):
         h=self.harness()

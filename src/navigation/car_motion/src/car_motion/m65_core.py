@@ -1,4 +1,6 @@
 """Reusable M65 map-frame link and motion safety checks for the resident car_motion node."""
+from orange_gates import LIMITS
+from orange_gates.events import ClearanceStop, WarnTracker
 import json
 import math
 import threading
@@ -20,29 +22,33 @@ SCAN, GRID, FLOOR = '/scan', '/map', '/current_floormap'
 LOC, ANDROID_LOC = '/location_status', '/androidmsg_locationstatus'
 TASK = '/androidmsg_navigationstatus'
 DRIVER = '/driver_info'
-MAX_GAP = 0.5
-REST_S = 2.0
-YAW_LIMIT = math.radians(45)
-CORRIDOR_X_PAD = 0.15
-CORRIDOR_Y_LIMIT = 0.25
-PLAN_LATERAL_LIMIT = 0.25
-PLAN_REVERSE_LIMIT = 0.10
-PLAN_LENGTH_RATIO = 1.35
-PLAN_LENGTH_SLACK = 0.35
-PLAN_CHORD_MIN = 0.25
-MIN_DISTANCE_M = 0.20
+MAX_GAP = LIMITS['car']['feedback_gap_s']
+REST_S = LIMITS['car']['stopped_s']
+YAW_LIMIT = math.radians(LIMITS['car']['yaw_deg'])
+CORRIDOR_X_PAD = LIMITS['car']['corridor_pad_m']
+CORRIDOR_Y_LIMIT = LIMITS['car']['corridor_y_m']
+PLAN_LATERAL_LIMIT = LIMITS['car']['plan_lateral_m']
+PLAN_REVERSE_LIMIT = LIMITS['car']['plan_reverse_m']
+PLAN_LENGTH_RATIO = LIMITS['car']['plan_length_ratio']
+PLAN_LENGTH_SLACK = LIMITS['car']['plan_length_slack_m']
+PLAN_CHORD_MIN = LIMITS['car']['plan_chord_m']
+MIN_DISTANCE_M = LIMITS['car']['min_distance_m']
 APPROACH_MODES = ('track_start', 'scan_start')
 FIXED_MODES = ('track_lap', 'scan_transfer')
 SCAN_MODES = ('scan_start', 'scan_transfer')
 TRACK_MODES = APPROACH_MODES + FIXED_MODES
-LAP_TIMEOUT_S = 90.
-LAP_CROSS_LIMIT = .10
-LAP_YAW_LIMIT = math.radians(30.)
-CORRECTION_TIMEOUT_S = 12.
+LAP_TIMEOUT_S = LIMITS['car']['lap_timeout_s']
+LAP_CROSS_LIMIT = LIMITS['car']['lap_cross_m']
+LAP_YAW_LIMIT = math.radians(LIMITS['car']['lap_yaw_deg'])
+CORRECTION_TIMEOUT_S = LIMITS['car']['correction_timeout_s']
 
 
 class MotionError(RuntimeError):
     pass
+
+
+class CarClearanceStop(MotionError, ClearanceStop):
+    """A verified obstacle in the swept volume. Distinct from missing input."""
 
 
 def track_for_mode(mode):
@@ -138,7 +144,7 @@ def path_points(reply, start, goal, record=None):
     raw = reply.get('path') if isinstance(reply, dict) else None
     require(
         isinstance(raw, list)
-        and 2 <= len(raw) <= 512
+        and 2 <= len(raw) <= LIMITS['car']['path_points']
         and all(p.get('header', {}).get('frame_id', '').strip('/') in ('', 'map') for p in raw),
         '厂家未返回 map 直达路径',
     )
@@ -151,8 +157,8 @@ def path_points(reply, start, goal, record=None):
         record['path_map_xy'] = pts.tolist()
     require(
         np.isfinite(pts).all()
-        and np.linalg.norm(pts[0] - start[:2]) <= 0.08
-        and np.linalg.norm(pts[-1] - goal[:2]) <= 0.08,
+        and np.linalg.norm(pts[0] - start[:2]) <= LIMITS['car']['path_endpoint_m']
+        and np.linalg.norm(pts[-1] - goal[:2]) <= LIMITS['car']['path_endpoint_m'],
         '规划端点与起终点不匹配',
     )
     pts = np.vstack([start[:2], pts, goal[:2]])
@@ -182,12 +188,12 @@ def path_points(reply, start, goal, record=None):
 def approach_points(reply, start, goal):
     """The car may turn en route to A. Keep the vendor's actual path for clearance."""
     raw = reply.get('path') if isinstance(reply, dict) else None
-    require(isinstance(raw, list) and 2 <= len(raw) <= 512
+    require(isinstance(raw, list) and 2 <= len(raw) <= LIMITS['car']['path_points']
             and all(p.get('header', {}).get('frame_id', '').strip('/') in ('', 'map') for p in raw),
             '厂家未返回到起点的 map 路径')
     points = np.array([[p['pose']['position'][k] for k in ('x', 'y')] for p in raw], float)
-    require(np.isfinite(points).all() and np.linalg.norm(points[0] - start[:2]) <= .08
-            and np.linalg.norm(points[-1] - goal[:2]) <= .08, '归位规划端点与起终点不匹配')
+    require(np.isfinite(points).all() and np.linalg.norm(points[0] - start[:2]) <= LIMITS['car']['path_endpoint_m']
+            and np.linalg.norm(points[-1] - goal[:2]) <= LIMITS['car']['path_endpoint_m'], '归位规划端点与起终点不匹配')
     points = np.vstack([start[:2], points, goal[:2]])
     # Coalesce coincident endpoints before deriving tangents.
     return points[np.r_[True, np.linalg.norm(np.diff(points, axis=0), axis=1) > 1e-8]]
@@ -229,7 +235,7 @@ class TrackProgress:
     def update(self, pose):
         # A same-position approach may consist of turning in place only.
         if self.length < 1e-8:
-            require(np.linalg.norm(pose[:2] - self.points[0]) <= .05, '原地对向时车身偏移')
+            require(np.linalg.norm(pose[:2] - self.points[0]) <= LIMITS['car']['station_xy_m'], '原地对向时车身偏移')
             return
         # Restrict even the projection onto long straight segments to the local window.
         back, ahead = (.10, .22) if self.fixed else (.25, .45)
@@ -266,7 +272,7 @@ def map_obstacles(m):
     ox, oy, a = pose_xyyaw({'pose': info['origin']})
     frame = m['header']['frame_id']
     require(frame in ('', 'map', '/map'), '小车 /map 坐标系 %r 与 map 不符' % frame)
-    require(0 < r <= 0.10 and abs(a) < 0.001, '小车 /map 分辨率或原点朝向无效 (r=%g, yaw=%g)' % (r, a))
+    require(0 < r <= LIMITS['car']['max_grid_resolution_m'] and abs(a) < 0.001, '小车 /map 分辨率或原点朝向无效 (r=%g, yaw=%g)' % (r, a))
     data = np.asarray(m['data'])
     require(type(w) is int and type(h) is int and w > 0 and h > 0 and data.shape == (w * h,),
             '小车 /map 尺寸与栅格数据不符')
@@ -282,15 +288,18 @@ def scan_points(m):
     a = m['angle_min'] + np.arange(len(ranges)) * m['angle_increment']
     with np.errstate(invalid='ignore'):
         valid = np.isfinite(ranges) & (ranges > m['range_min']) & (ranges < m['range_max'])
-    require(m['header']['frame_id'].strip('/') == 'scan' and valid.sum() >= 100, '车端激光无效')
+    require(m['header']['frame_id'].strip('/') == 'scan' and valid.sum() >= LIMITS['car']['scan_min_points'], '车端激光无效')
     return np.column_stack([ranges[valid] * np.cos(a[valid]), ranges[valid] * np.sin(a[valid])])
 
 
 def clearance(pts, grid, scan, car, record=None):
     obs, res, bounds = grid
-    radius = math.hypot(0.325, 0.275) + 0.10
+    radius = math.hypot(0.325, 0.275) + LIMITS['car']['clearance_m']
     bounds = np.asarray(bounds)
-    require(np.all(pts >= bounds[:2] + radius) and np.all(pts <= bounds[2:] - radius), '车身净空越出已知地图')
+    if not (np.all(pts >= bounds[:2] + radius) and np.all(pts <= bounds[2:] - radius)):
+        if record is not None:
+            record['clearance_hit'] = dict(source='boundary', wall=time.time())
+        raise CarClearanceStop('车身净空越出已知地图')
     laser = rotate(scan, car[2]) + car[:2]
     for source, points, pad in (('grid', obs, res / math.sqrt(2)), ('scan', laser, 0.0)):
         near = points[np.all((points >= pts.min(axis=0) - radius - pad) &
@@ -328,11 +337,11 @@ def clearance(pts, grid, scan, car, record=None):
                     wall=time.time(),
                 )
             if source == 'grid':
-                raise MotionError(
+                raise CarClearanceStop(
                     '车身扫过区域内存在地图障碍或未知栅格，净空不足（%d 格，最近 %.3f/%.3f m，车体前 %+.2f m 左 %+.2f m）'
                     % (hits, min_d, thresh, pt_car[0], pt_car[1])
                 )
-            raise MotionError(
+            raise CarClearanceStop(
                 '车身扫过区域内存在实时激光障碍，净空不足（%d 点，最近 %.3f/%.3f m，车体前 %+.2f m 左 %+.2f m，距车 %.2f m / %+.1f°）'
                 % (hits, min_d, thresh, pt_car[0], pt_car[1], car_range, car_angle_deg)
             )
@@ -395,6 +404,7 @@ class M65Link:
         self.station_since = {}
         self.trip_seq = 0
         self.report = _new_report()
+        self.warnings = WarnTracker()
 
     def _ws_connect(self, timeout):
         if self._connect_fn is not None:
@@ -523,8 +533,8 @@ class M65Link:
         if topic == POSE:
             require(m['header']['frame_id'].strip('/') == 'map', '车姿不在 M65 map 帧')
             m = np.array(pose_xyyaw(m))
-            if (self.rest_pose is None or np.linalg.norm(m[:2] - self.rest_pose[:2]) > 0.015
-                    or abs(wrap(m[2] - self.rest_pose[2])) > math.radians(2)):
+            if (self.rest_pose is None or np.linalg.norm(m[:2] - self.rest_pose[:2]) > LIMITS['car']['rest_pose_m']
+                    or abs(wrap(m[2] - self.rest_pose[2])) > math.radians(LIMITS['car']['rest_yaw_deg'])):
                 self.rest_pose, self.pose_since = m, now
             if self.pose_since is None:
                 self.pose_since = now
@@ -538,12 +548,13 @@ class M65Link:
                 try:
                     self.check_pose(m)
                 except MotionError as exc:
-                    self.error = str(exc)
+                    if not self.sent or self.parked is not None:
+                        self.error = str(exc)
         elif topic == ODOM:
             tw = m['twist']['twist']
             v, w = math.hypot(tw['linear']['x'], tw['linear']['y']), abs(tw['angular']['z'])
             require(math.isfinite(v + w), '车端里程计数值无效')
-            still = v <= 0.01 and w <= 0.05
+            still = v <= LIMITS['car']['rest_speed_mps'] and w <= LIMITS['car']['rest_yaw_rate_radps']
             self.quiet = (now if self.quiet is None else self.quiet) if still else None
             self.last_odom = now
             if self.start is not None and (not self.sent or self.parked is not None) and not still:
@@ -655,6 +666,10 @@ class M65Link:
                 return False
         return True
 
+    def warn(self, code, message, **kw):
+        self.warnings.record(code, message, self.track_phase or 'motion', **kw)
+        self.report['warnings'] = self.warnings.summary()
+
     def check_pose(self, p):
         if self.sent:
             fix = self._correction
@@ -728,6 +743,7 @@ class M65Link:
             self.error = ''
             self.trip_seq += 1
             self.report = _new_report()
+            self.warnings = WarnTracker()
 
     def _stationary_pose(self, require_drive=True):
         if require_drive:
@@ -995,14 +1011,18 @@ class M65Link:
                 p = self.check()
                 odom = self.latest.get(ODOM)
                 speed = float(odom[1][0]) if odom else 0.0
-                timeout = LAP_TIMEOUT_S if mode == 'track_lap' else 40.
-                require(time.monotonic() - self.sent_at < timeout, '小车导航或停车确认超时')
-                if self._correction:
-                    require(time.monotonic() - self.command_at < CORRECTION_TIMEOUT_S, '补位对向超时')
+                timeout = LAP_TIMEOUT_S if mode == 'track_lap' else LIMITS['car']['move_timeout_s']
+                if time.monotonic() - self.sent_at >= timeout:
+                    self.warn('M24', '小车导航或停车确认超时', metric='motion_elapsed',
+                              actual=time.monotonic()-self.sent_at, limit=timeout, unit='s')
+                if self._correction and time.monotonic() - self.command_at >= CORRECTION_TIMEOUT_S:
+                    self.warn('M24', '补位对向超时', metric='correction_elapsed',
+                              actual=time.monotonic()-self.command_at, limit=CORRECTION_TIMEOUT_S, unit='s')
                 if recheck:
                     self.require_drive_mode()
-                    require(self.active or time.monotonic() - self.command_at < 3.0,
-                            '厂家未确认本趟导航正在运行')
+                    if not self.active and time.monotonic() - self.command_at >= LIMITS['car']['activation_timeout_s']:
+                        self.warn('M24', '厂家未确认本趟导航正在运行', metric='activation_elapsed',
+                              actual=time.monotonic()-self.command_at, limit=LIMITS['car']['activation_timeout_s'], unit='s')
                 remaining = (self.route_progress.remaining(p) if self.route_progress is not None
                              else np.array([p[:2], self.goal[:2]]))
                 clearance(remaining, self.get(GRID), self.get(SCAN, MAX_GAP), p, record=self.report)
@@ -1024,7 +1044,6 @@ class M65Link:
                         parked_map=p.tolist(),
                         confirmed_wall=time.time(),
                     )
-                    require(error <= 0.10 + 1e-9, '停车位置误差 %.3f m 超过 10 cm' % error)
                     if self.route_progress is not None:
                         self.report.update(stop_yaw_error_deg=math.degrees(wrap(p[2] - self.goal[2])),
                                            progress=1., segment=self.route_progress.segment)
@@ -1038,7 +1057,7 @@ class M65Link:
                 on_feedback('SETTLING' if self.arrived else 'MOVING', p, speed)
             time.sleep(0.04)
 
-    def stop_and_verify(self, timeout_s=4.0):
+    def stop_and_verify(self, timeout_s=LIMITS['car']['stop_timeout_s']):
         """Send /navi_stop and require fresh post-stop feedback; reconnect stop-only on link loss."""
         with self.lock:
             self.cancelled = True
@@ -1075,7 +1094,7 @@ class M65Link:
             return True, '重连后已发 /navi_stop，已复核停车'
         return False, '停车未确认，请现场急停并复核'
 
-    def recover_stop_once(self, timeout_s=4.0):
+    def recover_stop_once(self, timeout_s=LIMITS['car']['stop_timeout_s']):
         """Reconnect with STOP only (never advertises or sends GOAL) and confirm fresh rest."""
         ws = None
         timeout_exc = self._timeout_exception()

@@ -1,4 +1,5 @@
 """One EGO occupancy map per dispatched follow mission. The stdin pipe is the ownership lease."""
+from orange_gates import LIMITS
 from pathlib import Path
 import subprocess
 import time
@@ -33,7 +34,7 @@ class TripGrid:
                 [binary[0], self.map_id, '__name:=' + self.name[1:], '__ns:=/',
                  '~grid_map/cloud:=/drone_nav/cloud', '~grid_map/odom:=/drone_nav/sensor_odom'],
                 stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        limit = time.monotonic() + 10.
+        limit = time.monotonic() + LIMITS['readiness']['service_wait_s']
         while time.monotonic() < limit:
             guard()
             self.guard()
@@ -51,7 +52,7 @@ class TripGrid:
 
     def check_entry(self, points, drone, guard, *, warmup=False):
         path = path_of(points)
-        limit = time.monotonic() + (5. if warmup else 0.)
+        limit = time.monotonic() + (LIMITS['readiness']['grid_warmup_s'] if warmup else 0.)
         while True:
             reply = drone.service_call('check_entry', self.entry, path, guard=guard)
             if reply.valid:

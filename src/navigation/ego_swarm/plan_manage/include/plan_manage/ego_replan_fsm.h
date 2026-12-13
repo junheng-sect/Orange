@@ -63,6 +63,8 @@ namespace ego_planner
     int waypoint_num_, wp_id_;
     double planning_horizen_, planning_horizen_time_;
     double emergency_time_;
+    double odom_age_s_, waypoint_m_, settled_mps_, short_leg_m_, start_drift_m_, future_s_;
+    int max_path_goals_;
     bool flag_realworld_experiment_;
     bool enable_fail_safe_;
     double fail_retry_interval_; // min wall-clock gap between planning retries once fail_fast_retries_ is used up

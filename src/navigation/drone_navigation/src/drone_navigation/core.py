@@ -1,4 +1,6 @@
 """ROS-independent navigation math and validity checks. All vectors are SI/ENU/FLU."""
+from orange_gates import LIMITS
+LOC = LIMITS['localization']
 import math
 from collections import deque
 import numpy as np
@@ -69,14 +71,14 @@ class Alignment:
     def add(self, stamp, p, a, px, ax):
         if self.samples and stamp <= self.samples[-1][0]: raise ValueError('alignment stamp rollback')
         self.samples.append((stamp,finite(p),float(a),finite(px),float(ax)))
-        if len(self.samples)<15 or stamp-self.samples[0][0]<2.:return False
+        if len(self.samples)<LOC['alignment_pairs'] or stamp-self.samples[0][0]<LOC['alignment_span_s']:return False
         ds=np.array([wrap(s[4]-s[2]) for s in self.samples]);d=math.atan2(np.sin(ds).mean(),np.cos(ds).mean())
         r=rz(d);ts=np.array([s[3]-r@s[1] for s in self.samples]);t=np.median(ts,axis=0)
-        if max(abs(wrap(x-d)) for x in ds)>math.radians(2) or np.max(np.linalg.norm(ts-t,axis=1))>.05:
+        if max(abs(wrap(x-d)) for x in ds)>math.radians(LOC['alignment_scatter_deg']) or np.max(np.linalg.norm(ts-t,axis=1))>LOC['alignment_scatter_m']:
             raise ValueError('unstable alignment')
         self.r,self.t=r,t;return True
     def check(self,p,a,px,ax):
-        return self.r is not None and np.linalg.norm(finite(px)-(self.r@finite(p)+self.t))<=.15 and abs(wrap(ax-heading(self.r,a)))<=math.radians(3)
+        return self.r is not None and np.linalg.norm(finite(px)-(self.r@finite(p)+self.t))<=LOC["alignment_position_m"] and abs(wrap(ax-heading(self.r,a)))<=math.radians(LOC["alignment_yaw_deg"])
 
 
 class Spline:
@@ -88,7 +90,7 @@ class Spline:
             raise ValueError('invalid spline structure')
         if np.any(np.diff(self.knots)<0):raise ValueError('unordered knots')
         self.begin=self.knots[k];self.duration=self.knots[n]-self.begin
-        if not .02<self.duration<300:raise ValueError('invalid spline duration')
+        if not LIMITS['navigation']['spline_min_s']<self.duration<LIMITS['navigation']['spline_max_s']:raise ValueError('invalid spline duration')
         if np.any(self.knots[k+1:n+1]-self.knots[1:n-k+1]<=0):raise ValueError('degenerate spline knots')
     @staticmethod
     def evaluate(points, knots, k, u):

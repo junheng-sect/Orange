@@ -8,17 +8,19 @@ import time
 import numpy as np
 
 from nav_indoor3 import load_route, verify_map
+from vertical_profile import roof_landing_description
 from vertical_profile import FOUR_POINT_PARAMETERS, MAP, MAX_MAP_Z, TETHER_FOUR_POINT, arguments, validate_web
 
+from vertical_profile import LIMITS
 TASK_NAME = TETHER_FOUR_POINT
 SHELF_YAW_DEG = -89.5
 UPPER_Z = 1.350
 HOVER_S = DELAY_S = 3.0
-ROUTE_MIN_ABOVE_ROOF = .20
-ROOF_XY_TOL = .05
-ROOF_SETTLE_S = 1.0
-ROOF_APPROACH_XY_TOL = .10
-LANDING_XY_TOL = .08
+ROUTE_MIN_ABOVE_ROOF = LIMITS['roof_landing']['retry_min_height_m']
+ROOF_XY_TOL = LIMITS['roof_landing']['alignment_xy_m']
+ROOF_SETTLE_S = LIMITS['roof_landing']['alignment_duration_s']
+ROOF_APPROACH_XY_TOL = LIMITS['roof_landing']['approach_xy_m']
+LANDING_XY_TOL = LIMITS['roof_landing']['descent_xy_m']
 
 
 def load_tether_four_point_route(low_z):
@@ -50,7 +52,7 @@ class TetherFourPointMission:
 
     def __init__(self, *, drone, car, winch, recorder=None, journal=None,
                  height=.50, low_z=.95, hold_s=3., hover_s=HOVER_S, delay_s=DELAY_S,
-                 land_vel=.10, out_dir='', on_waypoint=None, clock=time, say_fn=None):
+                 land_vel=LIMITS['landing']['default_velocity_mps'], out_dir='', on_waypoint=None, clock=time, say_fn=None):
         from mission_sdk import MissionContext, say
 
         params = dict(height=height, low_z=low_z, hold=hold_s, land_vel=land_vel)
@@ -121,36 +123,19 @@ class TetherFourPointMission:
                 raise MissionAbort('超过室内地图限高 1.70 m')
             if phase == 'ROUTE' and z < self.home_map[2] + ROUTE_MIN_ABOVE_ROOF:
                 raise MissionAbort('航线高度低于车顶上方 0.20 m')
-            if phase in ('TAKEOFF', 'HOVER') and np.linalg.norm(p[:2] - self.home[:2]) > .15:
-                raise MissionAbort('起飞或悬停期间水平偏离起飞点超过 15 cm')
             car_pose = self.car.check()
             if not self.car.stopped():
                 raise MissionAbort('M65 未保持停车')
             if (not np.isfinite(car_pose).all() or np.linalg.norm(car_pose[:2] - self.car0[:2]) > .05
                     or abs(wrap(car_pose[2] - self.car0[2])) > math.radians(5)):
                 raise MissionAbort('M65 相对起始车姿偏移超过 5 cm 或 5°，或位姿无效')
-            if self.roof_approach:
-                roof = self.car.target_above(car_pose, self.home[2], 0.)
-                error = float(np.linalg.norm(p[:2] - roof[:2]))
-                descending = phase == 'LANDING' or self.drone.s.land_requested
-                if descending:
-                    flight = self.journal.flight
-                    flight['landing_max_xy_error_m'] = max(flight['landing_max_xy_error_m'], error)
-                    limit = LANDING_XY_TOL
-                else:
-                    limit = ROOF_XY_TOL if phase == 'LAND_REQUEST' else ROOF_APPROACH_XY_TOL
-                if error > limit + 1e-9:
-                    self._roof_limit_exceeded(error, limit, descending)
         self.winch.guard()
 
-    def _roof_limit_exceeded(self, error, limit, descending):
-        from mission_sdk import MissionAbort
-
-        raise MissionAbort('车顶水平误差 %.1f mm 超过 %.0f mm' % (error * 1000, limit * 1000))
-
-    def _land_on_roof(self):
-        self.drone.land(test_name=self.task_name, guard=self.ctx.guard, pre_land_check=self._pre_land_check,
-                        prepare_mode='ready_only')
+    @property
+    def _landing_start(self):
+        if self.ctx.roof_landing:
+            return self.ctx.roof_landing.start
+        return np.asarray(self.journal.flight.get('landing_start_odom'))
 
     def _on_abort(self, _reason):
         try:
@@ -201,7 +186,7 @@ class TetherFourPointMission:
             home_map=self.home_map.tolist(), home_yaw_map_deg=home_yaw_map,
             car0=self.car0.tolist(), roof_yaw_offset_deg=math.degrees(self.car.roof_yaw_offset),
         )
-        if self.params['low_z'] < self.home_map[2] + .25:
+        if self.params['low_z'] < self.home_map[2] + LIMITS['inspection']['min_roof_height_m']:
             raise MissionAbort('下排航点和返航高度须高于车顶至少 0.25 m')
 
         takeoff_pt = self.home + [0., 0., self.params['height']]
@@ -233,7 +218,7 @@ class TetherFourPointMission:
         from mission_sdk import MissionAbort
 
         self.roof_approach = False
-        deadline = self._clock.monotonic() + 8.
+        deadline = self._clock.monotonic() + LIMITS['landing']['posctl_timeout_s']
         self._say('已着地上锁，等待网关自动切回 POSCTL')
         while True:
             self.ctx.guard()
@@ -245,7 +230,10 @@ class TetherFourPointMission:
                 return
             if (self.drone.s.get('gateway_status', 'postflight_mode') == 'unconfirmed'
                     or self._clock.monotonic() >= deadline):
-                raise MissionAbort('已着地上锁，自动切回 POSCTL 未确认')
+                timeout = LIMITS['landing']['posctl_timeout_s']
+                self.ctx.warn('F31', '已着地上锁，自动切回 POSCTL 未确认', metric='posctl_elapsed',
+                              actual=self._clock.monotonic()-deadline+timeout, limit=timeout, unit='s')
+                return
             self._clock.sleep(.05)
 
     def _observe_waypoint(self, name, xyz):
@@ -295,9 +283,8 @@ class TetherFourPointMission:
                               check_segment=True, max_map_z=MAX_MAP_Z)
         self._wait_roof_settled(0., landing_yaw)
         self.drone.reprepare(guard=self.ctx.guard)
-        self.drone.anchor_hold(self._roof_odom()[:2], landing_yaw, guard=self.ctx.guard)
-        self._wait_roof_settled(ROOF_SETTLE_S, landing_yaw)
-        self._land_on_roof()
+        self.ctx.skills.land_on_roof(self._roof_odom, landing_yaw, check_parked=self.car.landing_allowed,
+                                     roof_map_z=self.home_map[2], before_descent=self._pre_land_check)
         self._confirm_ground_mode()
 
     def run_once(self):
@@ -328,7 +315,7 @@ def main(argv=None):
         print('系流test3 DRY RUN · tether_test2_base · 车顶起飞 %.2f m · 四点悬停 %.1f s/点 · 慢降 %.2f m/s'
               % (args.height, args.hold, args.land_vel))
         print(' → '.join('%s %.3f m' % (name, xyz[2]) for name, xyz in route)
-              + ' → 车顶等高返航 %.3f m · 对准 50 mm / 1 s · 慢降守卫 80 mm' % args.low_z)
+              + ' → 车顶等高返航 %.3f m · %s' % (args.low_z, roof_landing_description()))
         return 0
 
     import rospy

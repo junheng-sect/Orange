@@ -171,14 +171,18 @@ class LandingRetryTests(FourPointFlightFixture, unittest.TestCase):
             scanner.record_setup.return_value = {}
             scanner.preflight_stream_problem.return_value = ''
             scanner.scan_waypoint.return_value = False
-            mission = TetherScanMission(scanner=scanner, **options)
+            if scenario == 'four_point':
+                from nav_tether_test3 import TetherFourPointMission
+                mission = TetherFourPointMission(**options)
+            else:
+                mission = TetherScanMission(scanner=scanner, **options)
             h.pauses = []
             original_publish = h.publish
 
             def publish():
                 original_publish()
                 h.state.st['gateway_status'].update(
-                    stamp=rospy.Time.now().to_sec(), run_seq=7, land_session=h.land_calls, vertical_aborted=False,
+                    stamp=rospy.Time.now().to_sec(), run_seq=7, land_session=len(h.prepare_calls), vertical_aborted=False,
                     land_disarm_requests=0, land_limit_reached=False, land_z_velocity_only=False)
             h.publish = publish
 
@@ -223,6 +227,9 @@ class LandingRetryTests(FourPointFlightFixture, unittest.TestCase):
                 if scenario == 'takeover':
                     h.mode = 'POSCTL'
                 h.publish()
+            if h.land_state == 'PAUSED' and h.land_calls == 4 and h.runner.journal.flight.get('handover'):
+                h.mode = 'POSCTL'
+                h.publish()
             if h.land_state == 'PAUSED' and scenario == 'car_moved':
                 backend.status['stopped'] = False
             if h.land_state == 'PAUSED' and scenario == 'pilot_after_pause':
@@ -237,16 +244,26 @@ class LandingRetryTests(FourPointFlightFixture, unittest.TestCase):
         return self.flight(mission_factory=build, extra_telemetry=telemetry,
                            reject_anchor=2 if scenario == 'retry_anchor_reject' else None)
 
+    def test_plain_four_point_mission_uses_same_recovery(self):
+        h, _, _, _, _, ok = self.retry_flight(1, 'four_point')
+        self.assertTrue(ok, h.runner.journal.flight.get('reason'))
+        self.assertEqual((h.takeoff_calls, h.land_calls, len(h.pauses)), (1, 2, 1))
+
     def test_return_to_same_start_and_recheck_before_each_descent(self):
         h, car, _, _, _, ok = self.retry_flight(3)
         journal = h.runner.journal
         self.assertTrue(ok, journal.flight.get('reason'))
         self.assertEqual(h.land_calls, 4)
-        self.assertEqual([p['land_session'] for p in h.pauses], [1, 2, 3])
+        sessions = [p['land_session'] for p in h.pauses]
+        self.assertEqual(sessions, list(range(sessions[0], sessions[0]+3)))
         self.assertEqual(h.runner.scanner.scan_waypoint.call_count, 4)
         self.assertAlmostEqual(journal.flight['landing_start_odom'][0], .015)
         self.assertEqual(h.takeoff_calls, 1)
         self.assertEqual([mode for _, mode in h.mode_calls], ['OFFBOARD'])
+        retries = [e for e in journal.flight['info_events'] if e['code'] == 'I03']
+        self.assertEqual([e['retry'] for e in retries], [1, 2, 3])
+        self.assertTrue(all(e['actual'] > e['limit'] == 80 and e['unit'] == 'mm' for e in retries))
+        self.assertEqual(journal.flight['fault_summary']['retry_count'], 3)
         self.assertEqual([a['result'] for a in journal.flight['landing_attempts']], ['drift'] * 3 + ['landed'])
         anchors = journal.flight['landing_anchor']
         self.assertEqual(len(anchors), 4)
@@ -272,8 +289,8 @@ class LandingRetryTests(FourPointFlightFixture, unittest.TestCase):
     def test_fourth_drift_aborts_without_fifth_descent(self):
         h, car, winch, _, _, ok = self.retry_flight(4)
         self.assertFalse(ok)
-        self.assertEqual((h.land_calls, len(h.pauses)), (4, 3))
-        self.assertIn('已用完 3 次', h.runner.journal.flight['reason'])
+        self.assertEqual((h.land_calls, len(h.pauses)), (4, 4))
+        self.assertIn('已用完 3 次', h.runner.journal.flight['handover']['reason'])
         car.stop_and_verify.assert_called_once()
         winch.publish_permit.assert_called_once_with(False)
 
@@ -377,6 +394,25 @@ class TetherScanTests(FourPointFlightFixture, unittest.TestCase):
         self.assertEqual([s['reason'] for s in scans[:2]], ['decode_fail', 'no_tag'])
         self.assertIn('requested tag', scans[2]['reason'])
 
+    def test_no_storage_quota_for_scan_without_frames(self):
+        from mission_sdk.scanner import ShelfScannerSkill
+        from camera_scan_health import SERVICES
+        scanner = ShelfScannerSkill.__new__(ShelfScannerSkill)
+        scanner.session_dir, scanner.save_frames = '/tmp/scan', 'off'
+        scanner.tracker = SimpleNamespace(layout=dict(label=dict(width_meters=1., height_meters=1.,
+            tag_offset_x_meters=0., tag_offset_y_meters=0.), target_marker_size_m=.1))
+        scanner.drone = Mock()
+        scanner.drone.service_call.return_value = SERVICES
+        scanner._clock = Mock()
+        scanner._clock.monotonic.return_value = 0.
+        scanner._stream_problem = lambda: ''
+        with patch('mission_sdk.scanner.shutil.disk_usage', return_value=SimpleNamespace(free=0)) as disk:
+            scanner.verify_ground_ready(lambda: None, '/tmp')
+            disk.assert_not_called()
+            scanner.save_frames = 'failed'
+            with self.assertRaisesRegex(MissionAbort, '空间不足'):
+                scanner.verify_ground_ready(lambda: None, '/tmp')
+
     def test_ground_camera_and_service_checks_precede_arm_wait(self):
         for scenario, reason in (('bad_calibration', '标定'), ('missing_decode', '扫码服务未就绪'),
                                  ('no_ground_corners', '角点流未就绪')):
@@ -399,16 +435,26 @@ class TetherScanTests(FourPointFlightFixture, unittest.TestCase):
         car.stop_and_verify.assert_called_once()
         winch.publish_permit.assert_called_once_with(False)
 
-    def test_observation_corner_stream_loss_aborts_without_decode(self):
-        h, car, winch, _, _, ok = self.scan_flight('corners_lost')
-        self.assertFalse(ok)
-        self.assertIn('观察窗口内 AprilTag 相机数据断流', h.runner.journal.flight['reason'])
-        self.assertFalse(h.scan_rig.active.is_set())
-        car.stop_and_verify.assert_called_once()
-        winch.publish_permit.assert_called_once_with(False)
+    def test_camera_drop_or_timeout_marks_result_without_aborting(self):
+        for scenario, code in [('corners_lost', 'S16'), ('timeout', 'S20')]:
+            with self.subTest(scenario=scenario):
+                h, car, winch, _, _, ok = self.scan_flight(scenario)
+                self.assertTrue(ok, h.runner.journal.flight.get('reason'))
+                warnings = h.runner.journal.flight['warnings']
+                if scenario == 'corners_lost':
+                    self.assertNotIn(code, {e['source'] for e in warnings})
+                else:
+                    self.assertIn(('W05', code, 's'), {(e['code'], e['source'], e['unit']) for e in warnings})
+                self.assertEqual(h.land_calls, 1)
+                if scenario == 'timeout':
+                    self.assertTrue(h.scan_rig.cancelled.wait(.5))
+                    self.assertEqual(h.runner.journal.record['scans'][0]['status'], 'failed')
+                else:
+                    self.assertFalse(h.scan_rig.active.is_set())
+                car.stop_and_verify.assert_not_called()
 
     def test_decode_timeout_and_runtime_guards_cancel_reader(self):
-        for scenario, reason in (('timeout', '读码服务超时'), ('car_shift', '偏移超过'),
+        for scenario, reason in (('car_shift', '偏移超过'),
                                  ('winch_fault', '绞盘故障'), ('pilot_mode', '模式改变')):
             with self.subTest(scenario=scenario):
                 h, car, winch, _, _, ok = self.scan_flight(scenario)
