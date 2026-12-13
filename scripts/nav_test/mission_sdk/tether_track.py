@@ -1,5 +1,7 @@
 """Pilot-armed, single-lap follow mission on the surveyed M65 track."""
-from orange_gates import LIMITS
+from orange_gates import LIMITS, snapshot
+from orange_gates.events import (ClearanceStop, WarnTracker, build_fault_summary, clearance_event,
+                                 format_error, format_warning, record_info)
 from functools import partial
 import json
 import math
@@ -10,11 +12,13 @@ import rospy
 from std_msgs.msg import String
 
 from car_motion import track
-from drone_navigation.core import wrap
+from drone_navigation.core import BoundaryError, wrap
+from drone_navigation.ros_common import boundary_measurement
 from nav_forward import path_of
-from vertical_profile import MAX_MAP_Z, TETHER_TRACK
-from .roof_follow import TRACK_SAMPLE_COLUMNS, TRACK_YAW_ERROR, odom_heading
-from .runtime import MissionAbort, say
+from vertical_profile import MAX_MAP_Z, TETHER_TRACK, flight_pnc_ready
+from .car import TrackNotReady
+from .roof_follow import TRACK_SAMPLE_COLUMNS, odom_heading
+from .runtime import CarControlFault, FlightPathFault, MissionAbort, check_map_height, say
 from .tether_sync import TetherSyncMission
 
 
@@ -27,7 +31,14 @@ def prepare_track(car, mode, call, *, route=track):
     reply = call('prepare_motion', backend.prepare_motion, mode=mode, distance=route.LENGTH,
                  lease_id=lease_id)
     if not reply.success:
-        raise MissionAbort(reply.message)
+        try:
+            refused = json.loads(getattr(reply, 'report_json', '') or '{}')
+        except (ValueError, TypeError):
+            refused = None
+        if (isinstance(refused, dict) and refused.get('mode') == mode and refused.get('lease_id') == lease_id
+                and isinstance(refused.get('clearance_hit'), dict) and refused['clearance_hit']):
+            raise ClearanceStop(reply.message, report=dict(hit=refused['clearance_hit'], lease_id=lease_id, stage=mode))
+        raise TrackNotReady(reply.message)
     report = json.loads(reply.report_json)
     start = np.asarray(reply.start_xyyaw, float)
     goal = np.asarray(reply.goal_xyyaw, float)
@@ -38,10 +49,16 @@ def prepare_track(car, mode, call, *, route=track):
             or goal.shape != (3,) or not np.isfinite(goal).all() or not at_goal(goal)
             or path.ndim != 2 or path.shape[1] != 3 or len(path) < 2 or not np.isfinite(path).all()
             or report.get('already_at_start') is not route.at_start(start)):
-        raise MissionAbort('小车预检结果与固定路线不匹配')
+        raise TrackNotReady('小车预检结果与固定路线不匹配')
+    if mode == 'track_lap':
+        pnc_mode = report.get('pnc_mode')
+        allowed = ('full', 'laser', 'car') if getattr(backend, 'task_id', None) == TETHER_TRACK + '_car' else ('full', 'laser')
+        if (report.get('path_backend') != 'orange' or pnc_mode not in allowed
+                or report.get('laser_only') is not (pnc_mode != 'full')):
+            raise TrackNotReady('OrangePNC 未确认或传感器模式不符')
     if mode in ('track_lap', 'scan_transfer') and (
             not route.at_start(start) or not np.array_equal(path, route.POINTS)):
-        raise MissionAbort('固定路线预检起点或轨迹不符')
+        raise TrackNotReady('固定路线预检起点或轨迹不符')
     return start, report
 
 
@@ -49,7 +66,7 @@ def release_parked_lap(car, call):
     reply = call('release_parked_lap', car.backend.prepare_motion, mode='track_release',
                  distance=track.LENGTH, lease_id=car.backend.lease_id)
     if not reply.success:
-        raise MissionAbort(reply.message)
+        raise TrackNotReady(reply.message)
 
 
 def start_error(pose, target=track.START):
@@ -71,19 +88,16 @@ class FixedRouteSupport:
             raise MissionAbort('网关没有有效任务编号')
         self.car.capture(self.route_spec.LENGTH)
         self.car.bind_drone_frame(self.drone.freeze_reference())
-        p, yaw, speed = self.drone.pose()
-        if speed > .1:
-            raise MissionAbort('归位前飞机未停稳')
-        self.car.capture_roof_offset(p, yaw, self.car.check())
-        if np.any(np.abs(self.car.roof_offset) > [.325, .275]):
-            raise MissionAbort('飞机实测位置超出 M65 车顶投影，请检查摆放和标定')
+        self._publish('VERIFY')
+        p, _, _ = self._capture_when_ready(before_approach=True)
         self.follow.setup()
         self.carry_z = p[2]
-        self._wait(lambda: self._inputs_ready(p[2]), LIMITS['readiness']['carry_wait_s'], '归位前缺少车桥对时及位姿')
+        self._wait(lambda: self._inputs_ready(p[2]), LIMITS['readiness']['carry_wait_s'], '归位前缺少车桥对时及位姿',
+                   source='F02')
         self._publish('VERIFY')
         self.prepared = True
         start, report = prepare_track(self.car, self.start_mode, route=self.route_spec,
-                                      call=partial(self.drone.service_call, guard=self.ctx.guard, rpc_timeout_s=10.))
+                                      call=partial(self.drone.service_call, guard=self.ctx.guard, rpc_timeout_s=LIMITS['readiness']['service_wait_s']))
         self.journal.flight['approach'] = report
         self.journal.flight['initial_error'] = start_error(start, self.route_spec.START)
         self.journal.save()
@@ -91,14 +105,14 @@ class FixedRouteSupport:
             say('无人机保持上锁，小车即将前往起点 ' + self.start_label)
             carry = CarryClearance(self.drone, self.car, report['plan_xyyaw'], p[2])
             try:
-                self._wait(carry.ready, LIMITS['readiness']['carry_wait_s'], '未获得新鲜载机净空点云')
+                self._wait(carry.ready, LIMITS['readiness']['carry_wait_s'], '未获得新鲜载机净空点云', source='F02')
                 self.carry = carry
                 self._publish('APPROACH')
                 self.car.backend.navigate(self.ctx.guard, distance=self.route_spec.LENGTH, approach=True)
-                report.update(self.car.report)
             finally:
                 self.carry = None
                 carry.close()
+                report.update(self.car.report)
         self.at_start = True
         self._publish('VERIFY')
         self.ctx.guard()
@@ -107,29 +121,44 @@ class FixedRouteSupport:
         self.journal.save()
         say('小车已在起点 %s 对准并停稳，复核路线净空，请勿提前解锁' % self.start_label)
 
-    def _waiting_clearance(self):
+    def _waiting_clearance(self, ground_ready=True):
         # A late reply cannot renew readiness. Keep at most one live RPC, and
         # require a fresh, positive response before accepting a new arm edge.
         now = time.monotonic()
         max_age = LIMITS['readiness']['grid_response_s']
+        previous_ready = self.stage in ('WAIT_ARM', 'TAKEOFF') and now - self.clearance_at <= max_age
         if self.pending is None and now - self.checked_at >= LIMITS['readiness']['grid_poll_s']:
             self.checked_at = now
             self.pending = self.follow._check_async(self.entry_path)
+        refusal = ''
         if self.pending:
             answer = self.pending[0]
+            refusal = answer['reason']
             self.pending = None
             self.clearance_at = (self.checked_at if not answer['reason'] and now - self.checked_at <= max_age
                                  else -math.inf)
         ready = now - self.clearance_at <= max_age
         if not ready and (now-self.checked_at >= max_age or self.pending is None):
-            self.ctx.record_info('F12', '等待本趟净空复核', metric='clearance_elapsed',
+            self.ctx.record_info('F12', refusal or '等待本趟净空复核', metric='clearance_elapsed',
                                  actual=now-self.checked_at, limit=max_age, unit='s')
-        if not ready and self.drone.s.fcu.armed:
-            raise MissionAbort('本趟净空尚未复核就解锁，禁止继续起飞')
-        return ready
+        state = self.drone.s
+        # Never consume an arm edge observed while the previous ready signal
+        # was withdrawn. A late reply cannot authorize an already armed FCU.
+        if state.fcu.armed and not (previous_ready and ready and ground_ready):
+            with state.lock:
+                state.arm_at = None
+            self.ctx.warn('F13', '解锁时未通过起飞复核，等待重新上锁', metric='entry_clearance',
+                          actual=refusal or ('地面条件未确认' if not ground_ready else '净空未确认'))
+            return False
+        return ready and ground_ready
 
     def _lease_confirmed(self):
         status = self.car.backend._fresh_status()
+        if self.drive_mode == 'track_lap':
+            pnc = status.get('pnc') or {}
+            if not (status.get('path_backend') == 'orange'
+                    and flight_pnc_ready(pnc, track.TRACK_ID, self.pnc_mode)):
+                return False
         return (status.get('lease_active') is True and status.get('state') == 'READY'
                 and status.get('lease_id') == self.car.backend.lease_id
                 and status.get('track_id') == self.route_spec.TRACK_ID and status.get('track_phase') == self.drive_mode)
@@ -145,6 +174,8 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
 
     def __init__(self, **kwargs):
         super().__init__(car_mode='track_lap', **kwargs)
+        self.drone.on_request_blocked = self.ctx.wait_for_operator
+        self.car.backend.on_track_warning = self.ctx.warn
         self.follow.track_heading = True
         self.status = rospy.Publisher('/tether_test6/status', String, queue_size=1)
         self.ctx.add_cleanup_hook(self.status.unregister)
@@ -157,6 +188,7 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
         self.pending = None
         self.clearance_at = -math.inf
         self.lap_lease = None
+        self.pnc_mode = None
 
     def _create_records(self):
         super()._create_records()
@@ -177,15 +209,13 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
             return
         self.published_at = now
         payload = dict(track_id=track.TRACK_ID, run_seq=self.run_seq, stage=stage,
+                       landing_attempt=len(self.journal.flight.get('landing_attempts', [])),
+                       recovering=self.ctx.recovering, hold_reason=self.ctx.waiting_for_operator,
                        ready=stage == 'WAIT_ARM', xy_error_m=self.follow.xy_error_m)
         try:
             self.status.publish(String(data=json.dumps(payload, allow_nan=False)))
         except (ValueError, TypeError, rospy.ROSException):
             pass  # best-effort status only
-
-    def _cruise_yaw_ok(self, yaw):
-        ref = self.follow.yaw_reference
-        return abs(wrap(yaw - (self.home_yaw if ref is None else ref))) <= TRACK_YAW_ERROR
 
     def _guard(self):
         super()._guard()
@@ -201,51 +231,92 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
             self._publish('APPROACH')
             return
         if not self.at_start:
-            self._publish('VERIFY')
+            self._publish('HOLD' if self.ctx.waiting_for_operator else 'VERIFY')
             return
         # Until the lap action starts, a ground stop is necessary but does
         # not authorize landing. Recheck even after the 10 s preview expires.
+        parked = True
         if phase != 'ROUTE' or not self.car.sent or self.car.arrived:
             pose = self.car.check()
-            if not self.car.stopped() or not track.at_start(pose):
-                raise MissionAbort('小车离开固定起点或不再停稳')
-        if self.lap_lease and not self.car.sent and not self._lease_confirmed():
-            raise MissionAbort('固定跑道预检租约已失效')
+            parked = self.car.stopped() and track.at_start(pose)
+        lease_ok = not self.lap_lease or self.car.sent or self._lease_confirmed()
+        if not (parked and lease_ok) and not self.ctx.waiting_for_operator:
+            reason = '小车离开固定起点或不再停稳' if not parked else '固定跑道预检租约已失效'
+            if phase == 'WAIT_ARM':
+                self.ctx.record_info('M20', reason)
+            elif phase in ('LAND_REQUEST', 'LANDING') and self.drone.s.land_requested:
+                # An active descent has lost its verified target. Never use
+                # the advisory pre-dispatch wait to continue descending.
+                raise MissionAbort(reason)
+            else:
+                self.ctx.warn('M27', reason, metric='track_authorization', actual='未确认')
+                self.ctx.wait_for_operator(reason)
         if phase == 'PREFLIGHT' and self.home is None:
             self.follow.check_carried(self.carry_z)
-        if phase == 'WAIT_ARM':
-            self._ground_check()
-            self.follow.check_carried(self.home[2])
-            if self._waiting_clearance():
+        if self.ctx.waiting_for_operator:
+            self._publish('HOLD')
+        elif phase == 'WAIT_ARM':
+            ground_ready = self._ground_check() is not None
+            carried = self.follow.check_carried(self.home[2])
+            if self._waiting_clearance(ground_ready and carried is not False and parked and lease_ok):
                 self._publish('TAKEOFF' if self.drone.s.fcu.armed else 'WAIT_ARM')
             else:
                 self._publish('VERIFY')
         elif phase in ('COUNTDOWN', 'OFFBOARD_ENTRY', 'TAKEOFF', 'HOVER'):
             self._publish('TAKEOFF')
         elif phase == 'ROUTE':
-            self._publish('LANDING' if self.ctx.recovering else ('LAP' if self.car.sent else 'TAKEOFF'))
+            self._publish('LANDING' if self.ctx.recovering else ('LAP' if self.car.sent else
+                          ('RECHECK' if self.stage == 'RECHECK' else 'TAKEOFF')))
         elif phase in ('LAND_REQUEST', 'LANDING'):
             self._publish('LANDING')
         else:
             self._publish('VERIFY')
 
     def _prepare_route(self):
+        # While blocked only poll the read-only service. After recovery renew
+        # the one-use ticket and revalidate the full path against the new start.
+        while True:
+            result, blocked_path = self._prepare_once()
+            if result is not None:
+                return result
+            self._publish('RECHECK')
+            while True:
+                self.drone.pause(LIMITS['readiness']['grid_poll_s'], guard=self.ctx.guard)
+                points = [self.drone.pose()[0]] + blocked_path
+                pending = self.follow._check_async(points)
+                while not pending:
+                    self.ctx.guard()
+                    time.sleep(.02)
+                reply = pending[0]
+                if not reply['reason'] and reply.get('elapsed_s', 0.) <= LIMITS['readiness']['grid_response_s']:
+                    break
+                self.ctx.warn('F18', reply['reason'] or '整圈复核响应过期', metric='lap_clearance',
+                              actual='拒绝' if reply['reason'] else '过期')
+
+    def _prepare_once(self):
         self.lap_lease = None
         start, report = prepare_track(self.car, 'track_lap',
                                       partial(self.drone.service_call, guard=self.ctx.guard))
-        self._wait(self._lease_confirmed, 1., '未确认本趟跑道预检租约')
+        if self.pnc_mode is not None and self.pnc_mode != report['pnc_mode']:
+            raise TrackNotReady('本趟 OrangePNC 传感器模式已变化')
+        self.pnc_mode = report['pnc_mode']
+        self.journal.flight['pnc_mode'] = self.pnc_mode
+        self._wait(self._lease_confirmed, LIMITS['car']['action_sync_s'], '未确认本趟跑道预检租约', source='M27')
         self.lap_lease = self.car.backend.lease_id
         distance = float(np.linalg.norm(start[:2] - self.car_start[:2]))
         angle = math.degrees(abs(wrap(start[2] - self.car_start[2])))
         for metric, actual, unit in (('departure_m', distance, 'm'), ('departure_deg', angle, 'deg')):
             if actual > LIMITS['follow'][metric]:
-                self.ctx.warn('F19', '小车偏离起飞位置，按实时测量复核', metric=metric,
+                self.ctx.warn('F18', '小车偏离起飞位置，按实时测量复核', metric=metric,
                               actual=actual, limit=LIMITS['follow'][metric], unit=unit)
         path = [self._roof(start)] + [self._roof(p) for p in track.POINTS]
         r, t = self.drone.reference
-        if any((r @ p + t)[2] > MAX_MAP_Z for p in path):
-            raise MissionAbort('预计空中跑道超过地图限高')
-        self.drone.check_targets_bounds(path, ['车顶跑道'] * len(path))
+        for point in path:
+            check_map_height((r @ point + t)[2], MAX_MAP_Z, '预计空中跑道', self.task)
+        try:
+            self.drone.check_targets_bounds(path, ['车顶跑道'] * len(path))
+        except BoundaryError as exc:
+            raise FlightPathFault(str(exc), 'F27', [boundary_measurement(exc)], self.task) from exc
         if self.drone.s.phase == 'PREFLIGHT':
             self.grid.check_entry(path, self.drone, self.ctx.guard, warmup=True)
             self.entry_path = path
@@ -253,14 +324,16 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
             path.insert(0, self.drone.pose()[0])
             result = self.drone.service_call('check_trajectory', self.grid.path, path_of(path), guard=self.ctx.guard)
             if not result.valid:
-                raise MissionAbort('起飞后整圈净空复核失败：' + result.reason)
+                reason = '起飞后整圈净空复核失败：' + result.reason
+                self.ctx.warn('F18', reason, metric='lap_clearance', actual='拒绝')
+                return None, path[1:]
         self.journal.flight.setdefault('routes', []).append(dict(
             phase=self.drone.s.phase, car=report, takeoff_yaw=self.home_yaw,
             roof_offset=self.car.roof_offset.tolist(), roof_yaw_offset=self.car.roof_yaw_offset,
             corridor_odom=[p.tolist() for p in path]))
         self.journal.save()
         a = odom_heading(self.car.car_from_odom, start[2])
-        return start, np.array([math.cos(a), math.sin(a)])
+        return (start, np.array([math.cos(a), math.sin(a)])), None
 
     def _park_heading(self, parked):
         if not track.at_start(parked):
@@ -270,8 +343,14 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
         return self.follow.parked_yaw
 
     def _execute(self):
-        super()._execute()
-        release_parked_lap(self.car, partial(self.drone.service_call, guard=self.ctx.guard))
+        try:
+            super()._execute()
+            release_parked_lap(self.car, partial(self.drone.service_call, guard=self.ctx.guard))
+        except TrackNotReady as refused:
+            if self.car.sent and not self.car.arrived:
+                self.follow.emergency_hold.set()
+            self.ctx.warn('M27', str(refused), metric='track_authorization', actual='拒绝')
+            self.ctx.wait_for_operator(str(refused))
         self.journal.record['end'] = 'SUCCEEDED'
         self._publish('DONE')
 
@@ -279,7 +358,7 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
         try:
             if self.car.report.get('mode') == 'track_lap':
                 self.journal.flight['m65'] = self.car.report
-            self._publish('ABORTED')
+            self._publish('INTERRUPTED' if self.journal.flight.get('end') == 'INTERRUPTED' else 'ABORTED')
         finally:
             if (self.prepared and not self.car.sent and self.drone.s.phase in ('PREFLIGHT', 'WAIT_ARM')
                     and self.drone.fc.on_ground() and not self.drone.s.fcu.armed):
@@ -299,7 +378,15 @@ def run_car_only(args):
         out = Path(trip_directory(args.out, 'tether_test6_car'))
         car = CarSkill.from_base(args.frames, task_id='tether_test6_car', prepared_motion=True)
         log = dict(track_id=track.TRACK_ID, grid_sha256=track.GRID['sha256'], start_wall=time.time(),
-                   stages=[], end='ABORTED')
+                   stages=[], end='ABORTED', thresholds=snapshot())
+        mode = 'preflight'
+        warnings = WarnTracker()
+
+        def warn(source, message, **kwargs):
+            if warnings.record(source, message, mode, **kwargs):
+                say(format_warning(source, message, **kwargs))
+
+        car.backend.on_track_warning = warn
 
         def guard():
             if rospy.is_shutdown():
@@ -312,10 +399,13 @@ def run_car_only(args):
             return service(**kwargs)
 
         try:
-            deadline = time.monotonic() + 6.
-            while car.problem():
-                if time.monotonic() >= deadline or rospy.is_shutdown():
-                    raise MissionAbort('单车预检未就绪：' + car.problem())
+            while True:
+                if rospy.is_shutdown():
+                    raise MissionAbort('ROS 已退出')
+                problem = car.problem()
+                if not problem:
+                    break
+                record_info(log, 'M01', problem, mode, time.time())
                 time.sleep(.05)
             for mode in ('track_start', 'track_lap'):
                 car.capture(track.LENGTH)
@@ -335,13 +425,40 @@ def run_car_only(args):
             return 0
         except BaseException as exc:
             log['reason'] = str(exc)
+            if isinstance(exc, KeyboardInterrupt):
+                log['end'] = 'INTERRUPTED'
+                record_info(log, 'D14', '用户主动取消任务', mode, time.time())
             if car.sent and log['stages']:
                 log['stages'][-1].update(car.report)
             if car.sent or log['stages']:
                 log['stop'] = car.stop_and_verify()
                 say(log['stop'])
+            if isinstance(exc, TrackNotReady):
+                warn('M27', str(exc) + '，保持停车，等待人工取消，不重发动作',
+                     metric='track_authorization', actual='拒绝')
+                try:
+                    while not rospy.is_shutdown():
+                        problem = car.problem()
+                        if problem:
+                            warn('M26', problem, metric='car_status', actual='待复核')
+                        elif not car.stopped():
+                            warn('M28', '停车尚未确认', metric='stop_confirmed', actual='未确认')
+                        time.sleep(.05)
+                except KeyboardInterrupt:
+                    log['end'] = 'INTERRUPTED'
+                    record_info(log, 'D14', '用户主动取消任务', mode, time.time())
+                    raise
+                log['end'] = 'INTERRUPTED'
+            if isinstance(exc, CarControlFault):
+                log['errors'] = [dict(exc.event, phase=mode)]
+                say(format_error(exc.event))
+            if isinstance(exc, ClearanceStop):
+                log['car_clearance_stop'] = clearance_event(exc, mode)
+                say(format_error(log['car_clearance_stop']))
             raise
         finally:
             car.close()
             log['end_wall'] = time.time()
+            log['warnings'] = warnings.summary() + [item for stage in log['stages'] for item in stage.get('warnings', [])]
+            log['fault_summary'] = build_fault_summary(log)
             (out / 'car_track.json').write_text(json.dumps(log, ensure_ascii=False, allow_nan=False))

@@ -26,7 +26,7 @@ def takeoff(self, target_height, expected_map_z, *, delay_s=TK['delay_s'], min_o
         if attempt + 1 < TK['prepare_attempts']:
             self._clock.sleep(TK['prepare_retry_s'])
     if not result.success:
-        raise self.abort_error('prepare_takeoff 被拒：' + result.message)
+        self.request_blocked('prepare_takeoff 被拒：' + result.message)
     self.stage_deadline = None
     while self._clock.monotonic() - self.s.arm_at < delay_s:
         guard()
@@ -38,7 +38,9 @@ def takeoff(self, target_height, expected_map_z, *, delay_s=TK['delay_s'], min_o
     while not self.s.offboard() or self.s.get('gateway_status') != 'READY':
         guard()
         if self._clock.monotonic() - started > MODE_TIMEOUT:
-            raise self.abort_error('切 OFFBOARD 超时')
+            self.warn('D21', '切 OFFBOARD 超时', metric='mode_wait', actual=self._clock.monotonic() - started,
+                      limit=MODE_TIMEOUT, unit='s')
+            self.request_blocked('切 OFFBOARD 超时')
         if tries < TK['mode_attempts'] and self._clock.monotonic() >= next_try:
             guard()
             self.service_call('set_mode', self._set_mode_srv, guard=guard,
@@ -63,7 +65,7 @@ def takeoff(self, target_height, expected_map_z, *, delay_s=TK['delay_s'], min_o
     )
     if not reply.success:
         self.warn('D22', reply.message, metric='takeoff_request', actual='rejected', limit='accepted')
-        raise self.abort_error('takeoff 被拒：' + reply.message)
+        self.request_blocked('takeoff 被拒：' + reply.message)
     if self.journal.flight is not None:
         self.journal.flight['takeoff_request_wall'] = self._clock.time()
         self.journal.save()

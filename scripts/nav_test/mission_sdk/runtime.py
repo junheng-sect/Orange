@@ -12,6 +12,7 @@ if _NT_DIR not in sys.path:
     sys.path.insert(0, _NT_DIR)
 
 from orange_gates import LIMITS, snapshot
+from orange_gates.policy import can_abort
 from orange_gates.events import (WarnTracker, ClearanceStop, clearance_event, fault_event, format_error, format_warning,
                                  measurement, record_info, update_journal)
 from drone_flight_skills import FlightSkills
@@ -19,6 +20,13 @@ from nav_forward import say as _default_say  # noqa: E402
 from nav_square import Stopped  # noqa: E402
 
 MissionAbort = Stopped
+
+
+class CarControlFault(MissionAbort):
+    """Confirmed loss of the running controller, scoped to the current action."""
+    def __init__(self, event):
+        super().__init__(event['reason'])
+        self.event = event
 
 
 class FlightPathFault(MissionAbort):
@@ -40,7 +48,7 @@ def is_msg_fresh(msg, receipt_at, max_age, *, clock=time):
         return False
     stamp = msg.header.stamp.to_sec()
     delta = rospy.Time.now().to_sec() - stamp
-    return stamp > 0 and -0.05 <= delta <= max_age
+    return stamp > 0 and -LIMITS['localization']['future_s'] <= delta <= max_age
 
 
 def say(msg):
@@ -141,6 +149,7 @@ class MissionContext:
         self._say = say_fn or say
         self.used = False
         self.recovering = False
+        self.waiting_for_operator = ''
         self.roof_landing = None
         self.skills = FlightSkills(self)
         # Status callbacks are shared with the control loop, never write files from them.
@@ -161,7 +170,21 @@ class MissionContext:
         target = self.journal.flight if self.journal.flight is not None else self.journal.pending_info
         record_info(target, code, message, self.drone.s.phase, self._clock.time(), **extra)
 
+    def wait_for_operator(self, reason):
+        # A refused or indeterminate command must not be replayed. Keep the
+        # guards and permit heartbeat live until cancellation or a real fault.
+        self.waiting_for_operator = reason or '控制请求未获确认'
+        self.drone.stage_deadline = None
+        if self.journal.flight is not None:
+            self.journal.flight['operator_wait'] = dict(phase=self.drone.s.phase, reason=reason, wall=self._clock.time())
+            self.journal.save()
+        while True:
+            self.guard()
+            self._clock.sleep(.04)
+
     def hold_for_pilot(self, code, reason, guard, verify):
+        if not can_abort(code):
+            return
         # Keep the supervisor and the gateway alive. Do not issue another goal
         # or start a new landing when the pilot leaves OFFBOARD.
         key = 'car_clearance_stop' if code == 'E10' else 'roof_recovery_error'
@@ -312,7 +335,7 @@ class MissionContext:
                         if interrupted:
                             self.record_info('D14', '用户主动取消任务')
                         flight.update(end=end_state, reason=reason, end_wall=self._clock.time())
-                        if isinstance(exc, FlightPathFault):
+                        if isinstance(exc, (FlightPathFault, CarControlFault)):
                             flight.setdefault('errors', []).append(dict(exc.event, phase=self.drone.s.phase))
                         try:
                             flight['end_ros'] = rospy.Time.now().to_sec()

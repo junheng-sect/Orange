@@ -55,13 +55,18 @@ def load(path):
         raise ValueError('慢降速度超出配置范围')
     if not data['follow']['check_period_s'] < data['navigation']['clearance_lease_s']:
         raise ValueError('净空轮询周期须小于有效期')
+    follow = data['follow']
+    if 'ground_speed_mps' not in follow or 'arrival_target_m' not in data['car']:
+        raise ValueError('缺少地面速度或厂家到达回报门限')
+    if follow['dispatch_settle_s'] > follow['dispatch_timeout_s'] or follow['initial_yaw_deg'] > 180:
+        raise ValueError('发车前对准时长或机车初始航向差门限错误')
     tk, nav, car = data['takeoff'], data['navigation'], data['car']
     if (not tk['min_delay_s'] <= tk['delay_s'] <= tk['max_delay_s']
             or tk['min_height_m'] > tk['max_height_m']
             or nav['spline_min_s'] >= nav['spline_max_s']
             or nav['max_path_points'] < 2 or nav['max_path_goals'] < 2
             or car['heartbeat_period_s'] >= car['heartbeat_timeout_s']
-            or car['station_xy_m'] > car['correction_limit_m']):
+            or not car['station_xy_m'] <= car['correction_limit_m'] <= car['arrival_distance_m']):
         raise ValueError('起飞、导航或小车门限关系错误')
     return data
 

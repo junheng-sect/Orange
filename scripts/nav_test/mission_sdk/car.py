@@ -22,11 +22,15 @@ from drone_navigation.core import heading  # noqa: E402
 from tether_m65 import TripError, rotate, wrap  # noqa: E402
 from vertical_profile import MAP, TETHER_SCAN_SYNC, TETHER_TRACK  # noqa: E402
 
-from .runtime import MissionAbort  # noqa: E402
+from .runtime import CarControlFault, MissionAbort  # noqa: E402
 
 CAR_STATUS_MAX_AGE = LIMITS['car']['status_age_s']
 HEARTBEAT_PERIOD_S = LIMITS['car']['heartbeat_period_s']
 DEFAULT_HEARTBEAT_TIMEOUT_S = LIMITS['car']['heartbeat_timeout_s']
+
+
+class TrackNotReady(MissionAbort):
+    """An explicit refusal cannot authorize another movement or a landing."""
 
 
 class CarMotionClient:
@@ -63,22 +67,24 @@ class CarMotionClient:
         self._last_distance = 1.0
         self._stop_hb = threading.Event()
         self._hb_enabled = False
+        self.on_track_warning = None
 
         self._hb_pub = rospy.Publisher('/car_motion/heartbeat', String, queue_size=4)
         self._status_sub = rospy.Subscriber(
             '/car_motion/status', String, self._on_status, queue_size=5, tcp_nodelay=True
         )
-        rospy.wait_for_service('/car_motion/plan_check', timeout=10.0)
-        rospy.wait_for_service('/car_motion/stop', timeout=10.0)
+        service_wait = LIMITS['readiness']['service_wait_s']
+        rospy.wait_for_service('/car_motion/plan_check', timeout=service_wait)
+        rospy.wait_for_service('/car_motion/stop', timeout=service_wait)
         self._plan_srv = rospy.ServiceProxy('/car_motion/plan_check', PlanCheck)
         self._stop_srv = rospy.ServiceProxy('/car_motion/stop', Trigger)
         action_name = '/car_motion/execute_prepared' if prepared_motion else '/car_motion/go_to'
         self._action = actionlib.SimpleActionClient(action_name, GoToAction)
-        if not self._action.wait_for_server(rospy.Duration(10.0)):
+        if not self._action.wait_for_server(rospy.Duration(service_wait)):
             raise TripError('等待 %s Action Server 超时' % action_name)
         if prepared_motion:
             from car_motion.srv import PrepareMotion
-            rospy.wait_for_service('/car_motion/prepare_motion', timeout=10.)
+            rospy.wait_for_service('/car_motion/prepare_motion', timeout=service_wait)
             self.prepare_motion = rospy.ServiceProxy('/car_motion/prepare_motion', PrepareMotion)
 
         self._hb_thread = threading.Thread(target=self._heartbeat_loop, name='car-motion-hb', daemon=True)
@@ -172,6 +178,17 @@ class CarMotionClient:
         if st.get('state') == 'STOP_UNCONFIRMED':
             raise TripError('小车停车未确认（STOP_UNCONFIRMED），禁止继续任务与自动下降')
         if st.get('error'):
+            # Status can arrive before the Action result while the node verifies its stop.
+            fault = st.get('pnc_fault')
+            if (isinstance(fault, dict) and fault.get('node') == 'car_motion'
+                    and fault.get('code') in ('E07', 'E08') and fault.get('reason')
+                    and st.get('track_phase') == 'track_lap' and st.get('lease_active') is True
+                    and self.lease_id and st.get('lease_id') == self.lease_id):
+                raise CarControlFault(fault)
+            hit = st.get('waiting_clearance_hit')
+            if (isinstance(hit, dict) and hit and st.get('lease_active') is True
+                    and st.get('track_phase') == 'track_lap' and st.get('lease_id') == self.lease_id):
+                raise ClearanceStop(st['error'], report=dict(hit=hit, lease_id=self.lease_id, stage='waiting'))
             raise TripError('M65 故障：%s' % st['error'])
         if not st.get('online'):
             raise TripError('car_motion 与 M65 连接中断：%s' % st.get('reason', ''))
@@ -195,7 +212,7 @@ class CarMotionClient:
         self.require_drive_mode()
         pose = self.check()
         if not self.stopped():
-            raise TripError('起始车姿及 /raw_odom 尚未连续停稳 2 s')
+            raise TripError('起始车姿及 /raw_odom 尚未连续停稳 %g s' % LIMITS['car']['stopped_s'])
         self.start = pose.copy()
         return pose.copy()
 
@@ -273,11 +290,22 @@ class CarMotionClient:
                     raise TripError('停车结果的租约不匹配')
                 raise ClearanceStop(result.message, event.get('confirmed') is True, event)
             if not result.success:
-                raise TripError(result.message or ('car_motion 导航失败（%s）' % result.state))
+                fault = self.report.get('pnc_fault') or {}
+                if (self.report.get('pnc_lease') == self.lease_id and fault.get('code') in ('E07', 'E08')
+                        and self.report.get('mode') == 'track_lap' and fault.get('node') == 'car_motion'):
+                    raise CarControlFault(fault)
+                reason = result.message or ('car_motion 导航失败（%s）' % result.state)
+                if getattr(self, 'on_track_warning', None) is not None:
+                    raise TrackNotReady(reason)
+                raise TripError(reason)
             mode = self.report.get('mode')
             scan = mode in ('scan_start', 'scan_transfer')
-            self.arrived = True
             self.parked = np.array(result.parked_xyyaw, dtype=float)
+            if mode in ('track_start', 'track_lap') and getattr(self, 'on_track_warning', None) is not None:
+                self._await_track_stop(guard, mode)
+                self.arrived = True
+                return self.parked.copy()
+            self.arrived = True
             # Wait briefly for /car_motion/status topic to catch up with the Action result.
             deadline = time.monotonic() + LIMITS['car']['action_sync_s']
             while time.monotonic() < deadline:
@@ -306,7 +334,7 @@ class CarMotionClient:
             self.landing_allowed()
             keep_lease = scan
             return self.parked.copy()
-        except ClearanceStop:
+        except (ClearanceStop, CarControlFault):
             # The node already executed the stop. Cancellation must not overwrite its result.
             raise
         except BaseException:
@@ -317,7 +345,35 @@ class CarMotionClient:
             raise
         finally:
             with self.lock:
+                # A guard may cancel before the action returns its report. Keep only this lease's counters.
+                status = self.status or {}
+                if (status.get('warnings') and status.get('lease_id') == self.lease_id
+                        and not self.report.get('warnings')):
+                    self.report['warnings'] = status['warnings']
                 self._hb_enabled = keep_lease
+
+    def _await_track_stop(self, guard, mode):
+        # An action result and the status topic can arrive in either order.
+        # Until both agree, keep supervision active without sending a new goal.
+        started = time.monotonic()
+        limit = LIMITS['car']['action_sync_s']
+        while True:
+            guard()
+            try:
+                st = self._fresh_status()
+                if (st.get('track_phase') == mode and st.get('state') == 'STOPPED'
+                        and st.get('stopped') and st.get('stop_confirmed')):
+                    self.check()
+                    if mode == 'track_lap':
+                        self.landing_allowed()
+                    return
+                why = '本趟停车状态未确认'
+            except TripError as exc:
+                why = str(exc)
+            elapsed = time.monotonic() - started
+            if elapsed >= limit:
+                self.on_track_warning('M27', why, metric='action_sync', actual=elapsed, limit=limit, unit='s')
+            time.sleep(.02)
 
     def stop_and_verify(self):
         with self.lock:
@@ -402,7 +458,7 @@ class CarSkill:
             with self.backend.lock:
                 self.backend.check()
                 if require_stopped_before_start and self.backend.start is None and not self.backend.stopped():
-                    return '等待 M65 连续静止 2 s'
+                    return '等待 M65 连续静止 %g s' % LIMITS['car']['stopped_s']
         except TripError as error:
             return str(error)
         return ''
@@ -465,14 +521,19 @@ class CarSkill:
         self.car_from_odom = self.site['car_drone'] @ drone_from_odom
         return self.car_from_odom
 
-    def capture_roof_offset(self, home_odom, home_yaw_odom, car_xyyaw, *, max_yaw_diff_deg=5.0):
+    def capture_roof_offset(self, home_odom, home_yaw_odom, car_xyyaw, *, max_yaw_diff_deg=LIMITS['follow']['initial_yaw_deg'], warn=None):
         if self.car_from_odom is None:
             raise MissionAbort('尚未绑定车机坐标系')
         body = self.car_from_odom @ np.r_[home_odom, 1.0]
         car_yaw = heading(self.car_from_odom[:3, :3], home_yaw_odom)
         yaw_offset = wrap(car_yaw - car_xyyaw[2])
         if max_yaw_diff_deg is not None and abs(yaw_offset) > math.radians(max_yaw_diff_deg):
-            raise MissionAbort('车机起飞航向不一致（超过 %g°）' % max_yaw_diff_deg)
+            reason = '车机起飞航向不一致（超过 %g°）' % max_yaw_diff_deg
+            if warn:
+                warn('F01', reason, metric='initial_yaw', actual=math.degrees(abs(yaw_offset)),
+                     limit=max_yaw_diff_deg, unit='°')
+                return None
+            raise MissionAbort(reason)
         self.roof_yaw_offset = yaw_offset
         self.roof_offset = rotate(body[:2] - car_xyyaw[:2], -car_xyyaw[2])
         return self.roof_offset.copy()

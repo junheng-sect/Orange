@@ -185,6 +185,8 @@ def _trip_params(value):
             params["carMode"] = value["carMode"]
         if "trackId" in value:
             params["trackId"] = value["trackId"]
+        if "pncMode" in value:
+            params["pncMode"] = value["pncMode"]
         return params
     if value.get("follow"):
         return dict(value["follow"])
@@ -325,7 +327,7 @@ def submit(body):
             check_vertical(previous)
             check_scan_save_frames(previous)
         if "taskId" in previous and (
-            any(previous.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "damperDeg", "vertical", "follow", "scanSaveFrames", "carMode", "trackId"))
+            any(previous.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "damperDeg", "vertical", "follow", "scanSaveFrames", "carMode", "trackId", "pncMode"))
             or bool(previous.get("attachBase", False)) != bool(body.get("attachBase", False))
             or bool(previous.get("skipPrewind", False)) != bool(body.get("skipPrewind", False))
         ):
@@ -411,7 +413,7 @@ def control(verb, request_id):
 
 
 def rpc(verb, body):
-    if verb in {"stack_status", "stack_up", "stack_down", "stack_restart"}:
+    if verb in {"stack_status", "stack_up", "stack_down", "stack_restart", "stack_pnc"}:
         # Always acquire the task lock before the stack lock. Reserve the job
         # before releasing it so a simultaneous submit cannot pass both gates.
         with locked():
@@ -1036,6 +1038,12 @@ class Progress:
         current = (type(seq) is int and seq > 0 and seq == (self.configure_info or {}).get("runSeq")
                    and seq == gw.get("run_seq") and status.get("track_id") == spec["track_id"])
         stage = status.get("stage") if current else None
+        if stage == "HOLD":
+            return "running", "等待人工处置，未重发指令 · " + str(status.get("hold_reason") or "请核对当前状态")
+        if stage == "RECHECK":
+            return "running", "整圈净空待复核，尚未发车"
+        if stage == "INTERRUPTED":
+            return "action_done", "操作员已取消本趟任务，请确认停车和飞控状态"
         if stage == "ABORTED":
             return "action_done", "本趟已中止，请确认停车和飞控状态"
         if self.phase == "WAIT_ARM":
@@ -1044,6 +1052,8 @@ class Progress:
                      and gw.get("state") in ("ALIGNING", "PREPARED") and not gw.get("reason")
                      and not gw.get("vertical_aborted") and not self.car_stop_unconfirmed
                      and car.get("state") in ("READY", "IDLE", "STOPPED") and not car.get("error")
+                     and (scanning or (car.get("path_backend") == "orange"
+                                       and vertical_profile.flight_pnc_ready(car.get("pnc"), spec["track_id"])))
                      and (not scanning or (gw.get("scan_run") is True and car.get("state") == "READY"
                                            and car.get("lease_active") is True and status.get("lease_id")
                                            and status["lease_id"] == car.get("lease_id")))
@@ -1077,6 +1087,10 @@ class Progress:
                 details.append(f"车机水平偏差 {error * 1000:.0f} mm")
             return "running", " · ".join(details)
         if stage == "LANDING":
+            if status.get("recovering") is True:
+                return "running", "车顶慢降偏心，正在复核恢复条件或重新对准"
+            if status.get("landing_attempt"):
+                return "running", f"小车已回到 P 并停稳，车顶第 {status['landing_attempt']} 次慢降"
             return "running", "小车已回到 P 并停稳，飞机正在车顶慢降"
         return None
 
@@ -1381,8 +1395,12 @@ def supervise(request_id):
             save(value)
             update_recent(value)
             return
-        if not can_start_on_ground(flight.snapshot(task), require_posctl):
+        launch_health = flight.snapshot(task)
+        if not can_start_on_ground(launch_health, require_posctl):
             raise ValueError("启动时飞控地面上锁状态已变化")
+        if task["id"] == vertical_profile.TETHER_TRACK and not vertical_profile.flight_pnc_ready(
+                (launch_health.get("car_motion") or {}).get("pnc"), value["trackId"], value.get("pncMode", "full")):
+            raise ValueError("启动时 OrangePNC 未就绪或载机模式已变化，请重新确认")
         if attach_base:
             message = "已附着常驻底座，正在执行重定位核验、装参回读与预收"
         else:

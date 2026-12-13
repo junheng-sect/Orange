@@ -31,8 +31,6 @@ FORWARD_XY_TOLERANCE = 0.10
 ROOF_XY_TOLERANCE = LIMITS['roof_landing']['alignment_xy_m']
 ROOF_SETTLE_SEC = LIMITS['roof_landing']['alignment_duration_s']
 HOVER_SPEED_LIMIT = LIMITS['roof_landing']['alignment_speed_mps']
-FOLLOW_XY_TOLERANCE = LIMITS['follow']['hover_xy_m']
-FOLLOW_SPEED_LIMIT = LIMITS['follow']['hover_speed_mps']
 
 
 class FollowFlight:

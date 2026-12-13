@@ -157,8 +157,8 @@ class TetherScanSyncMission(FixedRouteSupport, FollowSupport, TetherScanMission)
         stage = self.stage
         if phase == 'WAIT_ARM':
             self._ground_check()
-            self.follow.check_carried(self.home[2])
-            if self._waiting_clearance():
+            carried = self.follow.check_carried(self.home[2])
+            if self._waiting_clearance(carried is not False):
                 stage = 'TAKEOFF' if self.drone.s.fcu.armed else 'WAIT_ARM'
             else:
                 stage = 'VERIFY'
@@ -176,7 +176,7 @@ class TetherScanSyncMission(FixedRouteSupport, FollowSupport, TetherScanMission)
         self.reserved = False
         start, report = prepare_transfer(self.car, partial(self.drone.service_call, guard=self.ctx.guard),
                                          preview=preview)
-        self._wait(self._lease_confirmed, 1., '未确认本趟 P1 转场租约')
+        self._wait(self._lease_confirmed, LIMITS['car']['action_sync_s'], '未确认本趟 P1 转场租约', source='M27')
         self.reserved = True
         distance = float(np.linalg.norm(start[:2] - self.car0[:2]))
         angle = math.degrees(abs(wrap(start[2] - self.car0[2])))
@@ -317,7 +317,7 @@ class TetherScanSyncMission(FixedRouteSupport, FollowSupport, TetherScanMission)
         self.drone.wait_arm('P1 已就位，等待本趟复核，请以网页实时就绪提示为准',
                             test_name=self.task, guard=self.ctx.guard, ground_check=self._ground_check)
         self.drone.takeoff(self.params['height'], takeoff_map_z, delay_s=self.delay_s,
-                           min_odom_z=self.home[2] + .30, test_name=self.task, guard=self.ctx.guard,
+                           min_odom_z=self.home[2] + LIMITS['takeoff']['min_height_m'], test_name=self.task, guard=self.ctx.guard,
                            pre_takeoff_check=self.winch.require_ready,
                            clearance_check=lambda: self.grid.check_entry(self.entry_path, self.drone, self.ctx.guard))
         self.drone.hover(self.hover_s, test_name=self.task, guard=self.ctx.guard)

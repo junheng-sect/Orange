@@ -28,7 +28,8 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   let activeTask = null;
   const track = data.tasks.find(t => t.id === 'tether_test6').carTrack;
   const transfer = data.tasks.find(t => t.id === 'tether_test7').carTrack;
-  const car = { pose: [1.30, .85, .646], mapId: track.map_id };
+  const car = { pose: track.points[0], mapId: track.map_id, stopped: true, stopConfirmed: true,
+    pnc: {track_id: track.track_id, state:'OFF', ready:false, owned:false} };
   const recentTrips = [];
   const stackCalls = [];
   const taskSubmits = [];
@@ -104,6 +105,15 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
       case '/api/stack': return route.fulfill({ json: buildStackSnapshot() });
       case '/task': return route.fulfill({ json: buildTaskSnapshot() });
 
+      case '/api/stack/pnc': {
+        const body = route.request().postDataJSON();
+        assert.equal(body.taskId, 'tether_test6');
+        assert.equal(body.confirmed, true);
+        const owned = body.operation !== 'release';
+        Object.assign(car.pnc, {owned, ready:owned, mode:owned?body.operation:null,
+          laser_only:owned && body.operation !== 'full', state:owned?'IDLE':'OFF'});
+        return route.fulfill({json:buildStackSnapshot()});
+      }
       case '/api/stack/up': {
         const body = route.request().postDataJSON();
         stackCalls.push({ action: 'up', body });
@@ -211,8 +221,8 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   await page.locator('#mission-choice').selectOption('tether_test6');
   assert.equal(await page.locator('#track-map').isVisible(), true);
   assert.match(await page.locator('#track-title').innerText(), /P → B → C → Q → D → A → P/);
-  assert.match(await page.locator('#track-start').innerText(), /P 起终点.*1\.30, 0\.85.*37°/);
-  assert.match(await page.locator('#track-geometry').innerText(), /Q 停车.*0\.45, 1\.20.*217°.*0\.40.*4\.11/s);
+  assert.match(await page.locator('#track-start').innerText(), /P 起终点.*1\.15, 0\.71.*35°/);
+  assert.match(await page.locator('#track-geometry').innerText(), /Q 停车.*0\.69, 1\.37.*215°.*0\.40.*3\.11/s);
   assert.match(await page.locator('#track-pose').innerText(), /M65/);
   assert.equal(await page.locator('#mission-car-opts').isHidden(), true);
   await page.locator('#mission-choice').selectOption('tether_test5');
@@ -386,14 +396,33 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   assert.equal(taskSubmits[4].carMode, 'goal');
 
   await page.locator('#mission-choice').selectOption('tether_test6');
+  assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
+  async function pncClick(id) {
+    page.once('dialog', dialog => dialog.accept());
+    await Promise.all([page.waitForResponse('**/api/stack/pnc'), page.locator(id).click()]);
+  }
+  await page.selectOption('#pnc-mode', 'car');
+  await pncClick('#pnc-prepare');
+  assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
+  await pncClick('#pnc-release');
+  await page.selectOption('#pnc-mode', 'full');
+  await pncClick('#pnc-prepare');
+  assert.equal(await page.locator('#btn-mission-dispatch').isEnabled(), true);
+  await pncClick('#pnc-release');
+  await page.selectOption('#pnc-mode', 'laser');
+  await pncClick('#pnc-prepare');
+  assert.match(await page.locator('#pnc-status').innerText(), /载机监护纯激光/);
+  assert.equal(taskSubmits.length, 5);
   await page.locator('#btn-mission-dispatch').click();
   assert.match(await page.locator('#mission-confirm-summary').innerText(), /可能立即驶向固定起点 P.*随车到 Q 停稳/s);
+  assert.match(await page.locator('#mission-confirm-summary').innerText(), /载机监护纯激光/);
   await Promise.all([
     page.waitForResponse('**/task/submit'),
     page.locator('#mission-auto-dialog button[value="confirm"]').click(),
   ]);
   assert.equal(taskSubmits[5].taskId, 'tether_test6');
   assert.equal(taskSubmits[5].trackId, track.track_id);
+  assert.equal(taskSubmits[5].pncMode, 'laser');
   assert.equal(taskSubmits[5].carMode, undefined);
   assert.equal(taskSubmits[5].vertical, undefined);
   await page.locator('#mission-choice').selectOption('tether_test7');
@@ -427,7 +456,8 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   assert.equal(taskSubmits.length, 7);
 
   online = true;
-  activeTask = { ...taskSubmits[5], state: 'approach', message: '小车正驶向 A',
+  car.pathBackend = 'orange';
+  activeTask = { ...taskSubmits[5], state: 'approach', message: '小车正驶向 P',
     armed: false, mode: 'POSCTL', landed: 1, trackFreshMs: 1700 };
   const notice = page.locator('#track-notice');
   await notice.waitFor();

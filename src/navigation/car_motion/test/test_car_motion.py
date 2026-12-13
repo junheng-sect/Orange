@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from car_motion import scan_track, track
+from orange_gates import LIMITS
 from car_motion.lease_time import status_age
 from car_motion.m65_core import (
     ANDROID_LOC, CUSTOM_PATH, DRIVER, FLOOR, GOAL, GRID, LOC, NAV, ODOM, PLAN, POSE, SCAN, STOP,
@@ -254,7 +255,7 @@ class TrackMotionTests(unittest.TestCase):
     """Feed the real preparation and execution loops synthetic map-frame telemetry."""
 
     def setUp(self):
-        self.link = M65Link('ws://mock', track.MAP_ID)
+        self.link = M65Link('ws://mock', track.MAP_ID, lap_backend='vendor')
         self.link.connected = True
         self.now = 100.
         self.published = []
@@ -372,9 +373,13 @@ class TrackMotionTests(unittest.TestCase):
         path = self.prepare('scan_transfer')
         with self.assertRaisesRegex(MotionError, '预检不匹配'):
             self.link.navigate(track.LENGTH, lambda: None, prepared=('track_lap', path))
-        with self.assertRaisesRegex(MotionError, '提前报告到达'):
-            self.run_route('scan_transfer', path, [(a, .02)], a)
-        self.assertFalse(self.link.snapshot()['scan_complete'])
+        def partial():
+            yield a, .02
+            self.link.observe(NAV, dict(status=2, x=a[0], y=a[1]), self.now)
+            self.assertFalse(self.link.error or self.link.arrived or self.link.snapshot()['scan_complete'])
+            yield from ((pose, .1) for pose in scan_track.POINTS)
+        self.run_route('scan_transfer', path, partial(), scan_track.END)
+        self.assertEqual(self.link.report['warnings'][0]['source'], 'M21')
 
     def test_scan_waiting_blocks_dispatch_after_obstacle_or_heading_error(self):
         self.hold(scan_track.START)
@@ -391,7 +396,7 @@ class TrackMotionTests(unittest.TestCase):
             with self.assertRaises(MotionError):
                 TrackProgress(path, True, scan_track).update(pose)
 
-    def lap_samples(self, q_offset=(0., 0., 0.), p_offset=(0., 0., 0.), *, fault=None):
+    def lap_samples(self, q_offset=(0., 0., 0.), p_offset=(0., 0., 0.), *, fault=None, braking_offset=None):
         for index, (points, offset) in enumerate(((track.POINTS[:70], q_offset), (track.POINTS[69:], p_offset))):
             expected = len(self.published)
             self.assertEqual(self.published[-1]['topic'], CUSTOM_PATH)
@@ -402,7 +407,10 @@ class TrackMotionTests(unittest.TestCase):
             # Approach the measured endpoint without reporting untravelled progress.
             for pose in points[:-3]:
                 yield pose, .15, .20
-            yield park, .06, .10
+            if index == 1 and braking_offset is not None:
+                yield park + braking_offset, .017, 0.
+            else:
+                yield park, .06, .10
             self.link.observe(NAV, dict(status=2, x=target[0], y=target[1]), self.now)
             for _ in range(15):
                 if len(self.published) != expected:
@@ -456,6 +464,50 @@ class TrackMotionTests(unittest.TestCase):
                          (track.TRACK_ID, 'track_lap', 'AP', 1.))
         self.assertGreaterEqual(self.now - self.link.quiet, 2.)
 
+    def test_lap_landing_uses_confirmed_pose_instead_of_braking_sample(self):
+        path = self.prepare('track_lap')
+        samples = self.lap_samples(p_offset=(.006, 0., 0.), braking_offset=(-.0125, 0., -.025))
+        parked = self.run_route('track_lap', path, samples)
+        np.testing.assert_allclose(parked, track.START + [.006, 0., 0.])
+        self.assertTrue(self.link.snapshot()['lap_complete'])
+        # Only 3.2 mm from the stop, but 15.7 mm from the last braking sample.
+        self.frame(parked + [.0032, 0., 0.])
+        self.assertTrue(self.link.stopped())
+        self.frame(parked + [0., 0., .015])
+        self.assertTrue(self.link.snapshot()['lap_complete'])
+        self.assertFalse(self.link.error)
+
+    def test_lap_landing_drift_cannot_move_reference_or_requalify_in_place(self):
+        path = self.prepare('track_lap')
+        parked = self.run_route('track_lap', path, self.lap_samples(p_offset=(-.006, 0., 0.)))
+        limit = LIMITS['car']['rest_pose_m']
+        for dx in np.linspace(0., limit - .0001, 12):
+            self.frame(parked + [dx, 0., 0.])
+            self.assertTrue(self.link.stopped())
+        outside = parked + [limit + .001, 0., 0.]
+        self.assertTrue(track.at_start(outside))
+        self.frame(outside)
+        self.assertFalse(self.link.stopped())
+        self.hold(outside)
+        self.assertFalse(self.link.snapshot()['lap_complete'])
+        self.frame(parked)
+        self.assertFalse(self.link.stopped())
+        self.hold(parked)
+        self.assertTrue(self.link.snapshot()['lap_complete'])
+
+    def test_lap_abort_can_verify_stop_away_from_landing_reference(self):
+        path = self.prepare('track_lap')
+        parked = self.run_route('track_lap', path, self.lap_samples())
+        shifted = parked + [.03, 0., 0.]
+        self.frame(shifted)
+        self.assertFalse(self.link.stopped())
+        self.clock.sleep.side_effect = lambda _: self.frame(shifted)
+        self.assertTrue(self.link.stop_and_verify()[0])
+        self.assertTrue(self.link.stopped())
+        self.assertFalse(self.link.snapshot()['lap_complete'])
+        self.link.reset_trip()
+        self.assertIsNone(self.link.parked)
+
     def test_grid_pq_correction_and_final_only_parking(self):
         self.map_msg['header']['frame_id'] = ''
         self.link.observe(GRID, self.map_msg, self.now)
@@ -491,8 +543,7 @@ class TrackMotionTests(unittest.TestCase):
         self.assertTrue(self.link.report['samples'])
 
     def test_q_fault_never_releases_return_leg(self):
-        for fault, reason in [('stale', '提前报告到达'),
-                              ('bad_yaw', '停车误差'), ('obstacle', '激光障碍')]:
+        for fault, reason in [('bad_yaw', '停车误差'), ('obstacle', '激光障碍')]:
             with self.subTest(fault=fault):
                 self.link.reset_trip()
                 self.published.clear()
@@ -596,12 +647,67 @@ class TrackMotionTests(unittest.TestCase):
         self.assertEqual(seen, ['PB', 'BC', 'CQ', 'QD', 'DA', 'AP'])
         self.assertAlmostEqual(position.progress, 1.)
 
-    def test_unexpected_arrival_blocks_return(self):
+    def test_premature_arrival_waits_for_a_new_report_then_finishes(self):
         path = self.prepare('track_lap')
-        with self.assertRaisesRegex(MotionError, '提前报告到达'):
-            self.run_route('track_lap', path, [(track.START, .02)])
-        self.assertFalse(self.link.snapshot()['lap_complete'])
-        self.assertEqual(len(self.published), 1)
+        def samples():
+            yield track.START, .02
+            self.link.observe(NAV, dict(status=2, x=track.Q[0], y=track.Q[1]), self.now)
+            self.assertFalse(self.link.arrived or self.link.error or self.link.snapshot()['lap_complete'])
+            self.assertEqual(len(self.published), 1)
+            yield from self.lap_samples()
+        self.run_route('track_lap', path, samples())
+        self.assertTrue(self.link.snapshot()['lap_complete'])
+        self.assertEqual(len(self.published), 2)
+        warnings = self.link.report['warnings']
+        self.assertEqual({item['metric'] for item in warnings}, {'arrival_distance', 'arrival_remaining'})
+        for item in warnings:
+            self.assertEqual((item['code'], item['source'], item['unit']), ('W02', 'M21', 'm'))
+            self.assertEqual(item['limit'], LIMITS['car']['arrival_distance_m'])
+            self.assertGreater(item['peak'], item['limit'])
+
+    def test_stale_arrival_during_correction_does_not_latch_a_fault(self):
+        path = self.prepare('track_lap')
+        self.run_route('track_lap', path, self.lap_samples((0., 0., .22), fault='stale'))
+        self.assertTrue(self.link.snapshot()['lap_complete'])
+        self.assertFalse(self.link.error)
+        event, = self.link.report['warnings']
+        self.assertEqual((event['source'], event['metric']), ('M21', 'arrival_state'))
+
+    def test_arrival_echo_is_scoped_to_point_goals_and_keeps_peak(self):
+        self.hold(track.START + [.3, 0., 0.])
+        self.prepare('track_start')
+        link = self.link
+        link.sent = link.active = True
+        link.sent_at = link.motion_at = self.now
+        link.route_progress.s = link.route_progress.length
+        link.latest[POSE] = self.now, track.START.copy()
+        for error in (.21, .12):
+            link.observe(NAV, dict(status=2, x=link.goal[0]+error, y=link.goal[1]), self.now)
+            self.assertFalse(link.arrived)
+            self.assertFalse(link.error)
+        row, = link.snapshot()['warnings']
+        self.assertEqual((row['code'], row['source'], row['metric'], row['unit'], row['count']),
+                         ('W02', 'M21', 'arrival_target', 'm', 2))
+        self.assertAlmostEqual(row['peak'], .21)
+        self.assertAlmostEqual(row['actual'], .12)
+        self.assertEqual(row['limit'], LIMITS['car']['arrival_target_m'])
+        link.observe(NAV, dict(status=2, x=link.goal[0], y=link.goal[1]), self.now)
+        self.assertTrue(link.arrived)
+
+    def test_track_prepare_refusal_carries_this_lease_only(self):
+        node = self.make_node()
+        self.link.require_pnc = Mock()
+        req = SimpleNamespace(mode='track_lap', distance=track.LENGTH, lease_id='fixture#1')
+        grid = self.link.latest[GRID][1]
+        self.link.latest[GRID] = self.now, (track.POINTS[45:46, :2], grid[1], grid[2])
+        reply = node._prepare_motion(req)
+        self.assertFalse(reply.success)
+        report = json.loads(reply.report_json)
+        self.assertEqual((report['lease_id'], report['mode']), ('fixture#1', 'track_lap'))
+        self.assertEqual(report['clearance_hit']['source'], 'grid')
+        self.assertAlmostEqual(report['clearance_hit']['min_dist_m'], 0.)
+        req.distance = 0.
+        self.assertFalse(node._prepare_motion(req).report_json)
 
     def test_waiting_lap_keeps_watching_far_bend_and_latches_errors(self):
         path = self.prepare('track_lap')
@@ -613,6 +719,7 @@ class TrackMotionTests(unittest.TestCase):
         self.link.latest[SCAN] = (self.now, laser[None])
         self.link.check_waiting_lap()
         self.assertIn('实时激光障碍', self.link.snapshot()['error'])
+        self.assertEqual(self.link.snapshot()['waiting_clearance_hit']['source'], 'scan')
         self.frame(track.START)
         self.link.check_waiting_lap()
         with self.assertRaisesRegex(MotionError, '激光障碍'):
@@ -620,6 +727,7 @@ class TrackMotionTests(unittest.TestCase):
         self.assertFalse(self.published)
         self.assertTrue(self.link.stop_and_verify()[0])
         self.assertFalse(self.link.snapshot()['track_phase'])
+        self.assertIsNone(self.link.snapshot()['waiting_clearance_hit'])
         self.prepare('track_lap')
         self.link.latest[LOC] = (self.now, dict(data=1))
         self.link.check_waiting_lap()
@@ -748,6 +856,8 @@ class TrackMotionTests(unittest.TestCase):
 
     def test_waiting_lease_renewal_and_watchdog_with_noetic_adapter(self):
         node = self.make_node()
+
+        self.link.require_pnc = Mock()
 
         def prepare(lease_id):
             return node._prepare_motion(SimpleNamespace(mode='track_lap', distance=track.LENGTH, lease_id=lease_id))

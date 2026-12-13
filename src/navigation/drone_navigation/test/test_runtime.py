@@ -274,6 +274,19 @@ class RuntimeTests(unittest.TestCase):
                 g.fail('secondary', 'E06')
                 self.assertIs(g.error_event, event)
 
+    def test_follow_first_frame_uses_configured_command_timeout(self):
+        from drone_navigation import gateway
+        g = self.running_gateway(np.eye(3), np.zeros(3))
+        g.on_cmd(self.command((0., 0., 1.)))
+        g.last_clock = g.clock_at = self.now
+        g.running, g.roof_follow, g.follow_started_at = False, True, self.now - .24
+        with patch.object(gateway, 'NAV', dict(gateway.NAV, command_timeout_s=.21)):
+            g.tick()
+        self.assertEqual(g.error_code, 'E08')
+        metric, = g.error_event['metrics']
+        self.assertEqual((metric['metric'], metric['limit']), ('first_command_wait', .21))
+        self.assertAlmostEqual(metric['excess'], .03)
+
     def test_heartbeat_revoke_is_not_a_timeout(self):
         for age in (None, .73):
             g = self.gateway()

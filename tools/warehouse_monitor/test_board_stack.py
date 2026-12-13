@@ -321,8 +321,9 @@ class BoardStackTests(unittest.TestCase):
         task = task_for(self.data, task_id, self.data["maps"][vertical_profile.MAP]["key"])
         spec = task["carTrack"]
         self.assertEqual(spec['labels'], 'PBCQDAP')
-        self.assertEqual(spec['points'][0][:2], [1.3, .85])
-        self.assertEqual(spec['points'][69][:2], [.45, 1.2])
+        self.assertEqual(spec['track_id'], 'tether_test6-grid-PQ-v2')
+        self.assertEqual([round(v, 3) for v in spec['points'][0][:2]], [1.149, .712])
+        self.assertEqual([round(v, 3) for v in spec['points'][69][:2]], [.691, 1.368])
         self.assertTrue(task["attachOnly"])
         self.assertNotIn("carModes", task)
         self.assertEqual(board_stack.verify_base_for_task(task_id, _fake_running_modules("tether_test2_base")),
@@ -339,7 +340,9 @@ class BoardStackTests(unittest.TestCase):
                      track=dict(run_seq=5, stage="APPROACH", track_id=spec["track_id"], ready=False),
                      car_motion=dict(online=True, map_ok=True, map_id=spec["map_id"], track_id=spec["track_id"],
                                      localized=True, stopped=True, stop_confirmed=True, drive_mode_ok=True,
-                                     state="STOPPED", track_phase="track_lap", allow_landing=False))
+                                     state="STOPPED", track_phase="track_lap", allow_landing=False,
+                                     path_backend="orange", pnc=dict(ready=True, owned=True, mode="full",
+                                                                    laser_only=False, track_id=spec["track_id"])))
 
         def stage(**overrides):
             return p.stage(task, dict(state, **overrides), False, task["fixedParameters"])[0]
@@ -351,6 +354,12 @@ class BoardStackTests(unittest.TestCase):
         self.assertNotEqual(stage(), "wait_arm")
         state["track"].update(stage="WAIT_ARM", ready=True, xy_error_m=.02)
         self.assertEqual(stage(), "wait_arm")
+        pnc = state["car_motion"]["pnc"]
+        pnc.update(mode="laser", laser_only=True)
+        self.assertEqual(stage(), "wait_arm")
+        for change in (dict(mode="car"), dict(mode=None), dict(laser_only=False), dict(owned=False), dict(ready=False)):
+            with self.subTest(pnc=change):
+                self.assertNotEqual(stage(car_motion=dict(state["car_motion"], pnc=dict(pnc, **change))), "wait_arm")
         for change in (dict(ground=False), dict(mode="OFFBOARD"), dict(ready=False), dict(track={}),
                        dict(gateway=dict(run_seq=4)), dict(track=dict(state["track"], run_seq=4)),
                        dict(track=dict(state["track"], track_id="old")), dict(track=dict(state["track"], ready=False)),
@@ -371,8 +380,16 @@ class BoardStackTests(unittest.TestCase):
             self.assertIn(segment + ' · ' + leg[-1] + ' 点补位或对向',
                           p._track_stage(task, dict(state, car_motion=car))[1])
         self.assertNotIn("20 mm", p._track_stage(task, dict(state, track=dict(state["track"], xy_error_m=None)))[1])
+        state["track"].update(stage="RECHECK")
+        self.assertIn("尚未发车", p._track_stage(task, state)[1])
+        state["track"].update(stage="HOLD", hold_reason="起飞复核未确认")
+        self.assertIn("等待人工处置", p._track_stage(task, state)[1])
         state["track"].update(stage="LANDING")
         self.assertIn("慢降", p._track_stage(task, state)[1])
+        state["track"].update(landing_attempt=1, recovering=True)
+        self.assertIn("重新对准", p._track_stage(task, state)[1])
+        state["track"].update(landing_attempt=2, recovering=False)
+        self.assertIn("第 2 次慢降", p._track_stage(task, state)[1])
         p.collect(["tether_test6 终止：停车未确认"])
         self.assertEqual(stage(), "action_done")
         self.assertIn("停车未确认", p.vertical_error)
@@ -448,6 +465,10 @@ class BoardStackTests(unittest.TestCase):
         self.assertEqual(load_track(self.root, "tether_test7")["grid"], load_track(self.root, "tether_test6")["grid"])
         lap = config / "tether_test6.json"
         data = json.loads(lap.read_text())
+        lap.write_text(json.dumps(dict(data, track_id='tether_test6-grid-PQ-v1')))
+        with self.assertRaisesRegex(ValueError, '版本'):
+            load_track(self.root, 'tether_test6')
+        self.assertEqual(load_track(self.root, 'tether_test7')['grid'], data['grid'])
         data["grid"]["data"][0] = 0 if data["grid"]["data"][0] else 100
         lap.write_text(json.dumps(data))
         with self.assertRaisesRegex(ValueError, "车图指纹"):

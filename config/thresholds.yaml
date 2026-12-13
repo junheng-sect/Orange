@@ -45,8 +45,8 @@ navigation:
   short_xy_m: 0.04             # P08 短目标位置
   short_speed_mps: 0.05       # P07/P08 短目标速度
   roof_short_speed_mps: 0.08  # P08 车顶短目标
-  settle_s: 1.0                # P08 航点停稳
-  settle_yaw_deg: 5.0          # P08 航点航向
+  settle_s: 1.0                # P08/D27 航点停稳
+  settle_yaw_deg: 5.0          # P08/D27 航点航向
   start_drift_m: 0.10          # P19 起步漂移
   course_speed_mps: 0.15       # P20 判断速度
   trajectory_jump_m: 0.04      # P26 参考瞬跳
@@ -62,16 +62,17 @@ navigation:
   alignment_timeout_s: 10.0    # D27 到点提示
   segment_timeout_s: 125.0     # D26 单目标动作提醒
 follow:
+  ground_speed_mps: 0.10       # W02/F01 地面速度超限，等待复核，不中止
+  initial_yaw_deg: 5.0         # W02/F01 初始航向差超限，等待重新采样
+  dispatch_settle_s: 0.20      # W01/D27 发车前连续对准时长
+  dispatch_timeout_s: 3.0      # W01/D27 发车前对准等待提醒，继续等待
   carry_xy_m: 0.05             # F06/F07 载机水平偏差
   carry_z_m: 0.10              # F06/F07 载机高度偏差
   carry_yaw_deg: 5.0           # F06/F07 载机航向偏差
   bridge_timeout_s: 2.0        # F20 车桥状态
-  hover_xy_m: 0.15             # S04/S25 等待车跟进
-  hover_speed_mps: 0.20        # S04/S25 等待车跟进
   xy_error_m: 0.20             # F25 水平跟随误差
   yaw_error_deg: 15.0          # F25 机车相对航向
   yaw_rate_dps: 30.0           # F25 航向限速
-  cruise_yaw_deg: 8.0          # F16 巡航航向
   pose_age_s: 0.35             # F04/F20/F21 车机遥测
   pose_twist_skew_s: 0.12      # F22 插值配对
   head_skew_s: 0.22            # F23 最新源戳差
@@ -83,7 +84,7 @@ follow:
   park_speed_mps: 0.01         # F29/G16 参考速度
   park_error_m: 0.015          # F29 参考位置
   park_timeout_s: 10.0         # F29 等待提示
-  handoff_timeout_s: 1.5       # F29 随动交接
+  handoff_timeout_s: 1.5       # F19/F29 随动交接
   departure_m: 0.02            # F18/F19 发车起点
   departure_deg: 2.0           # F18/F19 发车航向
 takeoff:
@@ -171,12 +172,14 @@ car:
   action_sync_s: 1.0           # M27 动作完成后的状态等待
   path_points: 512             # M07 厂家路径长度
   path_endpoint_m: 0.08        # M07 路径两端
-  station_xy_m: 0.05          # M21 车位误差
-  station_yaw_deg: 5.0        # M21 车位航向
+  arrival_distance_m: 0.18     # W02/M21 距目标或剩余路径过长，丢弃该次回报，继续监护
+  arrival_target_m: 0.10       # W02/M21 单目标回报水平差过大，等待下一次回报
+  station_xy_m: 0.05          # M23 最终车位误差
+  station_yaw_deg: 5.0        # M23 最终车位航向
   correction_limit_m: 0.08    # M22 补位半径
   scan_status_age_s: 0.50     # M26 扫码租约状态
-  rest_pose_m: 0.015          # M04 静止参考
-  rest_yaw_deg: 2.0           # M04 静止航向
+  rest_pose_m: 0.015          # M04 静止位置，test6 回 P 复核后固定以实测停车位置为准
+  rest_yaw_deg: 2.0           # M04 静止航向，与静止位置使用同一参考帧
   rest_speed_mps: 0.01        # M04 停车线速度
   rest_yaw_rate_radps: 0.05   # M04 停车角速度
   max_grid_resolution_m: 0.10 # M09 栅格分辨率
@@ -201,13 +204,13 @@ readiness:
   track_age_s: 0.65            # A14 路线任务状态
   reloc_age_s: 2.5             # A14 定位和普通车状态
   connect_s: 15.0              # D01 飞控连接
-  service_wait_s: 10.0         # D01/F09 服务可用
+  service_wait_s: 10.0         # D01/F09 服务可用及固定路线归位预检等待
   configure_wait_s: 5.0        # D04 装参及重定位回读
   short_start_s: 2.0           # D24 短航段停稳
   carry_wait_s: 3.0            # F02 归位前数据
   grid_warmup_s: 5.0           # F11 走廊净空预热
-  grid_poll_s: 0.20            # F12 等待解锁复查
-  grid_response_s: 0.50        # F12 净空结果等待
+  grid_poll_s: 0.20            # F12/F18 等待解锁或发车前净空复查
+  grid_response_s: 0.50        # F12/F18 净空复核响应有效期
   ground_motion_m: 0.05        # F14 静止位移
   ground_yaw_deg: 5.0          # F14 静止航向
   startup_s: 60.0              # D02 就绪等待
@@ -229,7 +232,6 @@ inspection:
   route_timeout_s: 240.0       # S27 巡检路线
   recovery_s: 5.0              # S27 停稳窗口
   hold_speed_mps: 0.10         # S26 稳定速度
-  hold_warning_mps: 0.15       # S26 提示速度
   min_frames: 3               # S16 每点观测
   sample_variation_m: 0.10    # S17 标签位置离散
   settle_s: 0.25              # S20 取帧等待

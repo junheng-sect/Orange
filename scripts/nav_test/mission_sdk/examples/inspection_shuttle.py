@@ -29,8 +29,6 @@ from vertical_profile import LIMITS
 ROOF_XY_TOL = LIMITS['roof_landing']['alignment_xy_m']
 ROOF_SETTLE_S = LIMITS['roof_landing']['alignment_duration_s']
 HOVER_SPEED_LIMIT = LIMITS['roof_landing']['alignment_speed_mps']
-FOLLOW_XY_TOL = LIMITS['follow']['hover_xy_m']
-FOLLOW_SPEED_LIMIT = LIMITS['follow']['hover_speed_mps']
 WAYPOINT_SAMPLE_TIMEOUT_S = 5.0
 
 

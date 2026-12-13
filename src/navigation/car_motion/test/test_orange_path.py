@@ -1,0 +1,276 @@
+"""No hardware or car management RPC. Test the real v2 adapter with a synthetic socket."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+import test_car_motion as harness
+from car_motion import orange_path as wire, track
+from car_motion.orange_owner import Owner, command
+from car_motion.m65_core import CarClearanceStop, MotionError, GOAL, CUSTOM_PATH
+from orange_gates.events import clearance_event
+
+
+class TestOrangePath(unittest.TestCase):
+    def setUp(self):
+        self.h = harness.TrackMotionTests()
+        self.h.setUp()
+        self.addCleanup(self.h.doCleanups)
+        self.link = self.h.link
+        self.link.lap_backend = 'orange'
+        self.key = 'e'*16
+        self.link.orange = wire.Session(self.key, 'full')
+        self.link.pnc_owner = True
+        self.seq = 0
+        self.status('IDLE')
+
+    def status(self, state, **kw):
+        self.seq += 1
+        packet = dict(id=self.link.orange.sid, seq=self.seq, state=state, ready='', drive=True,
+                      laser_only=self.link.orange.laser_only, map_ok=True, walls_ok=True, floor_ok=True,
+                      stopped=state not in ('TRACKING', 'PENDING'))
+        self.link.observe(wire.STATUS, dict(data=json.dumps(dict(packet, **kw))), self.h.now)
+
+    def start(self):
+        self.h.prepare('track_lap')
+        self.link.sent, self.link.sent_at = True, self.h.now
+        self.link.report.update(legs=[])
+        self.link._start_leg(False, lambda: None)
+        self.assertEqual(self.h.published[0]['topic'], wire.PATH)
+
+    def test_timeout_wrong_session_duplicate_echo(self):
+        self.start()
+        session = self.link.orange
+        self.status('PENDING')
+        sent = Mock()
+        self.assertFalse(session.tick(self.h.now, sent))
+        self.status('PENDING', seq=self.seq-1)
+        self.status('ARRIVED', id='earlier')
+        session.tick(self.h.now, sent)
+        sent.assert_called_once()
+        with self.assertRaisesRegex(ValueError, '超时'):
+            session.tick(self.h.now+2., sent)
+        self.link.observe(wire.PATH, self.h.published[0]['msg'], self.h.now)
+        self.assertIn('重复', self.link.error)
+        self.status('TRACKING', id='other')
+        self.assertIn('其他行车会话', self.link.error)
+        self.assertNotIn(self.key, json.dumps(self.link.report))
+
+    def test_held_explicit_resume_requires_lease_and_stationary_feedback(self):
+        self.start()
+        self.status('HELD')
+        node = self.h.make_node()
+        self.assertFalse(node._resume_path(None).success)
+        node.lease_active = True
+        node.lease_last_at = self.h.now
+        node.lease_timeout_s = .8
+        with patch('car_motion.node.time', self.h.clock):
+            self.assertTrue(node._resume_path(None).success)
+            self.assertEqual(self.h.published[-1]['topic'], wire.RESUME)
+            self.h.frame(track.START, .10)
+            self.assertFalse(node._resume_path(None).success)
+        self.assertEqual(sum(m['topic'] == wire.RESUME for m in self.h.published), 1)
+
+    def test_q_bad_heading_cannot_start_return_or_correction(self):
+        self.start()
+        with self.assertRaisesRegex(MotionError, '禁止厂家补位'):
+            self.link._station_ready(track.Q+[0, 0, .2], lambda: None)
+        self.assertEqual([m['topic'] for m in self.h.published], [wire.PATH])
+        self.assertFalse(self.link.snapshot()['lap_complete'])
+
+    def arrive_q(self):
+        self.start()
+        self.status('TRACKING')
+        for p in track.POINTS[1:track.Q_INDEX+1]:
+            self.h.frame(p, .1)
+        self.h.hold(track.Q)
+        self.status('ARRIVED')
+        for _ in range(9):
+            self.h.frame(track.Q)
+            self.status('ARRIVED', ready='other_activity')
+        self.h.frame(track.Q)
+        self.h.frame(track.Q)
+
+    def test_q_waits_for_current_ready_frame_without_creating_return_leg(self):
+        self.arrive_q()
+        self.assertTrue(self.link.orange.tick(self.h.now, self.link._send))
+        self.assertFalse(self.link._station_ready(track.Q, lambda: None))
+        self.status('ARRIVED', ready='other_activity')
+        self.assertFalse(self.link._station_ready(track.Q, lambda: None))
+        self.assertEqual(self.link.report['warnings'][0]['source'], 'M27')
+        self.assertEqual(self.link.report['goal_attempts'], 1)
+        self.assertEqual(len(self.link.report['legs']), 1)
+        self.assertEqual([m['topic'] for m in self.h.published], [wire.PATH])
+        first = self.link.orange.sid
+        self.h.frame(track.Q)
+        self.status('ARRIVED')
+        self.assertFalse(self.link._station_ready(track.Q, lambda: None))
+        self.assertNotEqual(self.link.orange.sid, first)
+        self.assertEqual(self.link.leg['name'], 'QDAP')
+        self.assertEqual([m['topic'] for m in self.h.published], [wire.PATH, wire.PATH])
+
+    def test_q_cannot_borrow_another_arrival_or_ignore_sensor_loss(self):
+        self.arrive_q()
+        self.status('ARRIVED', ready='camera_scan')
+        with self.assertRaisesRegex(MotionError, 'camera_scan'):
+            self.link._station_ready(track.Q, lambda: None)
+        self.status('ARRIVED', id='previous')
+        with self.assertRaisesRegex(MotionError, '会话不符'):
+            self.link._station_ready(track.Q, lambda: None)
+        self.assertEqual([m['topic'] for m in self.h.published], [wire.PATH])
+
+    def test_vendor_approach_stays_vendor(self):
+        self.h.hold(track.START-[.2, .1, 0])
+        path = self.h.prepare('track_start')
+        poses = np.linspace(self.link.start, track.START, 12)
+        self.h.run_route('track_start', path, ((p, .1) for p in poses))
+        self.assertEqual([m['topic'] for m in self.h.published], [GOAL])
+
+    def test_stop_does_not_replay_after_disconnect(self):
+        self.start()
+        self.link.connected = False
+        with patch.object(self.link, 'recover_stop_once', return_value=False):
+            self.assertFalse(self.link.stop_and_verify()[0])
+        self.assertTrue(self.link.stop_unconfirmed)
+        self.assertEqual(len(self.h.published), 1)
+
+    def test_confirmed_controller_failure_is_scoped_to_current_leg(self):
+        self.start()
+        self.status('FAULT', reason='heartbeat', id='other')
+        self.assertNotIn('pnc_fault', self.link.report)
+        self.status('FAULT', reason='heartbeat')
+        self.assertEqual(self.link.report['pnc_fault']['code'], 'E08')
+        self.assertEqual(self.link.snapshot()['pnc_fault']['code'], 'E08')
+        self.assertNotIn(self.key, json.dumps(self.link.report))
+
+    def test_fresh_challenge_wakes_guard_and_duplicate_cannot_feed(self):
+        self.start()
+        self.status('TRACKING', v=.14, w=-.34)
+        self.assertTrue(self.link.pnc_wake.is_set())
+        self.assertEqual([m['topic'] for m in self.h.published], [wire.PATH])
+        leg, send = self.link.leg, Mock()
+        self.link.orange.tick(self.h.now + .005, send, leg)
+        self.link.pnc_wake.clear()
+        self.status('TRACKING', seq=self.seq-1)
+        self.assertFalse(self.link.pnc_wake.is_set())
+        self.link.orange.tick(self.h.now + .025, send, leg)
+        send.assert_called_once()
+        self.h.frame(track.START)
+        self.status('TRACKING')
+        self.link.orange.tick(self.h.now + .005, send, leg)
+        self.assertEqual(leg['heartbeat_count'], 2)
+        self.assertAlmostEqual(leg['max_reply_delay_s'], .005)
+        self.assertAlmostEqual(leg['max_heartbeat_gap_s'], .2)
+        self.assertAlmostEqual(leg['peak_cmd_radps'], .34)
+
+    def test_fault_or_refused_session_needs_explicit_release(self):
+        for state in ('FAULT', 'REJECTED'):
+            self.status(state, reason='heartbeat')
+            with self.assertRaisesRegex(MotionError, '释放'):
+                self.link.require_pnc(True)
+
+    def test_brake_map_fault_e10(self):
+        path = self.h.prepare('track_lap')
+        def trigger(_):
+            self.status('FAULT', reason='brake_map')
+        self.link.pnc_wake.wait = trigger
+        with self.assertRaises(CarClearanceStop) as ctx:
+            self.link.navigate(track.LENGTH, lambda:None, prepared=('track_lap',path))
+        event = clearance_event(ctx.exception, 'ROUTE')
+        self.assertEqual((event['code'],event['source']), ('E10','M10'))
+        self.assertNotIn(CUSTOM_PATH, [m['topic'] for m in self.h.published])
+
+    def test_unloaded_session_never_enables_flight(self):
+        self.link.orange = wire.Session(self.key, 'car')
+        self.status('IDLE')
+        self.link.require_pnc(True)
+        with self.assertRaisesRegex(MotionError, '空车会话'):
+            self.link.require_pnc(False)
+        self.status('IDLE', ready='camera_scan')
+        self.assertFalse(self.link.pnc_status()['ready'])
+        self.link.orange = None
+        with self.assertRaises(MotionError):
+            self.h.prepare('track_lap')
+        self.assertFalse(self.h.published)
+
+    def test_supervised_laser_flight_is_explicit_and_requires_ground(self):
+        node = self.h.make_node()
+        node.prepared_route, node.stop_confirmed, node.status_period = None, True, .1
+        node.owner = Mock()
+        node.owner.path.exists.return_value = False
+        self.link.pnc_owner = False
+        node._ground_only = Mock(side_effect=MotionError('未着地'))
+        self.assertFalse(node._pnc_control('laser').success)
+        node._ground_only.assert_called_once_with(False)
+        node.owner.start.assert_not_called()
+        node.owner.start.return_value = wire.Session(self.key, 'laser')
+        node.owner.path.exists.return_value = True
+        node._ground_only.side_effect = None
+        with patch('car_motion.node.time', self.h.clock):
+            node.shutdown_event.wait = lambda _: self.status('IDLE')
+            self.assertTrue(node._pnc_control('laser').success)
+        node.owner.start.assert_called_once_with('laser')
+        self.link.require_pnc(False)
+        self.h.prepare('track_lap')
+        self.assertEqual(self.link.report['pnc_mode'], 'laser')
+        self.assertTrue(self.link.report['laser_only'])
+        self.status('IDLE', laser_only=False)
+        with self.assertRaises(MotionError):
+            self.link.require_pnc(False)
+        self.status('IDLE', ready='stale_sensor')
+        with self.assertRaises(MotionError):
+            self.link.require_pnc(False)
+        self.assertFalse(self.h.published)
+
+    def test_lifecycle_requires_ground_no_lease_and_no_movement(self):
+        node = self.h.make_node()
+        node.prepared_route, node.stop_confirmed, node.status_period = None, True, .1
+        node.owner = Mock()
+        node.owner.path.exists.return_value = False
+        node.owner.start.return_value = self.link.orange
+        node._ground_only = Mock(side_effect=MotionError('未着地'))
+        self.link.pnc_owner = False
+        self.assertFalse(node._pnc_control('full').success)
+        node.owner.start.assert_not_called()
+        node._ground_only.side_effect = None
+        node.owner.path.exists.return_value = True
+        with patch('car_motion.node.time', self.h.clock):
+            node.shutdown_event.wait = lambda _: self.status('IDLE')
+            result = node._pnc_control('full')
+            self.assertTrue(result.success, result.message)
+            self.assertTrue(self.link.pnc_status()['ready'])
+            node.lease_active = True
+            self.assertFalse(node._pnc_control('release').success)
+            node.lease_active = False
+            node.owner.path.exists.return_value = False
+            self.assertTrue(node._pnc_control('release').success)
+            node.owner.release.assert_called_once()
+        self.assertFalse(self.h.published)
+
+    def test_owner_never_retries_unknown_start_or_kills_by_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = Mock()
+            runner.return_value.run.side_effect = TimeoutError()
+            owner = Owner('ws://mock', runner, Path(tmp)/'receipt')
+            with self.assertRaises(RuntimeError):
+                owner.start('car')
+            with self.assertRaises(FileExistsError):
+                owner.start('car')
+            self.assertEqual(runner.return_value.run.call_count, 1)
+            self.assertEqual(owner.path.stat().st_mode & 0o777, 0o600)
+            runner.return_value.run.side_effect = None
+            runner.return_value.run.return_value = (0, 'TEST6_PNC_OK')
+            owner.release()
+            self.assertFalse(owner.path.exists())
+            self.assertTrue(owner.start('laser').laser_only)
+            self.assertFalse(owner.car_only())
+            owner.release()
+        self.assertIn('--supervised-laser-only', command(self.key, 'car'))
+        self.assertIn('--supervised-laser-only', command(self.key, 'laser'))
+        self.assertNotIn('--supervised-laser-only', command(self.key, 'full'))
+        self.assertIn('readlink', command(self.key, 'release'))
+        with self.assertRaises(ValueError):
+            command('bad', 'release')

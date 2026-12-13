@@ -433,7 +433,7 @@ class Gateway:
                 return SetRoofFollowResponse(True, 'roof follow enabled')
             if not self.roof_follow or self.cmd is None or not fresh(self.cmd, self.cmd_at, NAV['command_timeout_s']):
                 return SetRoofFollowResponse(False, 'active fresh roof reference required')
-            if np.linalg.norm(xyz(self.cmd.velocity)) > .01:
+            if np.linalg.norm(xyz(self.cmd.velocity)) > LIMITS['follow']['park_speed_mps']:
                 return SetRoofFollowResponse(False, 'roof reference is still moving')
             r, t = self.alignment.r, self.alignment.t
             self.hold_p = r @ xyz(self.cmd.position) + t
@@ -1049,9 +1049,10 @@ class Gateway:
                         measurement('clock_stall', 'ROS 时钟停滞', wall - self.clock_at, NAV['clock_timeout_s'], 's')], 'G09')
                 if self.running and not fresh(self.cmd, self.cmd_at, NAV['command_timeout_s']):
                     self.fail('trajectory command stale', 'E08', self._command_age(), 'G14')
-                if self.roof_follow and not self.running and wall-self.follow_started_at>.3:
+                if self.roof_follow and not self.running and wall-self.follow_started_at > NAV['command_timeout_s']:
                     self.fail('roof follow command missing', 'E08', [
-                        measurement('first_command_wait', '随动首帧等待', wall - self.follow_started_at, .3, 's')], 'G14')
+                        measurement('first_command_wait', '随动首帧等待', wall - self.follow_started_at,
+                                    NAV['command_timeout_s'], 's')], 'G14')
                 if not pxok:self._fail_estimate()
                 if self.land_state in LAND_ACTIVE and (self.ext is None or wall-self.ext_at>=LAND['feedback_age_s']):
                     self.fail('PX4 landed status stale during landing', 'E09',

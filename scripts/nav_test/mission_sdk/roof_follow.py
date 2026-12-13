@@ -32,8 +32,6 @@ HEAD_SKEW_DURATION = LIMITS['follow']['head_skew_duration_s']
 PERIOD = .02
 CLEARANCE_LEASE = LIMITS['navigation']['clearance_lease_s']
 TRACK_YAW_RATE = math.radians(LIMITS['follow']['yaw_rate_dps'])
-TRACK_YAW_ERROR = math.radians(LIMITS['follow']['yaw_error_deg'])
-TRACK_XY_ERROR = LIMITS['follow']['xy_error_m']
 TRACK_SAMPLE_COLUMNS = ['car_yaw_odom_rad', 'drone_yaw_odom_rad', 'yaw_reference_rad',
                         'relative_yaw_error_rad', 'xy_error_m', 'relative_z_m']
 
@@ -71,11 +69,18 @@ def roof_arc_step(transform, offset, yaw, twist, dt):
     return delta, roof_velocity(transform, offset, yaw + turn, twist)
 
 
+class TelemetryIssue(MissionAbort):
+    """Keep the failed check and its readings together even when older samples are selected."""
+    def __init__(self, source, reason, metric, actual=None, limit=None):
+        super().__init__(reason)
+        self.source, self.metric, self.actual, self.limit = source, metric, actual, limit
+
+
 def body_velocity(msg):
     v = msg.twist
     values = np.array([v.linear.x, v.linear.y, v.angular.z])
     if not np.isfinite(values).all():
-        raise MissionAbort('车速含无效数值')
+        raise TelemetryIssue('F24', '车速含无效数值', 'twist_invalid')
     return values
 
 
@@ -186,17 +191,36 @@ class RoofFollow:
                 self.input_times.update({name + '_stamp': stamp, name + '_age_s': now - stamp,
                                          name + '_receipt_age_s': time.monotonic() - receipt})
         st = self.status
-        if st is None or time.monotonic() - st[0] > LIMITS['follow']['bridge_timeout_s'] or not (
+        bridge_limit = LIMITS['follow']['bridge_timeout_s']
+        if st is not None:
+            bridge_age = time.monotonic() - st[0]
+            if bridge_age > bridge_limit:
+                raise TelemetryIssue('F21', '车桥状态过期', 'bridge_age', bridge_age, bridge_limit)
+        if st is None or not (
             st[1].get('valid') and st[1].get('clock') and st[1].get('drone_map_ok')
         ):
             raise MissionAbort('车桥地图、定位或对时失效')
         if st[1].get('calibration') != self.calibration:
             raise MissionAbort('车桥标定与本趟标定不一致')
-        if not all(items and is_msg_fresh(*items[-1], MAX_AGE) for items in (poses, twists)):
-            raise MissionAbort('车位姿或速度缺失/超过 0.35 s')
+        for name, items in (('pose', poses), ('twist', twists)):
+            if not items:
+                raise TelemetryIssue('F21', '车位姿或速度缺失', name + '_missing')
+            if not is_msg_fresh(*items[-1], MAX_AGE):
+                reason = '车位姿或速度时间戳无效或超过 %g s' % MAX_AGE
+                for suffix in ('_age_s', '_receipt_age_s'):
+                    key = name + suffix
+                    if self.input_times[key] > MAX_AGE and self.input_times[name + '_stamp'] > 0:
+                        raise TelemetryIssue('F21', reason, key, self.input_times[key], MAX_AGE)
+                future = -self.input_times[name + '_age_s']
+                if future > LIMITS['localization']['future_s']:
+                    raise TelemetryIssue('F21', reason, name + '_future', future, LIMITS['localization']['future_s'])
+                raise TelemetryIssue('F21', reason, name + '_stamp')
         if skew_since is not None and wall - skew_since >= HEAD_SKEW_DURATION:
             self.input_times['head_skew_duration_s'] = wall - skew_since
-            raise MissionAbort('车位姿与速度最新源戳持续偏斜')
+            self.input_times.update(head_skew_s=abs(self.input_times['pose_stamp'] - self.input_times['twist_stamp']),
+                                    head_skew_limit_s=HEAD_SKEW)
+            raise TelemetryIssue('F23', '车位姿与速度最新源戳持续偏斜', 'head_skew_duration',
+                                 wall - skew_since, HEAD_SKEW_DURATION)
 
         twist_stamps = [msg.header.stamp.to_sec() for msg, _ in twists]
 
@@ -206,17 +230,20 @@ class RoofFollow:
             paired = min(range(len(twists)), key=lambda i: abs(twist_stamps[i] - stamp))
             feed = min(range(len(twists)), key=lambda i: abs(twist_stamps[i] - when)) if live else paired
             age = when - stamp
-            pair_ok = abs(age) <= MAX_AGE and abs(twist_stamps[paired] - stamp) <= PAIR_SKEW
+            skew = abs(twist_stamps[paired] - stamp)
+            pair_ok = abs(age) <= MAX_AGE and skew <= PAIR_SKEW
             if live or not pair_ok:
                 self.input_times.update(query_stamp=when, selected_pose_stamp=stamp,
                                         selected_twist_stamp=twist_stamps[feed], paired_twist_stamp=twist_stamps[paired])
             if not pair_ok:
-                raise MissionAbort('车位姿与速度无法按源戳配对')
+                if abs(age) > MAX_AGE:
+                    raise TelemetryIssue('F22', '车位姿与查询时刻无法按源戳配对', 'pose_query_skew', abs(age), MAX_AGE)
+                raise TelemetryIssue('F22', '车位姿与速度无法按源戳配对', 'pose_twist_skew', skew, PAIR_SKEW)
             p = pose.pose
             local = self.car_map_from_world @ np.r_[xyz(p.position), 1.]
             yaw = wrap(yaw_of(p.orientation) + self.car_map_yaw)
             if not np.isfinite(np.r_[local, yaw]).all():
-                raise MissionAbort('车姿含无效数值')
+                raise TelemetryIssue('F24', '车姿含无效数值', 'pose_invalid')
             xy, cursor = local[:2], stamp
             velocity = body_velocity(twists[paired][0])
             if live or (self.track_heading and when >= stamp):
@@ -249,20 +276,10 @@ class RoofFollow:
         self._telemetry(now, now, home_z)
 
     def _telemetry_warning(self, error):
-        evidence = self.input_times.copy()
-        metric, actual, limit, unit = 'follow_telemetry', str(error), None, ''
-        if 'head_skew_duration_s' in evidence:
-            metric, actual, limit, unit = 'head_skew_duration', evidence['head_skew_duration_s'], HEAD_SKEW_DURATION, 's'
-        elif 'paired_twist_stamp' in evidence:
-            skew = abs(evidence['paired_twist_stamp'] - evidence['selected_pose_stamp'])
-            if skew > PAIR_SKEW:
-                metric, actual, limit, unit = 'pose_twist_skew', skew, PAIR_SKEW, 's'
-        else:
-            for key in ('pose_age_s', 'twist_age_s', 'pose_receipt_age_s', 'twist_receipt_age_s'):
-                if evidence.get(key, 0) > MAX_AGE:
-                    metric, actual, limit, unit = key, evidence[key], MAX_AGE, 's'
-                    break
-        self.drone.warn('F20', str(error), metric=metric, actual=actual, limit=limit, unit=unit, detail=evidence)
+        if not isinstance(error, TelemetryIssue):
+            error = TelemetryIssue('F20', str(error), 'follow_telemetry')
+        self.drone.warn(error.source, str(error), metric=error.metric, actual=error.actual,
+                        limit=error.limit, unit='s' if error.limit is not None else '', detail=self.input_times.copy())
 
     def check_carried(self, home_z):
         # Compare simultaneous estimates, including the direction of the
@@ -270,7 +287,13 @@ class RoofFollow:
         odom = self.drone.s.odom
         if not is_msg_fresh(odom, self.drone.s.odom_at, MAX_AGE):
             raise MissionAbort('载机归位期间飞机里程计过期')
-        _, sample = self._telemetry(rospy.Time.now().to_sec(), odom.header.stamp.to_sec(), home_z)
+        try:
+            _, sample = self._telemetry(rospy.Time.now().to_sec(), odom.header.stamp.to_sec(), home_z)
+        except MissionAbort as error:
+            self._telemetry_warning(error)
+            # Discard this precision sample. The independent vehicle guard and
+            # live swept-volume check still run on the same tick.
+            return False
         measured = xyz(odom.pose.pose.position)
         yaw = heading(self.car.car_from_odom[:3, :3], yaw_of(odom.pose.pose.orientation))
         self.input_times.update(carry_xy_m=float(np.linalg.norm(measured[:2] - sample[0][:2])),
@@ -281,9 +304,17 @@ class RoofFollow:
         if not self.carry_samples or stamp > self.carry_samples[-1][0]:
             self.carry_samples.append([stamp, self.input_times['carry_xy_m'],
                                        self.input_times['carry_z_m'], self.input_times['carry_yaw_deg']])
+        return True
 
     def start(self, home_z, yaw, axis, guard):
-        self.require_inputs(home_z)
+        while True:
+            try:
+                self.require_inputs(home_z)
+                break
+            except MissionAbort as error:
+                self._telemetry_warning(error)
+                guard()
+                time.sleep(PERIOD)
         run_seq = self.drone.s.get('gateway_status', 'run_seq')
         if type(run_seq) is not int:
             raise MissionAbort('网关没有本趟 run_seq')
@@ -299,6 +330,9 @@ class RoofFollow:
         reply = self.drone.service_call('set_roof_follow', self.set_mode, guard=guard,
                                         run_seq=run_seq, start=start, profile=self.profile)
         if not reply.success:
+            if getattr(self.drone, 'on_request_blocked', None) is not None:
+                self.drone.warn('F19' if start else 'G16', reply.message, metric='roof_follow_mode', actual='拒绝')
+                self.drone.request_blocked(reply.message)
             raise MissionAbort(reply.message)
 
     def finish(self, guard):

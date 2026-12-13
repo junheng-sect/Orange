@@ -19,26 +19,47 @@ PRIMARY = {source: code for code, (_, _, _, ids) in ERRORS.items() for source in
 AIRBORNE = frozenset(('TAKEOFF', 'ROUTE', 'HOVER', 'LAND_REQUEST', 'LANDING'))
 
 
+# Only explicit controller faults, never a pending start, a hold or an advisory timeout.
+PNC_FAULTS = MappingProxyType({
+    'brake_map': ('E10', 'M10'),
+    'other_command': ('E07', 'G06'), 'second_path': ('E07', 'G06'),
+    'heartbeat': ('E08', 'G08'), 'no_heartbeat': ('E08', 'G08'),
+    'output_unavailable': ('E08', 'G08'), 'control_gap': ('E08', 'G08'),
+    'control_overrun': ('E08', 'G08'),
+})
+
+
 def error_event(code, reason):
     if code not in ERRORS:
         raise ValueError('未注册的 ERROR 编号 ' + str(code))
     return dict(code=code, name=ERRORS[code][0], reason=reason)
 
-# Classification of the original review list, independent of runtime interlocks.
+
+def can_abort(code):
+    """Only an explicit, registered ERROR may request automatic termination.
+
+    A review source such as F27 is not, by itself, evidence of a fault.
+    """
+    return isinstance(code, str) and code in ERRORS
+
+
+# Warnings report a condition. The guarded action may still need fresh evidence.
+# M27 covers pending authorization. Loss of the confirmed P reference during
+# active test6 descent invalidates the landing target; it is not a retry warning.
 WARNS = MappingProxyType({
     'W01': ('阶段或动作超时', 'D23 D24 D26 D27 D29 F29 F31 F32 G17 M24 M29 P09 P18 P24 S27'),
-    'W02': ('阶段切换或控制请求被拒', 'D03 D16 D18 D20 D21 D22 D25 D28 F13 F18 F19 G07 G10 G16 G18 G19 G20 M03 M27 M28 S11 X20 X21'),
+    'W02': ('阶段切换或控制请求被拒', 'D03 D16 D18 D20 D21 D22 D25 D28 F01 F13 F18 F19 G07 G10 G16 G18 G19 G20 M03 M21 M27 M28 S11 X20 X21'),
     'W03': ('协同或参考链路退化', 'D07 D09 F20 F21 F22 F23 F24 F28 L10 L11 L15 L16 L17 M11 M13 M14 M25 M26'),
     'W04': ('绞盘通信或运行故障', 'J14 J15 J16'),
     'W05': ('载荷或数据落盘失败', 'O03 O07 S20 S22'),
 })
 INFOS = MappingProxyType({
-    'I01': ('关键未就绪阻塞', 'A07 A13 A17 D01 D02 D04 D05 D19 F01 F02 F08 F12 L12 M01 M02 M20'),
+    'I01': ('关键未就绪阻塞', 'A07 A13 A17 D01 D02 D04 D05 D19 F02 F08 F12 L12 M01 M02 M20'),
     'I02': ('人工接管或主动取消', 'D14 J17'),
     'I03': ('车顶慢降偏心重试', 'S09'),
 })
 OFFLINE_METRICS = frozenset(
-    'F06 F07 F14 F15 F16 F25 F26 G04 M05 M15 M16 M17 M18 M19 M21 M22 M23 P10 S02 S03 S04 S07 S24 S26 X17'.split())
+    'F06 F07 F14 F15 F16 F25 F26 G04 M05 M15 M16 M17 M18 M19 M22 M23 P10 S02 S03 S04 S07 S24 S26 X17'.split())
 WARN_BY_SOURCE = {src: code for code, (_, sources) in WARNS.items() for src in sources.split()}
 INFO_BY_SOURCE = {src: code for code, (_, sources) in INFOS.items() for src in sources.split()}
 

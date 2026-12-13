@@ -17,7 +17,6 @@ FINAL_HOLD = 2.
 ROUTE_TIMEOUT = LIMITS['inspection']['route_timeout_s']
 INSPECTION_RECOVERY_S = LIMITS['inspection']['recovery_s']
 INSPECTION_STABLE_SPEED = LIMITS['inspection']['hold_speed_mps']
-INSPECTION_ABORT_SPEED = LIMITS['inspection']['hold_warning_mps']
 
 
 def profile(config):

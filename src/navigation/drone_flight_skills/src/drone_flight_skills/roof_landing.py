@@ -88,7 +88,8 @@ class RoofLanding:
     def _align(self):
         self.drone.wait_settled(self.target, R['alignment_xy_m'], height_ref_z=self.target()[2],
                                 target_height=0., yaw_ref=self.yaw, seconds=R['alignment_duration_s'],
-                                speed_limit=R['alignment_speed_mps'], stopped=False, guard=self._guard)
+                                speed_limit=R['alignment_speed_mps'], yaw_limit_deg=R['alignment_yaw_deg'],
+                                stopped=False, guard=self._guard)
 
     def _recovery_guard(self, **options):
         self.ctx.guard(**options)
@@ -217,6 +218,7 @@ class RoofLanding:
 
     def _recover(self, entry, attempt):
         self.ctx.recovering = True
+        self.drone.recovering_roof = True
         self.failure_metrics = []
         session = self._pause_descent()
         entry.update(paused_wall=self._clock.time(), pause_session=session, pause_state=self.drone.snapshot())
@@ -240,6 +242,7 @@ class RoofLanding:
         self.drone.anchor_hold(self.target()[:2], self.start_yaw, guard=self._recovery_guard)
         self._wait(self._aligned, R['alignment_duration_s'], NAV['alignment_timeout_s'], reason)
         self.ctx.recovering = False
+        self.drone.recovering_roof = False
         entry['realigned_wall'] = self._clock.time()
 
     def run(self):
@@ -270,5 +273,6 @@ class RoofLanding:
                     entry.update(result='landed', end_wall=self._clock.time())
                     return True
         finally:
+            self.drone.recovering_roof = False
             self.ctx.recovering = False
             self.ctx.roof_landing = None

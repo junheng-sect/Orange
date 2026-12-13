@@ -96,6 +96,7 @@ for (const taskId of ['tether_test6','tether_test7']) test(taskId + ' 单屏显�
     name: m, state: 'RUNNING', lamp: 'ready', lampText: '就绪', detail: '实时状态正常', pids:[1234],
   }]));
   modules.car_motion.ros = {pose:track.points[0],mapId:track.map_id,
+    pathBackend:'orange', pnc:{owned:true, ready:true, state:'IDLE', mode:'full', laser_only:false, track_id:track.track_id},
     trackId:track.track_id, trackPhase:taskId === 'tether_test7' ? 'scan_transfer' : 'track_lap',
     stopped:true, stopConfirmed:true, state:'READY', driveModeOk:true, online:true};
   const stack = {enabled:true, online:true, readyProfiles:[attachProfile], profiles, modules, hasActiveTask:true};

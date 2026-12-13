@@ -35,6 +35,7 @@ except ImportError:
     WinchStatus = None
 
 from drone_navigation.core import Spline, rotation
+from orange_gates import LIMITS
 
 from map_cloud import display_map, sample
 from recording_status import module_quality
@@ -678,7 +679,9 @@ class Monitor:
             car_motion=dict(ok=cm_ok,
                             mapId=str(cm.get("map_id", "")) if cm else "",
                             pose=cm.get("pose_xyyaw") if (cm and cm.get("online") and cm.get("map_ok")
-                                                         and cm.get("localized") and now - self.car_motion_at < .65) else None,
+                                                         and cm.get("localized") and now - self.car_motion_at < LIMITS['readiness']['track_age_s']) else None,
+                            pnc=cm.get("pnc") if cm and now - self.car_motion_at < LIMITS['readiness']['track_age_s'] else None,
+                            pathBackend=cm.get("path_backend") if cm else None,
                             trackId=cm.get("track_id") if cm else None,
                             trackPhase=cm.get("track_phase") if cm else None,
                             segment=cm.get("segment") if cm else None,

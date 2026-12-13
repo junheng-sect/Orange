@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 
 from vertical_profile import roof_landing_description
-from vertical_profile import MAP, TETHER_TRACK, TETHER_TRACK_VALUES
+from vertical_profile import LIMITS, MAP, TETHER_TRACK, TETHER_TRACK_VALUES
 
 
 def main(argv=None):
@@ -29,10 +29,22 @@ def main(argv=None):
         for name, index in zip(data['labels'], data['breaks']):
             x, y, yaw = data['points'][index]
             print('%s  (%.3f, %.3f) m  %.1f°' % (name, x, y, math.degrees(yaw) % 360))
-        print('P → B → C → Q 停稳，Q → D → A → P 停稳。每站按需补位或对向一次，复核 5 cm / 5° / 2 s。')
+        car, follow = LIMITS['car'], LIMITS['follow']
+        print('原厂归位到 P。OrangePNC 须在地面单独准备，禁止自动切换厂家补位。')
+        print('空车可选有人监护纯激光' if args.car_only else
+              '载机默认激光和双深度，也可在地面明确选择载机监护纯激光。空车会话不能联飞，不自动降级。')
+        print('P → B → C → Q 停稳，Q → D → A → P 停稳。每站复核 %g cm / %g° / %g s。' %
+              (100 * car['station_xy_m'], car['station_yaw_deg'], car['stopped_s']))
+        print('厂家归位报到复核：距目标和剩余路径 ≤%g cm，单目标回报偏差 ≤%g cm。' %
+              (100 * car['arrival_distance_m'], 100 * car['arrival_target_m']))
+        if not args.car_only:
+            print('地面速度 ≤%g m/s，机车初始航向差 ≤%g°，发车前连续对准 %g s，等待 %g s 未对准则提醒。' %
+                  (follow['ground_speed_mps'], follow['initial_yaw_deg'],
+                   follow['dispatch_settle_s'], follow['dispatch_timeout_s']))
         print('空车归位 P → 分段行驶一圈 → 停车' if args.car_only else
-              '上锁随车归位 → 预检 → POSCTL 人工解锁 → 3 s 后起飞 0.70 m → 悬停 3 s → '
-              '随车转向一圈 → P 点停稳对准 → %.2f m/s 慢降 · %s' % (args.land_vel, roof_landing_description()))
+              '上锁随车归位 → 预检 → POSCTL 人工解锁 → %g s 后起飞 %.2f m → 悬停 %g s → '
+              '随车转向一圈 → P 点停稳对准 → %.2f m/s 慢降 · %s' %
+              (args.delay, args.height, args.hover, args.land_vel, roof_landing_description()))
         return 0
 
     import rospy

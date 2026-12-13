@@ -1,5 +1,5 @@
 import { baseDescription, baseName, baseNotice } from "./base_names.js";
-import { TRACK, isTrack, trackConfirm, paintTrackMap, paintTrackHint, stampTrack } from "./tether_track.js";
+import { TRACK, isTrack, trackConfirm, paintTrackMap, paintTrackHint, stampTrack, flightPncReady } from "./tether_track.js";
 import { paintRecording, recordingView, paintRecorderModule } from "./recording.js";
 import { createLogPages } from "./log_pages.js";
 import { getMapCatalog } from "./map_layers.js";
@@ -118,7 +118,7 @@ function paintStack() {
   const online = Boolean(stackSnap?.online);
   const job = stackSnap?.job;
   const target = job?.target;
-  const targetName = target === "all" ? "全部底座" : stackSnap?.modules?.[target]?.label || baseName(target);
+  const targetName = job?.action === "pnc" ? "OrangePNC" : target === "all" ? "全部底座" : stackSnap?.modules?.[target]?.label || baseName(target);
   const jobBadge = byId("stack-job-badge");
   if (job && JOB_BADGE[job.state]) {
     jobBadge.textContent = `${JOB_BADGE[job.state].text} · ${targetName}`;
@@ -381,6 +381,12 @@ function admission(task) {
     return [false, `需要「${baseName(profile)}」底座 · ${state?.detail || "尚未启动"}`, profile];
   }
   if (!stackSnap.canOperate) return [false, "等待底座空闲。"];
+  if (task.id === TRACK) {
+    const pnc = stackSnap.modules?.car_motion?.ros?.pnc;
+    if (pnc?.owned && pnc.mode === "car") return [false, "当前是空车会话。请先释放，再选择「载机 · 监护纯激光」或「载机 · 激光和双深度」并准备。"];
+    if (!flightPncReady(pnc, task.carTrack.track_id)) return [false,
+      pnc?.owned && pnc.reason ? "载机 OrangePNC 未就绪 · " + pnc.reason : "请在地面选择载机模式并准备本版 OrangePNC。"];
+  }
   if (state?.optional?.includes("recorder")) {
     return [true, `「${baseName(profile)}」飞行模块已就绪，录包未确认`];
   }
@@ -427,6 +433,25 @@ function paintMission() {
   const car = stackSnap?.modules?.car_motion?.ros;
   const poseCurrent = stackFresh && stackSnap?.online
     && (!isTrack(active?.taskId) || taskSnap.online && active.trackExpires > performance.now());
+  byId("pnc-panel").hidden = shownTask?.id !== TRACK;
+  if (shownTask?.id === TRACK) {
+    const pnc = poseCurrent ? car?.pnc : null;
+    const busy = offline || !stackFresh || !taskFresh || !stackSnap?.canOperate || !stackSnap?.online
+      || stackBusy || missionBusy || hasOutstandingTask() || !pnc;
+    const owned = pnc?.owned === true;
+    const mode = !owned ? "" : pnc.mode === "car" ? "空车纯激光" : pnc.mode === "laser"
+      ? "载机监护纯激光" : pnc.mode === "full" ? "载机激光和双深度" : "模式未确认，请释放后重新准备";
+    const backend = car?.pathBackend === "orange" ? "OrangePNC 绕圈" : "原厂归位";
+    const status = byId("pnc-status");
+    status.textContent = pnc ? [backend, mode, pnc.state, pnc.held ? "遇障停等，须手动恢复" :
+      pnc.ready ? "就绪" : pnc.reason].filter(Boolean).join(" · ") : "等待 M65 运动控制状态";
+    status.dataset.ready = String(Boolean(pnc?.ready));
+    if (owned && ["car", "laser", "full"].includes(pnc.mode)) byId("pnc-mode").value = pnc.mode;
+    byId("pnc-mode").disabled = busy || owned;
+    byId("pnc-prepare").disabled = busy || owned || !car?.stopped || !car.stopConfirmed
+      || pnc?.track_id !== shownTask.carTrack.track_id;
+    byId("pnc-release").disabled = busy || !owned || !car?.stopped || !car.stopConfirmed;
+  }
   paintTrackMap(shownTask?.carTrack, poseCurrent ? car : {mapId: car?.mapId});
   byId("mission-details-open").textContent = byId("track-map").hidden ? "任务详情"
     : shownTask.id === TRACK ? "跑道详情" : "扫码路线";
@@ -542,6 +567,7 @@ function buildMissionPayload(task) {
   };
   if (isAttached(task)) body.attachBase = true;
   if (task.carTrack) body.trackId = task.carTrack.track_id;
+  if (task.id === TRACK) body.pncMode = stackSnap.modules?.car_motion?.ros?.pnc?.mode;
   if (task.id === "test_indoor3_5") {
     const field = byId("mission-damper");
     if (!field.reportValidity()) return null;
@@ -784,6 +810,16 @@ export function createStack({ onUpdate: publish, onPreview }) {
   });
 
   const autoDialog = byId("mission-auto-dialog");
+  function pncAction(operation) {
+    if (form.selected()?.id !== TRACK) return;
+    const description = operation === "release" ? "确认任务已结束且车辆停稳，释放本次 OrangePNC？"
+      : operation === "car" ? "已移开飞机和拖缆，全高度净空已核对，现场有人监护急停。准备纯激光空车模式？本操作不发车。"
+      : operation === "laser" ? "载机监护纯激光不要求两路深度扫描。确认飞机着地上锁、小车停稳，已检查全高度净空和系留线，现场有人能立即急停？准备不发车。"
+      : "确认飞机着地上锁、小车停稳，准备激光和双深度模式？本操作不发车。";
+    if (window.confirm(description)) void runStackAction("pnc", {taskId: TRACK, operation, confirmed: true});
+  }
+  byId("pnc-prepare").addEventListener("click", () => pncAction(byId("pnc-mode").value));
+  byId("pnc-release").addEventListener("click", () => pncAction("release"));
   byId("btn-mission-dispatch").addEventListener("click", () => {
     const task = form.selected();
     if (missionBusy || !admission(task)[0]) return;
@@ -799,6 +835,7 @@ export function createStack({ onUpdate: publish, onPreview }) {
       : "独立运行，确认后等待上电，15 分钟内有效。";
     const details = [task.mission ? task.title : `${taskLabel(task)} · ${task.title}`];
     if (task.carTrack) details.push(trackConfirm(task.id));
+    if (body.pncMode === "laser") details.push("载机监护纯激光 · 小车不要求双深度，请确认全高度净空、系留线和现场急停监护。");
     if (task.id === "tether_test1") details.push("保持小车静止，上锁后先预收");
     if (task.id === "tether_test2") {
       details.push(`飞机先飞 ${body.vertical.distance} m，小车跟进 ${body.vertical.distance} m`);
@@ -828,6 +865,7 @@ export function createStack({ onUpdate: publish, onPreview }) {
     const body = pending.body;
     if (missionBusy || !admission(task)[0] || task.id !== body.taskId || nextRequestId !== body.id
         || body.trackId !== task.carTrack?.track_id
+        || (task.id === TRACK && body.pncMode !== stackSnap.modules?.car_motion?.ros?.pnc?.mode)
         || body.mapKey !== taskMapKey(task, catalogData) || Boolean(body.attachBase) !== isAttached(task)
         || (body.attachBase && pending.boot !== stackSnap.boot)) {
       reportMissionError("任务参数或运行条件已变化，请重新确认。");

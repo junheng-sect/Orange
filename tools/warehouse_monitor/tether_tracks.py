@@ -8,6 +8,8 @@ def load_track(workspace, task_id):
         raise ValueError("未知车机路线")
     config = workspace / "src/navigation/car_motion/config"
     track = json.loads((config / (task_id + ".json")).read_text())
+    if task_id == "tether_test6" and track.get("track_id") != "tether_test6-grid-PQ-v2":
+        raise ValueError("test6 跑道版本不符，请同步 v2")
     if task_id == "tether_test7":
         # P1 and P2 refer to the exact grid already stored with the test6 lap.
         lap = json.loads((config / "tether_test6.json").read_text())

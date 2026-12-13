@@ -216,12 +216,36 @@ class TrackWorkerTests(unittest.TestCase):
         self.observations(speed=.15)
         self.follow.poses.clear()
         self.run_ticks()
-        self.assertEqual(self.follow.drone.warn.call_args[0][0], 'F20')
+        self.assertEqual(self.follow.drone.warn.call_args[0][0], 'F21')
+        self.assertIsNone(self.follow.drone.warn.call_args.kwargs['actual'])
         self.follow.cancel.publish.assert_not_called()
         self.assertEqual(self.follow.command.publish.call_args[0][0].velocity.x, 0)
         self.observations(speed=.15)
         self.run_ticks(2)
         self.assertGreater(self.follow.command.publish.call_args[0][0].velocity.x, 0)
+
+    def test_carried_sample_recovers_after_missing_telemetry(self):
+        self.observations()
+        self.follow.poses.clear()
+        self.assertFalse(self.follow.check_carried(.7))
+        self.assertEqual(self.follow.drone.warn.call_args.args[0], 'F21')
+        self.assertFalse(self.follow.carry_samples)
+        self.observations()
+        self.assertTrue(self.follow.check_carried(.7))
+        self.assertEqual(len(self.follow.carry_samples), 1)
+        self.follow.cancel.publish.assert_not_called()
+
+    def test_pairing_warning_preserves_selected_stamps_and_limit(self):
+        from orange_gates import LIMITS
+        self.observations()
+        self.follow.twists[-1][0].header.stamp = rospy.Time.from_sec(self.now - .16)
+        self.run_ticks()
+        warning = self.follow.drone.warn.call_args
+        self.assertEqual(warning.args[0], 'F22')
+        self.assertEqual(warning.kwargs['metric'], 'pose_twist_skew')
+        self.assertAlmostEqual(warning.kwargs['actual'], .16)
+        self.assertEqual(warning.kwargs['limit'], LIMITS['follow']['pose_twist_skew_s'])
+        self.follow.cancel.publish.assert_not_called()
 
     def test_e10_cannot_resume_by_telemetry(self):
         self.observations(speed=.15)

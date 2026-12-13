@@ -37,7 +37,7 @@ CONTINUOUS_FOLLOW_PARAMETERS = {
     'hover': dict(default=2., min=0., max=30., label='起飞悬停', unit='s'),
     'land_vel': dict(vertical_profile.FOLLOW_PARAMETERS['land_vel']),
 }
-OPTIONAL_SUBMIT_FIELDS = {"damperDeg", "vertical", "attachBase", "follow", "skipPrewind", "scanSaveFrames", "carMode", "trackId"}
+OPTIONAL_SUBMIT_FIELDS = {"damperDeg", "vertical", "attachBase", "follow", "skipPrewind", "scanSaveFrames", "carMode", "trackId", "pncMode"}
 
 
 def _log_time():
@@ -120,10 +120,12 @@ def catalog(root, cache=None, board=False):
     else:
         data['tasks'].append(dict(id=vertical_profile.TETHER_TRACK, label='系流test6', title='固定跑道车机随动',
                                   mapId=vertical_profile.MAP, automatic=True, fixed=False, points=[], stops=[],
-                                  attachProfile='tether_test2_base', attachOnly=True, hover=3., delay=3.,
+                                  attachProfile='tether_test2_base', attachOnly=True,
+                                  hover=vertical_profile.TETHER_TRACK_VALUES['hover'],
+                                  delay=vertical_profile.TETHER_TRACK_VALUES['delay'],
                                   carTrack=track, fixedParameters=vertical_profile.TETHER_TRACK_VALUES,
                                   route='上锁驶到 P，人工解锁后升至车顶上方 0.70 m，悬停 3 s 后随车经 B、C 到 Q 停稳',
-                                  finish='经 D、A 回 P。两站按需补位或对向一次，P 点停稳并对准车顶后慢降上锁'))
+                                  finish='OrangePNC 经 D、A 回 P，两站独立停稳确认，回 P 对准车顶后慢降上锁'))
     try:
         transfer = load_track(root.parents[1], vertical_profile.TETHER_SCAN_SYNC)
     except (OSError, ValueError, KeyError, TypeError) as error:
@@ -172,6 +174,8 @@ def task_for(data, task_id, map_key):
 
 
 def check_track(body, task):
+    if 'pncMode' in body and (task['id'] != vertical_profile.TETHER_TRACK or body['pncMode'] not in ('full', 'laser')):
+        raise ValueError('仅系留 test6 接受载机 OrangePNC 模式')
     if task['id'] in TRACK_TASKS:
         if body.get('trackId') != task['carTrack']['track_id']:
             raise ValueError(task['label'] + ' 路线版本不匹配，请核对车图和任务配置')
@@ -349,7 +353,7 @@ class Dispatch:
                 board = dict(board, active=live)
             return dict(request={key: val for key, val in self.request.items()
                                  if key in {"id", "taskId", "mapKey", "state", "message", "expiresAt",
-                                            "vertical", "attachBase", "follow", "skipPrewind", "scanSaveFrames", "carMode", "trackId"}}
+                                            "vertical", "attachBase", "follow", "skipPrewind", "scanSaveFrames", "carMode", "trackId", "pncMode"}}
                                 if self.request else None,
                         board=board, online=self.online, enabled=True, logs=logs)
 
@@ -376,7 +380,7 @@ class Dispatch:
                 raise ValueError("电脑缓存与任务绑定的 PCD 不匹配，请同步该地图")
         with self.lock:
             if self.request and self.request["id"] == body["id"]:
-                if (any(self.request.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "damperDeg", "vertical", "follow", "scanSaveFrames", "carMode", "trackId"))
+                if (any(self.request.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "damperDeg", "vertical", "follow", "scanSaveFrames", "carMode", "trackId", "pncMode"))
                         or bool(self.request.get("attachBase", False)) != bool(body.get("attachBase", False))
                         or bool(self.request.get("skipPrewind", False)) != bool(body.get("skipPrewind", False))):
                     raise TaskConflict("请求 ID 已用于另一任务")
@@ -398,6 +402,11 @@ class Dispatch:
             if (not stack.get("online") or not stack.get("boot") or not stack.get("canOperate")
                     or task['attachProfile'] not in (stack.get("readyProfiles") or [])):
                 raise TaskConflict("附着派发需要在线且空闲的就绪底座；未排队，请刷新后重新确认")
+            if task['id'] == vertical_profile.TETHER_TRACK:
+                car = ((stack.get('modules') or {}).get('car_motion') or {}).get('ros') or {}
+                pnc = car.get('pnc') or {}
+                if not vertical_profile.flight_pnc_ready(pnc, task['carTrack']['track_id'], body.get('pncMode', 'full')):
+                    raise TaskConflict('请在地面准备与本趟确认一致的 OrangePNC 载机模式')
             base_map = (stack.get("profileStates") or {}).get(task["attachProfile"], {}).get("mapId")
             if task["mapId"] is not None and base_map is not None and base_map != task["mapId"]:
                 raise TaskConflict(f"底座地图 {base_map} 与任务地图 {task['mapId']} 不匹配")

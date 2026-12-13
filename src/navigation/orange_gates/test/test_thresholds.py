@@ -8,10 +8,18 @@ from pathlib import Path
 from orange_gates import SOURCE, DIGEST, LIMITS, load, snapshot, verify_digest
 from orange_gates.events import (WarnTracker, build_fault_summary, capture_node_warnings,
                                  fault_event, format_error, measurement)
-from orange_gates.policy import (ERRORS, WARNS, INFOS, OFFLINE_METRICS, normalize_warn_code, review_level)
+from orange_gates.policy import (ERRORS, WARNS, INFOS, OFFLINE_METRICS, can_abort, normalize_warn_code, review_level)
 
 
 class LimitsTest(unittest.TestCase):
+    def test_pnc_faults_use_registered_sources_only(self):
+        from orange_gates.policy import PNC_FAULTS, PRIMARY
+        for reason, (code, source) in PNC_FAULTS.items():
+            self.assertTrue(can_abort(code))
+            self.assertEqual(PRIMARY[source], code, reason)
+        for advisory in ('HELD', 'REJECTED', 'leg_timeout', 'not_at_rest'):
+            self.assertNotIn(advisory, PNC_FAULTS)
+
     def test_snapshot_and_mismatch(self):
         verify_digest(DIGEST)
         with self.assertRaises(ValueError):
@@ -41,19 +49,52 @@ class LimitsTest(unittest.TestCase):
         self.assertEqual(len(ids), 257)
         self.assertEqual([len(g) for g in (ERRORS, WARNS, INFOS)], [11, 5, 3])
         assigned = []
-        for group, expected in ((ERRORS, 31), (WARNS, 63), (INFOS, 19)):
+        for group, expected in ((ERRORS, 31), (WARNS, 65), (INFOS, 18)):
             entries = [(k, src) for k, values in group.items() for src in values[-1].split()]
             self.assertEqual(len(entries), expected)
             for code, source in entries:
                 self.assertEqual(review_level(source), code)
                 assigned.append(source)
-        self.assertEqual(len(OFFLINE_METRICS), 25)
+        self.assertEqual(len(OFFLINE_METRICS), 24)
         assigned += list(OFFLINE_METRICS)
         self.assertEqual(len(assigned), len(set(assigned)))
         self.assertTrue(set(assigned) <= ids)
         self.assertEqual(sum(review_level(x) == 'DROP' for x in ids), 119)
         self.assertEqual(normalize_warn_code('D27'), ('W01', 'D27'))
         self.assertEqual(normalize_warn_code('W01'), ('W01', ''))
+
+    def test_only_registered_errors_can_request_abort(self):
+        for code in ERRORS:
+            self.assertTrue(can_abort(code))
+        for code in [*WARNS, *INFOS, *OFFLINE_METRICS, 'F01', 'F13', 'F18', 'M21', 'F27', 'E99', None]:
+            self.assertFalse(can_abort(code), code)
+
+    def test_removed_inactive_limits(self):
+        self.assertTrue({'hover_xy_m', 'hover_speed_mps', 'cruise_yaw_deg'}.isdisjoint(LIMITS['follow']))
+        self.assertNotIn('hold_warning_mps', LIMITS['inspection'])
+
+    def test_track_warnings_and_config(self):
+        self.assertEqual([review_level(k) for k in ('F01', 'M21', 'D27', 'F18', 'F27', 'M18')],
+                         ['W02', 'W02', 'W01', 'W02', 'E04', 'OFFLINE'])
+        values = snapshot()['values']
+        follow, car = values['follow'], values['car']
+        self.assertEqual((review_level('M20'), review_level('M27')), ('I01', 'W02'))
+        # The fixed parking reference and the nominal P tolerance are separate checks.
+        self.assertLess(car['rest_pose_m'], car['station_xy_m'])
+        self.assertLess(car['rest_yaw_deg'], car['station_yaw_deg'])
+        self.assertLessEqual(follow['dispatch_settle_s'], follow['dispatch_timeout_s'])
+        self.assertLessEqual(car['correction_limit_m'], car['arrival_distance_m'])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'thresholds.yaml'
+            for section, key, bad in (('follow', 'ground_speed_mps', 0), ('follow', 'initial_yaw_deg', 181),
+                                      ('follow', 'dispatch_timeout_s', follow['dispatch_settle_s'] / 2),
+                                      ('car', 'arrival_distance_m', car['correction_limit_m'] / 2),
+                                      ('car', 'arrival_target_m', -1)):
+                data = snapshot()['values']
+                data[section][key] = bad
+                path.write_text(json.dumps(data))
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    load(path)
 
     def test_metrics_do_not_share_peak(self):
         t = WarnTracker()

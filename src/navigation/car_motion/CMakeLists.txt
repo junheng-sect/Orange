@@ -44,4 +44,5 @@ install(DIRECTORY launch config
 
 if(CATKIN_ENABLE_TESTING)
   catkin_add_nosetests(test/test_car_motion.py)
+  catkin_add_nosetests(test/test_orange_path.py)
 endif()

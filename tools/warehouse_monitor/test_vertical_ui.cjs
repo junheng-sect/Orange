@@ -252,6 +252,7 @@ test('test6 归位状态跨页可见，过期和离线立即撤回解锁提示',
   const {page, data, stack, status, submits, errors} = await setup(t);
   const track = data.tasks.find(t => t.id === 'tether_test6').carTrack;
   stack.online = status.online = true;
+  stack.modules.car_motion = {ros:{pathBackend:'orange', pnc:{track_id:track.track_id, owned:true, mode:'laser', ready:true, laser_only:true}}};
   status.board.active = {id: '6'.repeat(32), taskId: 'tether_test6', state: 'approach', message: '驶向 P',
     trackId: track.track_id, armed: false, landed: 1, mode: 'POSCTL', trackFreshMs: 1500};
   await page.goto('http://localhost/stack?task=tether_test6');

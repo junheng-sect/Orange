@@ -6,12 +6,17 @@ export const TRACK = "tether_test6";
 export const SCAN_SYNC = "tether_test7";
 export const isTrack = id => id === TRACK || id === SCAN_SYNC;
 
+export function flightPncReady(pnc, trackId) {
+  return pnc?.owned === true && pnc.ready === true && pnc.track_id === trackId
+    && ((pnc.mode === "full" && pnc.laser_only === false) || (pnc.mode === "laser" && pnc.laser_only === true));
+}
+
 export function trackConfirm(id) {
   const scan = id === SCAN_SYNC;
   const start = scan ? "左站 P1" : "固定起点 P";
   return "确认后小车可能立即驶向" + start + "。请先确认沿途净空，保持飞机上锁，等页面提示小车已就位再人工解锁。"
     + (scan ? "起飞前机头与车头同向。左站精扫后随车转场，右站精扫后在 P2 车顶降落。"
-      : "起飞后在车顶上方 0.70 m 随车到 Q 停稳，再回 P。两站均可能补位或转向，只在 P 对准后降落。");
+      : "起飞后在车顶上方 0.70 m 随车到 Q 停稳，再回 P。两段由 OrangePNC 跟踪，禁止厂家补位，只在 P 对准后降落。");
 }
 
 let expiry, hiddenAt = -Infinity;
@@ -40,6 +45,8 @@ export function paintTrackHint(status, stack, task, busy, repaint) {
     && (!car?.mapId || car.mapId === task.carTrack.map_id);
   const ready = active.state === "wait_arm" && current && !busy
     && active.armed === false && active.landed === 1 && active.mode === "POSCTL"
+    && (active.taskId !== TRACK || (flightPncReady(car?.pnc, task.carTrack.track_id)
+      && car.pathBackend === "orange"))
     && (active.taskId !== SCAN_SYNC || (car?.mapId === task.carTrack.map_id && car.online && car.pose
       && car.stopped && car.stopConfirmed && car.driveModeOk && car.state === "READY"
       && car.trackId === active.trackId && car.trackPhase === "scan_transfer"

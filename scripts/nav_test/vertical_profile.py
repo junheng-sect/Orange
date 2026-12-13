@@ -48,6 +48,16 @@ SCAN_PARAMETERS = dict(FOUR_POINT_PARAMETERS, hold=dict(FOUR_POINT_PARAMETERS['h
 SCAN_SAVE_FRAMES_VALUES = ('off', 'failed', 'all')
 
 
+def flight_pnc_ready(pnc, track_id, expected_mode=None):
+    """A supervised flight and an unloaded test share a binary flag, not a ground authorization."""
+    if not isinstance(pnc, dict):
+        return False
+    mode = pnc.get('mode')
+    return (mode in ('full', 'laser') and (expected_mode is None or mode == expected_mode)
+            and pnc.get('laser_only') is (mode == 'laser') and pnc.get('track_id') == track_id
+            and pnc.get('owned') is True and pnc.get('ready') is True)
+
+
 def roof_landing_description():
     r = LIMITS['roof_landing']
     return ('对准 %g mm / %g s · 慢降偏离 %g mm 时满足恢复条件最多重试 %d 次' %

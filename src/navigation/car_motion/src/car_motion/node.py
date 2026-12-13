@@ -1,5 +1,6 @@
 """Resident L2 ROS node for M65 motion control, heartbeat stop watchdog and recovery."""
 from orange_gates import LIMITS, DIGEST
+from orange_gates.events import clearance_event, format_error, format_warning
 import json
 import threading
 import time
@@ -13,9 +14,9 @@ from car_bridge import calib
 from car_motion.msg import GoToAction, GoToFeedback, GoToResult
 from car_motion.srv import PlanCheck, PlanCheckResponse, PrepareMotion, PrepareMotionResponse
 
-from . import scan_track, track
+from . import scan_track, track, orange_path
 from .lease_time import source_age
-from .m65_core import (APPROACH_MODES, SCAN_MODES, TRACK_MODES, M65Link, MotionError, CarClearanceStop,
+from .m65_core import (APPROACH_MODES, SCAN_MODES, TRACK_MODES, FLOOR, M65Link, MotionError, CarClearanceStop,
                        prepared_distance, validate_distance)
 
 DEFAULT_HEARTBEAT_TIMEOUT_S = LIMITS['car']['heartbeat_timeout_s']
@@ -47,7 +48,7 @@ class CarMotionNode:
     """Manages one M65 connection and exposes /car_motion/{plan_check,stop,go_to,status,heartbeat}."""
 
     def __init__(self, url=None, map_id=None, connect=None, heartbeat_timeout_s=None,
-                 status_rate_hz=None, stop_timeout_s=4.0, reconnect_interval_s=1.0):
+                 status_rate_hz=None, stop_timeout_s=LIMITS['car']['stop_timeout_s'], reconnect_interval_s=1.0):
         if url is None or map_id is None:
             endpoint = rospy.get_param('~car_rosbridge', 'spirit.local:9090')
             frames = rospy.get_param('~frames', '')
@@ -99,6 +100,10 @@ class CarMotionNode:
         self.plan_srv = rospy.Service('/car_motion/plan_check', PlanCheck, self._on_plan_check)
         self.prepare_srv = rospy.Service('/car_motion/prepare_motion', PrepareMotion, self._prepare_motion)
         self.stop_srv = rospy.Service('/car_motion/stop', Trigger, self._on_stop)
+        self.resume_srv = rospy.Service('/car_motion/resume_path', Trigger, self._resume_path)
+        self.pnc_services = []
+        if connect is None:
+            self._register_pnc()
         self.action_server = actionlib.SimpleActionServer(
             '/car_motion/go_to', GoToAction, execute_cb=self._on_go_to, auto_start=False
         )
@@ -113,6 +118,100 @@ class CarMotionNode:
         self.watchdog_thread.start()
         rospy.on_shutdown(self.shutdown)
         self.publish_status(force=True)
+
+    def _register_pnc(self):
+        import sys
+        from pathlib import Path
+        import rospkg
+        from .orange_owner import Owner
+        scripts = Path(rospkg.RosPack().get_path('car_motion')).resolve().parents[2] / 'scripts/nav_test'
+        sys.path.insert(0, str(scripts))
+        try:
+            from car_bag_recorder import RobotSshClient
+        finally:
+            sys.path.pop(0)
+        self.owner = Owner(self.url, RobotSshClient)
+        self.link.pnc_owner = self.owner.path.exists()
+        for action in (*orange_path.MODES, 'release'):
+            self.pnc_services.append(rospy.Service('/car_motion/pnc_' + action, Trigger,
+                                                   lambda _, op=action: self._pnc_control(op)))
+
+    @staticmethod
+    def _ground_only(car_only):
+        from mavros_msgs.msg import ExtendedState, State
+        limit = LIMITS['navigation']['fcu_timeout_s']
+        try:
+            state = rospy.wait_for_message('/mavros/state', State, timeout=limit)
+        except rospy.ROSException:
+            if car_only and not rospy.is_shutdown():
+                return  # Explicit unloaded workflow also works without an FCU.
+            raise MotionError('未确认飞控地面状态')
+        if state.armed:
+            raise MotionError('飞控已解锁')
+        if car_only and not state.connected:
+            return
+        ext = rospy.wait_for_message('/mavros/extended_state', ExtendedState, timeout=limit)
+        now = rospy.Time.now().to_sec()
+        if (not state.connected or ext.landed_state != ExtendedState.LANDED_STATE_ON_GROUND or
+                not all(0 <= now - m.header.stamp.to_sec() <= limit for m in (state, ext))):
+            raise MotionError('未确认飞控着地上锁')
+
+    def _pnc_control(self, action):
+        if not self.op_lock.acquire(blocking=False):
+            return TriggerResponse(False, format_warning('M27', '运动控制器忙', actual='拒绝'))
+        try:
+            if self.lease_active or self.prepared_route or self.link.track_phase or self.link.stop_unconfirmed:
+                raise MotionError('任务、停车锚点或行车租约尚未释放')
+            release = action == 'release'
+            self._ground_only(action == 'car' or (release and self.owner.car_only()))
+            if self.shutdown_event.is_set():
+                raise MotionError('运动控制器正在退出')
+            with self.link.lock:
+                if not self.link.connected or not self.link.stopped() or not self.stop_confirmed:
+                    raise MotionError('停车未确认')
+                if release:
+                    current = self.link.latest.get(orange_path.STATUS)
+                    if current and current[1].get('state') in orange_path.ACTIVE:
+                        raise MotionError('车端仍有活动会话')
+                else:
+                    self.link._stationary_pose()
+                    if (self.link.pnc_owner or self.link.map_id != track.MAP_ID or self.link.track_grid_error
+                            or str(self.link.get(FLOOR).get('floorId')) != track.FLOOR_ID):
+                        raise MotionError('请核对车图或先释放已有进程')
+            if release:
+                self.owner.release()
+                with self.link.lock:
+                    self.link.orange = None
+                    self.link.latest.pop(orange_path.STATUS, None)
+                return TriggerResponse(True, '已释放本次 OrangePNC')
+            session = self.owner.start(action)
+            with self.link.lock:
+                self.link.latest.pop(orange_path.STATUS, None)
+                self.link.orange = session
+                self.link.pnc_owner = True
+            deadline = time.monotonic() + LIMITS['readiness']['service_wait_s']
+            while time.monotonic() < deadline and not self.shutdown_event.is_set():
+                status = self.link.pnc_status()
+                if status['ready']:
+                    return TriggerResponse(True, 'OrangePNC 已就绪，未发车')
+                self.shutdown_event.wait(self.status_period)
+            raise MotionError('进程已启动，等待复核 ' + self.link.pnc_status()['reason'])
+        except Exception as exc:
+            return TriggerResponse(False, format_warning('M27', str(exc), actual='拒绝'))
+        finally:
+            self.link.pnc_owner = self.owner.path.exists()
+            self.op_lock.release()
+
+    def _resume_path(self, _req):
+        try:
+            with self.state_lock:
+                if (not self.lease_active or self._abort_reason or self.link.track_phase != 'track_lap'
+                        or time.monotonic() - self.lease_last_at > self.lease_timeout_s):
+                    raise MotionError('无有效行车租约')
+            self.link.resume_path()
+            return TriggerResponse(True, '已请求本段恢复，等待车端复核')
+        except Exception as exc:
+            return TriggerResponse(False, format_warning('M27', str(exc), actual='拒绝'))
 
     def _try_initial_connect(self):
         try:
@@ -221,6 +320,8 @@ class CarMotionNode:
             return dict(
                 state=state,
                 online=snap['online'],
+                path_backend=snap['path_backend'], pnc=snap['pnc'],
+                pnc_fault=snap.get('pnc_fault') if self.lease_active else None,
                 track_id=snap['track_id'],
                 track_phase=snap['track_phase'],
                 segment=snap['segment'],
@@ -232,6 +333,8 @@ class CarMotionNode:
                 stop_confirmed=bool(stop_confirmed and not stop_unconfirmed),
                 allow_landing=bool(allow_landing and not stop_unconfirmed and not self.clearance_stop),
                 clearance_stop=self.clearance_stop, thresholds_sha256=DIGEST,
+                waiting_clearance_hit=snap.get('waiting_clearance_hit'),
+                warnings=snap.get('warnings', []),
                 lease_active=bool(self.lease_active),
                 lease_id=self.lease_id,
                 lease_age_s=round(lease_age, 3) if lease_age is not None else None,
@@ -421,6 +524,11 @@ class CarMotionNode:
                 return PrepareMotionResponse(success=False, message='小车正在等待跑道发车')
             if self.link.stop_unconfirmed or not self.link.connected:
                 return PrepareMotionResponse(success=False, message='M65 未连接或停车未确认')
+            if req.mode in ('track_start', 'track_lap'):
+                try:
+                    self.link.require_pnc(req.lease_id.startswith('tether_test6_car-'))
+                except MotionError as exc:
+                    return PrepareMotionResponse(success=False, message=str(exc))
             self.prepared_route = None
             self._set_state('PLANNING', '检查本趟行车走廊', stop_confirmed=False, allow_landing=False)
 
@@ -440,7 +548,11 @@ class CarMotionNode:
                                          self.link.goal.tolist(), json.dumps(self.link.report))
         except Exception as exc:
             self._set_state('IDLE', str(exc), stop_confirmed=False)
-            return PrepareMotionResponse(success=False, message=str(exc))
+            # No action is sent on refusal. Return only this request's hit, never a previous trip's report.
+            report = ''
+            if isinstance(exc, CarClearanceStop):
+                report = json.dumps(dict(lease_id=req.lease_id, mode=req.mode, clearance_hit=exc.report['hit']))
+            return PrepareMotionResponse(success=False, message=str(exc), report_json=report)
         finally:
             self.op_lock.release()
 
@@ -468,6 +580,7 @@ class CarMotionNode:
             ))
             return
         release_lease = False
+        mode = None
         try:
             prepared = self.prepared_route
             if self.lease_active and (not use_prepared or goal.lease_id != self.lease_id):
@@ -492,6 +605,13 @@ class CarMotionNode:
                     success=False, state='ABORTED', message='heartbeat_timeout_s 必须在 [%g, %g] 秒内'
                     % (MIN_HEARTBEAT_TIMEOUT_S, MAX_HEARTBEAT_TIMEOUT_S)))
                 return
+            if use_prepared and prepared[2] in ('track_start', 'track_lap'):
+                try:
+                    self.link.require_pnc(goal.lease_id.startswith('tether_test6_car-'))
+                except MotionError as exc:
+                    self.prepared_route = None
+                    server.set_aborted(GoToResult(success=False, state='ABORTED', message=str(exc)))
+                    return
             self.prepared_route = None
             lease_id = str(goal.lease_id or '').strip()
             release_lease = True
@@ -534,7 +654,7 @@ class CarMotionNode:
                     state=phase,
                     current_xyyaw=[float(pose[0]), float(pose[1]), float(pose[2])],
                     speed_mps=float(speed),
-                    message='小车移动中' if phase == 'MOVING' else '小车到点停稳复核中',
+                    message={'MOVING': '小车移动中', 'HELD': '遇障停等，须明确恢复'}.get(phase, '小车到点停稳复核中'),
                 ))
 
             kwargs = dict(prepared=prepared[2:]) if use_prepared else {}
@@ -560,9 +680,12 @@ class CarMotionNode:
                 release_lease = False
         except Exception as exc:
             err_msg = str(exc)
-            rospy.logwarn('car_motion go_to 中止：%s，立即执行停车复核', err_msg)
             preempted = server.is_preempt_requested()
             release_lease = True  # Release the lease even for failures before activation.
+            fault = self.link.report.get('pnc_fault')
+            if fault and mode == 'track_lap' and fault.get('code') in ('E07', 'E08'):
+                self.link.report['pnc_lease'] = lease_id
+                rospy.logerr('%s', format_error(fault))
             if isinstance(exc, CarClearanceStop):
                 self.clearance_stop = dict(code='E10', lease_id=lease_id, confirmed=False, reason=err_msg,
                                            hit=exc.report.get('hit') or self.link.report.get('clearance_hit'))
@@ -572,7 +695,11 @@ class CarMotionNode:
                 self.clearance_stop = dict(self.clearance_stop, confirmed=confirmed)
                 self.link.report['clearance_stop'] = self.clearance_stop
                 self.publish_status(force=True)
-            rospy.logwarn('car_motion 停车复核结果（confirmed=%s）：%s', confirmed, stop_msg)
+                rospy.logerr('%s', format_error(clearance_event(exc, self.link.report.get('mode', 'motion'))))
+            if not confirmed:
+                rospy.logwarn('%s', format_warning('M28', stop_msg, actual='停车未确认'))
+            else:
+                rospy.loginfo('car_motion 已复核停车，动作结果 %s', err_msg)
             final_state = 'STOPPED' if confirmed else 'STOP_UNCONFIRMED'
             result = GoToResult(
                 success=False,

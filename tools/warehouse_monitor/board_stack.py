@@ -154,6 +154,10 @@ def verify_base_for_task(task_id, modules=None, *, map_dir=None):
 
 def build_stack_command(action, target, options=None, modules=None):
     cmd = ["python3", "-uB", str(SCRIPTS / "stack_ctl.py")]
+    if action == "pnc":
+        if target not in ("car", "full", "laser", "release") or options is not None:
+            raise ValueError("OrangePNC 操作无效")
+        return ["python3", "-uB", str(SCRIPTS / "nav_test/pnc_control.py"), target]
     if action == "up":
         if target not in stack_ctl.PROFILE_SPECS:
             raise ValueError(f"未知底座 Profile：{target}")
@@ -206,7 +210,7 @@ def _start_job(action, target, options=None, has_active_task=False):
     cmd = build_stack_command(action, target, options=options)
     job_id = uuid.uuid4().hex
     label = {"up": f"启动底座 Profile：{target}", "down": f"停止受管底座：{target}",
-             "restart": f"单独重启模块：{target}"}[action]
+             "restart": f"单独重启模块：{target}", "pnc": f"OrangePNC 地面操作 {target}"}[action]
     job = dict(id=job_id, boot=BOOT, action=action, target=target, startedAt=time.time(),
                endedAt=None, state="running", cmd=cmd, logs=[], message=label)
     if not cmd:
@@ -233,7 +237,7 @@ def rpc(verb, body, has_active_task=False):
             if verb != "status":
                 if body.get("boot") != BOOT:
                     raise ValueError("Orange Pi 已重启，请刷新后再操作底座")
-                key = {"up": "profile", "down": "target", "restart": "module"}.get(verb)
+                key = {"up": "profile", "down": "target", "restart": "module", "pnc": "operation"}.get(verb)
                 if not key or not isinstance(body.get(key), str):
                     raise ValueError("底座操作或目标无效")
                 _start_job(verb, body[key], options=body.get("options"), has_active_task=has_active_task)
@@ -280,7 +284,8 @@ def run_job(job_id):
             if rc == 0:
                 state = "done"
                 message = {"up": f"底座 {cur['target']} 已就绪", "down": f"受管底座 {cur['target']} 已安全停止",
-                           "restart": f"模块 {cur['target']} 重启完成并已就绪"}[cur['action']]
+                           "restart": f"模块 {cur['target']} 重启完成并已就绪",
+                           "pnc": "OrangePNC 已释放" if cur["target"] == "release" else "OrangePNC 已准备，未发车"}[cur['action']]
             elif blocked_reason:
                 state, message = "blocked", "安全守卫拦截：" + blocked_reason
             else:

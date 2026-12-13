@@ -32,8 +32,26 @@ if (LABELS != 'PBCQDAP' or BREAKS != (0, 6, 48, 69, 75, 117, 138)
 Q_INDEX = BREAKS[LABELS.index('Q')]
 START, Q = POINTS[0], POINTS[Q_INDEX]
 _ds = np.linalg.norm(np.diff(POINTS[:, :2], axis=0), axis=1)
-if (not np.allclose(POINTS[[0, Q_INDEX, -1], :2], [[1.30, .85], [.45, 1.20], [1.30, .85]], rtol=0)
-        or not np.allclose(np.degrees(POINTS[[0, Q_INDEX, -1], 2]), [37., 217., 397.], atol=1e-6, rtol=0)
+
+
+# Validate every tangent and sample, including both station midpoints, in car_map.
+def _v2_points():
+    center = np.array([.92, 1.04])
+    heading = math.radians(35.)
+    forward = np.array([math.cos(heading), math.sin(heading)])
+    left = np.array([-forward[1], forward[0]])
+    half = np.vstack((np.column_stack((np.linspace(0., .15, 6, endpoint=False), np.full(6, -.4))),
+                      np.column_stack((.15 + .4 * np.sin(np.arange(42) * math.pi / 42),
+                                       -.4 * np.cos(np.arange(42) * math.pi / 42))),
+                      np.column_stack((np.linspace(.15, 0., 21, endpoint=False), np.full(21, .4)))))
+    yaw = np.r_[np.zeros(6), np.arange(42) * math.pi / 42, np.full(21, math.pi)]
+    xy = center + np.vstack((half, -half, half[0])) @ np.vstack((forward, left))
+    return np.column_stack((xy, heading + np.r_[yaw, yaw + math.pi, math.tau]))
+
+
+if (TRACK_ID != 'tether_test6-grid-PQ-v2' or TRACK['center_xy'] != [.92, 1.04]
+        or TRACK['heading_deg'] != 35 or TRACK['radius_m'] != .4 or TRACK['straight_m'] != .3
+        or not np.allclose(POINTS, _v2_points(), atol=1e-10, rtol=0)
         or _ds.min() <= 0 or _ds.max() > .031 or not math.isclose(_ds.sum(), LENGTH)
         or np.max(np.abs(np.diff(POINTS[:, 2]))) > .08):
     raise ValueError('固定跑道的停车坐标、方向或连续性不符')

@@ -35,7 +35,7 @@ def land(self, *, test_name='mission', guard, pre_land_check=None,
     reply = self.service_call('land', self._land_srv, guard=guard)
     if not reply.success:
         self.warn('D28', reply.message, metric='landing_request', actual='rejected', limit='accepted')
-        raise self.abort_error('慢速降落被拒：' + reply.message)
+        self.request_blocked('慢速降落被拒：' + reply.message)
     self.s.land_requested = True
     if self.journal.flight is not None:
         self.journal.flight['land_service_wall'] = self._clock.time()

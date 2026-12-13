@@ -131,6 +131,8 @@ class RcBagRecorder(object):
         self._bag = None
         self._bag_path = ''
         self._bag_count = 0
+        self._test6_cloud = None
+        self._test6_recorded = False
         self._last_rc_time = None
         self._rc_warned = False
         self._last_logged_pwm = None
@@ -391,6 +393,35 @@ class RcBagRecorder(object):
         elif action == RcRecordSession.CLOSE:
             self._close_bag()
 
+    def _test6_settings(self):
+        """Collect the first test6 lap per resident recorder, without changing other profiles."""
+        topic = CLOUD_FLAGS['record_nav_cloud']
+        if (self._bag_prefix != 'tether_test6' or self._test6_recorded or os.environ.get('RC_RECORD_NAV_CLOUD')
+                or self._settings['selection'] != 'default' or topic in self._settings['topics']):
+            return self._settings
+        from sensor_msgs.msg import PointCloud2
+        bag = self._bag
+
+        def receive(message):
+            with self._lock:
+                if self._bag is bag:
+                    self._data_callback(message, topic)
+
+        self._test6_cloud = rospy.Subscriber(topic, PointCloud2, receive, queue_size=2, tcp_nodelay=True)
+        self._health.topics.add(topic)
+        self._health.requested.add(topic)
+        return dict(self._settings, record_nav_cloud=True, topics=sorted(self._settings['topics'] + [topic]))
+
+    def _end_test6_cloud(self, sealed):
+        if self._test6_cloud is not None:
+            topic = CLOUD_FLAGS['record_nav_cloud']
+            self._test6_cloud.unregister()
+            self._test6_cloud = None
+            self._health.topics.discard(topic)
+            self._health.requested.discard(topic)
+            self._test6_recorded = bool(sealed and self._health.written[topic]
+                                        and self._health.written['/drone_nav/roof_follow_command'])
+
     def _open_bag(self):
         if self._bag is not None:
             return
@@ -408,7 +439,13 @@ class RcBagRecorder(object):
             rospy.signal_shutdown('cannot open bag')
             return
         self._bag_count += 1
-        self._health.begin(self._bag_path, self._bag_prefix, self._settings)
+        try:
+            settings = self._test6_settings()
+        except rospy.ROSException as exc:
+            from orange_gates.events import format_warning
+            rospy.logwarn('%s', format_warning('O07', 'test6 导航点云订阅失败', actual=str(exc)))
+            settings = self._settings
+        self._health.begin(self._bag_path, self._bag_prefix, settings)
         self._write_latched()
         self._path_publisher.publish(String(data='OPEN ' + self._bag_path))
         rospy.logwarn('开关已拨到触发位：开始录包 %s', self._bag_path)
@@ -428,6 +465,7 @@ class RcBagRecorder(object):
         finally:
             self._bag = None
             self._bag_path = ''
+        self._end_test6_cloud(not close_failed)
         if close_failed:
             self._health.finish('写入 bag 索引失败')
             self._session.fail()
@@ -481,6 +519,7 @@ class RcBagRecorder(object):
                     self._bag.close()
                 except Exception as close_exception:
                     rospy.logerr('顺便关闭 %s 也失败：%s', path, close_exception)
+                self._end_test6_cloud(False)
                 self._bag = None
                 self._bag_path = ''
                 self._session.fail()

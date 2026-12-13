@@ -27,6 +27,9 @@ class FullFlightAdapter:
     def set_phase(self, phase, **options):
         self.runner.phase(phase)
 
+    def request_blocked(self, reason):
+        raise self.abort_error(reason)
+
     def service_call(self, name, service, *, guard, **kwargs):
         # The legacy wrappers already apply their guard and bounded RPC logic.
         return service(**kwargs)

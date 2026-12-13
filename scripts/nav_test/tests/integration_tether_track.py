@@ -12,7 +12,7 @@ from pathlib import Path
 import sys
 import time
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
 import numpy as np
@@ -22,12 +22,13 @@ from geometry_msgs.msg import PoseStamped, TwistStamped
 from mavros_msgs.msg import PositionTarget
 from nav_msgs.msg import Odometry
 from std_msgs.msg import String
+from std_srvs.srv import Trigger
 from traj_utils.srv import CheckTrajectory, CheckTrajectoryResponse
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / 'scripts/nav_test'), str(ROOT / 'src/navigation/car_motion/test')]
 from car_bridge.calib import pose_xyyaw, signature
-from car_motion import track
+from car_motion import orange_path, track
 from car_motion.m65_core import DRIVER, FLOOR, GOAL, GRID, LOC, NAV, ODOM, POSE, SCAN, pose_msg, rotate, wrap
 from car_motion.node import CarMotionNode
 from drone_navigation.gateway import Gateway
@@ -35,6 +36,7 @@ from mission_sdk.car import CarMotionClient, CarSkill
 from mission_sdk.roof_follow import RoofFollow
 from mission_sdk.runtime import MissionAbort
 from mission_sdk.tether_track import prepare_track, release_parked_lap
+from orange_gates.events import ClearanceStop, WarnTracker, clearance_event
 from test_car_motion import _MockM65Server
 
 
@@ -56,12 +58,41 @@ class TrackServer(_MockM65Server):
 
     def __init__(self, map_id, route_spec=track):
         self.route_spec = route_spec
+        self.sid = ''
+        self.sequence = 0
+        self.pnc_mode = os.environ.get('FIXTURE_PNC_MODE', 'full')
+        self.scan_hit = False
+        self.pending = None
         self.goal_pose = None
         super().__init__(map_id=map_id)
 
     def on_client_frame(self, sock, frame):
         if frame['op'] == 'publish':
-            self.goal_pose = pose_xyyaw(frame['msg']) if frame['topic'] == GOAL else None
+            topic = frame['topic']
+            if topic == orange_path.PATH:
+                with self.lock:
+                    entries = frame['msg']['poseEntrys']
+                    self.sid = entries[0]['session_id']
+                    assert self.sid and all(e['session_id'] == self.sid for e in entries)
+                    self.pending = entries
+                    publish(sock, topic, frame['msg'])
+                return
+            if topic == orange_path.HEARTBEAT:
+                with self.lock:
+                    assert frame['msg']['data'].split()[0] == self.sid
+                    if self.pending:
+                        self.goal_pose = None
+                        self.paths.append(self.pending)
+                        goal = self.pending[-1]['position']
+                        self.moving_goal = goal['x'], goal['y']
+                        self.pending = None
+                return
+            if topic == orange_path.STOP:
+                self.pending, self.sid = None, ''
+                return
+            if self.route_spec is track:
+                assert topic in (GOAL, '/navi_stop'), topic
+            self.goal_pose = pose_xyyaw(frame['msg']) if topic == GOAL else None
         super().on_client_frame(sock, frame)
 
     def _push_static(self, sock):
@@ -93,9 +124,6 @@ class TrackServer(_MockM65Server):
                             entries = self.paths[-1]
                             route = np.array([pose_xyyaw(dict(pose=e)) for e in entries])
                             route[:, 2] = np.unwrap(route[:, 2])
-                            if self.route_spec is track:
-                                # The manufacturer finishes XY without aligning yaw.
-                                route[-10:, 2] += np.linspace(0., math.radians(12.), 10)
                             self.v = entries[0]['point_line_speed']
                         else:
                             target_yaw = self.yaw + wrap(self.goal_pose[2] - self.yaw)
@@ -121,6 +149,8 @@ class TrackServer(_MockM65Server):
                             twist=dict(twist=dict(linear=dict(x=self.v, y=0.), angular=dict(z=self.omega))))
                 scan = dict(header=dict(stamp=stamp, frame_id='scan'), angle_min=-math.pi,
                             angle_increment=math.pi / 60., range_min=.05, range_max=10., ranges=[5.] * 120)
+                if self.scan_hit and self.moving_goal:
+                    scan['ranges'][60] = .25
                 for sock in self.sockets:
                     if sock.closed:
                         continue
@@ -128,7 +158,14 @@ class TrackServer(_MockM65Server):
                     publish(sock, ODOM, odom)
                     publish(sock, SCAN, scan)
                     publish(sock, DRIVER, dict(MotorEnabled=0))
-                    if arrived:
+                    if self.route_spec is track:
+                        self.sequence += 1
+                        phase = ('PENDING' if self.pending else 'TRACKING' if self.sid and self.moving_goal
+                                 else 'ARRIVED' if self.sid else 'IDLE')
+                        publish(sock, orange_path.STATUS, dict(data=json.dumps(dict(
+                            seq=self.sequence, id=self.sid, drive=True, ready='', stopped=not self.moving_goal,
+                            state=phase, laser_only=self.pnc_mode == 'laser', floor_ok=True, map_ok=True, walls_ok=True))))
+                    if arrived and not self.sid:
                         publish(sock, NAV, dict(status=2, x=self.x, y=self.y, z=0.))
 
 
@@ -149,7 +186,7 @@ def preview_aircraft(fake, car, initial, yaw, telemetry=None):
     status = {}
     state = SimpleNamespace(phase='ROUTE', odom=None, odom_at=0., preview=None,
                             get=lambda topic, key: status.get(key))
-    drone = SimpleNamespace(cfg=cfg, s=state, reference=(np.eye(3), np.zeros(3)),
+    drone = SimpleNamespace(cfg=cfg, s=state, reference=(np.eye(3), np.zeros(3)), warn=WarnTracker().record,
                             pose=lambda: (initial, yaw, 0.),
                             service_call=lambda name, fn, guard, **kwargs: fn(**kwargs))
     rospy.Subscriber('/drone_nav/gateway_status', String, lambda m: status.update(json.loads(m.data), _at=time.monotonic()))
@@ -210,6 +247,7 @@ def preview_aircraft(fake, car, initial, yaw, telemetry=None):
 
 def simulate(fake, car):
     client = car.backend
+    client.on_track_warning = WarnTracker().record
     wait(lambda: client.status and client.status['stopped'])
     start, report = prepare_track(car, 'track_start', call)
     assert not track.at_start(start) and not report['already_at_start']
@@ -245,13 +283,22 @@ def simulate(fake, car):
                 wait(lambda: follow.clearance_ready.is_set() and gateway.running, guard=follow.guard)
                 assert gateway.follow_profile == 'shaped-pva' and len(fake.paths) == 2 * (seq - 1)
 
+                early_sent = False
                 def guard():
+                    nonlocal early_sent
                     follow.guard()
                     if gateway.fault:
                         raise AssertionError(gateway.fault)
                     if client.status.get('lap_leg') == 'PBCQ':
                         assert not client.status['allow_landing'] and not client.status['lap_complete']
-                        if seq == 2 and client.status.get('correcting'):
+                        if seq == 1 and not early_sent and fake.v > .01 and client.status.get('segment') == 'PB':
+                            with fake.lock:
+                                for sock in fake.sockets:
+                                    if not sock.closed:
+                                        publish(sock, NAV, dict(status=2, x=track.Q[0], y=track.Q[1]))
+                            early_sent = True
+                        if (seq == 2 and client.status['pnc']['state'] == 'ARRIVED'
+                                and track.at_q(client.check()) and track.at_q([fake.x, fake.y, fake.yaw])):
                             state.obstacle = True
                     if fake.v > .01 and client.status['track_phase'] == 'track_lap':
                         segment = client.status['segment']
@@ -263,15 +310,20 @@ def simulate(fake, car):
                 except MissionAbort as exc:
                     if seq != 2 or 'fixture obstacle' not in str(exc):
                         raise
+                    event = follow.first_fault['error_event']
+                    assert (event['code'], event['source']) == ('E04', 'F27'), event
                     follow.abort()
                     detail = car.stop_and_verify()
                     assert '已复核停车' in detail and fake.stop_count > 0 and fake.v == 0., detail
                     wait(lambda: gateway.fault and not gateway.running and np.linalg.norm(gateway.hold_v) < .001)
-                    assert len(fake.paths) == 3 and fake.paths[0] == fake.paths[2]
-                    assert fake.goal_count == 4 and not client.status['lap_complete']
-                    print('Repeated PBCQ, obstacle during Q alignment: both stopped, no return path', flush=True)
+                    assert track.at_q([fake.x, fake.y, fake.yaw])
+                    assert len(fake.paths) == 3 and fake.paths[0][0]['session_id'] != fake.paths[2][0]['session_id']
+                    assert fake.goal_count == 1 and not client.status['lap_complete']
+                    print('Repeated PBCQ, E04 during Q stop: both stopped, no return path', flush=True)
                     continue
                 assert seq == 1 and segments == list(track.SEGMENTS), segments
+                assert early_sent and client.report['path_backend'] == 'orange'
+                print('OrangePNC echo + heartbeat, stale vendor arrival ignored', flush=True)
                 assert track.at_start(parked) and client.landing_allowed() and fake.v == 0.
                 follow.parked_yaw = parked[2] + car.roof_yaw_offset
                 follow.parked = car.target_above(parked, 0., .7)
@@ -281,9 +333,10 @@ def simulate(fake, car):
                 assert not gateway.running and not gateway.fault
                 rows = np.asarray(follow.samples)
                 assert abs(rows[-1, 10] - yaw - math.tau) < .02
-                assert [len(p) for p in fake.paths] == [70, 70] and fake.goal_count == 3
+                assert [len(p) for p in fake.paths] == [70, 70] and fake.goal_count == 1
                 assert [leg['name'] for leg in client.report['legs']] == ['PBCQ', 'QDAP']
-                assert all(leg['correction']['goal_echo'] for leg in client.report['legs'])
+                assert all(leg['path_echo'] and 'correction' not in leg for leg in client.report['legs'])
+                assert len({leg['session'] for leg in client.report['legs']}) == 2
                 assert not client.prepare_motion(mode='track_release', distance=track.LENGTH,
                                                  lease_id='another-trip').success
                 release_parked_lap(car, call)
@@ -303,6 +356,29 @@ def simulate(fake, car):
                 follow.close()
 
 
+def check_scan_stop(fake, car):
+    """Inject a real scan hit into the adapter after dispatch, before station Q."""
+    with fake.lock:
+        fake.x, fake.y, fake.yaw = track.START
+        fake.scan_hit = True
+    client = car.backend
+    # Do not reuse the latched Q stop while resetting only the synthetic pose to P.
+    wait(lambda: client.status and not client.stopped())
+    wait(lambda: client.stopped() and track.at_start(client.check()))
+    prepare_track(car, 'track_lap', call)
+    count = len(fake.paths)
+    try:
+        client.navigate(lambda: None, distance=track.LENGTH)
+    except ClearanceStop as stop:
+        event = clearance_event(stop, 'ROUTE')
+        assert (event['code'], event['source']) == ('E10', 'M10')
+        assert stop.confirmed and stop.report['hit']['source'] == 'scan'
+        assert len(fake.paths) == count+1 and fake.v == 0. and fake.goal_count == 1
+        print('E10/M10 on laser hit: stopped, no Q departure or vendor correction', flush=True)
+    else:
+        raise AssertionError('laser hit did not reach the action result')
+
+
 def run_fixture(simulation, task, route_spec):
     uri = urlsplit(os.environ.get('ROS_MASTER_URI', ''))
     if uri.hostname != '127.0.0.1' or uri.port in (None, 11311):
@@ -316,10 +392,33 @@ def run_fixture(simulation, task, route_spec):
     client = None
     try:
         wait(lambda: vehicle.link.snapshot()["stopped"] and vehicle.link.snapshot()["map_ok"])
+        if route_spec is track:
+            with patch('car_motion.orange_owner.Owner') as owner:
+                owner.return_value.path.exists.return_value = False
+                vehicle._register_pnc()
+            vehicle.owner.start.return_value = orange_path.Session('a'*16, fake.pnc_mode)
+            vehicle.owner.path.exists.return_value = True
+            vehicle._ground_only = Mock()
+            reply = rospy.ServiceProxy('/car_motion/pnc_' + fake.pnc_mode, Trigger)()
+            vehicle._ground_only.assert_called_once_with(False)
+            assert vehicle.link.pnc_status()['mode'] == fake.pnc_mode
+            assert reply.success and not fake.paths and not fake.goal_count, reply.message
         client = CarMotionClient(task_id=task, expected_map_id=fake.map_id, prepared_motion=True)
         site = dict(drone_map='fixture', car_map_id=int(fake.map_id), height=.2,
                     map_car=np.eye(4), map_drone=np.eye(4), car_drone=np.eye(4))
         simulation(fake, CarSkill(client, site))
+        if route_spec is track:
+            wait(lambda: not vehicle.lease_active and not vehicle.link.track_phase)
+            client.close()
+            client = CarMotionClient(task_id=task, expected_map_id=fake.map_id, prepared_motion=True)
+            check_scan_stop(fake, CarSkill(client, site))
+            vehicle.owner.path.exists.return_value = False
+            wait(lambda: not vehicle.lease_active and not vehicle.link.track_phase)
+            reply = rospy.ServiceProxy('/car_motion/pnc_release', Trigger)()
+            assert reply.success, reply.message
+            vehicle.owner.release.assert_called_once()
+            assert not vehicle.link.pnc_status()['ready']
+            print('OrangePNC ground lifecycle mock: prepared and released without dispatch', flush=True)
     finally:
         if client:
             client.close()

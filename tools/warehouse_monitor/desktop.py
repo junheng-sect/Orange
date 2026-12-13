@@ -462,7 +462,7 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
                     return
                 self.json_reply(camera.watch(client, mode))
                 return
-            is_stack = self.path in {"/api/stack/up", "/api/stack/down", "/api/stack/restart"}
+            is_stack = self.path in {"/api/stack/up", "/api/stack/down", "/api/stack/restart", "/api/stack/pnc"}
             if is_stack:
                 if origin != "http://" + host or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
                     self.send_error(403)
@@ -480,6 +480,8 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
                         snap = stack.up(body)
                     elif action == "down":
                         snap = stack.down(body)
+                    elif action == "pnc":
+                        snap = stack.pnc(body)
                     else:
                         snap = stack.restart(body)
                     self.json_reply(snap, 202)

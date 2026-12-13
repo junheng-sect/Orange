@@ -24,7 +24,8 @@ from drone_navigation.ros_common import put, xyz
 from drone_navigation.srv import ConfigureRun, SetRoofFollow
 from mission_sdk.drone import DroneSkill
 from mission_sdk.roof_follow import RoofFollow
-from mission_sdk.runtime import MissionAbort
+from mission_sdk.runtime import MissionAbort, MissionContext
+from orange_gates.events import WarnTracker
 from mission_sdk.tether_scan_sync import TetherScanSyncMission, prepare_transfer, release_scan
 from mission_sdk.tether_track import prepare_track
 from nav_forward import yaw_of
@@ -106,7 +107,7 @@ def transfer_fixture(fake, car, preview, gateway, status, home, parked, seq, inj
     state.get = lambda topic, key='state': 'IDLE' if topic == 'executor_status' else status.get(key)
     state.pose = lambda: (xyz(state.odom.pose.pose.position), yaw_of(state.odom.pose.pose.orientation),
                           np.linalg.norm(xyz(state.odom.twist.twist.linear)))
-    journal = SimpleNamespace(flight=dict(stages=[]), record={}, save=lambda: None)
+    journal = SimpleNamespace(flight=dict(stages=[]), record={}, warnings=WarnTracker(), save=lambda: None)
     drone = DroneSkill(preview.cfg, state, None, None, journal=journal, real_output=False,
                        prepare=rospy.ServiceProxy('/drone_nav/prepare', Trigger))
     drone.reference, drone.scan_run_seq = preview.reference, seq
@@ -134,7 +135,8 @@ def transfer_fixture(fake, car, preview, gateway, status, home, parked, seq, inj
         if inject and mission.transferring and fake.v > .01:
             state.obstacle = True
 
-    mission.ctx = SimpleNamespace(guard=guard)
+    mission.ctx = MissionContext('tether_test7', drone, journal)
+    mission.ctx.guard = guard
     wait(lambda: mission.follow.poses and mission.follow.twists and mission.follow.status)
     return mission
 

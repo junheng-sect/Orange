@@ -82,6 +82,27 @@ class TopicTests(unittest.TestCase):
             self.assertEqual(node._settings['record_sections'], ['lambda'])
             self.assertEqual(set(node._latched), {'/tf_static'})
 
+    def test_first_test6_lap_cloud_is_scoped_to_one_sealed_follow_bag(self):
+        node, _ = self.recorder()
+        with patch.object(rospy, 'Subscriber') as subscribe:
+            for prefix in ('tether_test5', 'tether_test7'):
+                node._bag_prefix = prefix
+                self.assertIs(node._test6_settings(), node._settings)
+            node._bag_prefix = 'tether_test6'
+            node._bag = Mock()
+            self.assertTrue(node._test6_settings()['record_nav_cloud'])
+            self.assertIn('/drone_nav/cloud', node._health.requested)
+            node._end_test6_cloud(True)
+            self.assertFalse(node._test6_recorded)
+            node._health.written.update(['/drone_nav/cloud', '/drone_nav/roof_follow_command'])
+            self.assertEqual(node._test6_settings()['topics'].count('/drone_nav/cloud'), 1)
+            node._end_test6_cloud(True)
+            self.assertTrue(node._test6_recorded)
+            self.assertNotIn('/drone_nav/cloud', node._health.requested)
+            self.assertFalse(node._test6_settings()['record_nav_cloud'])
+            self.assertEqual(subscribe.call_count, 2)
+            self.assertEqual(subscribe.return_value.unregister.call_count, 2)
+
     def test_topic_selection_and_explicit_cloud_precedence(self):
         env = {'RC_RECORD_CONFIG': '', 'RC_RECORD_SECTIONS': '', 'NAV_TEST_DLL_TASK': ''}
         with patch.dict(os.environ, env):

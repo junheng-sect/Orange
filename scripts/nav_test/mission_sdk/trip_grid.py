@@ -60,8 +60,14 @@ class TripGrid:
             pending = (reply.reason in ('stale map or invalid frame', 'waiting for fresh trip observations in launch corridor')
                        or reply.reason.startswith(('unknown footprint', 'unknown path center')))
             if not pending or time.monotonic() >= limit:
-                raise MissionAbort('本趟起飞走廊预检未通过：' + reply.reason)
-            time.sleep(.10)
+                reason = '本趟起飞走廊预检未通过：' + reply.reason
+                if not warmup:
+                    drone.warn('F13', reason, metric='entry_clearance', actual='拒绝')
+                    drone.request_blocked(reason)
+                if drone.on_request_blocked is None:
+                    raise MissionAbort(reason)
+                drone.s.record_info('F12', reason, metric='entry_clearance', actual='未确认')
+            drone.pause(LIMITS['follow']['check_period_s'], guard=guard)
 
     def close(self):
         if self.process is not None and self.process.stdin is not None:
