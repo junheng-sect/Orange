@@ -13,7 +13,8 @@ PUBLICATIONS = ((PATH, 'map_msgs/PoseEntryList'), (HEARTBEAT, 'std_msgs/String')
                 (RESUME, 'std_msgs/String'), (STOP, 'std_msgs/String'))
 ACTIVE = ('PENDING', 'TRACKING', 'HELD')
 CAR = LIMITS['car']
-VERSION = '61b8876fe3b4022c'
+LEGACY_VERSION = '61b8876fe3b4022c'
+VERSION = '76d4e2778508eb30'
 MODES = ('full', 'laser', 'car')
 
 
@@ -22,6 +23,7 @@ class Session:
         if not re.fullmatch('[0-9a-f]{16}', key) or mode not in MODES:
             raise ValueError('OrangePNC 进程凭证无效')
         self.key = key
+        self.version = VERSION
         self.mode = mode
         self.laser_only = mode in ('laser', 'car')
         self.reset()

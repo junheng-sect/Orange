@@ -66,6 +66,8 @@ class FlightJournal:
         self.flight_path = None
         self.record = None
         self.record_path = None
+        self.best_effort = False
+        self.unsaved = set()
 
     def create(self, out_dir, test_name, map_id, real_output, *,
                route=(), holds=(), trigger='manual_arm',
@@ -116,16 +118,24 @@ class FlightJournal:
     def save(self):
         if self.flight is not None:
             update_journal(self.flight, self.warnings)
-        if self.record_path and self.record is not None:
-            temp = self.record_path + '.tmp'
-            with open(temp, 'w') as fh:
-                json.dump(self.record, fh, indent=1, ensure_ascii=False, allow_nan=False)
-            os.replace(temp, self.record_path)
-        if self.flight_path and self.flight is not None:
-            temp = self.flight_path + '.tmp'
-            with open(temp, 'w') as fh:
-                json.dump(self.flight, fh, indent=1, ensure_ascii=False, allow_nan=False)
-            os.replace(temp, self.flight_path)
+        for name, path, data in (('goal', self.record_path, self.record), ('flight', self.flight_path, self.flight)):
+            if not path or data is None:
+                continue
+            try:
+                with open(path + '.tmp', 'w') as fh:
+                    json.dump(data, fh, indent=1, ensure_ascii=False, allow_nan=False)
+                os.replace(path + '.tmp', path)
+                self.unsaved.discard(name)
+            except (OSError, TypeError, ValueError) as exc:
+                if not self.best_effort:
+                    raise
+                self.unsaved.add(name)
+                phase = ((self.flight or {}).get('phases') or [{}])[-1].get('phase', 'PREFLIGHT')
+                reason = '%s 记录保存失败，%s' % (name, exc)
+                if self.warnings.record('O07', reason, phase, metric=name + '_save'):
+                    say(format_warning('O07', reason))
+                if self.flight is not None:
+                    update_journal(self.flight, self.warnings)
 
     def record_phase(self, name, snapshot):
         if self.flight is not None:
@@ -170,7 +180,7 @@ class MissionContext:
         target = self.journal.flight if self.journal.flight is not None else self.journal.pending_info
         record_info(target, code, message, self.drone.s.phase, self._clock.time(), **extra)
 
-    def wait_for_operator(self, reason):
+    def wait_for_operator(self, reason, *, guard=None):
         # A refused or indeterminate command must not be replayed. Keep the
         # guards and permit heartbeat live until cancellation or a real fault.
         self.waiting_for_operator = reason or '控制请求未获确认'
@@ -178,8 +188,9 @@ class MissionContext:
         if self.journal.flight is not None:
             self.journal.flight['operator_wait'] = dict(phase=self.drone.s.phase, reason=reason, wall=self._clock.time())
             self.journal.save()
+        supervise = guard or self.guard
         while True:
-            self.guard()
+            supervise()
             self._clock.sleep(.04)
 
     def hold_for_pilot(self, code, reason, guard, verify):
@@ -296,7 +307,7 @@ class MissionContext:
     def _finish_records(self):
         if self.journal.flight is not None:
             self.journal.save()
-        if self.journal.flight_path:
+        if self.journal.flight_path and 'flight' not in getattr(self.journal, 'unsaved', ()):
             self._say('完整流程记录：' + self.journal.flight_path)
 
     def run_once(self, mission_fn, *, create_records=None):

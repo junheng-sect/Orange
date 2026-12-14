@@ -25,6 +25,8 @@ class ScanUnavailable(ValueError):
 
 
 class ShelfScannerSkill:
+    optional_after_start = False
+
     def __init__(self, drone, *, clock=time, say_fn=say):
         from barcode_reader_camera.srv import SetSession
         from camera_scan_health import SERVICES
@@ -109,7 +111,7 @@ class ShelfScannerSkill:
 
         if not self.session_dir:
             raise MissionAbort('本趟扫码会话尚未切换')
-        if self.save_frames != 'off' and shutil.disk_usage(out_dir).free < SCAN['min_disk_gib'] * 1024 ** 3:
+        if not self.optional_after_start and self.save_frames != 'off' and shutil.disk_usage(out_dir).free < SCAN['min_disk_gib'] * 1024 ** 3:
             raise MissionAbort('可用空间不足 1 GiB，无法开始扫码')
         label = self.tracker.layout['label']
         width, height, size, offset_x, offset_y = (
@@ -189,6 +191,14 @@ class ShelfScannerSkill:
         batch = dict(observation=index + 1, name=name, goal_map=list(xyz_map),
                      yaw_deg=math.degrees(self.tracker.yaw), observations=[], candidates=[], order=[])
         journal.record['batches'].append(batch)
+        if self.optional_after_start:
+            problem = self._stream_problem()
+            if problem:
+                batch.update(status='failed', reason=problem, frames=0)
+                self._event(batch, '跳过观察', reason=problem)
+                ctx.warn('S22', problem, metric='observation', detail=dict(observation=index+1))
+                self._save(journal)
+                return False
         self._event(batch, '识别标签')
         self._save(journal)
         self.drone.pause(1., guard=ctx.guard, stopped=True)
@@ -200,6 +210,8 @@ class ShelfScannerSkill:
         problem = self._stream_problem()
         if batch['frames'] < SCAN['min_frames'] or problem:
             batch.update(status='failed', reason=problem or '观察窗口内 AprilTag 相机数据断流')
+            if self.optional_after_start:
+                ctx.warn('S22', batch['reason'], metric='observation', detail=dict(observation=index+1))
             self._save(journal)
             return False
         samples = self.tracker.observe(frames, batch['observations'], guard=lambda: ctx.guard(stopped=True))
@@ -332,7 +344,13 @@ class ShelfScannerSkill:
                 raise ScanUnavailable('全分辨率读码链路断流：' + response.error)
             if response.session_dir != self.session_dir:
                 raise ScanUnavailable('读码返回的会话与本趟扫码会话不一致：' + response.error)
-            return self.tracker.decode_result(response, start)
+            import cv2
+            try:
+                return self.tracker.decode_result(response, start)
+            except (ValueError, ArithmeticError, IndexError, TypeError, AttributeError, cv2.error) as exc:
+                if not self.optional_after_start:
+                    raise
+                raise ScanUnavailable('读码结果无效，' + str(exc)) from exc
         finally:
             vision.select(None)
             self.cancel_active_decode()

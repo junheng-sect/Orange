@@ -145,7 +145,8 @@ class CarMotionClient:
                 if self.status.get('lease_active') and self.status.get('lease_id') == self.lease_id:
                     lease_age = self.status.get('lease_age_s')
                     if type(lease_age) not in (int, float) or not 0 <= lease_age <= self.heartbeat_timeout_s - age:
-                        raise TripError('扫码车位租约心跳已过期')
+                        raise TripError('扫码车位租约心跳已过期（租约龄期 %s s，状态龄期 %.3f s，有效期 %g s）'
+                                        % (lease_age, age, self.heartbeat_timeout_s))
             return dict(self.status)
 
     def _check_map_id(self, st):
@@ -281,6 +282,8 @@ class CarMotionClient:
                     break
             result = self._action.get_result()
             if result is None:
+                if self._scan_client:
+                    raise TrackNotReady('car_motion go_to 未返回结果')
                 raise TripError('car_motion go_to 未返回结果')
             try:
                 self.report.update(json.loads(result.report_json))
@@ -308,15 +311,18 @@ class CarMotionClient:
                         or self.report.get('track_id') != scan_track.TRACK_ID
                         or self.report.get('pnc_mode') != self.expected_pnc_mode
                         or self.report.get('path_backend') != ('vendor' if approach else 'orange')):
-                    raise TripError('本趟扫码路线或控制器回执不符')
+                    raise TrackNotReady('本趟扫码路线或控制器回执不符')
                 if not approach:
                     legs = self.report.get('legs') or []
                     if (len(legs) != 1 or legs[0].get('name') != 'P1P2'
                             or legs[0].get('path_echo') is not True or legs[0].get('pnc_state') != 'ARRIVED'):
-                        raise TripError('本趟 OrangePNC 转场回显或到站证据缺失')
+                        raise TrackNotReady('本趟 OrangePNC 转场回显或到站证据缺失')
             self.parked = np.array(result.parked_xyyaw, dtype=float)
-            if mode in ('track_start', 'track_lap') and getattr(self, 'on_track_warning', None) is not None:
+            if self._scan_client and (self.parked.shape != (3,) or not np.isfinite(self.parked).all()):
+                raise TrackNotReady('停车回执位姿无效')
+            if (self._scan_client or mode in ('track_start', 'track_lap')) and getattr(self, 'on_track_warning', None) is not None:
                 self._await_track_stop(guard, mode)
+                keep_lease = self._scan_client
                 self.arrived = True
                 return self.parked.copy()
             self.arrived = True
@@ -375,10 +381,17 @@ class CarMotionClient:
             guard()
             try:
                 st = self._fresh_status()
-                if (st.get('track_phase') == mode and st.get('state') == 'STOPPED'
+                same_trip = True
+                if mode in ('scan_start', 'scan_transfer'):
+                    from car_motion import scan_track
+                    same_trip = (st.get('lease_active') is True and st.get('lease_id') == self.lease_id
+                                 and st.get('track_id') == scan_track.TRACK_ID)
+                    if st.get('state') in ('STOP_UNCONFIRMED', 'FAULT') or st.get('error'):
+                        raise TrackNotReady(st.get('error') or '停车未确认')
+                if (same_trip and st.get('track_phase') == mode and st.get('state') == 'STOPPED'
                         and st.get('stopped') and st.get('stop_confirmed')):
                     self.check()
-                    if mode == 'track_lap':
+                    if mode in ('track_lap', 'scan_transfer'):
                         self.landing_allowed()
                     return
                 why = '本趟停车状态未确认'

@@ -39,6 +39,8 @@ ATTACH_PROFILE = {"tether_test2": "tether_test2_base", "tether_test3": "tether_t
 
 
 def infer_level(text):
+    if "[WARN][" in text and "[ERROR][" not in text:
+        return "warn"
     if any(tok in text for tok in ("[FAIL]", "[BLOCK]", "失败", "拒绝", "错误", "异常", "超时", "冲突", "ERROR")):
         return "error"
     if any(tok in text for tok in ("[WARN", "警告", "等待", "跳过")):

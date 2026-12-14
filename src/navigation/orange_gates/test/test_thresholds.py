@@ -114,6 +114,13 @@ class LimitsTest(unittest.TestCase):
                 with self.subTest(key=key), self.assertRaises(ValueError):
                     load(path)
 
+    def test_scan_quality_is_not_a_stop_request(self):
+        for source, group in (('M23', 'OFFLINE'), ('S20', 'W05'), ('S22', 'W05'),
+                              ('O03', 'W05'), ('O07', 'W05'), ('M21', 'W02'), ('M27', 'W02')):
+            self.assertEqual(review_level(source), group)
+            self.assertFalse(can_abort(group))
+        self.assertLess(LIMITS['car']['station_xy_m'], LIMITS['car']['lap_cross_m'])
+
     def test_metrics_do_not_share_peak(self):
         t = WarnTracker()
         self.assertFalse(t.record('F25', 'offline'))

@@ -58,6 +58,11 @@ export function startScans() {
       if (row.reason) el.append(cell(row.reason, "scan-reason"));
       return el;
     });
+    for (const missing of data?.missingObservations || []) {
+      const el = document.createElement("li");
+      el.append(cell(missing.name, "scan-tag"), cell(missing.reason || "观察数据缺失", "scan-reason"));
+      rows.push(el);
+    }
     list.replaceChildren(...rows.reverse());
   }
 

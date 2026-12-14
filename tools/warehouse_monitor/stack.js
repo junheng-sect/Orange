@@ -1,5 +1,5 @@
 import { baseDescription, baseName, baseNotice } from "./base_names.js";
-import { TRACK, isTrack, trackConfirm, paintTrackMap, paintTrackHint, liveCar, stampCar, stampTrack, flightPncReady, pncSupports } from "./tether_track.js";
+import { TRACK, SCAN_SYNC, isTrack, trackConfirm, paintTrackMap, paintTrackHint, liveCar, stampCar, stampTrack, flightPncReady, pncSupports } from "./tether_track.js";
 import { paintRecording, recordingView, paintRecorderModule } from "./recording.js";
 import { createLogPages } from "./log_pages.js";
 import { getMapCatalog } from "./map_layers.js";
@@ -378,17 +378,21 @@ function admission(task) {
   if (task.mapId && state?.mapId && state.mapId !== task.mapId) {
     return [false, `底座地图 ${state.mapId} 与任务地图不匹配。`, profile];
   }
-  if (!stackSnap.readyProfiles?.includes(profile)) {
+  const scanReady = task.id === SCAN_SYNC && state?.scanTransferReady === true;
+  if (!scanReady && !stackSnap.readyProfiles?.includes(profile)) {
     return [false, `需要「${baseName(profile)}」底座 · ${state?.detail || "尚未启动"}`, profile];
   }
   if (!stackSnap.canOperate) return [false, "等待底座空闲。"];
   if (isTrack(task.id)) {
     const pnc = stackSnap.modules?.car_motion?.ros?.pnc;
     if (pnc?.owned && pnc.mode === "car") return [false, "当前是空车会话。请先释放，再选择「载机 · 监护纯激光」或「载机 · 激光和双深度」并准备。"];
+    if (task.id === SCAN_SYNC && pnc?.owned && !pncSupports(pnc, task.carTrack.track_id)) {
+      return [false, "当前 OrangePNC 会话不支持本版 test7，请在地面核对控制器版本和路线。"];
+    }
     if (!flightPncReady(pnc, task.carTrack.track_id)) return [false,
       pnc?.owned && pnc.reason ? "载机 OrangePNC 未就绪 · " + pnc.reason : "请在地面选择载机模式并准备本版 OrangePNC。"];
   }
-  if (state?.optional?.includes("recorder")) {
+  if (scanReady || state?.optional?.includes("recorder")) {
     return [true, `「${baseName(profile)}」飞行模块已就绪，录包未确认`];
   }
   return [true, `「${baseName(profile)}」底座已就绪`];

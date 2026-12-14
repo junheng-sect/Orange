@@ -98,6 +98,7 @@ class ScanRecordsTest(unittest.TestCase):
         (folder / "goal_tether_test7_fixture.json").write_text(json.dumps(dict(
             end="SUCCEEDED", batches=[
                 dict(observation=1, name="左下", candidates=[dict(id=9, status="planned")]),
+                dict(observation=2, name="左上", status="failed", reason="断流"),
                 dict(observation=3, name="右上", candidates=[dict(id=9, status="already_attempted"),
                                                                dict(id=1, status="planned")])],
             scans=[dict(observation=1, id=9, status="success", qr="BOX-09", attempts=[
@@ -105,6 +106,7 @@ class ScanRecordsTest(unittest.TestCase):
                    dict(observation=3, id=1, status="failed", attempts=[
                        dict(attempt=1, status="failed"), dict(attempt=2, status="failed")])])))
         detail = run_detail(self.root, run)
+        self.assertEqual(detail['missingObservations'], [dict(name='左上', reason='断流')])
         self.assertEqual((detail["discovered"], detail["success"], detail["failed"]), (2, 1, 1))
         self.assertEqual([(r["observation"], r["attempts"]) for r in detail["rows"]], [("左下", 2), ("右上", 2)])
 

@@ -53,11 +53,11 @@ def main(argv=None):
             print('%s  (%.4f, %.4f) m  %.2f°' % (label, x, y, math.degrees(yaw)))
         print('车中心距货架前沿名义 1.00 m，直行 %.3f m，%d 点，速度字段 0.15 m/s、0.40 rad/s'
               % (route.LENGTH, len(route.POINTS)))
-        print('原厂归位 P1，OrangePNC 单段转场至 P2，不自动补位。地面单独准备，遇障停等须人工恢复。')
+        print('原厂归位 P1，OrangePNC 单段转场至 P2，不自动补位。地面单独准备，遇障停等须人工恢复。两站有效报到且停稳后仅记录精度。')
         if args.car_only:
             print('空车模式 car · 空车归位 P1 → 停稳 → 直行 P2 → 停车复核')
         else:
-            print('载机模式', args.pnc_mode or '按已准备的 full 或监护纯激光 laser 核对', '· 仍须无人机扫码相机就绪')
+            print('载机模式', args.pnc_mode or '按已准备的 full 或监护纯激光 laser 核对', '· 归位前须扫码就绪，之后断流只记录，录包可选')
             print('tether_scan_base · 同向上锁随车归位 P1 → POSCTL 人工解锁 → 3 s 后起飞 0.70 m → 悬停 3 s')
             print(' → '.join('%s Z=%.2f' % (name, xyz[2]) for name, xyz in points[:2]))
             print('回车顶上方 → Z=%.2f m 航向 %.1f° 朝货架同步移至 P2 → 停稳' % (UPPER_Z, SHELF_YAW_DEG))

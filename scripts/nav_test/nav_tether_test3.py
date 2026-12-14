@@ -70,14 +70,17 @@ class TetherFourPointMission:
 
         self.ctx = MissionContext(self.task_name, drone, self.journal, clock=clock, say_fn=self._say)
         drone.fc.before_takeoff_airborne = self._on_early_liftoff
-        self.ctx.add_input_check(winch.problem)
-        self.ctx.add_input_check(car.problem)
+        self._register_inputs()
         self.ctx.add_runtime_guard(self._guard)
         self.ctx.add_abort_hook(self._on_abort)
         self.ctx.add_cleanup_hook(car.close)
         self.ctx.add_cleanup_hook(winch.close)
         if recorder is not None:
             self.ctx.add_cleanup_hook(recorder.close)
+
+    def _register_inputs(self):
+        self.ctx.add_input_check(self.winch.problem)
+        self.ctx.add_input_check(self.car.problem)
 
     def _parameters(self, params, hover_s, delay_s):
         return validate_web(self.task_name, params)
@@ -109,7 +112,6 @@ class TetherFourPointMission:
         return r.T @ (self._roof_map(self.car.check()) - t)
 
     def _guard(self):
-        from drone_navigation.core import wrap
         from mission_sdk import MissionAbort
         from mission_sdk.runtime import check_map_height
 
@@ -123,13 +125,19 @@ class TetherFourPointMission:
             check_map_height(z, MAX_MAP_Z)
             if phase == 'ROUTE' and z < self.home_map[2] + ROUTE_MIN_ABOVE_ROOF:
                 raise MissionAbort('航线高度低于车顶上方 0.20 m')
-            car_pose = self.car.check()
-            if not self.car.stopped():
-                raise MissionAbort('M65 未保持停车')
-            if (not np.isfinite(car_pose).all() or np.linalg.norm(car_pose[:2] - self.car0[:2]) > .05
-                    or abs(wrap(car_pose[2] - self.car0[2])) > math.radians(5)):
-                raise MissionAbort('M65 相对起始车姿偏移超过 5 cm 或 5°，或位姿无效')
+            self._guard_parked()
         self.winch.guard()
+
+    def _guard_parked(self):
+        from drone_navigation.core import wrap
+        from mission_sdk import MissionAbort
+
+        car_pose = self.car.check()
+        if not self.car.stopped():
+            raise MissionAbort('M65 未保持停车')
+        if (not np.isfinite(car_pose).all() or np.linalg.norm(car_pose[:2] - self.car0[:2]) > .05
+                or abs(wrap(car_pose[2] - self.car0[2])) > math.radians(5)):
+            raise MissionAbort('M65 相对起始车姿偏移超过 5 cm 或 5°，或位姿无效')
 
     @property
     def _landing_start(self):

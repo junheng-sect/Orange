@@ -109,6 +109,7 @@ def planner_arrival(gateway, position, yaw, **_):
 def transfer_fixture(fake, car, preview, gateway, status, home, parked, seq, inject):
     state = preview.s
     state.st = dict(gateway_status=status)
+    state.land_requested = False
     state.get = lambda topic, key='state': 'IDLE' if topic == 'executor_status' else status.get(key)
     state.pose = lambda: (xyz(state.odom.pose.pose.position), yaw_of(state.odom.pose.pose.orientation),
                           np.linalg.norm(xyz(state.odom.twist.twist.linear)))
@@ -222,6 +223,7 @@ def simulate(fake, car):
                                            yaw_ref=yaw, seconds=1., guard=mission.ctx.guard, stopped=False)
                 mission._pre_land_check()
                 trigger('land')
+                mission.drone.s.land_requested = True
                 wait(lambda: gateway.land_state == 'DONE' and gateway.on_ground(), timeout=9.)
                 assert not gateway.state.armed and client.status['lease_active']
                 release_scan(car, call)

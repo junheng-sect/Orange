@@ -62,6 +62,25 @@ class RecorderSession:
         self.last_switch = info
         return dict(info)
 
+    def activate_bounded(self):
+        """Bound both discovery and the RPC. Never replay an ambiguous switch."""
+        done, result = threading.Event(), {}
+
+        def switch():
+            try:
+                result['info'] = self.activate()
+            except Exception as exc:
+                result['error'] = exc
+            finally:
+                done.set()
+
+        threading.Thread(target=switch, name='recorder-session', daemon=True).start()
+        if not done.wait(self.timeout_s):
+            raise RuntimeError('录包会话回执超时，未重发')
+        if 'error' in result:
+            raise RuntimeError(str(result['error'])) from result['error']
+        return result['info']
+
     def watch(self, on_status=None, on_bag_path=None):
         """Attach read-only status/bag_path subscribers."""
         if self._subs:

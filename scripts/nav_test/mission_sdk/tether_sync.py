@@ -102,6 +102,23 @@ class FollowSupport:
         except MissionAbort:
             return False
 
+    def _ground_check(self):
+        p, yaw, speed = self.drone.pose()
+        speed_ready = self._ground_speed_ready(speed)
+        valid = True
+        for key, label, actual, unit in (
+                ('ground_motion_m', '起飞点位移', float(np.linalg.norm(p - self.home)), 'm'),
+                ('ground_yaw_deg', '起飞朝向变化', math.degrees(abs(wrap(yaw - self.home_yaw))), '°')):
+            limit = LIMITS['readiness'][key]
+            if actual > limit:
+                valid = False
+                extra = dict(metric=key, actual=actual, limit=limit, unit=unit)
+                if self.drone.s.phase in ('PREFLIGHT', 'WAIT_ARM'):
+                    self.ctx.record_info('F08', '等待重新确认' + label, **extra)
+                else:
+                    self.ctx.warn('D20', label + '超限，等待人工处置', **extra)
+        return p if valid and speed_ready else None
+
     def _ground_speed_ready(self, speed):
         if speed > FOLLOW['ground_speed_mps']:
             reason = '归位前飞机未停稳' if self.home is None else '地面预检后飞机未停稳'
@@ -163,23 +180,6 @@ class TetherSyncMission(FollowSupport):
 
     def _roof(self, pose=None):
         return self.car.target_above(self.car.check() if pose is None else pose, self.home[2], self.height)
-
-    def _ground_check(self):
-        p, yaw, speed = self.drone.pose()
-        speed_ready = self._ground_speed_ready(speed)
-        valid = True
-        for key, label, actual, unit in (
-                ('ground_motion_m', '起飞点位移', float(np.linalg.norm(p - self.home)), 'm'),
-                ('ground_yaw_deg', '起飞朝向变化', math.degrees(abs(wrap(yaw - self.home_yaw))), '°')):
-            limit = LIMITS['readiness'][key]
-            if actual > limit:
-                valid = False
-                extra = dict(metric=key, actual=actual, limit=limit, unit=unit)
-                if self.drone.s.phase in ('PREFLIGHT', 'WAIT_ARM'):
-                    self.ctx.record_info('F08', '等待重新确认' + label, **extra)
-                else:
-                    self.ctx.warn('D20', label + '超限，等待人工处置', **extra)
-        return p if valid and speed_ready else None
 
     def _guard(self):
         self.follow.guard()

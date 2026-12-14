@@ -557,7 +557,7 @@ class M65Link:
             elif self.pose_since is None:
                 self.pose_since = now
             self.last_pose = now
-            for station in (track.at_start, track.at_q, scan_track.at_start, scan_track.at_end):
+            for station in (track.at_start, track.at_q):
                 if station(m):
                     self.station_since.setdefault(station, now)
                 else:
@@ -566,7 +566,7 @@ class M65Link:
                 try:
                     self.check_pose(m)
                 except MotionError as exc:
-                    if not self.sent or self.parked is not None:
+                    if not self.sent or self.parked is not None or self.track_phase == 'scan_transfer':
                         self.error = str(exc)
         elif topic == ODOM:
             tw = m['twist']['twist']
@@ -901,10 +901,11 @@ class M65Link:
             self.goal = (scan_track.END if mode == 'scan_transfer' else route.START).copy()
             near = np.linalg.norm(self.start[:2] - self.goal[:2]) <= track.XY_TOL
             aligned = route.at_start(self.start)
-            if aligned:
+            if aligned and mode not in SCAN_MODES:
                 require(self.stopped_at(route.at_start), '尚未在固定起点连续对准并停稳 %g s' % REST_S)
             if mode in FIXED_MODES:
-                require(aligned, '小车不在固定起点或航向未对齐')
+                if mode != 'scan_transfer':
+                    require(aligned, '小车不在固定起点或航向未对齐')
                 path = route.POINTS
             elif near:
                 # A pure rotation may have no vendor plan, but must still be checked
@@ -921,6 +922,9 @@ class M65Link:
             pose = self._stationary_pose()
             points = path[:, :2]
             self.route_progress = TrackProgress(points, mode in FIXED_MODES, route)
+            if mode == 'scan_transfer':
+                # Validate the unchanged corridor, independently of station accuracy.
+                self.route_progress.update(pose)
             self.distance = self.route_progress.length
             clearance(np.vstack((pose[:2], points)), self.get(GRID), self.get(SCAN, MAX_GAP),
                       pose, record=self.report)
@@ -933,8 +937,10 @@ class M65Link:
                 # including the first test7 goal which still goes to the vendor.
                 status = self.pnc_status()
                 require(status['owned'] and status['ready'], 'OrangePNC ' + status['reason'])
+                if mode in SCAN_MODES:
+                    require(scan_track.TRACK_ID in status['supported_track_ids'], '车端尚未安装本版 test7 控制器')
                 self.report.update(laser_only=self.orange.laser_only, pnc_mode=self.orange.mode,
-                                   pnc_version=orange_path.VERSION)
+                                   pnc_version=self.orange.version)
             return points
 
     def check_waiting_lap(self):
@@ -954,10 +960,8 @@ class M65Link:
                 return
             try:
                 pose = self._stationary_pose()
-                if phase == 'scan_transfer' and parked:
-                    require(scan_track.at_end(pose), '停车后偏离 P2 或朝向')
-                elif phase != 'scan_start' or parked or self.report['already_at_start']:
-                    require(track_for_mode(phase).at_start(pose), '等待发车时偏离固定起点或朝向')
+                if phase == 'track_lap':
+                    require(track.at_start(pose), '等待发车时偏离固定起点或朝向')
                 grid, scan = self.get(GRID), self.get(SCAN, MAX_GAP)
             except MotionError as exc:
                 self.error = str(exc)
@@ -1020,7 +1024,9 @@ class M65Link:
                 if self.pnc_owner:
                     status.update(state='UNKNOWN', reason='进程待复核，请释放后重新准备')
                 return status
-            status.update(mode=session.mode, laser_only=session.laser_only)
+            status.update(mode=session.mode, laser_only=session.laser_only, version=session.version)
+            if session.version != orange_path.VERSION:
+                status['supported_track_ids'] = [track.TRACK_ID]
             try:
                 item = self.get(orange_path.STATUS, MAX_GAP)
             except MotionError:
@@ -1163,7 +1169,9 @@ class M65Link:
                     require(mode == self.track_phase and self.route_progress is not None
                             and not self.sent and np.array_equal(pts, self.route_progress.points),
                             '固定路线预检不匹配或已使用')
-                    if mode in FIXED_MODES:
+                    if mode == 'scan_transfer':
+                        self.route_progress.update(p)
+                    elif mode in FIXED_MODES:
                         require(route.at_start(p) and self.stopped_at(route.at_start), '发车前未在起点对准并停稳 %g s' % REST_S)
                     else:
                         require(not self.report['already_at_start'] and not route.at_start(p),
@@ -1181,7 +1189,11 @@ class M65Link:
                     self.leg = dict(name='P1P2', start_map=p.tolist(), goal_map=self.goal.tolist(),
                                     indices=[0, len(pts) - 1], length_m=self.route_progress.length)
                     self.report['legs'].append(self.leg)
-                    self._send_fixed_command(guard, CUSTOM_PATH, custom_path_msg(pts, scan_track.POINTS[:, 2]))
+                    message = custom_path_msg(pts, scan_track.POINTS[:, 2])
+                    if self.lap_backend == 'orange':
+                        for entry in message['poseEntrys']:
+                            entry['point_name'] = scan_track.TRACK_ID
+                    self._send_fixed_command(guard, CUSTOM_PATH, message)
             elif mode == 'path':
                 self.path_command = custom_path_msg(pts, self.start[2])
                 self._send(dict(op='publish', topic=CUSTOM_PATH, msg=self.path_command))
@@ -1228,8 +1240,12 @@ class M65Link:
                 arrived_now = self.arrived and self.stopped(self.command_at) and self.motion_at is not None
                 if arrived_now and mode == 'track_lap':
                     arrived_now = self._station_ready(p, guard)
-                elif arrived_now and mode in TRACK_MODES:
-                    station = scan_track.at_end if mode == 'scan_transfer' else track_for_mode(mode).at_start
+                elif arrived_now and mode in SCAN_MODES:
+                    # Actual rest and the current command's arrival are mandatory.
+                    # M23 is a measurement, not a second station acknowledgement.
+                    self.report['remaining_m'] = float(self.route_progress.to_goal)
+                elif arrived_now and mode == 'track_start':
+                    station = track.at_start
                     require(station(p), '目标点' + self._station_error(p))
                     require(self.route_progress.length - self.route_progress.s <= track.XY_TOL + 1e-6,
                             '未走完整条路线，禁止确认到达')
@@ -1258,7 +1274,7 @@ class M65Link:
                     if mode == 'scan_transfer':
                         require(self.leg.get('path_echo'), '转场路径未收到一致回显')
                         self.leg.update({key: self.report[key] for key in
-                                         ('parked_map', 'confirmed_wall', 'stop_error_m', 'stop_yaw_error_deg')})
+                                         ('parked_map', 'confirmed_wall', 'stop_error_m', 'stop_yaw_error_deg', 'remaining_m')})
                     if mode in FIXED_MODES:
                         self.report['path_echo'] = all(leg['path_echo'] for leg in self.report['legs'])
                         # Carry the confirmed P or P2 reference through release without
@@ -1402,7 +1418,7 @@ class M65Link:
                                   and self.stopped_at(track.at_start) and drive_ok),
                 scan_complete=bool(self.track_phase == 'scan_transfer' and self.arrived and self.parked is not None
                                    and self.leg and self.leg.get('path_echo') and not self.error
-                                   and pose_fresh and self.stopped_at(scan_track.at_end) and drive_ok),
+                                   and pose_fresh and self.stopped() and drive_ok),
                 online=bool(self.connected and not self.link_error),
                 stop_unconfirmed=bool(self.stop_unconfirmed),
                 drive_mode_ok=drive_ok,

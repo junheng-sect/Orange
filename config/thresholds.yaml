@@ -162,7 +162,7 @@ car:
   plan_chord_m: 0.25           # M08 路径弦长
   min_distance_m: 0.20         # M06 直达最短距离
   lap_timeout_s: 90.0          # M24 绕圈时间
-  lap_cross_m: 0.10            # M18/M19 跑道横偏
+  lap_cross_m: 0.10            # M18/M19 跑道横偏，test7 运行走廊保护，独立于标称车位精度
   lap_yaw_deg: 30.0            # M18/M19 切向角
   correction_timeout_s: 12.0   # M24 补位
   status_age_s: 1.0            # M26 状态有效期
@@ -174,8 +174,8 @@ car:
   path_endpoint_m: 0.08        # M07 路径两端
   arrival_distance_m: 0.18     # W02/M21 距目标或剩余路径过长，丢弃该次回报，继续监护
   arrival_target_m: 0.10       # W02/M21 单目标回报水平差过大，等待下一次回报
-  station_xy_m: 0.05          # M23 最终车位误差
-  station_yaw_deg: 5.0        # M23 最终车位航向
+  station_xy_m: 0.05          # M23 标称车位误差，test7 仅初始归位选择，报到停稳后只记录
+  station_yaw_deg: 5.0        # M23 标称车位航向，test7 归位及转场完成后仅统计
   correction_limit_m: 0.08    # M22 补位半径
   scan_status_age_s: 0.50     # M26 扫码租约状态
   rest_pose_m: 0.015          # M04 静止位置，test6 回 P、test7 到 P2 复核后固定以实测停车位置为准

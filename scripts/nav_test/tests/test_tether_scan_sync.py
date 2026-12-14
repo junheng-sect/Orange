@@ -11,7 +11,7 @@ import rospy
 from car_bridge.calib import load, yaw
 from car_motion import orange_path, scan_track as route
 from drone_navigation.core import wrap
-from mission_sdk.runtime import MissionAbort
+from mission_sdk.runtime import MissionAbort, FlightJournal
 from mission_sdk.tether_scan_sync import TetherScanSyncMission
 from nav_tether_test3 import SHELF_YAW_DEG
 from test_nav_tether_test3 import FourPointFlightFixture
@@ -35,8 +35,12 @@ class ScanSyncTests(FourPointFlightFixture, unittest.TestCase):
             scope.enter_context(patch('mission_sdk.tether_scan_sync.TripGrid'))
             scope.enter_context(patch('mission_sdk.tether_scan_sync.RoofFollow'))
             scope.enter_context(patch('test_nav_tether_test4.TetherScanMission', TetherScanSyncMission))
-            h.rig = ScanRig(h, '', scope, options)
+            h.rig = ScanRig(h, scenario, scope, options)
             mission = h.rig.mission
+            if scenario == 'all_missed':
+                from barcode_reader_camera.srv import DecodeBarcodesResponse
+                h.rig.vision.decode = Mock(return_value=DecodeBarcodesResponse(
+                    session_dir=h.rig.scanner.session_dir, error='no_tag'))
             mission.drone.scan_run_seq = 7
             mission.status = Mock()
             mission.status.publish.side_effect = lambda msg: h.events.append(json.loads(msg.data))
@@ -51,6 +55,15 @@ class ScanSyncTests(FourPointFlightFixture, unittest.TestCase):
             backend.start_heartbeat = Mock()
             backend.report = {}
             h.lease = {}
+            h.holds = []
+
+            def operator_cancel(reason, *, guard):
+                h.holds.append(reason)
+                mission.ctx.waiting_for_operator = reason
+                guard()
+                raise MissionAbort('模拟人工结束，' + reason)
+
+            mission.ctx.wait_for_operator = operator_cancel
             mode_name = 'full' if scenario == 'full' else 'laser'
 
             def targets(i):
@@ -80,7 +93,7 @@ class ScanSyncTests(FourPointFlightFixture, unittest.TestCase):
                 if mode == 'scan_release':
                     self.assertFalse(h.armed)
                     self.assertEqual(h.mode, 'POSCTL')
-                    self.assertTrue(route.at_end(h.at))
+                    self.assertTrue(route.at_end(h.at) or scenario == 'bad_end')
                     h.lease = {}
                     return SimpleNamespace(success=True)
                 transfer = mode == 'scan_transfer'
@@ -138,7 +151,7 @@ class ScanSyncTests(FourPointFlightFixture, unittest.TestCase):
             car.go_to = Mock(side_effect=move)
 
             def finish(guard):
-                self.assertTrue(route.at_end(h.at))
+                self.assertTrue(route.at_end(h.at) or scenario == 'bad_end')
                 h.following = False
                 status()
             follow.finish.side_effect = finish
@@ -164,7 +177,8 @@ class ScanSyncTests(FourPointFlightFixture, unittest.TestCase):
                 h.position[0] = h.runner._landing_start[0] + .082
                 h.publish()
             h.scan_status()
-            h.rig.emit()
+            if scenario != 'camera_lost' or not h.runner.camera_ready:
+                h.rig.emit()
 
         h, _, _, _, _, ok = self.flight(height=.70, mission_factory=build, extra_telemetry=telemetry)
         return h, ok
@@ -202,12 +216,44 @@ class ScanSyncTests(FourPointFlightFixture, unittest.TestCase):
         self.assertEqual((len(h.pauses), h.land_calls), (1, 2))
         np.testing.assert_allclose(h.runner._landing_start, h.runner._roof_odom(), atol=1e-6)
 
+    def test_quality_does_not_cancel_motion(self):
+        for scenario in ('bad_end', 'countdown_loss', 'camera_lost'):
+            with self.subTest(scenario=scenario):
+                h, ok = self.run_scan(scenario)
+                self.assertTrue(ok, h.runner.journal.flight.get('reason'))
+                self.assertFalse(h.holds)
+                self.assertEqual(h.land_calls, 1)
+                self.assertEqual(h.events[-1]['stage'], 'DONE')
+                if scenario == 'bad_end':
+                    self.assertAlmostEqual(h.runner.journal.flight['stop_error']['xy_m'], .08)
+                    np.testing.assert_allclose(h.position[:2], h.runner._roof_odom()[:2], atol=1e-6)
+                else:
+                    self.assertTrue(any(w['code']=='W05' for w in h.runner.journal.flight['warnings']))
+                    if scenario == 'camera_lost':
+                        self.assertEqual(h.events[-1]['scan_missing'], 4)
+                        self.assertEqual(h.events[-1]['scan_ok'], 0)
+
+    def test_all_missed_still_lands_after_one_retry_per_tag(self):
+        h, ok = self.run_scan('all_missed')
+        self.assertTrue(ok, h.runner.journal.flight.get('reason'))
+        self.assertEqual(h.events[-1]['scan_failed'], 5)
+        self.assertEqual(h.rig.vision.decode.call_count, 10)
+        self.assertEqual(h.land_calls, 1)
+        self.assertEqual(h.runner.journal.record['end'], 'SUCCEEDED')
+        self.assertTrue(all(len(row['attempts']) == 2 for row in h.runner.journal.record['scans']))
+
+    def test_camera_required_before_approach(self):
+        h, ok = self.run_scan('missing_decode')
+        self.assertFalse(ok)
+        self.assertFalse(h.modes)
+        self.assertEqual(h.land_calls, 0)
+
     def test_interlocks(self):
         for scenario, message, dispatched in [('lost', '租约', False), ('shift', '偏移', False),
                                               ('blocked', '净空', False), ('expired', '执行阶段', False),
                                               ('vendor', 'OrangePNC', False), ('mode_changed', 'OrangePNC', False),
                                               ('pnc_lost', 'OrangePNC', False),
-                                              ('obstacle', '转场障碍', True), ('bad_end', 'P2', True),
+                                              ('obstacle', '转场障碍', True),
                                               ('parking', '停车', True)]:
             with self.subTest(scenario=scenario):
                 h, ok = self.run_scan(scenario)
@@ -217,6 +263,24 @@ class ScanSyncTests(FourPointFlightFixture, unittest.TestCase):
                 h.runner.car.backend.stop_and_verify.assert_called_once()
                 self.assertEqual(h.land_calls, 0)
                 self.assertEqual(h.events[-1]['stage'], 'ABORTED')
+                if scenario in ('lost', 'shift', 'expired', 'vendor', 'mode_changed', 'pnc_lost', 'parking', 'blocked'):
+                    self.assertTrue(h.holds)
+                    self.assertIn('HOLD', [event['stage'] for event in h.events])
+
+    def test_record_failure_does_not_mask_other_record(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            journal = FlightJournal()
+            journal.best_effort = True
+            journal.record_path = str(Path(folder) / 'absent' / 'goal.json')
+            journal.flight_path = str(Path(folder) / 'flight.json')
+            journal.record, journal.flight = {}, dict(end='SUCCEEDED', phases=[])
+            journal.save()
+            flight = json.loads(Path(journal.flight_path).read_text())
+            self.assertEqual(flight['end'], 'SUCCEEDED')
+            self.assertEqual(flight['warnings'][0]['source'], 'O07')
+            self.assertEqual(flight['warnings'][0]['code'], 'W05')
+            self.assertEqual(journal.unsaved, {'goal'})
 
     def test_fixed_profile(self):
         self.assertEqual(validate_web(TETHER_SCAN_SYNC, None), TETHER_SCAN_SYNC_VALUES)

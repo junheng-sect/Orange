@@ -259,6 +259,11 @@ def _scans(r, goal):
                         ('arrived', '抵达'), ('read_ok', '读码成功')]:
             if _number(counts.get(k)):
                 r.metric(MISSION, 'Tag ' + name, counts[k], '个')
+    if goal.get('test') == 'tether_test7':
+        missing = [b for b in _records(goal, 'batches') if b.get('status') == 'failed']
+        r.metric(MISSION, '缺失观察点', len(missing), '个')
+        for b in missing:
+            r.metric(MISSION, '观察缺失 · ' + str(b.get('name', '')), b.get('reason') or '缺少数据')
     detections = []
     for batch in _records(goal, 'batches'):
         observed = []
@@ -554,6 +559,15 @@ def _yaw(q):
 
 def _car(r, rows, paired, meta, flight):
     _car_status(r, rows)
+    if flight.get('test') == 'tether_test7':
+        for name, error, stage in [('P1', 'start_error', 'approach'), ('P2', 'stop_error', 'm65')]:
+            result = flight.get(error) or {}
+            for key, title, scale, unit in [('xy_m', '标称位置偏差', 1000, 'mm'), ('yaw_deg', '航向偏差', 1, '°')]:
+                if _number(result.get(key)):
+                    r.metric(CAR, name + ' ' + title, result[key]*scale, unit)
+            remaining = (flight.get(stage) or {}).get('remaining_m')
+            if _number(remaining):
+                r.metric(CAR, name + ' 停车剩余路径', remaining*1000, 'mm')
     raw = paired if any(paired.get(k) for k in CAR_TOPICS) else rows
     if _number(meta.get('clock_offset_s')):
         r.metric(CAR, '板端减车端时钟偏移', meta['clock_offset_s'], 's')

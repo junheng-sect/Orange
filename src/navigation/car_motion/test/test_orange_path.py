@@ -41,19 +41,19 @@ class TestOrangePath(unittest.TestCase):
         self.link._start_leg(False, lambda: None)
         self.assertEqual(self.h.published[0]['topic'], wire.PATH)
 
-    def transfer(self, *, mode='full', fault=None):
+    def transfer(self, *, mode='full', fault=None, start=scan_track.START, end=scan_track.END):
         self.link.orange = wire.Session(self.key, mode)
-        self.h.hold(scan_track.START)
+        self.h.hold(start)
         self.status('IDLE')
         points = self.h.prepare('scan_transfer')
-        samples = iter(scan_track.POINTS)
+        samples = iter(np.linspace(start, end, len(scan_track.POINTS)))
 
         def tick(_):
             pose = next(samples, None)
             if fault:
                 self.status('FAULT', reason=fault)
             elif pose is None:
-                self.h.frame(scan_track.END)
+                self.h.frame(end)
                 self.status('ARRIVED')
             else:
                 self.h.frame(pose, .15)
@@ -86,6 +86,36 @@ class TestOrangePath(unittest.TestCase):
         self.assertEqual(self.link.pnc_status()['track_id'], track.TRACK_ID)
         self.assertEqual(self.link.report['pnc_mode'], 'laser')
         self.assertFalse(self.link.orange.sid)
+
+    def test_scan_accuracy_is_not_authorization(self):
+        start = np.array([1.25775, .63999, scan_track.START[2] - np.deg2rad(.08)])
+        end = scan_track.END + [.063, 0., np.deg2rad(6.)]
+        parked = self.transfer(start=start, end=end)
+        np.testing.assert_allclose(parked[:2], end[:2])
+        self.assertAlmostEqual(np.arctan2(np.sin(parked[2]-end[2]), np.cos(parked[2]-end[2])), 0.)
+        self.assertTrue(self.link.snapshot()['scan_complete'])
+        self.assertAlmostEqual(self.link.report['stop_error_m'], .063)
+        self.assertAlmostEqual(self.link.report['stop_yaw_error_deg'], 6.)
+        self.assertGreater(self.link.report['remaining_m'], .05)
+        paths = [f for f in self.h.published if f['topic'] == wire.PATH]
+        self.assertEqual(len(paths), 1)
+        entries = paths[0]['msg']['poseEntrys']
+        self.assertTrue(all(p['point_name'] == scan_track.TRACK_ID for p in entries))
+        self.assertEqual(entries[0]['position']['x'], scan_track.START[0])
+        self.h.hold(parked + [.016, 0., 0.])
+        self.assertFalse(self.link.snapshot()['scan_complete'])
+        np.testing.assert_array_equal(self.link.rest_pose, parked)
+
+    def test_legacy_binary_only_advertises_test6(self):
+        self.link.orange.version = wire.LEGACY_VERSION
+        self.assertEqual(self.link.pnc_status()['supported_track_ids'], [track.TRACK_ID])
+        with self.assertRaisesRegex(MotionError, 'test7'):
+            self.h.prepare('scan_start')
+        self.assertFalse(self.h.published)
+        self.h.prepare('track_lap')
+        self.assertIn(wire.VERSION, command(self.key, 'full', wire.VERSION, 'f'*64))
+        with self.assertRaises(ValueError):
+            command(self.key, 'full', wire.VERSION)
 
     def test_transfer_fault_is_not_arrival_or_vendor_fallback(self):
         for fault, code in [('brake_map', 'E10'), ('other_command', 'E07'), ('heartbeat', 'E08')]:

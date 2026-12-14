@@ -361,6 +361,17 @@ class TrackMotionTests(unittest.TestCase):
         self.assertIn('静止阶段偏移', self.link.error)
         self.assertFalse(self.link.snapshot()['scan_complete'])
 
+    def test_scan_vendor_stop_outside_five_cm_continues_without_correction(self):
+        actual = np.array([1.25775, .63999, scan_track.START[2] - math.radians(.08)])
+        path = self.prepare('scan_start')
+        self.run_route('scan_start', path, ((p, .1, .2) for p in np.linspace(track.START, actual, 30)), actual)
+        self.assertAlmostEqual(self.link.report['stop_error_m'], .06283, places=4)
+        self.assertTrue(self.link.stopped())
+        self.link.check_waiting_lap()
+        self.assertFalse(self.link.error)
+        np.testing.assert_array_equal(self.prepare('scan_transfer'), scan_track.POINTS[:, :2])
+        self.assertEqual([msg['topic'] for msg in self.published], [GOAL])
+
     def test_scan_only_yaw_approach_and_no_reuse_of_lap_or_partial_arrival(self):
         a = scan_track.START
         start = a + [0., 0., -.4]
@@ -748,6 +759,26 @@ class TrackMotionTests(unittest.TestCase):
         node.lease_active, node.lease_id, node._abort_reason = False, '', ''
         node.publish_status = Mock()
         return node
+
+    def test_heartbeat_during_status_snapshot_cannot_produce_negative_lease_age(self):
+        node = self.make_node()
+        self.link.require_pnc = Mock()
+        self.hold(scan_track.START)
+        snapshot = self.link.snapshot
+
+        def heartbeat_during_snapshot():
+            data = snapshot()
+            self.now += .01
+            node._on_heartbeat(SimpleNamespace(data=json.dumps(dict(lease_id='job#1', stamp=self.now))))
+            self.now += .002
+            return data
+
+        with patch('car_motion.node.time', self.clock), patch('car_motion.node.rospy') as ros:
+            ros.is_shutdown.return_value = False
+            req = SimpleNamespace(mode='scan_start', distance=scan_track.LENGTH, lease_id='job#1')
+            self.assertTrue(node._prepare_motion(req).success)
+            with patch.object(self.link, 'snapshot', side_effect=heartbeat_during_snapshot):
+                self.assertEqual(node._compute_status_dict()['lease_age_s'], .002)
 
     def test_scan_heartbeat_rejects_old_replayed_and_foreign_pulses(self):
         node = self.make_node()

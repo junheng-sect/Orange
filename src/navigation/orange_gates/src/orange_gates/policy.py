@@ -68,6 +68,9 @@ INFOS = MappingProxyType({
     'I02': ('人工接管或主动取消', 'D14 J17'),
     'I03': ('车顶慢降偏心重试', 'S09'),
 })
+# For test7 M23 describes nominal XY/yaw and remaining length after a valid stop.
+# Neither this measurement nor W05 authorizes a control action. Live parking,
+# M21 arrival evidence and the running controller's corridor remain independent.
 OFFLINE_METRICS = frozenset(
     'F06 F07 F14 F15 F16 F25 F26 G04 M05 M15 M16 M17 M18 M19 M22 M23 P10 S02 S03 S04 S07 S24 S26 X17'.split())
 WARN_BY_SOURCE = {src: code for code, (_, sources) in WARNS.items() for src in sources.split()}

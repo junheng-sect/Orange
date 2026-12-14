@@ -404,8 +404,10 @@ class Dispatch:
                 self.wake.set()
                 return
             stack = stack_snapshot() if stack_snapshot else {}
+            profile = (stack.get("profileStates") or {}).get(task["attachProfile"], {})
+            scan_ready = task['id'] == vertical_profile.TETHER_SCAN_SYNC and profile.get('scanTransferReady') is True
             if (not stack.get("online") or not stack.get("boot") or not stack.get("canOperate")
-                    or task['attachProfile'] not in (stack.get("readyProfiles") or [])):
+                    or (not scan_ready and task['attachProfile'] not in (stack.get("readyProfiles") or []))):
                 raise TaskConflict("附着派发需要在线且空闲的就绪底座；未排队，请刷新后重新确认")
             if task['id'] in TRACK_TASKS:
                 car = ((stack.get('modules') or {}).get('car_motion') or {}).get('ros') or {}

@@ -48,6 +48,7 @@ class WinchSkill:
         self.owner = None
         self.start_handoffs = 0
         self.manual_recorded = False
+        self.supervised_arm_wait = False
         self._sub = None
 
         if self.enabled:
@@ -87,7 +88,7 @@ class WinchSkill:
         return self._state is not None and getattr(self._state, 'phase', '') in (
             'TAKEOFF', 'ROUTE', 'HOVER', 'LAND_REQUEST', 'LANDING')
 
-    def _report(self, reason, gap=None):
+    def report_problem(self, reason, gap=None):
         if self._manual():
             callback = getattr(self._state, 'record_info', None)
             if callback and not self.manual_recorded:
@@ -110,7 +111,7 @@ class WinchSkill:
     def problem(self):
         reason = self._problem()
         if reason and self._airborne():
-            self._report(reason)
+            self.report_problem(reason)
             return ''
         return reason
 
@@ -143,8 +144,8 @@ class WinchSkill:
             self.status, self.status_at = message, now
             if self._state is not None and self._state.monitor:
                 why = self._problem() or (self.anchor_label + '绞盘状态曾断流' if gap else '')
-                if why and self._airborne():
-                    self._report(why, elapsed if gap else None)
+                if why and (self._airborne() or self.supervised_arm_wait):
+                    self.report_problem(why, elapsed if gap else None)
                 elif why:
                     self._state.stop(why)
                     self.publish_permit(False)
@@ -160,6 +161,10 @@ class WinchSkill:
     def guard(self):
         with self._lock:
             if not self._airborne():
+                if self.supervised_arm_wait and self._state.phase == 'WAIT_ARM' and self._problem():
+                    # No authorization for a new arm edge. Do not actively revoke
+                    # an in-flight permit while only waiting on the ground.
+                    return
                 self.require_ready()
             # This heartbeat supervises the flight loop only. It grants no winch authority.
             self.publish_permit(True)

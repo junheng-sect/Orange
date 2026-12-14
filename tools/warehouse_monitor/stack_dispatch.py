@@ -82,7 +82,12 @@ class StackManager:
                            if modules[m]["lamp"] != "ready"]
                 if waiting:
                     ready_profiles.remove(name)
+                    # test7 alone may dispatch with missing recorder telemetry. Keep
+                    # the shared profile strict for test4, and the recorder lamp truthful.
+                    optional_recorder = (name == "tether_scan_base"
+                                         and waiting == [stack_model.MODULE_META["recorder"]["label"]])
                     profile_states[name] = dict(profile_states.get(name, {}), state="waiting",
+                                                scanTransferReady=optional_recorder,
                                                 detail="等待遥测就绪：" + "、".join(waiting))
         job = board.get("job") if isinstance(board, dict) else None
         has_active_task = bool(board.get("hasActiveTask", False)) if isinstance(board, dict) else False

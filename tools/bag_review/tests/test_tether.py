@@ -25,6 +25,16 @@ class TetherTest(unittest.TestCase):
     def setUp(self):
         self.r = Report(100 * 10**9, 10)
 
+    def test_scan_quality_is_separate_from_completion(self):
+        tether._car(self.r, {}, {}, {}, dict(test='tether_test7', end='SUCCEEDED',
+                    start_error=dict(xy_m=.06283, yaw_deg=-.08), m65=dict(remaining_m=.063)))
+        tether._scans(self.r, dict(test='tether_test7', batches=[dict(status='failed', name='右下', reason='缺帧')]))
+        result = metrics(self.r)
+        self.assertAlmostEqual(result['P1 标称位置偏差'], 62.83)
+        self.assertEqual(result['P2 停车剩余路径'], 63.)
+        self.assertEqual(result['缺失观察点'], 1)
+        self.assertEqual(result['观察缺失 · 右下'], '缺帧')
+
     def test_required_topics_exclude_unselected_streams(self):
         self.assertEqual(tether.required_topics(), tether.TOPICS)
         self.assertEqual(tether.required_topics({'mission'}), {'/drone_nav/odom'})

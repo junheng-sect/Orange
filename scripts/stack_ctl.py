@@ -986,8 +986,18 @@ def cmd_up(args):
         prior_sha=args.prior_sha,
     )
     opts = resolve_profile_opts(args.targets, cli_opts)
+    # The scan profile is shared. Preserve its camera checks and the recorder
+    # lamp, but finish starting flight modules when optional recording is down.
+    optional_recording = args.targets == ['tether_scan_base']
     for mod in modules:
-        spawn_module(mod, opts, reuse=True)
+        try:
+            spawn_module(mod, opts, reuse=True)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            if mod != 'recorder' or not optional_recording:
+                raise
+            from orange_gates.events import format_warning
+            print(format_warning('O03', '录包模块启动失败，' + str(exc)), flush=True)
+            continue
         if not args.no_wait:
             # Stage ordering: wait for fusion odom before reloc, reloc before L2.
             if mod == 'fusion' and any(m in modules for m in ('reloc', 'winch', 'drone_gateway')):
@@ -996,6 +1006,8 @@ def cmd_up(args):
                 wait_module_ready('reloc', timeout_s=args.timeout)
     if not args.no_wait:
         for mod in modules:
+            if mod == 'recorder' and optional_recording:
+                continue
             wait_module_ready(mod, timeout_s=args.timeout)
     return 0
 

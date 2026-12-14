@@ -416,6 +416,13 @@ class StackConsoleHttpTests(unittest.TestCase):
                             dict(attachBase=False), dict(vertical=dict(task["fixedParameters"], hold=9))):
                 with self.subTest(invalid=invalid):
                     self.assertEqual(post("/task/submit", dict(scan, **invalid))[0], 400)
+            _TelemetryStub.stack_health["recorder"].update(ok=False, healthy=False)
+            with opener.open(base + "/telemetry?epoch=recorder-down", timeout=3) as resp:
+                self.assertFalse(json.load(resp)["stackHealth"]["recorder"]["healthy"])
+            with opener.open(base + "/api/stack", timeout=3) as resp:
+                view = json.load(resp)
+                self.assertNotIn("tether_scan_base", view["readyProfiles"])
+                self.assertTrue(view["profileStates"]["tether_scan_base"]["scanTransferReady"])
             code, response = post("/task/submit", scan)
             self.assertEqual(code, 202, response)
             stored = board_tasks.get_record(scan["id"])

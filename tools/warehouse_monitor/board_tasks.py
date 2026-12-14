@@ -103,6 +103,8 @@ def log_time():
 
 
 def infer_level(text):
+    if "[WARN][" in text and "[ERROR][" not in text:
+        return "warn"
     if any(token in text for token in ("失败", "故障", "异常", "错误", "终止", "被拒", "超时", "退出", "中断", "ERROR", "[ERR]")):
         return "error"
     if any(token in text for token in ("取消", "等待", "接管", "WARN", "[WARN]")):
@@ -1140,6 +1142,10 @@ class Progress:
                 details.append(f"相对车顶 {z:.2f} m")
         if "scan_ok" in status and "scan_failed" in status:
             details.append(f"读码成功 {status['scan_ok']}，失败 {status['scan_failed']}")
+        if status.get("scan_missing"):
+            details.append(f"缺失观察点 {status['scan_missing']}")
+        if status.get("scan_problem"):
+            details.append(str(status["scan_problem"]))
         return "running", " · ".join(details)
 
     def stage(self, task, health, has_flown, vertical=None, follow=None):

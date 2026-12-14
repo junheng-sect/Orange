@@ -49,7 +49,7 @@ def prepare_track(car, mode, call, *, route=track):
             or start.shape != (3,) or not np.isfinite(start).all()
             or goal.shape != (3,) or not np.isfinite(goal).all() or not at_goal(goal)
             or path.ndim != 2 or path.shape[1] != 3 or len(path) < 2 or not np.isfinite(path).all()
-            or report.get('already_at_start') is not route.at_start(start)):
+            or (mode != 'scan_transfer' and report.get('already_at_start') is not route.at_start(start))):
         raise TrackNotReady('小车预检结果与固定路线不匹配')
     if mode in ('track_lap', 'scan_start', 'scan_transfer'):
         pnc_mode = report.get('pnc_mode')
@@ -69,7 +69,7 @@ def prepare_track(car, mode, call, *, route=track):
                 raise TrackNotReady('OrangePNC 车端版本与转场任务不符')
             backend.expected_pnc_mode = pnc_mode
     if mode in ('track_lap', 'scan_transfer') and (
-            not route.at_start(start) or not np.array_equal(path, route.POINTS)):
+            (mode == 'track_lap' and not route.at_start(start)) or not np.array_equal(path, route.POINTS)):
         raise TrackNotReady('固定路线预检起点或轨迹不符')
     return start, report
 
@@ -92,6 +92,9 @@ class FixedRouteSupport:
     route_spec = track
     start_mode, drive_mode, start_label = 'track_start', 'track_lap', 'P'
 
+    def _before_approach(self):
+        pass
+
     def _before_capture(self):
         from .track_carry import CarryClearance
 
@@ -107,6 +110,7 @@ class FixedRouteSupport:
         self._wait(lambda: self._inputs_ready(p[2]), LIMITS['readiness']['carry_wait_s'], '归位前缺少车桥对时及位姿',
                    source='F02')
         self._publish('VERIFY')
+        self._before_approach()
         self.prepared = True
         start, report = prepare_track(self.car, self.start_mode, route=self.route_spec,
                                       call=partial(self.drone.service_call, guard=self.ctx.guard, rpc_timeout_s=LIMITS['readiness']['service_wait_s']))
@@ -131,7 +135,7 @@ class FixedRouteSupport:
         self.drone.require_disarmed_ground_start()
         self.journal.flight['start_error'] = start_error(self.car.check(), self.route_spec.START)
         self.journal.save()
-        say('小车已在起点 %s 对准并停稳，复核路线净空，请勿提前解锁' % self.start_label)
+        say('小车已在起点 %s 停稳，复核路线净空，请勿提前解锁' % self.start_label)
 
     def _waiting_clearance(self, ground_ready=True):
         # A late reply cannot renew readiness. Keep at most one live RPC, and

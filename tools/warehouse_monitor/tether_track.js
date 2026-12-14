@@ -84,13 +84,16 @@ export function paintTrackHint(status, stack, task, car, now, busy, repaint) {
     && flightPncReady(car.pnc, task.carTrack.track_id, active.pncMode)
     && car.pnc.track_id === active.trackId && car.pathBackend === "orange"
     && (active.taskId !== SCAN_SYNC || (car.stopped && car.stopConfirmed && car.driveModeOk && car.state === "READY"
-      && car.trackId === active.trackId && car.trackPhase === "scan_transfer"
-      && stack.modules.camera_scan?.lamp === "ready"));
+      && car.trackId === active.trackId && car.trackPhase === "scan_transfer"));
   const awaiting = ["approach", "verify_start", "wait_arm", "preparing", "waiting_fcu"].includes(active.state);
   let label = "";
   let text = baseNotice(active.message) || "等待任务状态";
   if (ready) {
     text = "小车已就位，请拨通道 6 录包，可在 POSCTL 人工解锁";
+    if (active.taskId === SCAN_SYNC) {
+      if (stack.modules?.recorder?.lamp !== "ready") text = "小车已就位，录包未确认，可在 POSCTL 人工解锁";
+      if (stack.modules?.camera_scan?.lamp !== "ready") text += " · 扫码链路异常，缺失结果将记录";
+    }
   } else if (awaiting && active.state !== "waiting_fcu" && (!current || active.state === "wait_arm")) {
     if (!receipt) label = "等待本趟任务状态更新";
     else if (!stack?.online || !car) label = "等待 M65 遥测更新";

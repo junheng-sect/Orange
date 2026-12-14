@@ -20,6 +20,19 @@ class StackCtlTests(unittest.TestCase):
         self.prev = os.environ.get('ORANGE_STACK_STATE_DIR')
         os.environ['ORANGE_STACK_STATE_DIR'] = self.tmp.name
 
+    def test_scan_base_tolerates_only_recorder_failure(self):
+        def spawn(mod, *args, **kwargs):
+            if mod == 'recorder':
+                raise RuntimeError('recorder unavailable')
+
+        with patch.object(stack_ctl, 'spawn_module', side_effect=spawn), patch.object(stack_ctl, 'wait_module_ready') as wait:
+            self.assertEqual(stack_ctl.main(['up', 'tether_scan_base']), 0)
+            modules = [call.args[0] for call in wait.call_args_list]
+            self.assertIn('camera_scan', modules)
+            self.assertIn('drone_gateway', modules)
+            self.assertNotIn('recorder', modules)
+            self.assertEqual(stack_ctl.main(['up', 'recorder']), 1)
+
     def tearDown(self):
         # Stop any leftover sleeper test processes.
         for mod in stack_ctl.ALL_MODULES:

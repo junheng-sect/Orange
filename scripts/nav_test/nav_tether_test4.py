@@ -49,9 +49,12 @@ class TetherScanMission(TetherFourPointMission):
         return result
 
     def _guard(self):
+        super()._guard()
+        self._check_scan_stream()
+
+    def _check_scan_stream(self):
         from mission_sdk import MissionAbort
 
-        super()._guard()
         problem = self.scanner.preflight_stream_problem(self.drone.s.phase)
         if problem:
             raise MissionAbort(problem)

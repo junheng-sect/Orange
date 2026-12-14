@@ -80,6 +80,7 @@ def run_example(args, task_name, mission_cls, *, prepare_mission=None, prepared_
             setup.callback(car.close)
             out = trip_directory(args.out, task_name)
             journal = FlightJournal()
+            journal.best_effort = task_name == TETHER_SCAN_SYNC
             recorder = RecorderSession(out, task_name, enabled=args.attach_base and not args.no_recorder_session)
             setup.callback(recorder.close)
             if args.attach_base:
@@ -92,10 +93,14 @@ def run_example(args, task_name, mission_cls, *, prepare_mission=None, prepared_
             drone = DroneSkill.connect(test_name=task_name, use_planner=True, journal=journal)
             if args.attach_base:
                 try:
-                    rec_info = recorder.activate()
+                    rec_info = (recorder.activate_bounded() if task_name == TETHER_SCAN_SYNC
+                                else recorder.activate())
                 except (RuntimeError, OSError, rospy.ROSException, rospy.ServiceException) as exc:
                     rec_info = dict(enabled=False, message=str(exc))
-                    say('录包会话切换未确认 ' + str(exc))
+                    if task_name == TETHER_SCAN_SYNC:
+                        drone.warn('O03', '录包会话切换未确认，' + str(exc), metric='recorder_session')
+                    else:
+                        say('录包会话切换未确认 ' + str(exc))
                 if recorder.enabled:
                     def recorder_status(text):
                         if 'healthy=False' in text.split():
@@ -103,7 +108,12 @@ def run_example(args, task_name, mission_cls, *, prepare_mission=None, prepared_
                                                        metric='recorder_health', actual='failed',
                                                        limit='healthy', detail=text):
                                 say('[WARN][W05/O03] 录包节点报告故障 ' + text)
-                    recorder.watch(on_status=recorder_status)
+                    try:
+                        recorder.watch(on_status=recorder_status)
+                    except (RuntimeError, OSError, rospy.ROSException) as exc:
+                        if task_name != TETHER_SCAN_SYNC:
+                            raise
+                        drone.warn('O03', '录包状态订阅失败，' + str(exc), metric='recorder_health')
                 if rec_info.get('enabled'):
                     tag = '（活动包未封口，延后至下一新包生效）' if rec_info.get('deferred') else '（立即生效）'
                     say('[ OK ] 录包会话切换成功%s：%s / %s' % (tag, out, task_name))

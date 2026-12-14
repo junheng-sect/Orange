@@ -171,7 +171,11 @@ def run_detail(root, run_id):
         end = "INTERRUPTED" if goal or flight else "NO_RECORD"
     rows = scan_rows(folder, goal, end)
     counts = goal.get("tag_counts", {})
-    return dict(id=run_id, state=end, reason=flight.get("reason") or goal.get("reason"),
+    quality = {}
+    if task == "tether_test7":
+        quality['missingObservations'] = [dict(name=b['name'], reason=b.get('reason'))
+                                          for b in goal.get('batches', []) if b.get('status') == 'failed']
+    return dict(id=run_id, state=end, reason=flight.get("reason") or goal.get("reason"), **quality,
                 discovered=counts.get("discovered", len(rows)),
                 success=counts.get("read_ok", sum(r["status"] == "success" for r in rows)),
                 failed=sum(r["status"] == "failed" for r in rows), rows=rows)

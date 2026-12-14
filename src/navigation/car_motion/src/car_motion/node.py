@@ -281,10 +281,12 @@ class CarMotionNode:
         self.publish_status(force=True)
 
     def _compute_status_dict(self):
-        now = time.monotonic()
         stamp = rospy.Time.now().to_sec() if not rospy.is_shutdown() else time.time()
         snap = self.link.snapshot()
         with self.state_lock:
+            # A heartbeat may arrive while snapshot() holds the link lock.
+            # Read the clock under the same lock as lease_last_at, never clamp an old sample.
+            now = time.monotonic()
             state = self.state
             reason = snap['error'] or self.reason
             stop_unconfirmed = snap['stop_unconfirmed'] or state == 'STOP_UNCONFIRMED'
@@ -489,7 +491,7 @@ class CarMotionNode:
                 return 'P1 租约无效或续备序号不匹配', False
             phase = self.link.track_phase
             if (phase not in SCAN_MODES or self.link.error or not self.stop_confirmed
-                    or self.state not in ('READY', 'STOPPED') or not self.link.stopped_at(scan_track.at_start)
+                    or self.state not in ('READY', 'STOPPED') or not self.link.stopped()
                     or (phase == 'scan_start' and not self.link.report.get('already_at_start')
                         and self.link.parked is None)
                     or (phase == 'scan_transfer' and self.link.sent)):
@@ -499,6 +501,8 @@ class CarMotionNode:
     def _require_route_pnc(self, mode, lease_id):
         unloaded = lease_id.startswith('tether_test7_car-' if mode in SCAN_MODES else 'tether_test6_car-')
         self.link.require_pnc(unloaded)
+        if mode in SCAN_MODES and self.link.orange and self.link.orange.version != orange_path.VERSION:
+            raise MotionError('车端尚未安装本版 test7 控制器')
         if mode in SCAN_MODES and unloaded and self.link.pnc_status()['mode'] != 'car':
             raise MotionError('test7 空车验收请先在地面准备空车模式')
 
