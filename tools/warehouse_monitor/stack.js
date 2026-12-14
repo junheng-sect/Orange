@@ -1,5 +1,5 @@
 import { baseDescription, baseName, baseNotice } from "./base_names.js";
-import { TRACK, isTrack, trackConfirm, paintTrackMap, paintTrackHint, stampTrack, flightPncReady, pncSupports } from "./tether_track.js";
+import { TRACK, isTrack, trackConfirm, paintTrackMap, paintTrackHint, liveCar, stampCar, stampTrack, flightPncReady, pncSupports } from "./tether_track.js";
 import { paintRecording, recordingView, paintRecorderModule } from "./recording.js";
 import { createLogPages } from "./log_pages.js";
 import { getMapCatalog } from "./map_layers.js";
@@ -429,14 +429,13 @@ function paintMission() {
   const active = taskSnap?.board?.active;
   const recent = taskSnap?.board?.recent || [];
   const track = catalogData.tasks.find(t => t.id === active?.taskId);
-  const trackLabel = paintTrackHint(taskSnap, stackSnap, track, missionBusy, paintMission);
+  const now = performance.now();
+  const car = stackFresh ? liveCar(stackSnap, active, now) : null;
+  const trackLabel = paintTrackHint(taskSnap, stackSnap, track, car, now, missionBusy, paintMission);
   const shownTask = isTrack(active?.taskId) ? track : task;
-  const car = stackSnap?.modules?.car_motion?.ros;
-  const poseCurrent = stackFresh && stackSnap?.online
-    && (!isTrack(active?.taskId) || taskSnap.online && active.trackExpires > performance.now());
   byId("pnc-panel").hidden = !isTrack(shownTask?.id);
   if (isTrack(shownTask?.id)) {
-    const pnc = poseCurrent ? car?.pnc : null;
+    const pnc = car?.pnc;
     const busy = offline || !stackFresh || !taskFresh || !stackSnap?.canOperate || !stackSnap?.online
       || stackBusy || missionBusy || hasOutstandingTask() || !pnc;
     const owned = pnc?.owned === true;
@@ -454,7 +453,7 @@ function paintMission() {
       || !pncSupports(pnc, shownTask.carTrack.track_id);
     byId("pnc-release").disabled = busy || !owned || !car?.stopped || !car.stopConfirmed;
   }
-  paintTrackMap(shownTask?.carTrack, poseCurrent ? car : {mapId: car?.mapId});
+  paintTrackMap(shownTask?.carTrack, car || {mapId: stackSnap?.modules?.car_motion?.ros?.mapId});
   byId("mission-details-open").textContent = byId("track-map").hidden ? "任务详情"
     : shownTask.id === TRACK ? "跑道详情" : "扫码路线";
   const nextSeq = recent.reduce((acc, item) => Math.max(acc, Number(item.seq || 0)), 0) + 1;
@@ -512,10 +511,14 @@ function paintMission() {
   }
 
   const logs = taskSnap?.logs || [];
-  const sig = JSON.stringify([current?.id, current?.message, logs]);
+  // Only the expiring banner may display the live authorization, even if
+  // the receipt has no log lines yet.
+  const emptyLog = isTrack(current?.taskId) && current.state === "wait_arm"
+    ? "起点复核以本趟实时提示为准" : baseNotice(current?.message) || "等待派发任务…";
+  const sig = JSON.stringify([current?.id, emptyLog, logs]);
   if (sig !== renderedMissionLogs) {
     renderedMissionLogs = sig;
-    missionLog.render(logs, baseNotice(current?.message) || "等待派发任务…");
+    missionLog.render(logs, emptyLog);
   }
 
   paintHistory(recent);
@@ -648,7 +651,7 @@ async function pollAll() {
   if (serial !== pollSerial) return;
   if (!stackBusy && stackAt === stackRevision) {
     stackFresh = stackResult.status === "fulfilled";
-    stackSnap = stackFresh ? stackResult.value
+    stackSnap = stackFresh ? stampCar(stackResult.value, sent)
       : (stackSnap && { ...stackSnap, online: false });
   }
   if (!missionBusy && taskAt === taskRevision) {
@@ -659,7 +662,8 @@ async function pollAll() {
   paintStack();
   paintMission();
   const fast = stackSnap?.job?.state === "running" || Boolean(taskSnap?.board?.active);
-  schedulePoll(isTrack(taskSnap?.board?.active?.taskId) ? 500 : fast ? 1000 : 1800);
+  schedulePoll(isTrack(taskSnap?.board?.active?.taskId)
+    ? Math.max(0, 500 - (performance.now() - sent)) : fast ? 1000 : 1800);
 }
 
 function schedulePoll(delayMs) {

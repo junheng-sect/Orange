@@ -29,7 +29,7 @@ from inspection import Conflict, Inspection
 from tether_config import TetherConfig, csp_connect_sources
 from manual_control import ACTIONS as WINCH_ACTIONS
 from stack_dispatch import StackManager, offline_snapshot
-from task_dispatch import Dispatch, TaskConflict, catalog
+from task_dispatch import Dispatch, TaskConflict, TRACK_POLL_S, catalog
 import archive_service
 
 
@@ -41,6 +41,8 @@ REMOTE_MAPS = "test_data/mapping"
 MAP_ID = re.compile(r"[A-Za-z0-9_-]{1,160}")
 MAP_KEY = re.compile(r"([A-Za-z0-9_-]{1,160})-(\d{1,24})-(\d{1,15})")
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
+HEALTH_CACHE_S = 1.2
+HEALTH_REQUEST_S = .45
 HTTP = build_opener(ProxyHandler({}))
 PAGES = {"/", "/stack", "/car"}
 STATIC = {
@@ -139,6 +141,7 @@ class Telemetry:
         self.host, self.local_port, self.board_port = host, local_port, board_port
         self.stopped = stopped
         self.board_status = board_status
+        self.control_path = None
         self.lock = Lock()
         self.last_view = -float("inf")
         self.worker = Thread(target=self.run, name="board-telemetry")
@@ -157,7 +160,8 @@ class Telemetry:
                 self.stopped.wait(.25)
                 continue
             try:
-                with tunnel(self.host, self.local_port, self.board_port, self.board_status, self.remote_root) as connection:
+                with tunnel(self.host, self.local_port, self.board_port, self.board_status, self.remote_root,
+                            self.control_path) as connection:
                     while self.wanted() and connection.poll() is None and not self.stopped.wait(.25):
                         pass
             except (OSError, subprocess.SubprocessError) as error:
@@ -165,13 +169,20 @@ class Telemetry:
             self.stopped.wait(2)
 
     @contextmanager
-    def running(self):
-        self.worker.start()
-        try:
-            yield
-        finally:
-            self.stopped.set()
-            self.worker.join()
+    def running(self, dispatch):
+        # Use a short, private path on both macOS and Linux. The tunnel owns
+        # the master. With no socket, an OpenSSH client connects normally.
+        with tempfile.TemporaryDirectory(prefix="warehouse-", dir="/tmp") as directory:
+            self.control_path = str(Path(directory) / "telemetry")
+            dispatch.status_ssh = [*dispatch.ssh, "-S", self.control_path, "-o", "ControlMaster=no"]
+            self.worker.start()
+            try:
+                yield
+            finally:
+                self.stopped.set()
+                self.worker.join()
+                dispatch.status_ssh = dispatch.ssh
+                self.control_path = None
 
 
 def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=None, camera=None, scans=None, tether=None, stack=None):
@@ -183,32 +194,44 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
     health_lock = Lock()
     cached_health = {"at": 0.0, "data": None}
 
-    def record_stack_health(payload_bytes):
+    def record_stack_health(payload_bytes, sent):
         try:
             doc = json.loads(payload_bytes)
             sh = doc.get("stackHealth") if isinstance(doc, dict) else None
             if isinstance(sh, dict):
                 with health_lock:
-                    cached_health["at"] = time.monotonic()
-                    cached_health["data"] = sh
+                    if sent >= cached_health["at"]:
+                        cached_health.update(at=sent, data=sh)
         except (ValueError, TypeError):
             pass
 
     def latest_stack_health():
         now = time.monotonic()
         with health_lock:
-            if cached_health["data"] is not None and now - cached_health["at"] <= 1.2:
-                return cached_health["data"]
-        if upstream is not None:
+            # Refresh before a cached response would expire between two polls.
+            refresh = (cached_health["data"] is None or
+                       now - cached_health["at"] + TRACK_POLL_S + HEALTH_REQUEST_S >= HEALTH_CACHE_S)
+        if refresh and upstream is not None:
             if telemetry is not None:
                 telemetry.watch()
             try:
-                with HTTP.open(upstream + "/telemetry?epoch=stack", timeout=.45) as resp:
-                    record_stack_health(resp.read())
+                with HTTP.open(upstream + "/telemetry?epoch=stack", timeout=HEALTH_REQUEST_S) as resp:
+                    record_stack_health(resp.read(), now)
             except (TimeoutError, URLError, HTTPException, OSError):
                 pass
         with health_lock:
-            return cached_health["data"] if time.monotonic() - cached_health["at"] <= 3.0 else None
+            age = time.monotonic() - cached_health["at"]
+            health = cached_health["data"]
+            if age > 3.0 or health is None:
+                return None
+            car = health.get("car_motion")
+            if not isinstance(car, dict):
+                return health
+            # The browser counts from the start of this request. Deduct cache
+            # age at that instant, not the same HTTP round trip twice.
+            cached_for = max(0., now - cached_health["at"])
+            remaining = max(0, int(1000 * (HEALTH_CACHE_S - cached_for))) if age < HEALTH_CACHE_S else 0
+            return dict(health, car_motion=dict(car, freshMs=remaining))
 
     if stack is not None and stack.health_provider is None:
         stack.health_provider = latest_stack_health
@@ -364,9 +387,10 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
                         return
                     if telemetry is not None:
                         telemetry.watch()
+                    sent = time.monotonic()
                     with HTTP.open(upstream + "/telemetry?" + request.query, timeout=.8) as response:
                         payload = response.read()
-                    record_stack_health(payload)
+                    record_stack_health(payload, sent)
                     self.reply(payload, "application/json")
                 else:
                     self.send_error(404)
@@ -548,13 +572,14 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
 
 
 @contextmanager
-def tunnel(host, local_port, board_port, board_status=False, remote_root=DEFAULT_ROOT):
+def tunnel(host, local_port, board_port, board_status=False, remote_root=DEFAULT_ROOT, control_path=None):
     forward = f"127.0.0.1:{local_port}:127.0.0.1:{board_port}"
     command = f"exec env PYTHONDONTWRITEBYTECODE=1 {REMOTE_MONITOR} --port {board_port} --telemetry-only --stop-on-stdin-close"
     if board_status:
         command += " --board-status"
     command = in_checkout(remote_root, command)
-    with subprocess.Popen([*SSH, "-T", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=3",
+    master = ["-S", control_path, "-o", "ControlMaster=yes", "-o", "ControlPersist=no"] if control_path else []
+    with subprocess.Popen([*SSH, *master, "-T", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=3",
                            "-o", "ServerAliveCountMax=2", "-L", forward, host, command],
                           stdin=subprocess.PIPE, start_new_session=True) as connection:
         try:
@@ -631,7 +656,7 @@ def main():
     with (closing(scans) if scans else nullcontext()), serve(
         args.port, args.cache, upstream, telemetry, args.board_status, dispatch, camera, scans, tether, stack=stack
     ) as http:
-        with (telemetry.running() if telemetry else nullcontext()), (
+        with (telemetry.running(dispatch) if telemetry else nullcontext()), (
             dispatch.running() if dispatch else nullcontext()
         ), (stack.running() if stack else nullcontext()):
             http.timeout = .35

@@ -252,7 +252,8 @@ test('test6 归位状态跨页可见，过期和离线立即撤回解锁提示',
   const {page, data, stack, status, submits, errors} = await setup(t);
   const track = data.tasks.find(t => t.id === 'tether_test6').carTrack;
   stack.online = status.online = true;
-  stack.modules.car_motion = {ros:{pathBackend:'orange', pnc:{track_id:track.track_id, owned:true, mode:'laser', ready:true, laser_only:true}}};
+  stack.modules.car_motion = {ros:{pathBackend:'orange', mapId:track.map_id, pose:track.points[0], online:true,
+    freshMs:1200, pnc:{track_id:track.track_id, owned:true, mode:'laser', ready:true, laser_only:true}}};
   status.board.active = {id: '6'.repeat(32), taskId: 'tether_test6', state: 'approach', message: '驶向 P',
     trackId: track.track_id, armed: false, landed: 1, mode: 'POSCTL', trackFreshMs: 1500};
   await page.goto('http://localhost/stack?task=tether_test6');
@@ -269,5 +270,36 @@ test('test6 归位状态跨页可见，过期和离线立即撤回解锁提示',
   await page.waitForSelector('#track-notice[data-level="warn"]');
   assert.doesNotMatch(await notice.innerText(), /可在 POSCTL/);
   assert.equal(submits.length, 0);
+  assert.deepEqual(errors, []);
+});
+
+test('test6 两次轮询之间分别到期，失效的任务回执不清空有效车姿', async t => {
+  const {page, data, stack, status, errors} = await setup(t);
+  const track = data.tasks.find(task => task.id === 'tether_test6').carTrack;
+  const car = {pathBackend:'orange', mapId:track.map_id, online:true, pose:track.points[0], freshMs:1200,
+    pnc:{track_id:track.track_id, owned:true, mode:'laser', ready:true, laser_only:true}};
+  stack.online = status.online = true;
+  stack.modules.car_motion = {ros:car};
+  const active = status.board.active = {id:'6'.repeat(32), taskId:'tether_test6', state:'wait_arm',
+    trackId:track.track_id, armed:false, landed:1, mode:'POSCTL', trackFreshMs:250,
+    message:'小车已就位，可在 POSCTL 人工解锁'};
+  await page.clock.install({time:new Date('2026-12-14T10:00:00Z')});
+  await page.clock.pauseAt(new Date('2026-12-14T10:01:00Z'));
+  await page.goto('http://localhost/stack?task=tether_test6');
+  const notice = page.locator('#track-notice'), pose = page.locator('#track-pose');
+  await page.waitForSelector('#track-notice[data-level="ok"]');
+  await page.clock.fastForward(300);
+  assert.match(await notice.textContent(), /本趟任务状态更新.*保持上锁/);
+  assert.doesNotMatch(await page.locator('#mission-log').textContent(), /人工解锁/);
+  assert.match(await pose.textContent(), /M65/);
+  assert.match(await page.locator('#pnc-status').textContent(), /就绪/);
+  active.trackFreshMs = 1600;
+  car.freshMs = 250;
+  await page.clock.fastForward(220);
+  await page.waitForSelector('#track-notice[data-level="ok"]');
+  await page.clock.fastForward(300);
+  assert.match(await notice.textContent(), /M65 遥测更新.*保持上锁/);
+  assert.match(await pose.textContent(), /等待小车实时定位/);
+  assert.doesNotMatch(await notice.textContent(), /人工解锁/);
   assert.deepEqual(errors, []);
 });

@@ -28,13 +28,42 @@ export function trackConfirm(id) {
 
 let expiry, hiddenAt = -Infinity;
 
+function deadline(sent, ms) {
+  return Number.isFinite(ms) && ms > 0 ? sent + ms : sent;
+}
+
 export function stampTrack(snapshot, sent) {
   const active = snapshot?.board?.active;
-  if (isTrack(active?.taskId)) active.trackExpires = sent + (active.trackFreshMs || 0);
+  if (isTrack(active?.taskId)) {
+    active.trackSent = sent;
+    active.trackExpires = deadline(sent, active.trackFreshMs);
+  }
   return snapshot;
 }
 
-export function paintTrackHint(status, stack, task, busy, repaint) {
+export function stampCar(snapshot, sent) {
+  const car = snapshot?.modules?.car_motion?.ros;
+  if (car) {
+    car.sent = sent;
+    car.expires = deadline(sent, car.freshMs);
+  }
+  return snapshot;
+}
+
+export function liveCar(stack, active, now) {
+  if (!stack?.online || document.hidden) return null;
+  const car = stack.modules?.car_motion?.ros;
+  if (!isTrack(active?.taskId)) return car;
+  return car?.sent > hiddenAt && car.expires > now ? car : null;
+}
+
+function carPose(track, car) {
+  const pose = car?.pose;
+  return car?.online !== false && car?.mapId === track.map_id && Array.isArray(pose) && pose.length === 3
+    && pose.every(Number.isFinite) ? pose : null;
+}
+
+export function paintTrackHint(status, stack, task, car, now, busy, repaint) {
   const box = document.getElementById("track-notice");
   const active = status?.board?.active;
   clearTimeout(expiry);
@@ -43,30 +72,39 @@ export function paintTrackHint(status, stack, task, busy, repaint) {
     box.textContent = "";
     return "";
   }
-  const now = performance.now();
-  const left = active.trackExpires - now;
-  const car = stack?.modules?.car_motion?.ros;
-  const current = status.online && stack?.online && !document.hidden && left > 0
-    && active.trackExpires - active.trackFreshMs > hiddenAt
-    && active.taskId === task?.id && task.carTrack && active.trackId === task.carTrack.track_id
-    && (!car?.mapId || car.mapId === task.carTrack.map_id);
-  const ready = active.state === "wait_arm" && current && !busy
+  // If either API hangs, withdraw only the data that has actually expired.
+  const deadlines = [active.trackExpires, car?.expires].filter(t => t > now);
+  if (deadlines.length) expiry = setTimeout(repaint, Math.min(...deadlines) - now + 1);
+  const receipt = status.online && !document.hidden && active.trackSent > hiddenAt && active.trackExpires > now;
+  const route = active.taskId === task?.id && task.carTrack && active.trackId === task.carTrack.track_id;
+  const current = receipt && stack?.online && route && (!car?.mapId || car.mapId === task.carTrack.map_id);
+  const located = route && car?.online === true && Boolean(carPose(task.carTrack, car));
+  const ready = active.state === "wait_arm" && current && !busy && located
     && active.armed === false && active.landed === 1 && active.mode === "POSCTL"
-    && flightPncReady(car?.pnc, task.carTrack.track_id, active.pncMode)
+    && flightPncReady(car.pnc, task.carTrack.track_id, active.pncMode)
     && car.pnc.track_id === active.trackId && car.pathBackend === "orange"
-    && (active.taskId !== SCAN_SYNC || (car?.mapId === task.carTrack.map_id && car.online && car.pose
-      && car.stopped && car.stopConfirmed && car.driveModeOk && car.state === "READY"
+    && (active.taskId !== SCAN_SYNC || (car.stopped && car.stopConfirmed && car.driveModeOk && car.state === "READY"
       && car.trackId === active.trackId && car.trackPhase === "scan_transfer"
       && stack.modules.camera_scan?.lamp === "ready"));
-  if (current) expiry = setTimeout(repaint, left + 1);
   const awaiting = ["approach", "verify_start", "wait_arm", "preparing", "waiting_fcu"].includes(active.state);
-  const text = ready ? "小车已就位，请拨通道 6 录包，可在 POSCTL 人工解锁"
-    : !current && active.state !== "waiting_fcu" ? (awaiting ? "起点状态待复核，请保持上锁" : "任务状态待更新")
-    : active.state === "wait_arm" ? "起点状态待复核，请保持上锁"
-    : baseNotice(active.message) || "等待任务状态";
+  let label = "";
+  let text = baseNotice(active.message) || "等待任务状态";
+  if (ready) {
+    text = "小车已就位，请拨通道 6 录包，可在 POSCTL 人工解锁";
+  } else if (awaiting && active.state !== "waiting_fcu" && (!current || active.state === "wait_arm")) {
+    if (!receipt) label = "等待本趟任务状态更新";
+    else if (!stack?.online || !car) label = "等待 M65 遥测更新";
+    else if (!current) label = "等待路线与地图复核";
+    else if (!located) label = "等待 M65 实时定位";
+    else if (!car.pnc) label = "等待 M65 运动控制状态";
+    else label = "等待起点复核";
+    text = label + "，请保持上锁";
+  } else if (!current && !awaiting) {
+    text = "任务状态待更新";
+  }
   box.dataset.level = ready ? "ok" : awaiting || !current ? "warn" : "live";
   if (box.textContent !== text) box.textContent = text;
-  return active.state === "wait_arm" && !ready ? "等待起点复核" : "";
+  return label;
 }
 
 document.addEventListener("visibilitychange", () => {
@@ -123,7 +161,7 @@ export function paintTrackMap(track, car) {
     ctx.fill();
     ctx.restore();
   }
-  const pose = car?.mapId === track.map_id && car.pose?.length === 3 && car.pose.every(Number.isFinite) ? car.pose : null;
+  const pose = carPose(track, car);
   const following = pose && car.trackId === track.track_id
     && car.trackPhase === (transfer ? "scan_transfer" : "track_lap");
   ctx.lineJoin = "round";

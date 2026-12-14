@@ -25,6 +25,7 @@ MANUAL_FASTLIO = "manual_fastlio"
 HANDFLY_WINCH = "handfly_winch"
 CONTINUOUS_FOLLOW = "continuous_follow"
 TRACK_TASKS = (vertical_profile.TETHER_TRACK, vertical_profile.TETHER_SCAN_SYNC)
+TRACK_POLL_S = .5
 ATTACH_TASKS = (vertical_profile.TETHER_FOLLOW, vertical_profile.TETHER_FOUR_POINT,
                 vertical_profile.TETHER_SCAN, vertical_profile.TETHER_SYNC, *TRACK_TASKS,
                 vertical_profile.TETHER_TASK, CONTINUOUS_FOLLOW, HANDFLY_WINCH)
@@ -256,6 +257,7 @@ class Dispatch:
         self.cache = cache
         self.host = host
         self.ssh = ssh
+        self.status_ssh = ssh
         self.stopped = stopped
         self.lock = Lock()
         self.wake = Event()
@@ -326,7 +328,8 @@ class Dispatch:
 
     def remote(self, verb, body):
         command = shlex.join(["python3", "-B", REMOTE, verb, json.dumps(body, separators=(",", ":"))])
-        result = subprocess.run([*self.ssh, "-T", self.host, in_checkout(self.remote_root, command)], stdout=subprocess.PIPE,
+        ssh = self.status_ssh if verb == "status" else self.ssh
+        result = subprocess.run([*ssh, "-T", self.host, in_checkout(self.remote_root, command)], stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, timeout=8, check=False)
         if result.returncode == 255:
             raise OSError("Orange Pi 尚未连接")
@@ -544,8 +547,13 @@ class Dispatch:
                 state = matching["state"] if matching["state"] in TERMINAL else "delivered"
                 request.update(state=state, message=matching["message"])
 
+    def tracking(self):
+        with self.lock:
+            return ((self.board or {}).get("active") or {}).get("taskId") in TRACK_TASKS
+
     def run(self):
         while not self.stopped.is_set():
+            started = time.monotonic()
             try:
                 self.tick()
             except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -559,10 +567,12 @@ class Dispatch:
                         else:
                             request["message"] = str(error) or "等待 Orange Pi 上线"
                             self._record_log(request["id"], request["message"], "warn")
-            with self.lock:
-                active = (self.board or {}).get("active") or {}
-                tracking = active.get("taskId") in TRACK_TASKS
-            self.wake.wait((.5 if tracking else 2.0) if self.online else 3.0)
+            # One in-flight request. Charge its duration to the polling period
+            # as well as to the validity budget, never extend the latter.
+            delay = 2.0 if self.online else 3.0
+            if self.online and self.tracking():
+                delay = max(0., TRACK_POLL_S - (time.monotonic() - started))
+            self.wake.wait(delay)
             self.wake.clear()
 
     @contextmanager

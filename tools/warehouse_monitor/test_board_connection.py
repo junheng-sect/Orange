@@ -14,6 +14,32 @@ from task_dispatch import Dispatch
 
 
 class BoardConnectionTests(unittest.TestCase):
+    def test_only_status_reuses_the_private_telemetry_socket(self):
+        stopped = Event()
+        stopped.set()  # No worker connections.
+        dispatch = Dispatch({}, None, "board", ["ssh"], stopped)
+        telemetry = desktop.Telemetry("board", 8766, 8765, stopped)
+        with telemetry.running(dispatch), patch.object(subprocess, "run") as run:
+            path = Path(telemetry.control_path)
+            self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+            with patch.object(subprocess, "Popen") as launch, desktop.tunnel(
+                    "board", 8766, 8765, control_path=str(path)):
+                args = launch.call_args.args[0]
+                self.assertIn("ControlMaster=yes", args)
+                self.assertIn("ControlPersist=no", args)
+                self.assertEqual(args[args.index("-S")+1], str(path))
+            run.return_value = subprocess.CompletedProcess([], 0, "{}")
+            for verb in ("status", "submit", "resolve_attach", "cancel", "stop"):
+                dispatch.remote(verb, {})
+                args = run.call_args.args[0]
+                if verb == "status":
+                    self.assertIn("ControlMaster=no", args)
+                    self.assertEqual(args[args.index("-S")+1], str(path))
+                else:
+                    self.assertNotIn("-S", args)
+        self.assertFalse(path.parent.exists())
+        self.assertEqual(dispatch.status_ssh, dispatch.ssh)
+
     def test_camera_bootstrap_on_split_and_merged_workspaces(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

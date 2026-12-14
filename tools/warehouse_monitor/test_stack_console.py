@@ -74,6 +74,49 @@ class StackConsoleHttpTests(unittest.TestCase):
                 opener.open(req, timeout=3)
             self.assertEqual(ctx.exception.code, 403)
 
+    def test_car_cache_counts_down_without_renewing_on_timeout(self):
+        stack = StackManager("mock", [], Event())
+        with serve(0, self.cache, "http://127.0.0.1", stack=stack), \
+                patch("desktop.HTTP.open") as fetch, patch("desktop.time") as clock:
+            clock.monotonic.return_value = 100.
+            car = dict(pose=[1, 2, 3], pnc=dict(ready=True))
+            fetch.return_value.__enter__.return_value.read.return_value = json.dumps(
+                dict(stackHealth=dict(car_motion=car))).encode()
+            first = stack.health_provider()["car_motion"]
+            clock.monotonic.return_value = 100.125
+            cached = stack.health_provider()["car_motion"]
+            self.assertEqual(fetch.call_count, 1)
+            self.assertEqual(first["freshMs"] - cached["freshMs"], 125)
+            fetch.side_effect = TimeoutError
+            clock.monotonic.return_value = 101.5
+            self.assertEqual(stack.health_provider()["car_motion"]["freshMs"], 0)
+            clock.monotonic.return_value = 104.
+            self.assertIsNone(stack.health_provider())
+
+    def test_track_poll_period_includes_rpc_without_renewing_receipt(self):
+        dispatch = Dispatch(self.data, self.cache, "mock", [], Event())
+        dispatch.watched_at = 100.
+        active = dict(id="6"*32, taskId="tether_test6", state="wait_arm", trackFreshMs=1600)
+        waits = []
+        with patch("task_dispatch.time") as clock, patch.object(dispatch, "remote") as remote, \
+                patch.object(dispatch.wake, "wait") as wait:
+            clock.monotonic.return_value = 100.
+            def read(verb, payload):
+                self.assertEqual(verb, "status")
+                clock.monotonic.return_value += (.375 if not waits else .875)
+                return dict(active=active)
+            def pause(delay):
+                waits.append(delay)
+                clock.monotonic.return_value += delay
+                if len(waits) == 2:
+                    dispatch.stopped.set()
+            remote.side_effect, wait.side_effect = read, pause
+            dispatch.run()
+            self.assertEqual(waits, [.125, 0.])
+            self.assertEqual(dispatch.snapshot()["board"]["active"]["trackFreshMs"], 725)
+            clock.monotonic.return_value += 1.
+            self.assertNotEqual(dispatch.snapshot()["board"]["active"]["state"], "wait_arm")
+
     def test_two_desktops_one_trip_and_cross_desktop_finish(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier

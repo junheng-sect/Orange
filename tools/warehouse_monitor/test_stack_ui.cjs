@@ -28,7 +28,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   let activeTask = null;
   const track = data.tasks.find(t => t.id === 'tether_test6').carTrack;
   const transfer = data.tasks.find(t => t.id === 'tether_test7').carTrack;
-  const car = { pose: track.points[0], mapId: track.map_id, stopped: true, stopConfirmed: true,
+  const car = { pose: track.points[0], mapId: track.map_id, online:true, freshMs:1200, stopped: true, stopConfirmed: true,
     pnc: {track_id:'', supported_track_ids:[track.track_id,transfer.track_id], state:'OFF', ready:false, owned:false} };
   const recentTrips = [];
   const stackCalls = [];
@@ -477,7 +477,22 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   activeTask.trackFreshMs = 0;
   await page.waitForSelector('#track-notice[data-level="warn"]');
   assert.doesNotMatch(await notice.innerText(), /可在 POSCTL/);
+  assert.match(await notice.innerText(), /本趟任务状态更新/);
+  assert.match(await page.locator('#track-pose').textContent(), /M65/);
+  assert.match(await page.locator('#pnc-status').textContent(), /就绪/);
   activeTask.trackFreshMs = 1700;
+  await page.waitForSelector('#track-notice[data-level="ok"]');
+  car.pose = null;
+  await page.waitForSelector('#track-notice[data-level="warn"]');
+  assert.match(await notice.innerText(), /M65 实时定位/);
+  assert.match(await page.locator('#track-pose').textContent(), /等待小车实时定位/);
+  car.pose = track.points[0];
+  await page.waitForSelector('#track-notice[data-level="ok"]');
+  car.freshMs = 0;
+  await page.waitForSelector('#track-notice[data-level="warn"]');
+  assert.match(await notice.innerText(), /M65 遥测更新/);
+  assert.match(await page.locator('#pnc-status').textContent(), /等待 M65/);
+  car.freshMs = 1200;
   await page.waitForSelector('#track-notice[data-level="ok"]');
   online = false;
   await page.waitForSelector('#track-notice[data-level="warn"]');
@@ -500,6 +515,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   await page.waitForSelector('#track-notice[data-level="ok"]');
   activeTask.trackFreshMs = 0;
   await page.waitForSelector('#track-notice[data-level="warn"]');
+  assert.match(await page.locator('#track-pose').textContent(), /M65/);
   Object.assign(activeTask, { trackFreshMs: 1700, state: 'running', message: 'P1 → P2 车机同步转场' });
   Object.assign(car, { stopped: false, segment: 'P1P2', progress: .55 });
   await page.waitForSelector('#track-notice[data-level="live"]');
