@@ -1,14 +1,16 @@
 # Orange 运行门限。修改后在地面重启使用该配置的模块。单位见键名。
 # 任务目标、平台标定、地图边界由各自的任务与地图文件提供。
 localization:
-  odom_timeout_s: 0.50          # P05/G09 里程计和点云
+  odom_timeout_s: 0.50          # 0101 机车有效定位
+  odom_warn_s: 0.20             # 0106 机车有效定位更新间隔
+  cloud_timeout_s: 0.50         # 0704 避障点云
   odom_jump_m: 0.08             # P02 位移跳变固定量
   odom_jump_speed_mps: 2.0      # P02 位移跳变随时间增长量
   pending_state_count: 5       # P01 待配状态
   pending_cloud_count: 3       # P03 待配点云
   pairing_s: 0.08               # P01/G03 飞控配对
-  alignment_position_m: 0.15   # G04 离线对齐，E01/G05 对齐残差
-  alignment_yaw_deg: 3.0       # G04 离线对齐，E01/G05 对齐残差
+  alignment_position_m: 0.15   # G04 离线对齐，0105/G05 对齐残差
+  alignment_yaw_deg: 3.0       # G04 离线对齐，0105/G05 对齐残差
   alignment_pairs: 15          # G03 初始配对数
   alignment_span_s: 2.0        # G03 初始时间跨度
   alignment_scatter_m: 0.05    # G03 初始位置离散
@@ -22,11 +24,16 @@ localization:
 navigation:
   indoor_max_map_z_m: 1.70     # F17/S06/S07/S25/X09 室内地图限高
   clearance_lease_s: 0.25      # F28 净空有效期和制动预测
-  command_timeout_s: 0.30      # G14/G16 指令流
+  command_timeout_s: 0.50      # 0301 运动参考、最终输出、车端控制循环及应答
+  command_warn_s: 0.10         # 0304 无人机指令更新间隔
+  fcu_warn_s: 1.50             # 0202 心跳预警
+  fcu_odom_s: 0.50             # 0202 局部位置和速度反馈
+  estimator_s: 2.00            # 0202 估计器反馈
+  boundary_warn_m: 0.30        # 0502 实测位置到活动边界
   status_timeout_s: 0.30       # D06 输入和网关状态
   clock_timeout_s: 0.30        # G08/G09 时钟
   owner_timeout_s: 1.5         # G07 发布权复核
-  fcu_timeout_s: 2.0           # E02/D10 飞控心跳，D12 估计器状态时效
+  fcu_timeout_s: 2.0           # 0201 飞控心跳（达到即断流）
   permit_timeout_s: 0.50       # G10 任务心跳
   rpc_timeout_s: 2.0           # D18 服务等待
   leg_timeout_s: 20.0          # D26 单段提醒
@@ -54,6 +61,8 @@ navigation:
   command_limit_ratio: 1.001   # G13/P25 指令误差系数
   planner_heartbeat_s: 0.30    # P23 规划器心跳
   trajectory_valid_s: 0.30     # P24 复验有效期
+  collision_period_s: 0.05     # 0703 EGO 碰撞检测周期
+  collision_step_s: 0.01       # 0703 EGO 轨迹采样
   emergency_time_s: 1.0        # P15 紧急制动窗口
   entry_length_m: 0.20         # F11 走廊起点检查长度
   entry_frames: 3              # F11 本趟最少观测帧数
@@ -62,10 +71,10 @@ navigation:
   alignment_timeout_s: 10.0    # D27 到点提示
   segment_timeout_s: 125.0     # D26 单目标动作提醒
 follow:
-  ground_speed_mps: 0.10       # W02/F01 地面速度超限，等待复核，不中止
-  initial_yaw_deg: 5.0         # W02/F01 初始航向差超限，等待重新采样
-  dispatch_settle_s: 0.20      # W01/D27 发车前连续对准时长
-  dispatch_timeout_s: 3.0      # W01/D27 发车前对准等待提醒，继续等待
+  ground_speed_mps: 0.10       # 0804/F01 地面速度超限，等待复核，不中止
+  initial_yaw_deg: 5.0         # 0804/F01 初始航向差超限，等待重新采样
+  dispatch_settle_s: 0.20      # 0803/D27 发车前连续对准时长
+  dispatch_timeout_s: 3.0      # 0803/D27 发车前对准等待提醒，继续等待
   carry_xy_m: 0.05             # F06/F07 载机水平偏差
   carry_z_m: 0.10              # F06/F07 载机高度偏差
   carry_yaw_deg: 5.0           # F06/F07 载机航向偏差
@@ -119,7 +128,7 @@ landing:
   press_timeout_s: 5.0         # G24 下压超时
   disarm_interval_s: 1.0       # G24 普通上锁间隔
   disarm_timeout_s: 5.0        # G24 上锁等待
-  feedback_age_s: 1.0          # E02/D10 着地状态接收时效
+  feedback_age_s: 1.0          # 0202/D10 着地状态接收时效
   low_height_m: 0.15           # G21 低慢候选高度
   low_xy_speed_mps: 0.25       # G21 水平速度
   low_vz_mps: 0.20             # G21 常规垂速
@@ -134,11 +143,11 @@ landing:
   auto_mode_retry_s: 2.5       # X08 模式确认
 roof_landing:
   approach_xy_m: 0.10          # S05/S08 接近
-  alignment_xy_m: 0.05         # E11/F30/S05/S08/S25 降落许可
-  descent_xy_m: 0.08           # E11/F30/S05/S08/S25 已确认下降后的偏心
-  alignment_yaw_deg: 5.0       # E11 重新对准
-  alignment_speed_mps: 0.10    # E11 停稳速度
-  alignment_duration_s: 1.0    # E11/F30/S05/S08 连续停稳
+  alignment_xy_m: 0.05         # 0804/F30/S05/S08/S25 降落许可
+  descent_xy_m: 0.08           # 0804/F30/S05/S08/S25 已确认下降后的偏心
+  alignment_yaw_deg: 5.0       # 0804 重新对准
+  alignment_speed_mps: 0.10    # 0804 停稳速度
+  alignment_duration_s: 1.0    # 0804/F30/S05/S08 连续停稳
   max_retries: 3               # S09 首次之外的重试次数
   retry_min_height_m: 0.20     # G20/S10 两路高度均须严格大于
   retry_settle_speed_mps: 0.05 # S09 暂停后停稳
@@ -167,19 +176,23 @@ car:
   correction_timeout_s: 12.0   # M24 补位
   status_age_s: 1.0            # M26 状态有效期
   heartbeat_period_s: 0.20     # M25 任务心跳
-  heartbeat_timeout_s: 0.80    # M25 有效租约
+  heartbeat_timeout_s: 0.50    # 0301 M25 任务运行租约
+  loop_warn_s: 0.06            # 0304 OrangePNC 控制循环
+  scan_timeout_s: 0.25         # 0704 激光与深度扫描
+  obstacle_hold_s: 2.00        # 0703 清障后再允许人工恢复
+  obstacle_gap_m: 0.11         # 0703 制动净空
   stop_wait_s: 12.0            # M29 停车复核线程
   action_sync_s: 1.0           # M27 动作完成后的状态等待
   path_points: 512             # M07 厂家路径长度
   path_endpoint_m: 0.08        # M07 路径两端
-  arrival_distance_m: 0.18     # W02/M21 距目标或剩余路径过长，丢弃该次回报，继续监护
-  arrival_target_m: 0.10       # W02/M21 单目标回报水平差过大，等待下一次回报
+  arrival_distance_m: 0.18     # 0805/M21 距目标或剩余路径过长，丢弃该次回报，继续监护
+  arrival_target_m: 0.10       # 0805/M21 单目标回报水平差过大，等待下一次回报
   station_xy_m: 0.05          # M23 标称车位误差，test7 仅初始归位选择，报到停稳后只记录
   station_yaw_deg: 5.0        # M23 标称车位航向，test7 归位及转场完成后仅统计
   correction_limit_m: 0.08    # M22 补位半径
   scan_status_age_s: 0.50     # M26 扫码租约状态
-  rest_pose_m: 0.015          # M04 静止位置，test6 回 P、test7 到 P2 复核后固定以实测停车位置为准
-  rest_yaw_deg: 2.0           # M04 静止航向，与静止位置使用同一参考帧
+  rest_pose_m: 0.030          # M04 静止位置，test6 回 P、test7 到 P2 复核后固定以实测停车位置为准
+  rest_yaw_deg: 3.0           # M04 静止航向，与静止位置使用同一参考帧
   rest_speed_mps: 0.01        # M04 停车线速度
   rest_yaw_rate_radps: 0.05   # M04 停车角速度
   max_grid_resolution_m: 0.10 # M09 栅格分辨率

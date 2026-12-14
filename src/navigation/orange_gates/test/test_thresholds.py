@@ -17,7 +17,7 @@ class LimitsTest(unittest.TestCase):
         for reason, (code, source) in PNC_FAULTS.items():
             self.assertTrue(can_abort(code))
             self.assertEqual(PRIMARY[source], code, reason)
-        for reason, expected in (('brake_map', 'E10'), ('other_command', 'E07'), ('heartbeat', 'E08')):
+        for reason, expected in (('brake_map', '0701'), ('other_command', '0402'), ('heartbeat', '0301')):
             self.assertEqual(PNC_FAULTS[reason][0], expected)
         for advisory in ('HELD', 'REJECTED', 'leg_timeout', 'not_at_rest', 'other_activity'):
             self.assertNotIn(advisory, PNC_FAULTS)
@@ -49,21 +49,47 @@ class LimitsTest(unittest.TestCase):
         lengths = dict(A=18, D=29, F=32, G=24, J=18, L=25, M=29, O=8, P=26, S=27, X=21)
         ids = {f'{prefix}{i:02}' for prefix, n in lengths.items() for i in range(1, n + 1)}
         self.assertEqual(len(ids), 257)
-        self.assertEqual([len(g) for g in (ERRORS, WARNS, INFOS)], [10, 5, 3])
-        assigned = []
-        for group, expected in ((ERRORS, 31), (WARNS, 65), (INFOS, 18)):
-            entries = [(k, src) for k, values in group.items() for src in values[-1].split()]
-            self.assertEqual(len(entries), expected)
-            for code, source in entries:
-                self.assertEqual(review_level(source), code)
-                assigned.append(source)
-        self.assertEqual(len(OFFLINE_METRICS), 24)
-        assigned += list(OFFLINE_METRICS)
-        self.assertEqual(len(assigned), len(set(assigned)))
-        self.assertTrue(set(assigned) <= ids)
-        self.assertEqual(sum(review_level(x) == 'DROP' for x in ids), 119)
-        self.assertEqual(normalize_warn_code('D27'), ('W01', 'D27'))
-        self.assertEqual(normalize_warn_code('W01'), ('W01', ''))
+        from orange_gates.policy import REVIEW_IDS, LEVELS
+        self.assertEqual(ids, REVIEW_IDS)
+        self.assertEqual([len(group) for group in (ERRORS, WARNS, INFOS)], [15, 21, 3])
+        self.assertEqual(len(LEVELS), 39)
+        self.assertNotIn('0806', LEVELS)
+        for group in (ERRORS, WARNS, INFOS):
+            for code, (title, sources) in group.items():
+                self.assertTrue(set(sources.split()) <= ids)
+                self.assertTrue(title)
+                self.assertRegex(code, r'^(?:[0-9]{4}|I0[123])$')
+        for source in ids:
+            self.assertIn(review_level(source), set(LEVELS) | {'OFFLINE','DROP'})
+        self.assertEqual(normalize_warn_code('D27'), ('0803', 'D27'))
+        self.assertEqual(normalize_warn_code('W01'), (None, 'W01'))
+
+    def test_outage_count_duration_and_minimum_peak(self):
+        tracker = WarnTracker()
+        for stamp, age in ((1., .3), (1., .45), (3., .26)):
+            tracker.record('P05', '定位延迟', actual=age, limit=.2, unit='s',
+                           episode=stamp, duration_s=age-.2)
+        row, = tracker.summary()
+        self.assertEqual((row['count'], row['peak']), (2, .45))
+        self.assertAlmostEqual(row['duration_s'], .31)
+        for gap in (.15, -.04, .22):
+            tracker.record('F17', '边界', actual=gap, limit=.3, minimum=True)
+        self.assertAlmostEqual(tracker.summary()[1]['excess'], .34)
+
+    def test_all_v3_events_and_legacy_version_isolation(self):
+        from orange_gates.policy import LEVELS, ERROR_POLICY_VERSION
+        self.assertEqual(ERROR_POLICY_VERSION, 3)
+        flight = dict(error_policy_version=3,
+                      errors=[fault_event(k, 'e', 'node', 'src', 1.) for k in ERRORS],
+                      warnings=[dict(code=k) for k in WARNS],
+                      info_events=[dict(code=k) for k in INFOS])
+        summary = build_fault_summary(flight)
+        self.assertEqual({row['code'] for key in ('errors', 'warnings', 'info_events')
+                          for row in summary[key]}, set(LEVELS))
+        for version in (1,2):
+            old = build_fault_summary(dict(error_policy_version=version, warnings=[dict(code='W05')]))
+            self.assertEqual(old['warnings'][0]['code'], 'W05')
+        self.assertEqual(build_fault_summary(dict(error_policy_version=3, reason='0101 text'))['errors'], [])
 
     def test_only_registered_errors_can_request_abort(self):
         for code in ERRORS:
@@ -74,16 +100,11 @@ class LimitsTest(unittest.TestCase):
             fault_event('E03', 'retired', 'gateway', 'G05', 1.)
 
     def test_estimation_and_fcu_communication_sources(self):
-        self.assertEqual(set(ERRORS), {'E%02d' % n for n in range(1, 12) if n != 3})
-        for code, title, sources in (
-            ('E01', '定位与状态估计失效', 'P02 P05 L02 L05 G05 G11'),
-            ('E02', '飞控通信失效', 'D10 D11 D12'),
-        ):
-            for source in sources.split():
-                self.assertEqual(review_level(source), code)
-                event = fault_event(code, '实际原因', 'gateway', source, 1.)
-                self.assertEqual(format_error(event), '[ERROR][%s/%s] %s · 实际原因' % (code, source, title))
-        self.assertEqual((review_level('D15'), review_level('G24')), ('E07', 'E09'))
+        for code in ERRORS:
+            event = fault_event(code, '实际原因', 'gateway', 'G05', 1.)
+            self.assertEqual(event['level'], 'ERROR')
+            self.assertIn('[ERROR][%s/G05]' % code, format_error(event))
+        self.assertEqual((review_level('D15'), review_level('G24')), ('0401', '0801'))
         self.assertEqual(format_error(dict(code='E01', name='主定位失效', first_message='旧记录')),
                          '[ERROR][E01] 主定位失效 · 旧记录')
 
@@ -93,10 +114,10 @@ class LimitsTest(unittest.TestCase):
 
     def test_track_warnings_and_config(self):
         self.assertEqual([review_level(k) for k in ('F01', 'M21', 'D27', 'F18', 'F27', 'M18')],
-                         ['W02', 'W02', 'W01', 'W02', 'E04', 'OFFLINE'])
+                         ['0804', '0805', '0803', '0805', '0703', 'OFFLINE'])
         values = snapshot()['values']
         follow, car = values['follow'], values['car']
-        self.assertEqual((review_level('M20'), review_level('M27')), ('I01', 'W02'))
+        self.assertEqual((review_level('M20'), review_level('M27')), ('I01', '0805'))
         # The fixed parking reference and the nominal P/P2 tolerance are separate checks.
         self.assertLess(car['rest_pose_m'], car['station_xy_m'])
         self.assertLess(car['rest_yaw_deg'], car['station_yaw_deg'])
@@ -115,23 +136,23 @@ class LimitsTest(unittest.TestCase):
                     load(path)
 
     def test_scan_quality_is_not_a_stop_request(self):
-        for source, group in (('M23', 'OFFLINE'), ('S20', 'W05'), ('S22', 'W05'),
-                              ('O03', 'W05'), ('O07', 'W05'), ('M21', 'W02'), ('M27', 'W02')):
+        for source, group in (('M23', 'OFFLINE'), ('S20', '1001'), ('S22', '1001'),
+                              ('O03', '1001'), ('O07', '1001'), ('M21', '0805'), ('M27', '0805')):
             self.assertEqual(review_level(source), group)
             self.assertFalse(can_abort(group))
         self.assertLess(LIMITS['car']['station_xy_m'], LIMITS['car']['lap_cross_m'])
 
     def test_metrics_do_not_share_peak(self):
         t = WarnTracker()
-        self.assertFalse(t.record('F25', 'offline'))
+        self.assertFalse(t.record('F26', 'offline'))
         self.assertFalse(t.record('P19', 'drop'))
         t.record('F19', 'first', metric='offset', actual=-.15, limit=.1, unit='m')
-        t.record('W02', 'last', source='F19', metric='offset', actual=.13, limit=.1, unit='m')
+        t.record('0805', 'last', source='F19', metric='offset', actual=.13, limit=.1, unit='m')
         t.record('F19', 'heading', metric='offset', actual=12, limit=5, unit='deg')
         t.record('F19', 'other', metric='y', actual=.2, limit=.1, unit='m')
         a, b, c = t.summary()
         self.assertEqual((a['first_message'], a['last_message'], a['count']), ('first', 'last', 2))
-        self.assertEqual((a['code'], a['source'], a['actual'], a['peak']), ('W02', 'F19', .13, .15))
+        self.assertEqual((a['code'], a['source'], a['actual'], a['peak']), ('0805', 'F19', .13, .15))
         self.assertAlmostEqual(a['excess'], .05)
         self.assertEqual((b['excess'], c['peak']), (7, .2))
 
@@ -150,13 +171,13 @@ class LimitsTest(unittest.TestCase):
         self.assertNotIn('excess', yaw)
 
     def test_same_class_preserves_sources_and_state_only_triggers(self):
-        first = fault_event('E01', '定位过期', 'inputs', 'P05', 5., wall=100.)
-        flag = fault_event('E01', '速度无效', 'gateway', 'G11', 5., wall=100.)
+        first = fault_event('0102', '定位过期', 'inputs', 'P05', 5., wall=100.)
+        flag = fault_event('0102', '速度无效', 'gateway', 'G11', 5., wall=100.)
         later = dict(flag, ros=6., wall=101., reason='姿态无效')
-        jump = fault_event('E01', '定位跳变', 'inputs', 'P02', 7.,
+        jump = fault_event('0102', '定位跳变', 'inputs', 'P02', 7.,
                            [measurement('jump', '位移', .30, .28, 'm')], wall=102.)
-        flight = dict(error_policy_version=2, first_fault=dict(phase='ROUTE', error_event=first),
-                      errors=[first, flag, later, jump], stop_state=dict(error_event=jump, error_code='E01'),
+        flight = dict(error_policy_version=3, first_fault=dict(phase='ROUTE', error_event=first),
+                      errors=[first, flag, later, jump], stop_state=dict(error_event=jump, error_code='0102'),
                       reason='E01 任务终止', end_wall=110.)
         summary = build_fault_summary(flight)
         self.assertEqual(summary['first_reason'], '定位过期')
@@ -177,10 +198,10 @@ class LimitsTest(unittest.TestCase):
     def test_signed_clearance_and_invalid_values(self):
         values = [measurement('gap', '净距', -.02, .1, 'm', minimum=True),
                   measurement('speed', '速度', float('nan'), .5, 'm/s')]
-        event = fault_event('E06', '越界', 'gateway', 'G13', 1., values)
+        event = fault_event('0302', '越界', 'gateway', 'G13', 1., values)
         self.assertIn('低于下限 0.12 m', format_error(event))
         self.assertIn('无有效数值', format_error(event))
-        row = build_fault_summary(dict(stop_state=dict(error_event=event)))['errors'][0]
+        row = build_fault_summary(dict(error_policy_version=3, stop_state=dict(error_event=event)))['errors'][0]
         self.assertAlmostEqual(row['excess'], .12)
         self.assertEqual(row['actual'], -.02)
         self.assertIsNone(row['metrics'][1]['excess'])
@@ -207,6 +228,26 @@ class LimitsTest(unittest.TestCase):
         summary = build_fault_summary(flight)
         self.assertEqual([(e['code'], e['source'], e['node'], e['count']) for e in summary['warnings']],
                          [('W02', 'G10', 'gateway_status', 1), ('W02', 'G10', 'gateway_status', 2)])
+
+    def test_missing_and_inconsistent_v3_limits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'thresholds.yaml'
+            for section, key, value in (('navigation','fcu_warn_s', 2.0),
+                                        ('navigation','collision_step_s', .10),
+                                        ('car','heartbeat_timeout_s', .80),
+                                        ('car','loop_warn_s', .5),
+                                        ('car','rest_yaw_deg', 5.),
+                                        ('car','rest_pose_m', .05),
+                                        ('localization','odom_warn_s', .5),
+                                        ('localization','cloud_timeout_s', None)):
+                data = snapshot()['values']
+                if value is None:
+                    del data[section][key]
+                else:
+                    data[section][key] = value
+                path.write_text(json.dumps(data))
+                with self.subTest(section=section, key=key), self.assertRaises((KeyError, ValueError)):
+                    load(path)
 
     def test_no_unused_threshold_keys(self):
         repo = SOURCE.resolve().parents[1]

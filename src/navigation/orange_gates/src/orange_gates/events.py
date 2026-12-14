@@ -5,7 +5,7 @@ from threading import Lock
 import time
 
 from . import LIMITS
-from .policy import (ERROR_POLICY_VERSION, WARNS, INFOS, INFO_BY_SOURCE, error_event,
+from .policy import (ERROR_POLICY_VERSION, WARNS, OLD_WARNS, INFOS, INFO_BY_SOURCE, error_event,
                      normalize_warn_code, review_error_names)
 
 
@@ -72,9 +72,10 @@ class WarnTracker:
         self.lock = Lock()
         self._events = {}
         self._printed = {}
+        self._episodes = {}
 
     def record(self, code, message, phase='', detail=None, *, source='', metric='',
-               actual=None, limit=None, unit=''):
+               actual=None, limit=None, unit='', minimum=False, duration_s=None, episode=None, occurrences=1):
         code, origin = normalize_warn_code(code)
         if not code:
             return False
@@ -87,17 +88,25 @@ class WarnTracker:
         key = (code, phase, source, metric, unit, limit)
         with self.lock:
             event = self._events.setdefault(key, dict(
-                code=code, name=WARNS[code][0], source=source, phase=phase,
+                code=code, level='WARN', name=WARNS[code][0], source=source, phase=phase,
                 metric=metric, limit=limit, unit=unit, peak=None, excess=None,
+                duration_s=0., minimum=minimum,
                 first_wall=wall, first_message=str(message), count=0))
-            event.update(last_wall=wall, count=event['count'] + 1,
+            # Each expired receipt is one outage, even when polled at 50 Hz.
+            previous, elapsed = self._episodes.get(key, (None, 0.))
+            repeated = episode is not None and episode == previous
+            duration = max(0., duration_s) if _number(duration_s) else 0.
+            event['duration_s'] += max(0., duration - (elapsed if repeated else 0.))
+            self._episodes[key] = (episode, duration)
+            event.update(last_wall=wall, count=event['count'] + (0 if repeated else occurrences),
                          last_message=str(message), actual=actual)
             if detail is not None:
                 event['detail'] = _value(detail)
             if _number(actual):
-                event['peak'] = max(abs(actual), event['peak'] or 0)
+                event['peak'] = (min(actual, event['peak'] if event['peak'] is not None else actual)
+                                 if minimum else max(abs(actual), event['peak'] or 0))
                 if _number(limit):
-                    event['excess'] = event['peak'] - limit
+                    event['excess'] = max(0., limit-event['peak'] if minimum else event['peak']-limit)
             if now - self._printed.get(key, -float('inf')) < LIMITS['warnings']['print_interval_s']:
                 return False
             self._printed[key] = now
@@ -122,7 +131,7 @@ def record_info(flight, code, message, phase, wall, *, source='', **extra):
             if (old['code'], old['source'], old['phase']) == (code, source, phase):
                 old.update(last_wall=wall, count=old['count'] + 1, last_message=str(message), **extra)
                 return
-    events.append(dict(code=code, source=source, name=INFOS[code][0], phase=phase,
+    events.append(dict(code=code, level='INFO', source=source, name=INFOS[code][0], phase=phase,
                        first_wall=wall, last_wall=wall, count=1,
                        first_message=str(message), last_message=str(message), **extra))
 
@@ -137,16 +146,16 @@ def _row(item, code, name, source='', node=''):
     msg = item.get('message') or item.get('reason') or ''
     # Never duplicate vehicle trajectories or large snapshots in the summary.
     row = {key: item[key] for key in ('phase', 'metric', 'actual', 'peak', 'limit', 'unit', 'excess',
-                                     'first_ros', 'ros', 'retry', 'drift_wall', 'detail') if key in item}
+                                     'first_ros', 'ros', 'retry', 'drift_wall', 'detail', 'duration_s', 'level', 'minimum') if key in item}
     row.update(code=code, name=name, source=source, node=node)
     row.update(first_wall=item.get('first_wall', item.get('wall')),
                last_wall=item.get('last_wall', item.get('wall')),
                count=item.get('count') or 1, first_message=item.get('first_message') or msg or item.get('last_message', ''),
                last_message=item.get('last_message') or msg or item.get('first_message', ''))
     if _number(row.get('actual')) and not _number(row.get('peak')):
-        row['peak'] = abs(row['actual'])
+        row['peak'] = row['actual'] if row.get('minimum') else abs(row['actual'])
     if _number(row.get('peak')) and _number(row.get('limit')):
-        row['excess'] = row['peak'] - row['limit']
+        row['excess'] = max(0., row['limit'] - row['peak'] if row.get('minimum') else row['peak'] - row['limit'])
     return row
 
 
@@ -202,6 +211,7 @@ def build_fault_summary(flight):
     """Normalize a final or legacy flight record without changing the original."""
     policy_version = flight.get('error_policy_version', 1)
     names = review_error_names(policy_version)
+    groups = OLD_WARNS if policy_version in (1, 2) else WARNS
     end, reason = flight.get('end', ''), flight.get('reason', '')
     handover = flight.get('handover') or {}
     first = flight.get('first_fault') or {}
@@ -216,7 +226,7 @@ def build_fault_summary(flight):
         code = item.get('code') or item.get('error_code') or ''
         source = item.get('source') or ''
         node = item.get('node') or node
-        if not code:
+        if not code and policy_version in (1, 2):
             # Only an explicit E-code prefix is authoritative in legacy text.
             snapshot = True
             code = str(item.get('reason', '')).partition(' ')[0]
@@ -232,11 +242,13 @@ def build_fault_summary(flight):
                 code, source = INFO_BY_SOURCE[code], code
             target, name = infos, INFOS[code][0]
         else:
-            code, origin = normalize_warn_code(code)
+            code, origin = normalize_warn_code(code, policy_version)
             if not code:
                 return
-            source, target, name = source or origin, warnings, WARNS[code][0]
+            source, target, name = source or origin, warnings, groups[code][0]
         row = _row(item, code, name, source, node)
+        if item.get('metrics'):
+            row['metrics'] = item['metrics']
         key = (code, source, node, row.get('phase'), row.get('metric'),
                row.get('unit'), row.get('limit'), row.get('first_wall'))
         if key not in seen:
@@ -251,6 +263,8 @@ def build_fault_summary(flight):
     for group in (first, flight.get('roof_recovery_error'), flight.get('car_clearance_stop'),
                   handover, flight.get('errors'), flight.get('error')):
         for item in _rows(group):
+            if group is handover and item.get('code') not in names:
+                continue  # A requested handover is an outcome, not another warning.
             collect(item, snapshot=group is handover)
     if reason:
         collect(dict(reason=reason))
@@ -259,14 +273,14 @@ def build_fault_summary(flight):
         for event in _rows(stop.get('error_event')):
             # A connected, armed mode change after the explicit handover is the response
             # to E10/E11. Preserve the raw gateway result and the actual terminal reason.
-            if (event.get('code') == 'E07' and event.get('mode_exit') is True
-                    and isinstance(handover, dict) and handover.get('code') in ('E10', 'E11')
+            if (event.get('code') in ('E07', '0401') and event.get('mode_exit') is True
+                    and isinstance(handover, dict) and handover.get('code') in ('E10', 'E11', '0701', '0702', '0802', '0805', '0703')
                     and _number(handover.get('wall')) and _number(event.get('wall'))
                     and event['wall'] >= handover['wall']):
                 requested_exit = True
             else:
                 collect(event)
-        if stop.get('error_code') in names and not (requested_exit and stop['error_code'] == 'E07'):
+        if stop.get('error_code') in names and not (requested_exit and stop['error_code'] in ('E07', '0401')):
             collect(dict(code=stop['error_code'], reason=reason, phase=stop.get('phase') or last_phase), snapshot=True)
     if flight.get('error_code') in names:
         collect(dict(code=flight['error_code'], reason=reason), snapshot=True)
@@ -318,7 +332,7 @@ def build_fault_summary(flight):
 
 
 class ClearanceStop(RuntimeError):
-    """E10 from either a local carried envelope check or a remote vehicle action."""
+    """A clearance intervention from either a local carried envelope check or a remote vehicle action."""
     def __init__(self, message, confirmed=False, report=None):
         super().__init__(message)
         self.confirmed = confirmed
@@ -336,8 +350,17 @@ def clearance_event(stop, phase):
                  'scan': '激光点到路径最近距离'}.get(kind, '载机扫掠段最近水平距离')
         metrics.append(measurement('clearance', label, hit['min_dist_m'], hit['threshold_m'], 'm',
                                    minimum=True, strict=kind != 'boundary'))
-    event = fault_event('E10', str(stop), 'track_carry' if carried else 'car_motion',
-                        'F03' if carried else 'M10', None, metrics, wall=hit.get('wall'))
+    node, source = ('track_carry', 'F03') if carried else ('car_motion', 'M10')
+    # A hit on a proposed path, or a missing stop receipt, does not prove a collision.
+    # brake_map is the controller's separate check of the actual stopping corridor.
+    if kind == 'brake_map' or stop.report.get('braking_failed') is True:
+        event = fault_event('0701', str(stop), node, source, None, metrics, wall=hit.get('wall'))
+    else:
+        code = '0805' if stop.report.get('stage') else '0703'
+        event = dict(code=code, level='WARN', name=WARNS[code][0], reason=str(stop), node=node,
+                     source=source, metrics=metrics, wall=hit.get('wall') or time.time())
+        if metrics:
+            event.update(metrics[0])
     event.update(phase=phase, confirmed=stop.confirmed, report=stop.report, message=str(stop))
     return event
 
@@ -346,7 +369,7 @@ def capture_node_warnings(flight, get_status):
     """Status messages repeat cumulative counters. Keep one snapshot per trip and node."""
     if flight is None:
         return
-    for node in ('gateway_status', 'executor_status', 'mission_status'):
+    for node in ('gateway_status', 'executor_status', 'mission_status', 'input_status'):
         events = get_status(node, 'warnings')
         if not events:
             continue
@@ -359,7 +382,7 @@ def capture_node_warnings(flight, get_status):
             # A new executor goal can reset the node counter within the same trip.
             for i in range(len(saved) - 1, -1, -1):
                 if all(saved[i].get(k) == event.get(k) for k in fields):
-                    if saved[i].get('count', 0) != event.get('count', 0):
+                    if saved[i].get('last_wall', 0) <= event.get('last_wall', 0):
                         saved[i] = dict(event, node=node)
                     break
             else:
