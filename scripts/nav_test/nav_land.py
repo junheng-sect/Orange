@@ -27,8 +27,8 @@ from nav_forward import State, hint, say  # noqa: E402  同目录：导航 / 飞
 LANDED = {0: '未知', 1: '在地面', 2: '在空中', 3: '起飞中', 4: '降落中'}
 
 
-EXT_TIMEOUT = 1.0
-FEEDBACK_TIMEOUT = .5
+EXT_TIMEOUT = LIMITS['landing']['feedback_age_s']
+FEEDBACK_TIMEOUT = LIMITS['navigation']['fcu_odom_s']
 
 
 class Fc:

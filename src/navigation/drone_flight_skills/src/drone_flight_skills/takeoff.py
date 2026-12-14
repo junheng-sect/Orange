@@ -58,6 +58,7 @@ def takeoff(self, target_height, expected_map_z, *, delay_s=TK['delay_s'], min_o
     reminder = started + TK['timeout_s']
     if clearance_check is not None:
         clearance_check()
+    origin = self.s.pose()[0].copy()
     reply = self.service_call(
         'takeoff',
         lambda: self.dispatch_takeoff(self._takeoff_srv, pre_check=pre_takeoff_check),
@@ -80,6 +81,16 @@ def takeoff(self, target_height, expected_map_z, *, delay_s=TK['delay_s'], min_o
                       metric='takeoff_elapsed', actual=now-started, limit=TK['timeout_s'], unit='s')
             reminder = now + TK['timeout_s']
         map_z = float((self.reference[0] @ p[0] + self.reference[1])[2])
+        drift = math.hypot(*(p[0]-origin)[:2])
+        if drift > TK['hover_xy_m']:
+            self.warn('F15', '起飞水平漂移', metric='hover_xy', actual=drift, limit=TK['hover_xy_m'], unit='m')
+        if self.s.get('gateway_status', 'takeoff') == 'DONE':
+            for metric, value, limit, unit in (
+                    ('height_error', abs(h-target_height), TK['stable_position_m'], 'm'),
+                    ('map_height_error', abs(map_z-expected_map_z), TK['stable_position_m'], 'm'),
+                    ('settle_speed', p[2], TK['stable_speed_mps'], 'm/s')):
+                if value > limit:
+                    self.warn('S02', '起飞停稳偏差', metric=metric, actual=value, limit=limit, unit=unit)
         ok = (
             self.s.get('gateway_status', 'takeoff') == 'DONE'
             and self.fc.landed == ExtendedState.LANDED_STATE_IN_AIR

@@ -632,7 +632,7 @@ class GatewayLandTests(unittest.TestCase):
         self.advance(g,.02,p=(1.,2.,g.land_limit_z))
         self.assertEqual(g.land_state,'STOPPED')
         self.assertIn('measured 0.10 m',g.fault)
-        self.assertEqual(g.error_code, 'E09')
+        self.assertEqual(g.error_code, '0801')
         row, = g.error_event['metrics']
         self.assertTrue(row['minimum'] and row['at_limit'])
         self.assertEqual(row['limit'], g.land_limit_z)
@@ -683,10 +683,9 @@ class GatewayLandTests(unittest.TestCase):
         g=self.airborne();self.assertTrue(g.land_start(None).success)
         self.advance(g,.02,airborne=False);self.run_workers()
         self.advance(g,LAND_DISARM_TIMEOUT+.1,airborne=False)
-        self.assertEqual(g.land_state,'STOPPED')
-        self.assertIn('landed but not disarmed',g.fault)
-        self.assertEqual(g.error_event['metrics'][0]['metric'], 'disarm_wait')
-        self.assertGreaterEqual(g.error_event['metrics'][0]['actual'], LAND_DISARM_TIMEOUT)
+        self.assertEqual(g.land_state,'TOUCHED')
+        self.assertFalse(g.fault)
+        self.assertTrue(g.state.armed)
         count=g.disarm_service.call_count
         self.run_workers()
         self.assertEqual(g.disarm_service.call_count,count) # queued work cancelled on stop
@@ -705,7 +704,8 @@ class GatewayLandTests(unittest.TestCase):
         g=self.airborne();self.assertTrue(g.land_start(None).success)
         while not g.land_limit_reached:
             self.now+=.02;self.refresh(g,p=(1.,2.,.05),airborne=True);g.land_candidate_at=None;g.tick()
-        self.now+=1.;self.refresh(g,p=(1.,2.,.05),airborne=False);g.tick()
+        self.advance(g, .98, p=(1.,2.,.05))
+        self.now+=.02;self.refresh(g,p=(1.,2.,.05),airborne=False);g.tick()
         self.assertEqual(g.land_state,'TOUCHED')
         self.assertEqual(g.fault,'')
         self.assertEqual(self.sent(g).velocity.z,0.)
@@ -714,12 +714,16 @@ class GatewayLandTests(unittest.TestCase):
         g=self.airborne();self.assertTrue(g.land_start(None).success)
         self.now+=.02;self.refresh(g,airborne=False)
         old,at=g.ext,g.ext_at
-        self.now+=1.1;self.refresh(g,airborne=True)
-        g.ext,g.ext_at=old,at;g.tick()
-        self.assertEqual(g.land_state,'STOPPED')
-        self.assertIn('landed status stale',g.fault)
-        self.assertEqual((g.error_code, g.error_event['source']), ('E02', 'D10'))
-        self.assertEqual(g.error_event['metrics'][0]['metric'], 'landed_gap')
+        for _ in range(55):
+            self.now+=.02;self.refresh(g,airborne=True)
+            if self.now-at >= 1.:
+                g.ext,g.ext_at=old,at
+            g.tick()
+        self.assertTrue(g.motion_blocked)
+        self.assertIsNone(g.error_event)
+        self.assertEqual(g.land_state,'DESCENDING')
+        self.assertFalse(g.land_velocity_only)
+        self.assertEqual(g.land_disarm_count, 0)
 
     def test_offboard_exit_stops_the_descent_without_resuming(self):
         g = self.airborne()

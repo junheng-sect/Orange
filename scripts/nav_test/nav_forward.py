@@ -19,6 +19,7 @@ Ctrl+C：取消正在飞的任务（网关减速后原地保持，仍在 OFFBOAR
 """
 import argparse, json, math, os, sys, time
 import numpy as np
+from orange_gates import LIMITS
 import rospy, actionlib, tf2_ros
 from nav_msgs.msg import Odometry, Path
 from geometry_msgs.msg import PoseStamped
@@ -82,7 +83,7 @@ def say(msg):
 
 
 class State:
-    odom_receive_timeout = 0.30
+    odom_receive_timeout = LIMITS['localization']['odom_timeout_s']
 
     def __init__(self):
         self.odom = None
@@ -110,7 +111,7 @@ class State:
 
     def ekf_diagnosis(self):
         e = self.est
-        if e is None or time.monotonic() - self.est_at > 2.0:
+        if e is None or time.monotonic() - self.est_at > LIMITS['navigation']['estimator_s']:
             return 'D12', '飞控 /mavros/estimator_status 2 s 没更新'
         bad = [n for n, ok in (('姿态', e.attitude_status_flag), ('水平速度', e.velocity_horiz_status_flag),
                                ('垂直速度', e.velocity_vert_status_flag),
@@ -124,7 +125,7 @@ class State:
     def resting_only(self):
         """EKF 只差 const_pos（飞机静止）：在地面待命时网关不就绪是正常的。"""
         e = self.est
-        return (e is not None and time.monotonic() - self.est_at <= 2.0 and e.const_pos_mode_status_flag
+        return (e is not None and time.monotonic() - self.est_at <= LIMITS['navigation']['estimator_s'] and e.const_pos_mode_status_flag
                 and self.ekf_problem() == '飞控 EKF 处于 const_pos（飞机静止在地面时 PX4 就报这个，起飞后消失）')
 
     def on_result(self, m):
@@ -156,7 +157,7 @@ class State:
     def offboard(self):
         """和网关同一个判据：已连接、已解锁、模式 OFFBOARD；状态 2 s 没更新按不在 OFFBOARD 算。"""
         m = self.fcu
-        return m is not None and time.monotonic() - self.fcu_at < 2.0 and m.connected and m.armed and m.mode == 'OFFBOARD'
+        return m is not None and time.monotonic() - self.fcu_at < LIMITS['navigation']['fcu_timeout_s'] and m.connected and m.armed and m.mode == 'OFFBOARD'
 
     def pose(self):
         o = self.odom

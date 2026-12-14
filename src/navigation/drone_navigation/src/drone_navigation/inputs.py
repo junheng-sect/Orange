@@ -14,8 +14,8 @@ from .ros_common import *
 
 class Inputs:
     def __init__(self):
-        self.last_reported = self.error_event = self.bad_code = None
-        self.c=config();self.age=odom_timeout(self.c);self.lock=threading.RLock();self.records=deque(maxlen=30);self.last=0.;self.bad='waiting';self.cloud_receipt=0.;self.pending={};self.state_pending={};self.px_queue=deque(maxlen=30)
+        self.last_reported = self.error_event = self.warning_run = None
+        self.c=config();self.age=odom_timeout(self.c);self.lock=threading.RLock();self.records=deque(maxlen=30);self.last=0.;self.bad='waiting';self.cloud_receipt=0.;self.pose_receipt=0.;self.cloud_issue="";self.pending={};self.state_pending={};self.px_queue=deque(maxlen=30)
         self.buf=tf2_ros.Buffer();self.listener=tf2_ros.TransformListener(self.buf)
         self.odom_pub=rospy.Publisher('/drone_nav/odom',Odometry,queue_size=5)
         self.sensor_pub=rospy.Publisher('/drone_nav/sensor_odom',Odometry,queue_size=5)
@@ -25,7 +25,16 @@ class Inputs:
         self.sync=message_filters.TimeSynchronizer(self.subs,30);self.sync.registerCallback(self.on_lio)
         rospy.Subscriber('/mavros/local_position/odom',Odometry,self.on_px,queue_size=30)
         rospy.Subscriber('/cloud_registered',PointCloud2,self.on_cloud,queue_size=1,buff_size=16777216)
+        rospy.Subscriber('/drone_nav/gateway_status',String,self.on_run,queue_size=1)
         loop(self.tick,10)
+
+    def on_run(self, message):
+        run = read_status(message).get('run_seq')
+        with self.lock:
+            if run is not None and run != self.warning_run:
+                self.warning_run = run
+                reset_warnings()
+
     def on_lio(self,o,v):
         with self.lock:
             self.state_pending[o.header.stamp.to_sec()]=(o,v)
@@ -42,9 +51,9 @@ class Inputs:
             px=min(self.px_queue,key=lambda m:abs(m.header.stamp.to_sec()-stamp))
             if abs(px.header.stamp.to_sec()-stamp)<=LOC['pairing_s']:
                 o,v=self.state_pending.pop(stamp);self.on_state(o,v,px)
-    def fail(self, e, code='E01', metrics=(), source='P02'):
+    def fail(self, e, code='0102', metrics=(), source='P02'):
         with self.lock:
-            self.bad, self.bad_code = str(e), code
+            self.bad = str(e)
             self.records.clear()
             self.error_event = fault_event(code, self.bad, 'inputs', source, rospy.Time.now().to_sec(), metrics)
 
@@ -80,10 +89,18 @@ class Inputs:
                     if jump > limit:
                         metrics = [measurement('lio_jump', 'LIO 三维位移', jump, limit, 'm'),
                                    measurement('lio_dt', '相邻帧时间差', dt, unit='s')]
-                        raise ValueError('LIO jump %.3fm in %.3fs，主定位跳变' % (jump, dt))
+                        warn('P02', '疑似定位跳变，丢弃该帧', phase='INPUTS',
+                             metric='lio_jump', actual=float(jump), limit=limit, unit='m',
+                             detail=dict(metrics=metrics))
+                        return
                 nav=copy.deepcopy(o);nav.child_frame_id='drone_nav_base';put(nav.pose.pose.position,p);put(nav.twist.twist.linear,r.T@vel);put(nav.twist.twist.angular,xyz(px.twist.twist.angular));nav.pose.covariance=shift_pose_covariance(o.pose.covariance,r@finite(self.c["lever_body"]))
                 if self.bad:
                     self.error_event = None
+                receipt = time.monotonic()
+                if self.pose_receipt:
+                    warn_gap('P05', '定位更新间隔异常', 'odom_gap', receipt-self.pose_receipt,
+                             LOC['odom_warn_s'], self.pose_receipt, phase='INPUTS')
+                self.pose_receipt = receipt
                 self.records.append((stamp,nav,xyz(o.pose.pose.position),r,a,t));self.last=stamp;self.bad='';self.odom_pub.publish(nav)
                 pending=self.pending.pop(stamp,None)
                 if pending is not None:self.on_cloud(pending)
@@ -95,8 +112,8 @@ class Inputs:
         try:
             if m.header.frame_id != 'camera_init':
                 raise ValueError('避障点云坐标系为 %r，要求 camera_init' % m.header.frame_id)
-            if not fresh(m, time.monotonic(), self.age):
-                metrics = [stamp_metric(m, 'cloud', '避障点云', rospy.Time.now().to_sec(), self.age)]
+            if not fresh(m, time.monotonic(), LOC['cloud_timeout_s']):
+                metrics = [stamp_metric(m, 'cloud', '避障点云', rospy.Time.now().to_sec(), LOC['cloud_timeout_s'])]
                 raise ValueError('避障点云过期、超前或时间戳无效')
             with self.lock:
                 records=[x for x in self.records if abs(x[0]-m.header.stamp.to_sec())<1e-6]
@@ -117,31 +134,34 @@ class Inputs:
                 self.sensor_pub.publish(sensor)
                 from std_msgs.msg import Header
                 h=Header(stamp=m.header.stamp,frame_id='drone_odom')
-                self.cloud_pub.publish(pc.create_cloud_xyz32(h,points.tolist()));self.cloud_receipt=time.monotonic();self.bad=''
+                self.cloud_pub.publish(pc.create_cloud_xyz32(h,points.tolist()));self.cloud_receipt=time.monotonic();self.cloud_issue="";self.bad=''
         except Exception as e:
-            self.fail(e, 'E05', metrics, 'P04')
+            with self.lock:
+                self.cloud_issue = str(e)
+                warn('P04', self.cloud_issue, phase='INPUTS', detail=dict(metrics=metrics))
 
     def tick(self):
         with self.lock:
-            ok=self.records and fresh(self.records[-1][1],time.monotonic(),self.age) and time.monotonic()-self.cloud_receipt<self.age and not self.bad
-            code = self.bad_code if self.bad else None
-            if not code and not ok:
-                code = 'E01' if not self.records or not fresh(self.records[-1][1], time.monotonic(), self.age) else 'E05'
-            if ok:
-                self.error_event = None
-            elif self.bad != 'waiting' and (not self.error_event or self.error_event['code'] != code):
-                if code == 'E01':
-                    metrics = [stamp_metric(self.records[-1][1], 'lio', 'LIO', rospy.Time.now().to_sec(), self.age)] if self.records else []
-                    reason = 'LIO 位姿过期或时间戳无效' if self.records else '没有可用的 LIO 与 PX4 配对位姿'
-                else:
-                    metrics = [measurement('cloud_gap', '避障点云接收间隔', time.monotonic() - self.cloud_receipt,
-                                           self.age, 's', strict=True)] if self.cloud_receipt else []
-                    reason = '避障点云断流' if self.cloud_receipt else '尚未收到可用的避障点云'
-                self.error_event = fault_event(code, reason, 'inputs', 'P05' if code == 'E01' else 'P04',
-                                               rospy.Time.now().to_sec(), metrics)
-            reason = self.error_event['reason'] if self.error_event else self.bad
-            if self.error_event and code != self.last_reported:
+            now = time.monotonic()
+            pose = bool(self.records and fresh(self.records[-1][1], self.pose_receipt, self.age))
+            if self.pose_receipt:
+                gap = now-self.pose_receipt
+                warn_gap('P05', '定位更新间隔异常', 'odom_gap', gap, LOC['odom_warn_s'],
+                         self.pose_receipt, phase='INPUTS')
+                if not pose and not self.error_event:
+                    self.error_event = fault_event('0101', '有效定位断流', 'inputs', 'P05',
+                        rospy.Time.now().to_sec(), age_metrics(self.records[-1][1], self.pose_receipt,
+                        'lio', '有效定位', self.age) if self.records else [])
+            cloud_ok = bool(not self.cloud_issue and self.cloud_receipt and
+                            now-self.cloud_receipt <= LOC['cloud_timeout_s'])
+            if self.cloud_receipt:
+                warn_gap('P04', '避障点云断流', 'cloud_gap', now-self.cloud_receipt,
+                         LOC['cloud_timeout_s'], self.cloud_receipt, phase='INPUTS')
+            if self.error_event and self.last_reported != self.error_event['code']:
                 rospy.logerr('%s', format_error(self.error_event))
-            self.last_reported = code if self.error_event else None
-            status(self.stat, 'READY' if ok else 'FAULT', error_code=None if ok else code,
-                   reason=reason or ('stale inputs' if not ok else ''), error_event=self.error_event)
+            self.last_reported = self.error_event['code'] if self.error_event else None
+            reason = self.error_event['reason'] if self.error_event else (
+                self.bad or self.cloud_issue or ('' if cloud_ok else '等待有效避障点云'))
+            status(self.stat, 'FAULT' if self.error_event else 'READY' if pose and cloud_ok else 'WAITING',
+                   pose_ok=pose, cloud_ok=cloud_ok, error_code=self.last_reported,
+                   reason=reason, error_event=self.error_event)

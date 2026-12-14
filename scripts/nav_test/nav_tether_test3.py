@@ -135,9 +135,9 @@ class TetherFourPointMission:
         car_pose = self.car.check()
         if not self.car.stopped():
             raise MissionAbort('M65 未保持停车')
-        if (not np.isfinite(car_pose).all() or np.linalg.norm(car_pose[:2] - self.car0[:2]) > .05
-                or abs(wrap(car_pose[2] - self.car0[2])) > math.radians(5)):
-            raise MissionAbort('M65 相对起始车姿偏移超过 5 cm 或 5°，或位姿无效')
+        if (not np.isfinite(car_pose).all() or np.linalg.norm(car_pose[:2] - self.car0[:2]) > LIMITS['car']['rest_pose_m']
+                or abs(wrap(car_pose[2] - self.car0[2])) > math.radians(LIMITS['car']['rest_yaw_deg'])):
+            raise MissionAbort('M65 相对起始车姿偏移超过停车监护门限，或位姿无效')
 
     @property
     def _landing_start(self):

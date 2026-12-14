@@ -1,6 +1,6 @@
 """L3 CarSkill & CarMotionClient: resident car_motion orchestration, heartbeat lease and roof geometry."""
 from orange_gates import LIMITS, DIGEST
-from orange_gates.events import ClearanceStop
+from orange_gates.events import ClearanceStop, fault_event, measurement
 import json
 import math
 import sys
@@ -178,13 +178,21 @@ class CarMotionClient:
 
     def check(self):
         st = self._fresh_status()
+        if getattr(self, 'start', None) is not None and st.get('online') and not st.get('pnc_fault'):
+            age = st.get('pose_gap_s')
+            limit = LIMITS['localization']['odom_timeout_s']
+            if isinstance(age, (int, float)) and age > limit:
+                raise CarControlFault(fault_event('0101', '小车有效定位断流', 'car_motion', 'L02', None,
+                                      [measurement('pose_gap', '小车定位间隔', age, limit, 's')]))
+            if st.get('localized') is False:
+                raise CarControlFault(fault_event('0103', '小车主定位失效', 'car_motion', 'L05', None))
         if st.get('state') == 'STOP_UNCONFIRMED':
             raise TripError('小车停车未确认（STOP_UNCONFIRMED），禁止继续任务与自动下降')
         if st.get('error'):
             # Status can arrive before the Action result while the node verifies its stop.
             fault = st.get('pnc_fault')
             if (isinstance(fault, dict) and fault.get('node') == 'car_motion'
-                    and fault.get('code') in ('E07', 'E08') and fault.get('reason')
+                    and fault.get('code') in ('0402', '0301', '0101', '0102', '0103', '0801') and fault.get('reason')
                     and st.get('track_phase') in ('track_lap', 'scan_transfer') and st.get('lease_active') is True
                     and self.lease_id and st.get('lease_id') == self.lease_id):
                 raise CarControlFault(fault)
@@ -295,8 +303,11 @@ class CarMotionClient:
                     raise TripError('停车结果的租约不匹配')
                 raise ClearanceStop(result.message, event.get('confirmed') is True, event)
             if not result.success:
+                lost = self.report.get('lease_fault') or {}
+                if lost.get('lease_id') == self.lease_id and lost.get('code') == '0301':
+                    raise CarControlFault(lost)
                 fault = self.report.get('pnc_fault') or {}
-                if (self.report.get('pnc_lease') == self.lease_id and fault.get('code') in ('E07', 'E08')
+                if (self.report.get('pnc_lease') == self.lease_id and fault.get('code') in ('0402', '0301', '0101', '0102', '0103', '0801')
                         and self.report.get('mode') in ('track_lap', 'scan_transfer') and fault.get('node') == 'car_motion'):
                     raise CarControlFault(fault)
                 reason = result.message or ('car_motion 导航失败（%s）' % result.state)

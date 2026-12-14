@@ -411,6 +411,8 @@ class Dispatch:
                 raise TaskConflict("附着派发需要在线且空闲的就绪底座；未排队，请刷新后重新确认")
             if task['id'] in TRACK_TASKS:
                 car = ((stack.get('modules') or {}).get('car_motion') or {}).get('ros') or {}
+                if car.get('thresholds_sha256', vertical_profile.DIGEST) != vertical_profile.DIGEST:
+                    raise TaskConflict('车端门限与当前派发版本不一致，请在地面重新加载')
                 pnc = car.get('pnc') or {}
                 if not vertical_profile.flight_pnc_ready(pnc, task['carTrack']['track_id'], body.get('pncMode', 'full')):
                     raise TaskConflict('请在地面准备与本趟确认一致的 OrangePNC 载机模式')

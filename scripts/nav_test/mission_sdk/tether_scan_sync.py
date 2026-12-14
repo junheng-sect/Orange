@@ -578,7 +578,9 @@ def run_car_only(args):
                 say(format_error(exc.event))
             if isinstance(exc, ClearanceStop):
                 log['car_clearance_stop'] = clearance_event(exc, 'scan_transfer' if log['stages'] else 'scan_start')
-                say(format_error(log['car_clearance_stop']))
+                event = log['car_clearance_stop']
+                say(format_error(event) if event['level'] == 'ERROR' else
+                    format_warning(event['code'], event['reason'], source=event['source']))
             if isinstance(exc, (TrackNotReady, TripError)):
                 warn('M27', str(exc) + '，保持停车，等待人工取消，不重发动作',
                      metric='track_authorization', actual='拒绝')

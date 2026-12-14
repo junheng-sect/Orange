@@ -14,12 +14,11 @@ from std_msgs.msg import String
 
 from car_motion import track
 from drone_navigation.core import BoundaryError, wrap
-from drone_navigation.ros_common import boundary_measurement
 from nav_forward import path_of
 from vertical_profile import MAX_MAP_Z, TETHER_SCAN_SYNC, TETHER_TRACK, flight_pnc_ready
 from .car import TrackNotReady
 from .roof_follow import TRACK_SAMPLE_COLUMNS, odom_heading
-from .runtime import CarControlFault, FlightPathFault, MissionAbort, check_map_height, say
+from .runtime import CarControlFault, MissionAbort, say
 from .tether_sync import TetherSyncMission
 
 
@@ -327,11 +326,15 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
         path = [self._roof(start)] + [self._roof(p) for p in track.POINTS]
         r, t = self.drone.reference
         for point in path:
-            check_map_height((r @ point + t)[2], MAX_MAP_Z, '预计空中跑道', self.task)
+            height = float((r @ point + t)[2])
+            if height > MAX_MAP_Z:
+                self.ctx.warn('P14', '预计空中跑道超过室内地图限高', metric='map_height',
+                              actual=height, limit=MAX_MAP_Z, unit='m')
+                raise TrackNotReady('预计空中跑道超过室内地图限高')
         try:
             self.drone.check_targets_bounds(path, ['车顶跑道'] * len(path))
         except BoundaryError as exc:
-            raise FlightPathFault(str(exc), 'F27', [boundary_measurement(exc)], self.task) from exc
+            raise TrackNotReady(str(exc)) from exc
         if self.drone.s.phase == 'PREFLIGHT':
             self.grid.check_entry(path, self.drone, self.ctx.guard, warmup=True)
             self.entry_path = path
@@ -469,7 +472,9 @@ def run_car_only(args):
                 say(format_error(exc.event))
             if isinstance(exc, ClearanceStop):
                 log['car_clearance_stop'] = clearance_event(exc, mode)
-                say(format_error(log['car_clearance_stop']))
+                event = log['car_clearance_stop']
+                say(format_error(event) if event['level'] == 'ERROR' else
+                    format_warning(event['code'], event['reason'], source=event['source']))
             raise
         finally:
             car.close()

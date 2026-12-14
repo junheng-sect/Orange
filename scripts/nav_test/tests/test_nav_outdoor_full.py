@@ -576,7 +576,7 @@ class FullTests(unittest.TestCase):
                 h.translation[0]=.02
         h.inject=inject
         self.assertTrue(h.runner.run_once(), h.runner.flight.get('reason'))
-        self.assertIn(('W03', 'D09', 'm'), {(e['code'], e['source'], e['unit']) for e in h.runner.flight['warnings']})
+        self.assertIn(('0107', 'D09', 'm'), {(e['code'], e['source'], e['unit']) for e in h.runner.flight['warnings']})
         self.assertEqual(h.runner.reference[1][0],0.)
 
     def test_leg_deadline_does_not_wait_125_seconds(self):
@@ -586,7 +586,7 @@ class FullTests(unittest.TestCase):
         h.inject = lambda: setattr(h, 'mode', 'POSCTL') if h.clock.t-start>28 else None
         self.assertFalse(h.runner.run_once())
         self.assertLess(h.clock.t-start,30)
-        self.assertIn(('W01', 'D26', 's'), {(e['code'], e['source'], e['unit']) for e in h.runner.flight['warnings']})
+        self.assertIn(('0803', 'D26', 's'), {(e['code'], e['source'], e['unit']) for e in h.runner.flight['warnings']})
         self.assertEqual(h.client.cancelled,1)
 
     def test_false_route_result_never_lands(self):
@@ -610,7 +610,7 @@ class FullTests(unittest.TestCase):
                 self.assertEqual([x[1] for x in h.mode_calls], ['OFFBOARD'])
                 self.assertEqual(h.land_calls, 1)
                 if kind != 'service':
-                    self.assertIn(('W01', 'D29', 's'), {(e['code'], e['source'], e['unit']) for e in h.runner.flight['warnings']})
+                    self.assertIn(('0803', 'D29', 's'), {(e['code'], e['source'], e['unit']) for e in h.runner.flight['warnings']})
                     self.assertIn('接管', h.runner.flight['reason'])
 
     def test_land_limit_failure_preserves_reason_and_never_retries(self):
@@ -663,13 +663,23 @@ class FullTests(unittest.TestCase):
         self.assertTrue(h.runner.run_once())
         self.assertTrue(seen['done'])
 
-    def test_extended_and_local_telemetry_stale_aborts(self):
+    def test_required_feedback_waits_then_recovers_or_stops_on_real_fault(self):
         for key in ('ext','fc_odom','fc_vel','fcu','odom','est','gateway_status'):
             with self.subTest(key=key):
                 h=self.harness()
-                h.inject=lambda: h.stale.add(key) if h.climb_at else None
-                self.assertFalse(h.runner.run_once())
-                self.assertEqual(h.client.goals,[])
+                def inject():
+                    if h.climb_at:
+                        if .35 < h.clock.t-h.climb_at < 3.0:
+                            h.stale.add(key)
+                        else:
+                            h.stale.discard(key)
+                h.inject=inject
+                if key in ('ext','fc_odom','fc_vel','est'):
+                    self.assertTrue(h.runner.run_once(), h.runner.flight.get('reason'))
+                    self.assertIn('0202', {w['code'] for w in h.runner.flight['warnings']})
+                else:
+                    self.assertFalse(h.runner.run_once())
+                    self.assertEqual(h.client.goals,[])
 
     def test_airborne_disarm_is_not_complete_success(self):
         h = self.harness()

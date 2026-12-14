@@ -9,6 +9,7 @@ from traj_utils.srv import CheckTrajectory
 from drone_navigation.msg import NavigationCommand
 from .core import Spline,wrap,yaw,brake
 from .ros_common import *
+from .process_health import process_token
 
 NAV = LIMITS['navigation']
 class Executor:
@@ -28,6 +29,8 @@ class Executor:
         self.heading_since = None
         self.heading_at = None
         self.acknowledged_id = None
+        self.process_pub = rospy.Publisher('/drone_nav/executor_process', String, queue_size=1, latch=True)
+        self.process_pub.publish(String(process_token()))
         self.start_pub = rospy.Publisher('/drone_nav/path_start', PathStart, queue_size=1)
         self.odom_age=odom_timeout(self.c)
         # Turn on the spot at yaw_rate_deg (deg/s, default 10), one step per 50 Hz tick.
@@ -85,7 +88,13 @@ class Executor:
                      'odom': '栅格配对里程计更新间隔', 'planner_odom': '规划器里程计接收间隔'}[cause]
             metrics.append(measurement(cause + '_s', label, data['actual'], data['limit'], 's',
                                        minimum=cause == 'collision'))
-        self.fail(reason + '，' + reasons.get(cause, fallback), 'E05', metrics, 'P15')
+        message = reason + '，' + reasons.get(cause, fallback)
+        confirmed = {'planner_failed': '0601', 'collision_confirmed': '0701',
+                     'braking_failed': '0701', 'avoidance_unavailable': '0702'}
+        if cause in confirmed:
+            self.fail(message, confirmed[cause], metrics, 'P15')
+            return
+        self.wait_for_validation(message, '0703' if cause == 'collision' else '0704', metrics, 'P15')
 
     def on_odom(self,m):
         with self.lock:self.odom=m;self.odom_at=time.monotonic()
@@ -138,16 +147,17 @@ class Executor:
             if not self.active or self.goal is None:
                 try:
                     Spline(m.order,m.knots,[[p.x,p.y,p.z] for p in m.pos_pts],m.start_time.to_sec(),m.traj_id)
-                    if abs(rospy.Time.now().to_sec()-m.start_time.to_sec())<=.3 and m.traj_id>self.last_id:
+                    if abs(rospy.Time.now().to_sec()-m.start_time.to_sec())<=NAV['trajectory_valid_s'] and m.traj_id>self.last_id:
                         self.early_spline=copy.deepcopy(m);self.early_at=time.monotonic()
                 except Exception:pass
                 return
             if m.start_time<self.goal.header.stamp or m.traj_id<=self.last_id:return
             try:
                 s=Spline(m.order,m.knots,[[p.x,p.y,p.z] for p in m.pos_pts],m.start_time.to_sec(),m.traj_id)
-                if abs(rospy.Time.now().to_sec()-s.start)>.3:raise ValueError('stale/future spline')
+                if abs(rospy.Time.now().to_sec()-s.start)>NAV['trajectory_valid_s']:raise ValueError('stale/future spline')
                 self.pending_spline=s;self.last_id=m.traj_id
-            except Exception as e:self.fault=str(e)
+            except (ValueError, TypeError, IndexError) as e:
+                warn('P24', str(e), phase='VALIDATING')
     def on_path_trajectory(self, message):
         with self.lock:
             if not self.active or not self.path_mode or self.goal is None:
@@ -170,7 +180,7 @@ class Executor:
                             self.path_candidate = (spline, math.atan2(velocity[1], velocity[0]), ident)
                             return
                     self.fail('path has no horizontal departure tangent')
-                elif -.60 <= rospy.Time.now().to_sec() - spline.start <= .3:
+                elif -.60 <= rospy.Time.now().to_sec() - spline.start <= NAV['trajectory_valid_s']:
                     self.pending_spline = spline
                     self.path_last_id = b.traj_id
                     self.last_id = max(self.last_id, b.traj_id)
@@ -212,9 +222,9 @@ class Executor:
         elapsed = time.monotonic() - self.goal_at
         if elapsed >= NAV['heading_timeout_s'] or (elapsed >= NAV['candidate_timeout_s'] and self.path_candidate is None):
             timeout = NAV['candidate_timeout_s'] if self.path_candidate is None else NAV['heading_timeout_s']
-            warn('P18', '等待起步轨迹复验 ' + self.check_reason, phase='VALIDATING', metric='start_elapsed',
+            warn('0603' if self.path_candidate is None else '0803', '等待起步轨迹复验 ' + self.check_reason, phase='VALIDATING', metric='start_elapsed',
                  actual=elapsed, limit=timeout, unit='s', detail=dict(check_reason=self.check_reason))
-        if self.path_candidate is None or time.monotonic() - self.path_checked_at > .3:
+        if self.path_candidate is None or time.monotonic() - self.path_checked_at > NAV['trajectory_valid_s']:
             status(self.stat, 'VALIDATING', reason=self.check_reason)
             return
         spline, target_yaw, ident = self.path_candidate
@@ -225,14 +235,16 @@ class Executor:
         step = self.yaw_step * dt / .02
         self.yaw = wrap(self.yaw + max(-step, min(step, delta)))
         self.heading_at = stamp
+        self.last_reference = (p.copy(), stamp)
+        self.last_velocity = np.zeros(3)
         self.send_command(p, np.zeros(3), np.zeros(3), stamp=stamp)
         status(self.stat, 'ALIGNING_HEADING', trajectory_id=spline.id, generation=self.gen)
         measured_yaw = yaw(quat(self.odom.pose.pose.orientation))
         now = time.monotonic()
-        if (abs(wrap(target_yaw-measured_yaw)) <= math.radians(5) and
+        if (abs(wrap(target_yaw-measured_yaw)) <= math.radians(NAV['settle_yaw_deg']) and
                 abs(wrap(target_yaw-self.yaw)) < 1e-6 and np.linalg.norm(xyz(self.odom.twist.twist.linear)) <= .1):
             self.align_since = now if self.align_since is None else self.align_since
-            if now - self.align_since >= 1.:
+            if now - self.align_since >= NAV['settle_s']:
                 self.acknowledged_id = spline.id
                 self.start_pub.publish(ident)
         else:
@@ -258,13 +270,25 @@ class Executor:
         self.heading_at = stamp
         return True, angle
 
-    def fail(self, reason, code='E06', metrics=(), source=''):
+    def wait_for_validation(self, reason, code, metrics=(), source='P24'):
+        for reading in metrics or ({},):
+            warn(code, reason, phase='VALIDATING', source=source, metric=reading.get('metric',''),
+                 actual=reading.get('actual'), limit=reading.get('limit'), unit=reading.get('unit',''),
+                 minimum=reading.get('minimum', False))
+        self.check_reason = reason
+        self.checked_id = self.approved_next = None
+        self.brake_for_validation(rospy.Time.now().to_sec())
+        status(self.stat, 'VALIDATING', reason=reason)
+
+    def fail(self, reason, code='0604', metrics=(), source=''):
+        if code in ('0604', '0305', '0703', '0603'):
+            return self.wait_for_validation(reason, code, metrics, source or 'P24')
         self.error_code = code
         self.approved_next = None
         self.fault = reason
         self.active = False
         self.spline = self.spline_goal = self.pending_spline = None
-        source = source or ('P14' if code == 'E04' else 'P25')
+        source = source or 'P25'
         self.error_event = fault_event(code, reason, 'executor', source, rospy.Time.now().to_sec(), metrics)
         self.cancel.publish(Empty())
         status(self.stat, 'FAULT', reason=reason, error_code=code, error_event=self.error_event)
@@ -303,15 +327,33 @@ class Executor:
                 points.append(end_p + end_v * np.linalg.norm(end_v) / (2 * self.c['max_acc']))
             try:
                 response = self.check(path_of(points))
+                if not response.valid and s is current:
+                    with self.lock:
+                        if not self.active or self.goal is not goal or self.spline is not s:
+                            return
+                        self.wait_for_validation('trajectory no longer clear: '+response.reason,
+                                                 '0704' if response.reason.startswith('stale map') else '0703',
+                                                 source='P14')
+                    # A failed route check is not evidence that braking itself is unsafe.
+                    end = origin + measured_velocity*np.linalg.norm(measured_velocity)/(2*self.c['max_acc'])
+                    stop = self.check(path_of([origin, end]))
+                    with self.lock:
+                        if self.active and self.goal is goal and self.spline is s and not stop.valid:
+                            if stop.reason.startswith('occupied inflated footprint'):
+                                self.fail('制动区已占据 '+stop.reason, '0701', source='P14')
+                            elif stop.reason.startswith('outside flight volume'):
+                                self.fail('制动区越界 '+stop.reason, '0501', source='P14')
+                            else:
+                                warn('0704', stop.reason, source='P14', phase='VALIDATING')
+                    return
                 with self.lock:
                     if not self.active or self.goal is not goal:return
                     if s is current and self.spline is s:
                         if response.valid:self.checked_id=s.id;self.checked_at=time.monotonic()
-                        else:self.fail('trajectory no longer clear: '+response.reason, 'E04');return
                     elif self.pending_spline is s and self.goal is goal:
                         self.check_reason=response.reason
                         if path_mode and not response.valid:
-                            self.fail('path continuation not clear: ' + response.reason, 'E04')
+                            self.fail('path continuation not clear: ' + response.reason, '0604', source='P14')
                             return
                         if response.valid:
                             if path_mode and current is not None:
@@ -343,7 +385,8 @@ class Executor:
         metrics = [] if missing else [measurement(metric, label, time.monotonic() - started, timeout, 's')]
         if missing:
             reason += '，未收到规划心跳'
-        self.fail(reason, 'E05', metrics, 'P23')
+        self.wait_for_validation(reason, '0602' if metric == 'planner_gap' else '0603', metrics,
+                                 'P23' if metric == 'planner_gap' else 'P18')
 
     def tick(self):
         with self.lock:
@@ -353,7 +396,7 @@ class Executor:
                        error_event=self.error_event if self.fault else None)
                 return
             if not fresh(self.odom,self.odom_at,self.odom_age):
-                self.fail('执行器未收到新鲜的导航里程计', 'E01',
+                self.fail('执行器未收到新鲜的导航里程计', '0101',
                           age_metrics(self.odom, self.odom_at, 'odom', '导航里程计', self.odom_age), 'P05')
                 return
             if self.plan in ('FAULT','5'):
@@ -385,11 +428,11 @@ class Executor:
             now = rospy.Time.now().to_sec()
             if self.path_mode and self.pending_spline is not None and now >= self.pending_spline.start:
                 if (self.approved_next is None or self.approved_next[0] is not self.pending_spline or
-                        time.monotonic() - self.approved_next[1] > .3):
+                        time.monotonic() - self.approved_next[1] > NAV['trajectory_valid_s']):
                     metrics = []
                     if self.approved_next is not None and self.approved_next[0] is self.pending_spline:
                         metrics.append(measurement('validation_age', '交接轨迹复验龄期',
-                                                   time.monotonic() - self.approved_next[1], .3, 's'))
+                                                   time.monotonic() - self.approved_next[1], NAV['trajectory_valid_s'], 's'))
                     self.fail('no validated trajectory at scheduled path handoff', metrics=metrics)
                     return
                 self.spline, self.checked_at = self.approved_next
@@ -405,19 +448,25 @@ class Executor:
                     measurement('early_finish', '轨迹提前结束', s.duration - t, .02, 's')])
                 return
             if t < -.05:
-                self.fail('trajectory clock rollback', 'E08', [
+                self.fail('trajectory clock rollback', '0604', [
                     measurement('trajectory_lead', '轨迹起点超前', -t, .05, 's')])
                 return
-            p,v,a=s.state(t)
+            try:
+                p,v,a=s.state(t)
+                if not np.isfinite(np.r_[p, v, a]).all():
+                    raise ValueError('轨迹采样非有限')
+            except (ValueError, IndexError, FloatingPointError) as exc:
+                self.wait_for_validation(str(exc), '0604')
+                return
             speed, accel = np.linalg.norm(v), np.linalg.norm(a)
             vmax = self.c['max_vel'] * NAV['command_limit_ratio']
             amax = self.c['max_acc'] * NAV['command_limit_ratio']
             if speed > vmax or accel > amax:
-                self.fail('trajectory limits', metrics=dynamics(speed, accel, vmax, amax))
+                self.fail('trajectory limits', '0305', source='P25', metrics=dynamics(speed, accel, vmax, amax))
                 return
             if self.checked_id!=s.id or time.monotonic()-self.checked_at>NAV['trajectory_valid_s']:
                 if time.monotonic()-self.goal_at>NAV['candidate_timeout_s'] and self.checked_id is None:
-                    self.fail(self.check_reason, 'E04', [measurement('candidate_elapsed', '等待轨迹复验',
+                    self.fail(self.check_reason, '0603', [measurement('candidate_elapsed', '等待轨迹复验',
                               time.monotonic() - self.goal_at, NAV['candidate_timeout_s'], 's')])
                 else:
                     valid_id = self.checked_id == s.id
@@ -434,19 +483,16 @@ class Executor:
                 delta = np.linalg.norm(p - old_p)
                 limit = NAV['trajectory_jump_m'] + self.c['max_vel'] * max(0., now-old_t) * NAV['trajectory_speed_ratio']
                 if delta > limit:
-                    self.fail('discontinuous trajectory reference', source='P26', metrics=[
+                    self.fail('discontinuous trajectory reference', '0305', source='P26', metrics=[
                         measurement('trajectory_jump', '参考位置瞬跳', delta, limit, 'm')])
                     return
-            self.braking = None
-            self.last_velocity = v.copy()
-            self.last_reference=(p.copy(),now)
             at_end=t>=s.duration;terminal=at_end and self.spline_goal is self.goal
             angle = None
             if self.path_mode:
                 vz_max = self.c['max_vel_z'] * NAV['command_limit_ratio']
                 az_max = self.c['max_acc_z'] * NAV['command_limit_ratio']
                 if abs(v[2]) > vz_max or abs(a[2]) > az_max:
-                    self.fail('path vertical limits', metrics=dynamics(abs(v[2]), abs(a[2]), vz_max, az_max, vertical=True))
+                    self.fail('path vertical limits', '0305', source='P25', metrics=dynamics(abs(v[2]), abs(a[2]), vz_max, az_max, vertical=True))
                     return
                 if at_end and (np.linalg.norm(p-xyz(self.goal.pose.position)) > 1e-4 or np.linalg.norm(v) > .03):
                     self.fail('local horizon expired before a validated continuation', metrics=[
@@ -461,6 +507,9 @@ class Executor:
                 if np.linalg.norm(xyz(self.odom.pose.pose.position)-p)<=.15 and np.linalg.norm(xyz(self.odom.twist.twist.linear))<=.1:
                     delta=wrap(yaw(quat(self.goal.pose.orientation))-self.yaw)
                     self.yaw=wrap(self.yaw+max(-self.yaw_step,min(self.yaw_step,delta)))
+            self.braking = None
+            self.last_velocity = v.copy()
+            self.last_reference=(p.copy(),now)
             self.send_command(p, v, a, terminal, stamp=now)
             status(self.stat, 'HOLD' if terminal else 'RUNNING', trajectory_id=s.id, generation=self.gen,
                    course_error_deg=math.degrees(angle) if angle is not None else None)

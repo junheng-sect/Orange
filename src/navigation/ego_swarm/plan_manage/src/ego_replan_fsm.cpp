@@ -1,6 +1,8 @@
 
 #include <plan_manage/ego_replan_fsm.h>
 #include <iomanip>
+#include <unistd.h>
+#include <fstream>
 #include <sstream>
 
 namespace ego_planner
@@ -41,7 +43,21 @@ namespace ego_planner
     nh.param("fsm/thresh_no_replan_meter", no_replan_thresh_, -1.0);
     nh.param("fsm/planning_horizon", planning_horizen_, -1.0);
     nh.param("fsm/planning_horizen_time", planning_horizen_time_, -1.0);
-    nh.param("fsm/emergency_time", emergency_time_, 1.0);
+    double collision_period_s;
+    if (!nh.getParam("fsm/collision_period_s", collision_period_s) ||
+        !nh.getParam("fsm/collision_step_s", collision_step_s_) ||
+        !nh.getParam("fsm/emergency_time", emergency_time_) ||
+        !(collision_step_s_ > 0 && collision_step_s_ <= collision_period_s && collision_period_s < emergency_time_))
+      throw std::invalid_argument("invalid collision timing");
+
+    // The gateway can verify local exit even if this process cannot send a final status.
+    std::string boot;
+    if (std::ifstream("/proc/sys/kernel/random/boot_id") >> boot) {
+      nav_process_pub_ = nh.advertise<std_msgs::String>("/drone_nav/planner_process", 1, true);
+      std_msgs::String process;
+      process.data = boot + " " + std::to_string(getpid());
+      nav_process_pub_.publish(process);
+    }
     nh.param("fsm/odom_age_s", odom_age_s_, 0.3);
     nh.param("fsm/waypoint_m", waypoint_m_, 0.15);
     nh.param("fsm/settled_mps", settled_mps_, 0.1);
@@ -77,7 +93,7 @@ namespace ego_planner
 
     /* callback */
     exec_timer_ = nh.createTimer(ros::Duration(0.01), &EGOReplanFSM::execFSMCallback, this);
-    safety_timer_ = nh.createTimer(ros::Duration(0.05), &EGOReplanFSM::checkCollisionCallback, this);
+    safety_timer_ = nh.createTimer(ros::Duration(collision_period_s), &EGOReplanFSM::checkCollisionCallback, this);
 
     odom_sub_ = nh.subscribe("odom_world", 1, &EGOReplanFSM::odometryCallback, this);
 
@@ -912,7 +928,7 @@ namespace ego_planner
     }
 
     /* ---------- check trajectory ---------- */
-    constexpr double time_step = 0.01;
+    const double time_step = collision_step_s_;
     double t_cur = (ros::Time::now() - info->start_time_).toSec();
     Eigen::Vector3d p_cur = info->position_traj_.evaluateDeBoorT(t_cur);
     const double CLEARANCE = 1.0 * planner_manager_->getSwarmClearance();

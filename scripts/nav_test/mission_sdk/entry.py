@@ -107,7 +107,7 @@ def run_example(args, task_name, mission_cls, *, prepare_mission=None, prepared_
                             if journal.warnings.record('O03', '录包节点报告故障', drone.s.phase,
                                                        metric='recorder_health', actual='failed',
                                                        limit='healthy', detail=text):
-                                say('[WARN][W05/O03] 录包节点报告故障 ' + text)
+                                say('[WARN][1001/O03] 录包节点报告故障 ' + text)
                     try:
                         recorder.watch(on_status=recorder_status)
                     except (RuntimeError, OSError, rospy.ROSException) as exc:

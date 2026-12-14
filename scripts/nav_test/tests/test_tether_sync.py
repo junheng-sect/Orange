@@ -59,7 +59,7 @@ class TelemetryTests(unittest.TestCase):
             odom = Odometry()
             odom.header.stamp = rospy.Time.now()
             odom.pose.pose.orientation.w = 1.
-            follow.drone = SimpleNamespace(reference=(np.eye(3), np.zeros(3)),
+            follow.drone = SimpleNamespace(warn=Mock(), reference=(np.eye(3), np.zeros(3)),
                 cfg=dict(max_vel=.5, max_acc=.5, bounds_min=[-2., -2., 0.], bounds_max=[2., 2., 3.]),
                 s=SimpleNamespace(odom=odom, odom_at=self.now, phase='ROUTE'))
             follow.reference = (np.zeros(2), np.zeros(2), np.zeros(2))
@@ -68,10 +68,10 @@ class TelemetryTests(unittest.TestCase):
                 follow.input_hold.set()
             follow.cancel.publish.side_effect = lambda msg: self.assertIsNotNone(follow.first_fault)
             follow._run(1, 1.06, 0., (1., 0.))
-            with self.assertRaisesRegex(MissionAbort, '制动参考' if braking else '随动参考'):
+            with self.assertRaisesRegex(MissionAbort, '制动参考'):
                 follow.guard()
-            row, = build_fault_summary(dict(first_fault=follow.first_fault))['errors']
-            self.assertEqual((row['source'], row['code'], row['ros']), ('F17', 'E04', self.now))
+            row, = build_fault_summary(dict(error_policy_version=3, first_fault=follow.first_fault))['errors']
+            self.assertEqual((row['source'], row['code'], row['ros']), ('F17', '0501', self.now))
             self.assertAlmostEqual(row['actual'], 1.76)
             self.assertAlmostEqual(row['excess'], .06)
 

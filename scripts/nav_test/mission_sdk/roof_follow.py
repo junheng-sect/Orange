@@ -285,7 +285,7 @@ class RoofFollow:
         # Compare simultaneous estimates, including the direction of the
         # measured roof offset. A sliding aircraft must not redefine home.
         odom = self.drone.s.odom
-        if not is_msg_fresh(odom, self.drone.s.odom_at, MAX_AGE):
+        if not is_msg_fresh(odom, self.drone.s.odom_at, LIMITS['localization']['odom_timeout_s']):
             raise MissionAbort('载机归位期间飞机里程计过期')
         try:
             _, sample = self._telemetry(rospy.Time.now().to_sec(), odom.header.stamp.to_sec(), home_z)
@@ -302,6 +302,10 @@ class RoofFollow:
 
         stamp = odom.header.stamp.to_sec()
         if not self.carry_samples or stamp > self.carry_samples[-1][0]:
+            for key, unit in (('carry_xy_m', 'm'), ('carry_z_m', 'm'), ('carry_yaw_deg', '°')):
+                value, limit = self.input_times[key], LIMITS['follow'][key]
+                if abs(value) > limit:
+                    self.drone.warn('F06', '载机相对位姿偏差', metric=key, actual=value, limit=limit, unit=unit)
             self.carry_samples.append([stamp, self.input_times['carry_xy_m'],
                                        self.input_times['carry_z_m'], self.input_times['carry_yaw_deg']])
         return True
@@ -367,7 +371,7 @@ class RoofFollow:
                                      and cancel['monotonic'] >= fault['monotonic'])):
             self.guard()
 
-    def _check_async(self, points):
+    def _check_async(self, points, braking=False):
         request = path_of(points)
         result = []
         started = time.monotonic()
@@ -380,7 +384,7 @@ class RoofFollow:
             except Exception as exc:
                 transport_error = True
                 reason = str(exc) or '净空检查失败'
-            result.append(dict(reason=reason, transport_error=transport_error, elapsed_s=time.monotonic() - started))
+            result.append(dict(braking=braking, reason=reason, transport_error=transport_error, elapsed_s=time.monotonic() - started))
 
         threading.Thread(target=query, daemon=True, name='roof-clearance').start()
         return result
@@ -425,29 +429,35 @@ class RoofFollow:
                 wall = time.monotonic()
                 stamp = rospy.Time.now()
                 odom, received = self.drone.s.odom, self.drone.s.odom_at
-                if not is_msg_fresh(odom, received, MAX_AGE):
+                if not is_msg_fresh(odom, received, LIMITS['localization']['odom_timeout_s']):
                     stamp_s = odom.header.stamp.to_sec() if odom is not None else None
                     self.input_times.update(odom_stamp=stamp_s,
                                             odom_age_s=stamp.to_sec()-stamp_s if stamp_s is not None else None)
                     reason = '飞机里程计过期' if odom is not None else '未收到飞机里程计'
-                    metrics = age_metrics(odom, received, 'odom', '飞机里程计', MAX_AGE)
-                    odom_error = fault_event('E01', reason, 'roof_follow', 'P05', stamp.to_sec(), metrics)
+                    metrics = age_metrics(odom, received, 'odom', '飞机里程计', LIMITS['localization']['odom_timeout_s'])
+                    odom_error = fault_event('0101', reason, 'roof_follow', 'P05', stamp.to_sec(), metrics)
                     raise MissionAbort(reason)
                 now, sample_stamp = stamp.to_sec(), odom.header.stamp.to_sec()
                 p = xyz(odom.pose.pose.position)
                 velocity = rotation(quat(odom.pose.pose.orientation)) @ xyz(odom.twist.twist.linear)
                 if not np.isfinite(np.r_[p, velocity]).all():
-                    reason = 'E01 飞机里程计含无效数值，' + ('位置非有限' if not np.isfinite(p).all() else '速度非有限')
-                    odom_error = fault_event('E01', reason, 'roof_follow', 'P02', now)
+                    reason = '0102 飞机里程计含无效数值，' + ('位置非有限' if not np.isfinite(p).all() else '速度非有限')
+                    odom_error = fault_event('0102', reason, 'roof_follow', 'P02', now)
                     raise MissionAbort(reason)
                 if pending:
                     self.last_clearance = pending[0]
-                    if self.last_clearance.get('transport_error'):
+                    if (self.last_clearance.get('transport_error') or
+                            self.last_clearance.get('reason', '').startswith(('stale map', 'nonfinite path', 'path segment too long'))):
                         self.drone.warn('F28', self.last_clearance['reason'], metric='clearance_rpc',
                                         actual=self.last_clearance.get('elapsed_s'), limit=CLEARANCE_LEASE, unit='s')
                         checked = -math.inf
                     elif self.last_clearance['reason']:
-                        raise FlightPathFault('E04 空中净空失效：' + self.last_clearance['reason'], 'F27', node='roof_follow')
+                        if self.last_clearance.get('braking'):
+                            raise FlightPathFault('制动路径净空失效：' + self.last_clearance['reason'],
+                                                  'F27', node='roof_follow')
+                        self.drone.warn('F27', self.last_clearance['reason'], metric='clearance_brake')
+                        self.clearance_ready.clear()
+                        checked = -math.inf
                     else:
                         checked = last_approved = check_at
                         if wall - checked <= CLEARANCE_LEASE:
@@ -460,9 +470,11 @@ class RoofFollow:
                     self._telemetry_warning(error)
                     unavailable = True
                 if wall - checked > CLEARANCE_LEASE:
-                    self.drone.warn('F28', '净空待复验，制动保持', metric='clearance_lease',
-                                    actual=wall-last_approved,
-                                    limit=CLEARANCE_LEASE, unit='s')
+                    if wall-last_approved > CLEARANCE_LEASE:
+                        self.drone.warn('F28', '净空待复验，制动保持', metric='clearance_lease',
+                                        actual=wall-last_approved, episode=last_approved,
+                                        duration_s=wall-last_approved-CLEARANCE_LEASE,
+                                        limit=CLEARANCE_LEASE, unit='s')
                     self.clearance_ready.clear()
                     unavailable = True
                 if unavailable:
@@ -481,7 +493,7 @@ class RoofFollow:
                         points = [p, stop_actual, p, ref]
                         points.extend(on_plane(xy) for xy in stopping_points(
                             self.reference, amax, LIMITS['navigation']['max_path_points'] - len(points)))
-                        pending, check_at = self._check_async(points), wall
+                        pending, check_at = self._check_async(points, braking=True), wall
                     self._send(stamp, run_seq, ref, vel, accel, slope, yaw)
                     self.stop.wait(max(0., PERIOD - (time.monotonic() - wall)))
                     continue
@@ -510,6 +522,11 @@ class RoofFollow:
                         self.input_times['height_error_m'] = float((r @ p + t)[2] - self.shelf_map_z)
                     self.yaw_reference = yaw
                     self.xy_error_m = float(np.linalg.norm(p[:2] - roof[:2]))
+                    for key, value, unit in (('xy_error_m', self.xy_error_m, 'm'),
+                                             ('yaw_error_deg', math.degrees(yaw_error), '°')):
+                        limit = LIMITS['follow'][key]
+                        if abs(value) > limit and (key == 'xy_error_m' or self.track_heading):
+                            self.drone.warn('F25', '机车随动偏差', metric=key, actual=value, limit=limit, unit=unit)
                     self.input_times.update(relative_yaw_error_rad=yaw_error, xy_error_m=self.xy_error_m)
                 dt = max(.001, wall - previous)
                 previous = wall
@@ -519,11 +536,20 @@ class RoofFollow:
                 target_xy = target[:2]
                 if shaped and parked is None:
                     target_xy = estimate.update(target_xy, feed, pose_stamp, dt)
+                prior_reference = self.reference
                 self.reference = advance(self.reference, target_xy, feed, vmax, amax, dt, shaped)
                 pos, vel, accel = self.reference
                 ref = on_plane(pos)
-                check_goal_bounds([ref], self.drone.cfg, ['roof follow'])
-                check_map_height((r @ ref + t)[2], MAX_MAP_Z, '随动参考', 'roof_follow')
+                try:
+                    check_goal_bounds([ref], self.drone.cfg, ['roof follow'])
+                    check_map_height((r @ ref + t)[2], MAX_MAP_Z, '随动参考', 'roof_follow')
+                except (BoundaryError, FlightPathFault) as exc:
+                    self.drone.warn('P14', str(exc), metric='reference_bounds')
+                    self.reference = prior_reference
+                    self.clearance_ready.clear()
+                    pending = None
+                    checked = -math.inf
+                    continue
                 if pending is None and wall - check_at >= LIMITS['follow']['check_period_s']:
                     # Check reaction travel and braking from measured motion, plus
                     # the reference's own short rollout and braking endpoint.
@@ -572,7 +598,7 @@ class RoofFollow:
                                         inputs=self.input_times.copy(), last_clearance=self.last_clearance,
                                         pending_clearance_s=wall-check_at if pending == [] else None)
                 if isinstance(exc, BoundaryError):
-                    exc = FlightPathFault(reason, 'F27', [boundary_measurement(exc)], 'roof_follow')
+                    exc = FlightPathFault(reason, 'F17', [boundary_measurement(exc)], 'roof_follow')
                 if isinstance(exc, FlightPathFault):
                     self.first_fault['error_event'] = exc.event
                 elif odom_error:

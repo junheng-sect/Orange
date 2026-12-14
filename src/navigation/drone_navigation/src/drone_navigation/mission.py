@@ -7,13 +7,14 @@ from geometry_msgs.msg import PoseStamped
 from traj_utils.srv import CheckTrajectory
 from drone_navigation.msg import ExecuteRouteAction,ExecuteRouteResult,ExecuteRouteFeedback,ExecuteRouteGoal
 from drone_navigation.msg import ExecutePathAction, ExecutePathResult, ExecutePathFeedback, NavigationCommand
-from .core import finite,yaw,heading,wrap,check_goal_bounds
+from .core import BoundaryError,finite,yaw,heading,wrap,check_goal_bounds
 from .ros_common import *
 
 NAV = LIMITS['navigation']
 class Mission:
     def __init__(self):
         self.c=config();self.odom=None;self.odom_at=0.;self.ready=False;self.gw_at=0.;self.reloc={};self.reloc_at=0.;self.map_result={};self.cancelled=False
+        self.motion_blocked = False
         self.last_completed_goal=None
         self.stat = rospy.Publisher('/drone_nav/mission_status', String, queue_size=1)
         self.warning_run = None
@@ -43,6 +44,7 @@ class Mission:
     def on_gateway(self, m):
         data = read_status(m)
         self.ready = data.get('state') == 'READY'
+        self.motion_blocked = data.get('motion_blocked') is True
         self.gw_at = time.monotonic()
         if data.get('run_seq') != self.warning_run:
             self.warning_run = data.get('run_seq')
@@ -51,6 +53,14 @@ class Mission:
     def _warn(self, code, message, **kw):
         warn(code, message, phase='ROUTE', **kw)
         status(self.stat, 'ROUTE')
+
+    def checked_targets(self, points, labels=None):
+        try:
+            check_goal_bounds(points, self.c, labels)
+        except BoundaryError as exc:
+            self._warn('P14', str(exc), metric=exc.face, actual=exc.gap, limit=exc.margin,
+                       minimum=True, unit='m')
+            raise
 
     def _warn_reloc(self):
         self._warn('D07', '重定位状态异常，保持已验证的里程计参考', metric='relocation_age',
@@ -93,7 +103,7 @@ class Mission:
         return rotation(quat(transform.transform.rotation)), xyz(transform.transform.translation)
 
     def path_health(self):
-        if (self.cancelled or not self.ready or time.monotonic() - self.gw_at > .3 or
+        if (self.cancelled or not self.ready or time.monotonic() - self.gw_at > NAV['status_timeout_s'] or
                 not self.map_ok() or not fresh(self.odom, self.odom_at, odom_timeout(self.c))):
             raise ValueError('cancelled or navigation health lost')
 
@@ -112,7 +122,7 @@ class Mission:
             o = self.odom
             p0 = xyz(o.pose.pose.position)
             points = [r.T @ (finite(xyz(p)) - t) for p in goal.points]
-            check_goal_bounds(points, self.c)
+            self.checked_targets(points)
             if any(np.linalg.norm(b - a) < .2 for a, b in zip([p0] + points, points)):
                 raise ValueError('adjacent path points must be at least 0.2 m apart')
             if np.linalg.norm(xyz(o.twist.twist.linear)) > .1:
@@ -138,9 +148,9 @@ class Mission:
                 if index < len(points)-1 and np.linalg.norm(p - points[index]) <= NAV['guide_radius_m']:
                     index += 1
                 terminal = (cmd is not None and cmd.generation == path.header.seq + PATH_GENERATION and cmd.header.stamp >= path.header.stamp
-                            and fresh(cmd, time.monotonic(), .3) and cmd.terminal
+                            and fresh(cmd, time.monotonic(), NAV['command_timeout_s']) and cmd.terminal
                             and np.linalg.norm(xyz(cmd.position) - points[-1]) < 1e-4)
-                ok = (terminal and np.linalg.norm(p - points[-1]) <= .15 and
+                ok = (not self.motion_blocked and self.executor_state.get('state') != 'VALIDATING' and terminal and np.linalg.norm(p - points[-1]) <= NAV['waypoint_xy_m'] and
                       np.linalg.norm(xyz(o.twist.twist.linear)) <= .1 and
                       abs(wrap(yaw(quat(o.pose.pose.orientation)) - cmd.yaw)) <= math.radians(NAV['settle_yaw_deg']))
                 now = time.monotonic()
@@ -172,7 +182,7 @@ class Mission:
         if g.roof_alignment and len(g.waypoints) != 1:
             self.abort('roof alignment requires one waypoint')
             return
-        if not self.map_ok() or not self.ready or time.monotonic()-self.gw_at>.3:self.abort('localization/gateway not ready');return
+        if not self.map_ok() or not self.ready or time.monotonic()-self.gw_at>NAV['status_timeout_s']:self.abort('localization/gateway not ready');return
         try:
             transform=self.buf.lookup_transform('drone_map','drone_odom',rospy.Time(0),rospy.Duration(.2))
             if not fresh(transform,time.monotonic(),.5):raise ValueError('stale map transform')
@@ -181,7 +191,7 @@ class Mission:
             for index,w in enumerate(g.waypoints):
                 if w.header.frame_id!='drone_map':raise ValueError('route frame must be drone_map')
                 p=r.T@(finite(xyz(w.pose.position))-t);a=heading(r.T,yaw(quat(w.pose.orientation)))
-                check_goal_bounds([p], self.c, ['waypoint #%d' % (index+1)])
+                self.checked_targets([p], ['waypoint #%d' % (index+1)])
                 q=PoseStamped();q.header.frame_id='drone_odom';put(q.pose.position,p);q.pose.orientation.z=math.sin(a/2);q.pose.orientation.w=math.cos(a/2)
                 if not self.check(path_of([p])).valid:raise ValueError('goal footprint unknown/occupied')
                 goals.append(q)
@@ -215,7 +225,7 @@ class Mission:
             self.cancelled=False;goal.header.stamp=rospy.Time.now();self.goal_pub.publish(goal);start=time.monotonic();settled=None
             while not rospy.is_shutdown():
                 if self.server.is_preempt_requested():self.abort('cancelled by client',True);return
-                if self.cancelled or not self.ready or time.monotonic()-self.gw_at>.3 or not fresh(self.odom,self.odom_at,odom_timeout(self.c)):self.abort('cancelled or navigation health lost');return
+                if self.cancelled or not self.ready or time.monotonic()-self.gw_at>NAV['status_timeout_s'] or not fresh(self.odom,self.odom_at,odom_timeout(self.c)):self.abort('cancelled or navigation health lost');return
                 if not self.map_ok():
                     self._warn_reloc()
                 try:
@@ -224,15 +234,24 @@ class Mission:
                 except (ValueError, tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException) as e:
                     pass  # Frozen reference remains in use. The SDK reports transform errors.
                 o = self.odom
-                ok = (np.linalg.norm(xyz(o.pose.pose.position) - p) <= position_tolerance
+                ok = (not self.motion_blocked and self.executor_state.get('state') != 'VALIDATING'
+                      and np.linalg.norm(xyz(o.pose.pose.position) - p) <= position_tolerance
                       and np.linalg.norm(xyz(o.twist.twist.linear)) <= speed_limit
                       and abs(wrap(yaw(quat(o.pose.pose.orientation)) - yaw(quat(goal.pose.orientation)))) <= math.radians(NAV['settle_yaw_deg']))
                 if guarded_arrival:
                     cmd = self.command
                     ok = (ok and cmd is not None and cmd.generation == goal.header.seq
-                          and cmd.header.stamp >= goal.header.stamp and fresh(cmd, time.monotonic(), .3)
+                          and cmd.header.stamp >= goal.header.stamp and fresh(cmd, time.monotonic(), NAV['command_timeout_s'])
                           and cmd.terminal and np.linalg.norm(xyz(cmd.position) - p) <= (.002 if short_goal else .05)
                           and abs(wrap(cmd.yaw - yaw(quat(goal.pose.orientation)))) <= math.radians(NAV['settle_yaw_deg']))
+                if self.executor_state.get('state') == 'HOLD':
+                    for key, value, limit, unit in (
+                            ('waypoint_xy', np.linalg.norm(xyz(o.pose.pose.position)-p), position_tolerance, 'm'),
+                            ('speed', np.linalg.norm(xyz(o.twist.twist.linear)), speed_limit, 'm/s'),
+                            ('heading', abs(math.degrees(wrap(yaw(quat(o.pose.pose.orientation))-yaw(quat(goal.pose.orientation))))),
+                             NAV['settle_yaw_deg'], '°')):
+                        if value > limit:
+                            self._warn('0804', '到点偏差', source='P08', metric=key, actual=value, limit=limit, unit=unit)
                 settled=(settled or time.monotonic()) if ok else None
                 self.server.publish_feedback(ExecuteRouteFeedback(waypoint_index=i,state='SETTLING' if ok else 'NAVIGATING'))
                 if settled and time.monotonic()-settled>=NAV['settle_s']:break

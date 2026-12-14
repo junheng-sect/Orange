@@ -69,13 +69,14 @@ class WinchSkill:
                 check_car_stopped=None, timeout_s=LIMITS['winch']['prewind_timeout_s']):
         if check_car_stopped is None:
             check_car_stopped = (self.anchor_mode == 'car')
-        return trigger_winch_prewind(
-            duty=duty,
-            duration_sec=duration_sec,
-            settle_sec=settle_sec,
-            check_car_stopped=check_car_stopped,
-            timeout_s=timeout_s,
-        )
+        try:
+            return trigger_winch_prewind(duty=duty, duration_sec=duration_sec, settle_sec=settle_sec,
+                                          check_car_stopped=check_car_stopped, timeout_s=timeout_s)
+        except (RuntimeError, rospy.ROSException, rospy.ServiceException) as exc:
+            callback = getattr(self._state, 'record_warning', None)
+            if callback:
+                callback('J05', str(exc), metric='prewind', actual='未确认')
+            raise  # Do not assume prewind succeeded or repeat an uncertain request.
 
     def publish_permit(self, allow):
         if self.permit is not None:
@@ -106,7 +107,7 @@ class WinchSkill:
         else:
             msg = self.status
             fault = getattr(msg, 'fault_reason', '') or msg.communication_error or msg.reason or msg.mode
-            callback('J16', reason, metric='winch_controller', actual=fault, detail=dict(fault_reason=fault, mode=msg.mode))
+            callback('J14' if getattr(msg, 'communication_error', '') else 'J16', reason, metric='winch_controller', actual=fault, detail=dict(fault_reason=fault, mode=msg.mode))
 
     def problem(self):
         reason = self._problem()

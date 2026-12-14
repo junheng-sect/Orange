@@ -188,7 +188,12 @@ class TetherSyncMission(FollowSupport):
         phase = self.drone.s.phase
         r, t = self.drone.reference
         p, yaw, _ = self.drone.pose()
-        check_map_height((r @ p + t)[2], MAX_MAP_Z)
+        actual_z = float((r @ p + t)[2])
+        check_map_height(actual_z, MAX_MAP_Z)
+        gap = MAX_MAP_Z-actual_z
+        if gap < LIMITS['navigation']['boundary_warn_m']:
+            self.ctx.warn('F17', '接近室内地图限高', metric='map_height_gap', actual=gap,
+                          limit=LIMITS['navigation']['boundary_warn_m'], minimum=True, unit='m')
         self.car.check()
         self.winch.guard()
         if phase in ('COUNTDOWN', 'OFFBOARD_ENTRY') and not self.ctx.waiting_for_operator:

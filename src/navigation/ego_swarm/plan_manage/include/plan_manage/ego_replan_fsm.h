@@ -62,7 +62,7 @@ namespace ego_planner
     double waypoints_[50][3];
     int waypoint_num_, wp_id_;
     double planning_horizen_, planning_horizen_time_;
-    double emergency_time_;
+    double emergency_time_, collision_step_s_;
     double odom_age_s_, waypoint_m_, settled_mps_, short_leg_m_, start_drift_m_, future_s_;
     int max_path_goals_;
     bool flag_realworld_experiment_;
@@ -108,7 +108,7 @@ namespace ego_planner
     /* ROS utils */
     ros::Subscriber cancel_sub_;
     ros::Subscriber arrived_sub_;
-    ros::Publisher nav_status_pub_, nav_fault_pub_;
+    ros::Publisher nav_status_pub_, nav_fault_pub_, nav_process_pub_;
     void reportNavFault(const std::string &state, const std::string &reason, double actual, double limit);
     ros::WallTime odom_wall_;
     ros::WallTime last_plan_fail_wall_;

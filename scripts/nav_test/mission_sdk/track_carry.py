@@ -30,7 +30,7 @@ def check_swept(points, path, radius, half_height, source='carried'):
             hit = dict(source=source, min_dist_m=math.sqrt(float(squared.min())), threshold_m=float(radius),
                        half_height_m=float(half_height), wall=time.time())
             label = {'prior': '先验地图', 'live': '实时点云'}.get(source, '点云')
-            raise ClearanceStop('E10 前往起点的载机高度净空不足，' + label + '命中扫掠范围', report=dict(hit=hit))
+            raise ClearanceStop('前往起点的载机高度净空不足，' + label + '命中扫掠范围', report=dict(hit=hit))
 
 
 class CarryClearance:

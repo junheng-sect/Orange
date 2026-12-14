@@ -97,6 +97,8 @@
     <param name="fsm/short_leg_m" command="$(find orange_gates)/scripts/threshold navigation.short_leg_m" type="double"/>
     <param name="fsm/max_path_goals" command="$(find orange_gates)/scripts/threshold navigation.max_path_goals" type="int"/>
     <param name="fsm/future_s" command="$(find orange_gates)/scripts/threshold localization.future_s" type="double"/>
+    <param name="fsm/collision_period_s" command="$(find orange_gates)/scripts/threshold navigation.collision_period_s" type="double"/>
+    <param name="fsm/collision_step_s" command="$(find orange_gates)/scripts/threshold navigation.collision_step_s" type="double"/>
     <param name="fsm/emergency_time" command="$(find orange_gates)/scripts/threshold navigation.emergency_time_s" type="double"/>
     <param name="fsm/realworld_experiment" value="false"/>
     <param name="fsm/fail_safe" value="false"/>

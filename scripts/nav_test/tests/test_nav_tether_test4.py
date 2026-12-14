@@ -293,12 +293,11 @@ class LandingRetryTests(FourPointFlightFixture, unittest.TestCase):
         self.assertIn('已用完 3 次', h.runner.journal.flight['handover']['reason'])
         summary = h.runner.journal.flight['fault_summary']
         self.assertEqual(summary['retry_count'], 3)
-        self.assertEqual([e['code'] for e in summary['errors']], ['E11'])
+        self.assertEqual(summary['errors'], [])
         self.assertIn('POSCTL', summary['reason'])
-        event, = summary['errors']
-        self.assertAlmostEqual(event['metrics'][0]['excess'], 1.7)
-        self.assertEqual(event['metrics'][1]['actual'], 3)
-        self.assertTrue(event['metrics'][1]['at_limit'])
+        event, = [w for w in summary['warnings'] if w.get('metric') == 'retries_used']
+        self.assertEqual((event['code'], event['actual']), ('0805', 3))
+        self.assertIn('0804', {w['code'] for w in summary['warnings']})
         car.stop_and_verify.assert_called_once()
         winch.publish_permit.assert_called_once_with(False)
 
@@ -316,7 +315,7 @@ class LandingRetryTests(FourPointFlightFixture, unittest.TestCase):
                 self.assertEqual((h.land_calls, len(h.pauses)), (1, pauses))
                 errors = h.runner.journal.flight['fault_summary']['errors']
                 if scenario in ('low', 'no_ack', 'press'):
-                    event, = [e for e in errors if e['code'] == 'E11']
+                    event, = [e for e in errors if e['code'] == '0802']
                     self.assertAlmostEqual(event['metrics'][0]['excess'], 1.7)
                     if scenario == 'low':
                         self.assertTrue(event['metrics'][1]['minimum'])
@@ -326,7 +325,7 @@ class LandingRetryTests(FourPointFlightFixture, unittest.TestCase):
                     if scenario == 'press':
                         self.assertIn('PRESSING', event['first_message'])
                 elif scenario == 'takeover':
-                    self.assertNotIn('E11', {e['code'] for e in errors})
+                    self.assertNotIn('0802', {e['code'] for e in errors})
                 self.assertEqual(len(h.client.goals), 5)
                 car.stop_and_verify.assert_called_once()
                 winch.publish_permit.assert_called_once_with(False)
@@ -503,7 +502,7 @@ class TetherScanTests(FourPointFlightFixture, unittest.TestCase):
                 if scenario == 'corners_lost':
                     self.assertNotIn(code, {e['source'] for e in warnings})
                 else:
-                    self.assertIn(('W05', code, 's'), {(e['code'], e['source'], e['unit']) for e in warnings})
+                    self.assertIn(('1001', code, 's'), {(e['code'], e['source'], e['unit']) for e in warnings})
                 self.assertEqual(h.land_calls, 1)
                 if scenario == 'timeout':
                     self.assertTrue(h.scan_rig.cancelled.wait(.5))

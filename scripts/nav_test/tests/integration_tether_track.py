@@ -162,7 +162,7 @@ class TrackServer(_MockM65Server):
                              else 'ARRIVED' if self.sid else 'IDLE')
                     publish(sock, orange_path.STATUS, dict(data=json.dumps(dict(
                         seq=self.sequence, id=self.sid, drive=True, ready='', stopped=not self.moving_goal,
-                        state=phase, laser_only=self.pnc_mode in ('laser', 'car'), floor_ok=True, map_ok=True, walls_ok=True))))
+                        state=phase, thresholds_sha256=orange_path.DIGEST, laser_only=self.pnc_mode in ('laser', 'car'), floor_ok=True, map_ok=True, walls_ok=True))))
                     if arrived and not self.sid:
                         publish(sock, NAV, dict(status=2, x=self.x, y=self.y, z=0.))
 
@@ -309,7 +309,7 @@ def simulate(fake, car):
                     if seq != 2 or 'fixture obstacle' not in str(exc):
                         raise
                     event = follow.first_fault['error_event']
-                    assert (event['code'], event['source']) == ('E04', 'F27'), event
+                    assert (event['code'], event['source']) == ('0701', 'F27'), event
                     follow.abort()
                     detail = car.stop_and_verify()
                     assert '已复核停车' in detail and fake.stop_count > 0 and fake.v == 0., detail
@@ -317,7 +317,7 @@ def simulate(fake, car):
                     assert track.at_q([fake.x, fake.y, fake.yaw])
                     assert len(fake.paths) == 3 and fake.paths[0][0]['session_id'] != fake.paths[2][0]['session_id']
                     assert fake.goal_count == 1 and not client.status['lap_complete']
-                    print('Repeated PBCQ, E04 during Q stop: both stopped, no return path', flush=True)
+                    print('Repeated PBCQ, 0701 during Q stop: both stopped, no return path', flush=True)
                     continue
                 assert seq == 1 and segments == list(track.SEGMENTS), segments
                 assert early_sent and client.report['path_backend'] == 'orange'
@@ -369,10 +369,10 @@ def check_scan_stop(fake, car):
         client.navigate(lambda: None, distance=track.LENGTH)
     except ClearanceStop as stop:
         event = clearance_event(stop, 'ROUTE')
-        assert (event['code'], event['source']) == ('E10', 'M10')
+        assert (event['code'], event['source']) == ('0703', 'M10')
         assert stop.confirmed and stop.report['hit']['source'] == 'scan'
         assert len(fake.paths) == count+1 and fake.v == 0. and fake.goal_count == 1
-        print('E10/M10 on laser hit: stopped, no Q departure or vendor correction', flush=True)
+        print('0703/M10 on laser hit: stopped, no Q departure or vendor correction', flush=True)
     else:
         raise AssertionError('laser hit did not reach the action result')
 

@@ -76,7 +76,7 @@ class FollowFlight:
         if getattr(args, 'attach_base', False):
             self.car_skill = CarSkill.from_base(
                 args.frames,
-                heartbeat_timeout_s=getattr(args, 'car_hb_timeout', 0.8),
+                heartbeat_timeout_s=getattr(args, 'car_hb_timeout', LIMITS['car']['heartbeat_timeout_s']),
                 task_id=self.test_name,
                 map_name=vertical.MAP,
             )
@@ -370,7 +370,7 @@ def main():
     parser.add_argument('--out', required=True)
     parser.add_argument('--attach-base', action='store_true',
                         help='附着到常驻 L1/L2 底座运行（经 car_motion 与底座接口编排，退出不关底座）')
-    parser.add_argument('--car-hb-timeout', type=float, default=0.8,
+    parser.add_argument('--car-hb-timeout', type=float, default=LIMITS['car']['heartbeat_timeout_s'],
                         help='--attach-base 模式下 car_motion 任务心跳超时（秒）')
     args = parser.parse_args(rospy.myargv()[1:])
     validate_web(TETHER_FOLLOW, {key: getattr(args, key) for key in FOLLOW_PARAMETERS})

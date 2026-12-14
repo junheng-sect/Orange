@@ -44,6 +44,7 @@ from task_dispatch import (
 )
 
 READY = vertical_profile.LIMITS['readiness']
+NAV_LIMITS = vertical_profile.LIMITS['navigation']
 ROOT = Path(__file__).resolve().parent
 HOME = Path.home()
 WORKSPACE = ROOT.parents[1]
@@ -670,7 +671,8 @@ class FlightStatus:
                 return value
 
             manual = task.get("manual", False)
-            fcu, ext = fresh("fcu", 2, stamped=True), fresh("ext", 1.5, stamped=True)
+            fcu, ext = fresh("fcu", NAV_LIMITS['fcu_timeout_s'], stamped=True), fresh(
+                "ext", vertical_profile.LIMITS['landing']['feedback_age_s'], stamped=True)
             connected = bool(fcu and fcu.connected)
             mode = fcu.mode if connected else ""
             armed = fcu.armed if connected else None
@@ -683,7 +685,7 @@ class FlightStatus:
                 return dict(connected=connected, mode=mode, armed=armed, landed=landed, ground=ground, ready=ready)
             if task["id"] == HANDFLY_WINCH:
                 odom = fresh("fastlio", READY["nav_age_s"], stamped=True)
-                w = fresh("winch", .5, stamped=True)
+                w = fresh("winch", vertical_profile.LIMITS['winch']['status_s'], stamped=True)
                 winch_ok = bool(w and (w._connection_header or {}).get("anchor_mode") == "fixed"
                                 and w.transport == "tcp" and w.enabled and w.input_valid and w.command_valid
                                 and w.mode in ("LOW", "MID", "HIGH") and not w.communication_error
@@ -693,7 +695,7 @@ class FlightStatus:
                 return dict(connected=connected, mode=mode, armed=armed, landed=landed, ground=ground,
                             ready=ready, winchReady=winch_ok,
                             **recorder_snapshot(self.latest, now))
-            est = fresh("estimator", 2)
+            est = fresh("estimator", NAV_LIMITS['estimator_s'])
             estimate = bool(est and est.attitude_status_flag and est.velocity_horiz_status_flag
                             and est.velocity_vert_status_flag
                             and (est.pos_horiz_rel_status_flag or est.pos_horiz_abs_status_flag)
@@ -724,7 +726,10 @@ class FlightStatus:
                     if not observer_tracking:
                         observer_note = "等待新鲜 YWL 地图位姿"
             else:
-                ready = localized and nav.get("state") == "READY" and gateway.get("real_output") is True
+                ready = (localized and nav.get("state") == "READY" and gateway.get("real_output") is True
+                         and not gateway.get('motion_blocked')
+                         and all(x.get('thresholds_sha256', vertical_profile.DIGEST) == vertical_profile.DIGEST
+                                 for x in (nav, gateway)))
                 observer_tracking, observer_note = False, ""
             stream = ready and self.prepared_at is not None and now - self.prepared_at >= 1.0
             return dict(connected=connected, mode=mode, armed=armed, landed=landed, ground=ground,

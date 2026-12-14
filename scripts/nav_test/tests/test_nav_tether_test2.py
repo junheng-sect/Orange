@@ -226,7 +226,7 @@ echo resumed
         h, success = self.run_flight(1., odom_hook=miss)
         self.assertFalse(success)
         event = next(w for w in h.runner.flight['warnings'] if w['source'] == 'D27')
-        self.assertEqual((event['code'], event['unit'], event['limit']), ('W01', 's', 10.))
+        self.assertEqual((event['code'], event['unit'], event['limit']), ('0803', 's', 10.))
         self.assertGreaterEqual(event['actual'], event['limit'])
         self.assertAlmostEqual(event['detail']['xy_mm'], 101.)
         waited = h.runner.flight['end_wall'] - h.runner.record['legs'][0]['hold_end_wall']
@@ -288,6 +288,9 @@ echo resumed
         task = Mock()
         task.c = dict(map_id='mock', allow_short_goals=True, bounds_min=[-1,-1,0], bounds_max=[1,1,2])
         task.ready = True
+        task.motion_blocked = False
+        task.executor_state = {}
+        task.checked_targets.side_effect = lambda *args: mission.Mission.checked_targets(task, *args)
         task.map_ok.return_value = True
         task.check.return_value.valid = True
         task.server.is_preempt_requested.return_value = False
@@ -309,6 +312,8 @@ echo resumed
             stamp = rospy.Time.from_sec(clock.time())
             transform.header.stamp = task.command.header.stamp = task.odom.header.stamp = stamp
             task.gw_at = task.odom_at = clock.t
+            if clock.t-start > 5.:
+                raise AssertionError('模拟航点超时，未满足预期放行条件')
             if task.goal_pub.publish.called:
                 if clock.t - start < 1.5:
                     task.odom.pose.pose.position.x = goal.pose.position.x + early_error
@@ -423,7 +428,7 @@ echo resumed
                     self.assertNotIn('J17', {w['source'] for w in h.runner.flight['warnings']})
                     self.assertEqual([e['source'] for e in h.runner.flight['fault_summary']['manual_events']], ['J17'])
                 elif scenario == 'winch_fault':
-                    self.assertIn(('W04', 'J16'), {(w['code'], w['source']) for w in h.runner.flight['warnings']})
+                    self.assertIn(('0902', 'J16'), {(w['code'], w['source']) for w in h.runner.flight['warnings']})
 
     def test_rejects_bad_landing_or_interruption(self):
         for scenario, stop_x in [('ok', 1.12), ('disconnect', 1.), ('old_only', 1.),

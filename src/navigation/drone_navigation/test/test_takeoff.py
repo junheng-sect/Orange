@@ -166,11 +166,14 @@ class GatewayTakeoffTests(unittest.TestCase):
                     g.est.header.stamp = rospy.Time.from_sec(self.now - 2.1)
                 g.vertical_permit(Bool(True))
                 g.tick()
+                if reason in ('stale_ext', 'stale_est'):
+                    self.assertTrue(g.motion_blocked)
+                    self.assertIsNone(g.error_event)
+                    continue
                 expected = ('airborne before takeoff request' if reason == 'before_request'
                             else 'PX4 local estimate unavailable')
                 self.assertEqual(g.fault, expected)
-                expected_event = {'before_request': ('E07', 'D15'), 'stale_ext': ('E02', 'D10'),
-                                  'stale_est': ('E02', 'D12')}.get(reason, ('E01', 'G11'))
+                expected_event = ('0401', 'D15') if reason=='before_request' else ('0103', 'G11')
                 self.assertEqual((g.error_code, g.error_event['source']), expected_event)
                 self.assertIsNone(g.climb)
 
@@ -259,7 +262,8 @@ class GatewayTakeoffTests(unittest.TestCase):
         self.now += 1.1; self.refresh(g, p=(1., 2., .2), state=False); self.landed(g, ExtendedState.LANDED_STATE_IN_AIR); g.tick()
         self.assertIsNone(g.climb); self.assertEqual(g.takeoff_state, 'STOPPED')
         g.on_state(State(connected=True, armed=True, mode='OFFBOARD')); g.tick()
-        self.assertLess(abs(self.sent(g).position.z - z), .02)  # brakes from the last climb point, no jump ahead
+        self.assertEqual(g.error_code, '0201')
+        self.assertFalse(g.ready)
 
     def test_late_heartbeat_does_not_revoke_connected_supervisor(self):
         g = self.gateway(dict(CONFIG, vertical_test_guard=True))

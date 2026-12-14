@@ -33,12 +33,12 @@ class FlightPathFault(MissionAbort):
     """A mission-side stop with evidence captured before cleanup."""
     def __init__(self, reason, source, metrics=(), node='mission'):
         super().__init__(reason)
-        self.event = fault_event('E04', reason, node, source, rospy.Time.now().to_sec(), metrics)
+        self.event = fault_event('0501' if source == 'F17' else '0701', reason, node, source, rospy.Time.now().to_sec(), metrics)
 
 
 def check_map_height(z, limit, label='实测高度', node='mission'):
     if z > limit:
-        raise FlightPathFault('E04 %s超过室内地图限高' % label, 'F17',
+        raise FlightPathFault('0501 %s超过室内地图限高' % label, 'F17',
                           [measurement('map_height', label, z, limit, 'm')], node)
 
 
@@ -167,6 +167,7 @@ class MissionContext:
         self.drone.s.record_info = self.record_info
         self._input_checks = []
         self._runtime_guards = []
+        self.drone.wait_checks = self._runtime_guards
         self._abort_hooks = []
         self._cleanup_hooks = []
 
@@ -194,11 +195,20 @@ class MissionContext:
             self._clock.sleep(.04)
 
     def hold_for_pilot(self, code, reason, guard, verify):
+        if code in ('0805', '0703'):
+            self.journal.flight['handover'] = dict(code=code, reason=reason, phase=self.drone.s.phase,
+                                                   wall=self._clock.time())
+            self.journal.save()
+            while True:
+                guard()
+                if not verify():
+                    raise MissionAbort(reason + '，保持状态已改变')
+                self._clock.sleep(.04)
         if not can_abort(code):
-            return
+            raise ValueError('未注册的接管事件')
         # Keep the supervisor and the gateway alive. Do not issue another goal
         # or start a new landing when the pilot leaves OFFBOARD.
-        key = 'car_clearance_stop' if code == 'E10' else 'roof_recovery_error'
+        key = 'car_clearance_stop' if code == '0701' else 'roof_recovery_error'
         event = self.journal.flight.get(key)
         if event:
             detail = event['reason']
@@ -251,7 +261,10 @@ class MissionContext:
         except ClearanceStop as stop:
             if follow is not None:
                 follow.emergency_hold.set()
-            self.journal.flight['car_clearance_stop'] = clearance_event(stop, self.drone.s.phase)
+            event = clearance_event(stop, self.drone.s.phase)
+            self.journal.flight['car_clearance_stop'] = event
+            if not stop.confirmed:
+                self.warn('M28', '停车未确认，禁止下降', metric='stop_confirmed')
             def supervise():
                 self.drone.guard(stopped=follow is None)
                 winch.guard()
@@ -260,8 +273,8 @@ class MissionContext:
                 if follow is not None:
                     follow.guard()
             detail = '已确认停车' if stop.confirmed else '停车未确认，请现场复核'
-            self.hold_for_pilot('E10', '小车净空急停，' + detail + '，等待接管', supervise, lambda: True)
-            raise MissionAbort('E10 车辆急停，禁止自动下降')
+            self.hold_for_pilot(event['code'], '小车净空急停，' + detail + '，等待接管', supervise, lambda: True)
+            raise MissionAbort('车辆急停，禁止自动下降')
 
     def add_input_check(self, fn):
         self._input_checks.append(fn)

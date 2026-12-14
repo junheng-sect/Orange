@@ -32,7 +32,7 @@ class RoofLanding:
         metrics = list(self.failure_metrics)
         if drift is not None:
             metrics.insert(0, measurement('xy_error', '车顶水平偏心', drift*1000, R['descent_xy_m']*1000, 'mm'))
-        event = fault_event('E11', reason, 'roof_landing', source, None, metrics, wall=self._clock.time())
+        event = fault_event('0802', reason, 'roof_landing', source, None, metrics, wall=self._clock.time())
         event['phase'] = getattr(self.drone.s, 'phase', 'LANDING')
         if drift is not None:
             event.update(metrics[0])  # Keep the original scalar fields for older readers.
@@ -45,9 +45,14 @@ class RoofLanding:
         return distance
 
     def _guard(self, **options):
+        s = self.drone.s
+        if s.land_requested and s.land_confirmed_at is not None:
+            try:
+                self.check_parked()
+            except self.abort as error:
+                self._lost_parking(str(error))
         self.ctx.guard(**options)
         self.check_parked()
-        s = self.drone.s
         if not s.land_requested:
             return
         error = self._xy()
@@ -55,8 +60,10 @@ class RoofLanding:
         f['landing_max_xy_error_m'] = max(f.get('landing_max_xy_error_m', 0.), error)
         if error <= R['descent_xy_m'] + 1e-9:
             return
+        self.ctx.warn('F30', '车顶慢降偏心', metric='xy_error', actual=error,
+                      limit=R['descent_xy_m'], unit='m')
         if s.land_confirmed_at is None or s.get('gateway_status', 'land') != 'DESCENDING':
-            message = 'E11 %s，未确认可暂停的位置慢降，下降状态=%s，已确认下降=%s' % (
+            message = '0802 %s，未确认可暂停的位置慢降，下降状态=%s，已确认下降=%s' % (
                 _Drift(error), s.get('gateway_status', 'land') or '未知', s.land_confirmed_at is not None)
             self._failure(message, error, 'F30')
             raise self.abort(message)
@@ -78,7 +85,7 @@ class RoofLanding:
             self.journal.flight.update(landing_start_odom=p.tolist(), landing_start_yaw_rad=float(yaw))
         elif not self._aligned():
             self.failure_metrics = self.last_check
-            message = 'E11 重试下降前已偏离首次慢降起点'
+            message = '0802 重试下降前已偏离首次慢降起点'
             self._failure(message)
             raise self.abort(message)
         status = self.drone.s.st['gateway_status']
@@ -113,16 +120,38 @@ class RoofLanding:
         if why:
             self.failure_metrics = [measurement('fc_agl', '飞控离地高度', height, minimum, 'm', minimum=True, strict=True),
                                     measurement('roof_height', '地图相对车顶高度', relative, minimum, 'm', minimum=True, strict=True)]
-            raise self.abort('E11 %s，未确认仍在空中且高于车顶 %g cm，禁止复飞' % (why, 100 * minimum))
+            raise self.abort('0802 %s，未确认仍在空中且高于车顶 %g cm，禁止复飞' % (why, 100 * minimum))
         if s.get('gateway_status', 'run_seq') != self.session['run_seq']:
             raise self.abort('降落会话改变，禁止复飞')
 
-    def _pause_descent(self):
+    def _lost_parking(self, reason):
+        # Once the roof is untrusted it must not be used as a recovery target.
+        # Only the gateway can pause the current supervised position descent.
+        s = self.drone.s
+        self.ctx.warn('M04', reason, metric='parking', actual='失效')
+        def supervise():
+            self.drone.guard()
+            if s.get('gateway_status', 'run_seq') != self.session['run_seq']:
+                raise self.abort('网关会话改变，禁止恢复')
+        try:
+            self._pause_descent(supervise)
+            if not self._stationary():
+                raise self.abort('小车停车失效，未能确认悬停')
+        except self.abort as error:
+            if not s.issue:
+                self._failure(str(error), source='M04')
+            raise
+        self.ctx.warn('M27', '已暂停，原停车授权失效', metric='parking_permit')
+        self.ctx.hold_for_pilot('0805', reason, supervise, self._stationary)
+        raise self.abort(reason)
+
+    def _pause_descent(self, guard=None):
         import rospy
         from drone_navigation.srv import PauseLanding
 
         s = self.drone.s
-        self._recovery_guard()
+        guard = guard or self._recovery_guard
+        guard()
         status = s.st['gateway_status']
         if (status.get('state') != 'READY' or status.get('land') != 'DESCENDING'
                 or status.get('vertical_aborted') is not False or status.get('land_limit_reached')
@@ -136,14 +165,14 @@ class RoofLanding:
         if session != self.session:
             raise self.abort('降落会话改变，禁止暂停其他下降')
         pause = rospy.ServiceProxy('/drone_nav/pause_landing', PauseLanding)
-        reply = self.drone.service_call('pause_landing', pause, guard=self._recovery_guard,
+        reply = self.drone.service_call('pause_landing', pause, guard=guard,
                                         status_stamp=status['stamp'], **session)
         if not reply.success:
             raise self.abort('网关拒绝暂停下降：' + reply.message)
         started = self._clock.monotonic()
         until = started + R['pause_ack_s']
         while True:
-            self._recovery_guard()
+            guard()
             current = s.st['gateway_status']
             if (current.get('state') != 'READY' or current.get('vertical_aborted') is not False
                     or any(current.get(k) != v for k, v in session.items())
@@ -201,7 +230,7 @@ class RoofLanding:
         if duration:
             self.failure_metrics.append(measurement('stable_span', '末次连续稳定时长',
                                                     now-since if since is not None else 0., duration, 's', minimum=True))
-        raise self.abort('E11 ' + reason)
+        raise self.abort('0802 ' + reason)
 
     def _stationary(self):
         status = self.drone.s.st['gateway_status']
@@ -225,11 +254,12 @@ class RoofLanding:
         self._wait(self._stationary, R['retry_settle_duration_s'], R['retry_settle_timeout_s'],
                    '暂停下降后未停稳，禁止复飞')
         if attempt > R['max_retries']:
-            reason = 'E11 已用完 %d 次慢降重试，已暂停下降，请飞手接管' % R['max_retries']
+            reason = '已用完 %d 次慢降重试，已暂停下降，请飞手接管' % R['max_retries']
             self.failure_metrics = [measurement('retries_used', '已使用重试次数', attempt-1, R['max_retries'],
                                                 '次', strict=True)]
-            self._failure(reason, entry['error_m'], 'F30')
-            self.ctx.hold_for_pilot('E11', reason, self._recovery_guard, self._stationary)
+            self.ctx.warn('S10', reason, metric='retries_used', actual=attempt-1,
+                          limit=R['max_retries'], unit='次')
+            self.ctx.hold_for_pilot('0805', reason, self._recovery_guard, self._stationary)
             raise self.abort(reason)
         self.ctx.record_info('S09', '车顶偏心，开始第 %d 次慢降重试' % attempt, retry=attempt,
                              metric='xy_error', actual=entry['error_m'] * 1000,

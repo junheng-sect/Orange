@@ -21,6 +21,7 @@ from std_srvs.srv import Trigger
 from traj_utils.srv import CheckTrajectory
 from drone_navigation.msg import ExecuteRouteAction, ExecuteRouteGoal
 from drone_navigation.core import check_goal_bounds, heading
+from orange_gates import LIMITS
 from nav_forward import State, ACTION_STATE, hint, path_of, rot, say
 
 STOP_REASON = 'task stopped; prepare before next route'
@@ -84,7 +85,8 @@ class SquareState(State):
         with self.lock:
             super().on_status(m, name)
             state = self.st[name]
-            if name == 'input_status' and state.get('state') != 'READY':
+            if name == 'input_status' and state.get('state') != 'READY' and not (
+                    self.in_flight() and state.get('state') == 'WAITING' and state.get('pose_ok') is True):
                 self.stop('导航输入失效：' + str(state.get('reason', '')))
             if name == 'reloc' and (state.get('state') != 'LOCALIZED' or state.get('valid') is not True):
                 if not self.in_flight():
@@ -161,7 +163,8 @@ class SquareRunner:
 
     def inputs_problem(self):
         s = self.s
-        if s.get('input_status') != 'READY':
+        if s.get('input_status') != 'READY' and not (
+                s.in_flight() and s.get('input_status') == 'WAITING' and s.get('input_status', 'pose_ok') is True):
             return '导航输入未就绪：' + hint(str(s.get('input_status', 'reason')))
         if s.get('reloc') != 'LOCALIZED' or s.get('reloc', 'valid') is not True:
             if not s.in_flight():
@@ -176,7 +179,9 @@ class SquareRunner:
         p = s.pose()
         if p is None or not np.isfinite(np.r_[p[0], p[1], p[2]]).all():
             return s.odometry_problem(p) if hasattr(s, 'odometry_problem') else '/drone_nav/odom 断流或数值无效'
-        for name, age in (('input_status', .3), ('reloc', 1.5), ('gateway_status', .3)):
+        for name, age in (('input_status', LIMITS['navigation']['status_timeout_s']),
+                          ('reloc', LIMITS['localization']['reloc_status_s']),
+                          ('gateway_status', LIMITS['navigation']['status_timeout_s'])):
             if time.monotonic() - s.st.get(name, {}).get('_at', 0) > age:
                 if name == 'reloc' and s.in_flight():
                     continue

@@ -378,8 +378,9 @@ class ScanGatewayTests(unittest.TestCase):
         echoed = json.loads(self.pubs['/drone_nav/gateway_status'].messages[-1].data)
         self.assertEqual(echoed['scan_arrived'], g.scan_run)
         # The arrival remains usable while the scanner waits for the QR response.
-        self.now += 3.
-        self.telemetry(g)
+        for _ in range(15):
+            self.now += 3./15
+            self.telemetry(g)
         self.assertTrue(g.prepare(None).success)
         g.tick()
         self.assertTrue(g.ready)
@@ -428,8 +429,9 @@ class ScanGatewayTests(unittest.TestCase):
         self.assertFalse(g.land_start(None).success)
         self.assertTrue(self.anchor(g))
         self.assertFalse(g.land_start(None).success)
-        self.now += 1.01
-        self.telemetry(g)
+        for _ in range(5):
+            self.now += 1.01/5
+            self.telemetry(g)
         self.assertTrue(g.land_start(None).success)
 
     def test_scan_handoff_after_multiple_goals_then_resume_ego(self):
@@ -448,8 +450,9 @@ class ScanGatewayTests(unittest.TestCase):
                 g = self.transferred()
                 self.next_leg(g)
                 self.assertTrue(self.anchor(g))
-                self.now += 1.01
-                self.telemetry(g)
+                for _ in range(5):
+                    self.now += 1.01/5
+                    self.telemetry(g)
                 if case == 'pending_goal':
                     goal = PoseStamped()
                     goal.header.stamp = rospy.Time.now()

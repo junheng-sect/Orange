@@ -328,7 +328,7 @@ class MissionSdkUnitTests(unittest.TestCase):
 
         h, holder, ok = self._run_composed_mission(factory, winch_fault_at=2)
         self.assertTrue(ok, holder['mission'].journal.flight.get('reason'))
-        self.assertIn(('W04', 'J16'), {(e['code'], e['source']) for e in holder['mission'].journal.flight['warnings']})
+        self.assertIn(('0902', 'J16'), {(e['code'], e['source']) for e in holder['mission'].journal.flight['warnings']})
         self.assertEqual(h.land_calls, 1)
         self.assertEqual(holder['car_backend'].stop_calls, 0)
 
@@ -458,7 +458,7 @@ class MissionSafetyTests(unittest.TestCase):
                 state.begin(True, 'synthetic')
                 with self.assertRaises(MissionAbort):
                     nav.check_fcu_feedback(state, Mock(), fcu, 17.8, 2., clock)
-                self.assertEqual(state.error_event['code'], 'E02')
+                self.assertEqual(state.error_event['code'], '0201')
                 if fcu is None:
                     self.assertEqual(state.error_event['source'], 'D10')
                     self.assertEqual(state.error_event['metrics'], [])
@@ -471,10 +471,10 @@ class MissionSafetyTests(unittest.TestCase):
                     self.assertIn('connected=false', state.error_event['reason'])
             state.begin(True, 'synthetic')
             fc = NS(ext_fresh=lambda: False, landed_at=18.8, p_at=19.9, v_at=19.4)
-            with self.assertRaises(MissionAbort):
-                nav.check_fcu_feedback(state, fc, NS(connected=True), 19.9, 2., clock)
-            self.assertEqual((state.error_event['code'], state.error_event['source']), ('E02', 'D10'))
-            self.assertEqual([v['metric'] for v in state.error_event['metrics']], ['landed_gap', 'vz_gap'])
+            state.record_warning = Mock()
+            self.assertFalse(nav.check_fcu_feedback(state, fc, NS(connected=True), 19.9, 2., clock))
+            self.assertIsNone(state.error_event)
+            self.assertEqual([v[1]['metric'] for v in state.record_warning.call_args_list], ['landed_gap', 'vz_gap'])
 
     def test_fcu_invalid_data_and_estimator_loss_have_different_sources(self):
         h = Harness()
@@ -500,15 +500,17 @@ class MissionSafetyTests(unittest.TestCase):
                         s.est = None
                     else:
                         s.est_at -= 2.25
+                    if case in ('missing', 'stale'):
+                        self.assertFalse(nav.check_fcu_feedback(s, h.fc, s.fcu, s.fcu_at, 2., h.clock))
+                        self.assertIsNone(s.error_event)
+                        s.end()
+                        continue
                     with self.assertRaises(MissionAbort):
                         nav.check_fcu_feedback(s, h.fc, s.fcu, s.fcu_at, 2., h.clock)
                     event = s.error_event
-                    expected = ('E02', 'D12') if case in ('missing', 'stale') else ('E01', 'G11')
+                    expected = ('0102' if case in ('position','velocity') else '0103', 'G11')
                     self.assertEqual((event['code'], event['source']), expected)
-                    if case == 'stale':
-                        self.assertAlmostEqual(event['metrics'][0]['excess'], .25)
-                    else:
-                        self.assertEqual(event['metrics'], [])
+                    self.assertEqual(event['metrics'], [])
                     if case == 'flag':
                         self.assertIn('水平速度', event['reason'])
                     s.end()
@@ -519,9 +521,9 @@ class MissionSafetyTests(unittest.TestCase):
             s = nav.FullState()
             s.phase, s.land_requested = 'LANDING', True
             s.begin(True, 'synthetic')
-            event = fault_event('E02', '飞控断连', 'gateway', 'D11', 5.)
+            event = fault_event('0201', '飞控断连', 'gateway', 'D11', 5.)
             s.on_status(String(json.dumps(dict(state='FAULT', reason=nav.EXIT_REASON, real_output=True,
-                                               error_code='E02', error_event=event))), 'gateway_status')
+                                               error_code='0201', error_event=event))), 'gateway_status')
             s.on_fcu(NS(connected=True, armed=True, mode='POSCTL'))
             self.assertEqual(s.error_event, dict(event, phase='LANDING'))
 
@@ -534,10 +536,10 @@ class MissionSafetyTests(unittest.TestCase):
             state.phase = 'ROUTE'
             journal = FlightJournal()
             journal.create(out, 'error', 'test', False)
-            event = fault_event('E06', 'trajectory limits', 'executor', 'P25', 10., [
+            event = fault_event('0302', 'trajectory limits', 'executor', 'P25', 10., [
                 measurement('speed', '速度', .6, .5, 'm/s')])
             def send(event, status='FAULT'):
-                state.on_status(String(json.dumps(dict(state=status, error_code='E06', error_event=event,
+                state.on_status(String(json.dumps(dict(state=status, error_code='0302', error_event=event,
                                                        reason='trajectory limits'))), 'executor_status')
             send(dict(event, wall=state.monitor_start_wall-1.))
             self.assertIsNone(state.error_event)
@@ -553,7 +555,7 @@ class MissionSafetyTests(unittest.TestCase):
             data = json.loads(Path(journal.flight_path).read_text())['fault_summary']
             self.assertEqual(len(data['errors']), 1)
             row = data['errors'][0]
-            self.assertEqual((row['ros'], row['phase'], row['code']), (10., 'ROUTE', 'E06'))
+            self.assertEqual((row['ros'], row['phase'], row['code']), (10., 'ROUTE', '0302'))
             self.assertAlmostEqual(row['excess'], .1)
             state.begin(True, 'synthetic')
             self.assertIsNone(state.error_event)
@@ -570,7 +572,7 @@ class MissionSafetyTests(unittest.TestCase):
                 drone.snapshot.return_value = dict(error_event=None)
                 ctx = MissionContext('late', drone, journal, say_fn=Mock())
                 def on_abort(reason):
-                    event = fault_event('E08', 'stale', 'gateway', 'G14', 9., [
+                    event = fault_event('0301', 'stale', 'gateway', 'G14', 9., [
                         measurement('command_gap', '接收间隔', .427, .3, 's')])
                     event['wall'] = journal.flight['end_wall'] + (-.01 if before else .01)
                     drone.s.error_event = dict(event, phase='ROUTE')
@@ -587,14 +589,14 @@ class MissionSafetyTests(unittest.TestCase):
             journal = FlightJournal()
             journal.create(out, 'summary', 'test', False)
             self.assertNotIn('fault_summary', journal.flight)
-            self.assertEqual(journal.flight['error_policy_version'], 2)
+            self.assertEqual(journal.flight['error_policy_version'], 3)
             journal.warnings.record('D26', 'timeout', 'ROUTE', metric='leg_elapsed', actual=11., limit=10., unit='s')
             journal.flight.update(end='SUCCEEDED')
             journal.save()
-            self.assertEqual(journal.flight['fault_summary']['error_policy_version'], 2)
+            self.assertEqual(journal.flight['fault_summary']['error_policy_version'], 3)
             self.assertEqual(set(Path(out).iterdir()), {Path(journal.flight_path), Path(journal.record_path)})
             event = json.loads(Path(journal.flight_path).read_text())['fault_summary']['warnings'][0]
-            self.assertEqual((event['code'], event['source'], event['excess']), ('W01', 'D26', 1.))
+            self.assertEqual((event['code'], event['source'], event['excess']), ('0803', 'D26', 1.))
 
     def test_write_failure_does_not_suppress_abort_or_close(self):
         journal = FlightJournal()

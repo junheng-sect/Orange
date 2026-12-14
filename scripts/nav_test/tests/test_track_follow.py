@@ -131,7 +131,7 @@ class TrackWorkerTests(unittest.TestCase):
         self.follow.shelf_map_z = .7
         self.observations(car_yaw=.2)
         self.run_ticks(yaw=math.pi / 2.)
-        self.follow.drone.warn.assert_not_called()
+        self.assertEqual(self.follow.drone.warn.call_args[0][0], 'F25')
         self.assertTrue(self.follow.samples)
         self.follow.command.publish.assert_called_once()
         self.follow.cancel.publish.assert_not_called()
@@ -197,7 +197,7 @@ class TrackWorkerTests(unittest.TestCase):
     def test_yaw_excursion_kept_in_samples(self):
         self.observations(car_yaw=3.13, error=math.radians(-15.1))
         self.run_ticks()
-        self.follow.drone.warn.assert_not_called()
+        self.assertEqual(self.follow.drone.warn.call_args[0][0], 'F25')
         self.assertTrue(self.follow.samples)
         self.follow.command.publish.assert_called_once()
         self.follow.cancel.publish.assert_not_called()
@@ -207,7 +207,7 @@ class TrackWorkerTests(unittest.TestCase):
         self.observations()
         self.odom.pose.pose.position.x = self.odom.pose.pose.position.y = .142
         self.run_ticks()
-        self.follow.drone.warn.assert_not_called()
+        self.assertEqual(self.follow.drone.warn.call_args[0][0], 'F25')
         self.assertTrue(self.follow.samples)
         self.follow.command.publish.assert_called_once()
         self.follow.cancel.publish.assert_not_called()

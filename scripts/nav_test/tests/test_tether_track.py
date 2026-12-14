@@ -12,7 +12,6 @@ import numpy as np
 import rospy
 
 from car_motion import track
-from drone_navigation.core import BoundaryError
 from mission_sdk.car import CarMotionClient, CarSkill, TrackNotReady
 from mission_sdk.drone import DroneSkill
 from mission_sdk.runtime import CarControlFault, FlightJournal, MissionAbort
@@ -29,7 +28,7 @@ class LapLandingTests(unittest.TestCase):
     def test_early_pnc_status_error_requires_matching_active_lease(self):
         client = CarMotionClient.__new__(CarMotionClient)
         client.lease_id = 'trip#2'
-        event = dict(node='car_motion', code='E08', reason='OrangePNC heartbeat')
+        event = dict(node='car_motion', code='0301', reason='OrangePNC heartbeat')
         st = dict(state='FAULT', track_phase='track_lap', error=event['reason'], lease_active=True,
                   lease_id='trip#2', pnc_fault=event)
         client._fresh_status = Mock(return_value=st)
@@ -37,7 +36,7 @@ class LapLandingTests(unittest.TestCase):
             client.check()
         self.assertEqual(error.exception.event, event)
         for change in (dict(lease_id='old'), dict(lease_active=False), dict(track_phase='track_start'),
-                       dict(pnc_fault=dict(event, code='W02'))):
+                       dict(pnc_fault=dict(event, code='0805'))):
             client._fresh_status.return_value = dict(st, **change)
             with self.assertRaises(TripError):
                 client.check()
@@ -256,7 +255,7 @@ class TrackMissionTests(unittest.TestCase):
         self.drone.pose.side_effect = sample
         self.check_run(True)
         row, = self.summary()['warnings']
-        self.assertEqual((row['code'], row['source'], row['metric'], row['unit']), ('W02', 'F01', 'ground_speed', 'm/s'))
+        self.assertEqual((row['code'], row['source'], row['metric'], row['unit']), ('0804', 'F01', 'ground_speed', 'm/s'))
         self.assertEqual(row['limit'], LIMITS['follow']['ground_speed_mps'])
         self.assertEqual(row['count'], 2)
         self.assertAlmostEqual(row['peak'], .17)
@@ -271,7 +270,7 @@ class TrackMissionTests(unittest.TestCase):
         self.drone.pose.side_effect = sample
         self.check_run(True)
         row, = self.summary()['warnings']
-        self.assertEqual((row['code'], row['source'], row['unit']), ('W02', 'F01', '°'))
+        self.assertEqual((row['code'], row['source'], row['unit']), ('0804', 'F01', '°'))
         self.assertEqual(row['limit'], LIMITS['follow']['initial_yaw_deg'])
         self.assertAlmostEqual(row['actual'], 7.)
         self.assertAlmostEqual(self.mission.car.roof_yaw_offset, 0.)
@@ -289,34 +288,46 @@ class TrackMissionTests(unittest.TestCase):
         DroneSkill.wait_settled(drone, np.zeros(3), .05, height_ref_z=0., target_height=.7, yaw_ref=0.,
                                 seconds=follow['dispatch_settle_s'], timeout_s=follow['dispatch_timeout_s'], guard=Mock())
         row, = warnings.summary()
-        self.assertEqual((row['code'], row['source'], row['unit']), ('W01', 'D27', 's'))
+        self.assertEqual((row['code'], row['source'], row['unit']), ('0803', 'D27', 's'))
         self.assertEqual(row['limit'], follow['dispatch_timeout_s'])
         self.assertEqual(row['detail']['required_s'], follow['dispatch_settle_s'])
         self.assertGreaterEqual(clock.now, follow['dispatch_timeout_s'] + follow['dispatch_settle_s'])
 
-    def test_m65_preparation_hit_preserves_e10_before_action(self):
+    def test_m65_preparation_hit_warns_before_action(self):
         self.scenario = 'm65_blocked'
         self.check_run(False)
-        row, = self.summary()['errors']
-        self.assertEqual((row['code'], row['source'], row['first_wall']), ('E10', 'M10', 123.5))
+        self.assertFalse(self.summary()['errors'])
+        row, = self.summary()['warnings']
+        self.assertEqual((row['code'], row['source'], row['first_wall']), ('0805', 'M10', 123.5))
         self.assertAlmostEqual(row['excess'], .42)
         self.backend.navigate.assert_not_called()
         self.drone.wait_arm.assert_not_called()
 
     def test_route_height_records_prediction_before_takeoff(self):
+        self.mission.ctx.wait_for_operator = Mock(side_effect=MissionAbort('operator cancelled'))
         self.drone.reference[1][2] = 1.1
         self.check_run(False)
-        row, = self.summary()['errors']
-        self.assertEqual((row['code'], row['source'], row['unit']), ('E04', 'F17', 'm'))
+        self.assertFalse(self.summary()['errors'])
+        self.mission.ctx.wait_for_operator.assert_called_once()
+        row, = [r for r in self.summary()['warnings'] if r['code']=='0503']
+        self.assertEqual((row['code'], row['source'], row['unit']), ('0503', 'P14', 'm'))
         self.assertAlmostEqual(row['actual'], 1.8)
         self.assertAlmostEqual(row['limit'], LIMITS['navigation']['indoor_max_map_z_m'])
         self.drone.wait_arm.assert_not_called()
 
     def test_route_bounds_preserve_signed_clearance(self):
-        self.drone.check_targets_bounds.side_effect = BoundaryError('outside', 'x_max', -.02, .1)
+        self.mission.ctx.wait_for_operator = Mock(side_effect=MissionAbort('operator cancelled'))
+        self.drone.cfg.update(bounds_min=[-1.,-1.,-1.], bounds_max=[1.,1.,1.],
+                              goal_boundary_margin=.1)
+        self.drone.warn = self.mission.ctx.warn
+        self.drone.check_targets_bounds.side_effect = lambda points, labels: DroneSkill.check_targets_bounds(
+            self.drone, [[self.drone.cfg['bounds_max'][0]+.02,0.,0.]], ['车顶跑道'])
         self.check_run(False)
-        row, = self.summary()['errors']
-        self.assertEqual((row['code'], row['source'], row['actual']), ('E04', 'F27', -.02))
+        self.assertFalse(self.summary()['errors'])
+        self.mission.ctx.wait_for_operator.assert_called_once()
+        row, = [r for r in self.summary()['warnings'] if r['code']=='0503']
+        self.assertEqual((row['code'], row['source']), ('0503', 'P14'))
+        self.assertAlmostEqual(row['actual'], -.02)
         self.assertAlmostEqual(row['excess'], .12)
         self.drone.wait_arm.assert_not_called()
 
@@ -333,7 +344,7 @@ class TrackMissionTests(unittest.TestCase):
                     self.mission.ctx.move_car(self.mission.car, self.mission.winch, distance=track.LENGTH,
                                               follow=self.mission.follow, grid=self.mission.grid)
                 self.assertEqual(self.mission.journal.flight['car_clearance_stop']['confirmed'], confirmed)
-                self.assertEqual(self.mission.ctx.hold_for_pilot.call_args[0][0], 'E10')
+                self.assertEqual(self.mission.ctx.hold_for_pilot.call_args[0][0], '0703')
                 self.mission.follow.emergency_hold.set.assert_called()
                 self.drone.land.assert_not_called()
                 self.mission.follow.abort.assert_not_called()
@@ -400,7 +411,7 @@ class TrackMissionTests(unittest.TestCase):
         report = self.summary()
         self.assertFalse(report['errors'])
         row, = report['warnings']
-        self.assertEqual((row['code'], row['source'], row['phase']), ('W02', 'F18', 'ROUTE'))
+        self.assertEqual((row['code'], row['source'], row['phase']), ('0805', 'F18', 'ROUTE'))
         self.assertIn('blocked', row['first_message'])
 
     def test_lease_dropout_withdraws_ready_until_reconfirmed(self):
@@ -443,7 +454,7 @@ class TrackMissionTests(unittest.TestCase):
             self.assertIsNone(self.state.arm_at)
             self.drone.takeoff.assert_not_called()
             row, = self.mission.journal.warnings.summary()
-            self.assertEqual((row['code'], row['source']), ('W02', 'F13'))
+            self.assertEqual((row['code'], row['source']), ('0805', 'F13'))
             info, = self.mission.journal.pending_info['info_events']
             self.assertEqual((info['code'], info['source']), ('I01', 'F12'))
 
@@ -462,7 +473,7 @@ class TrackMissionTests(unittest.TestCase):
         self.assertEqual(guard.call_count, 2)
         client.landing_allowed.assert_called_once()
         row, = self.mission.journal.warnings.summary()
-        self.assertEqual((row['source'], row['code']), ('M27', 'W02'))
+        self.assertEqual((row['source'], row['code']), ('M27', '0805'))
         self.assertAlmostEqual(row['excess'], .1)
 
     def test_arm_edge_rejected_while_not_ready_cannot_revive_on_late_reply(self):
@@ -498,7 +509,7 @@ class TrackMissionTests(unittest.TestCase):
         self.assertEqual(check.call_count, 2)
         self.assertEqual(service.call_count, 1)
         row, = self.mission.journal.warnings.summary()
-        self.assertEqual((row['code'], row['source']), ('W02', 'D18'))
+        self.assertEqual((row['code'], row['source']), ('0805', 'D18'))
         self.assertTrue(self.mission.ctx.waiting_for_operator)
 
     def test_final_clearance_refusal_waits_without_replaying_takeoff(self):
@@ -515,7 +526,7 @@ class TrackMissionTests(unittest.TestCase):
         drone.service_call.assert_called_once()
         self.assertEqual(self.mission.ctx.guard.call_count, 2)
         row, = self.mission.journal.warnings.summary()
-        self.assertEqual((row['code'], row['source']), ('W02', 'F13'))
+        self.assertEqual((row['code'], row['source']), ('0805', 'F13'))
         drone.takeoff.assert_not_called()
 
     def test_refused_car_action_holds_until_explicit_cancel(self):
@@ -552,7 +563,7 @@ class TrackMissionTests(unittest.TestCase):
         self.at[0] -= .25
         def refuse(*args, **kw):
             self.backend.sent = True
-            self.backend.report = dict(warnings=[dict(code='W02', source='M21', phase='track_start',
+            self.backend.report = dict(warnings=[dict(code='0805', source='M21', phase='track_start',
                                                        metric='arrival_remaining', actual=.4, limit=.18, unit='m')])
             raise TripError('独立的车端故障')
         self.backend.navigate.side_effect = refuse

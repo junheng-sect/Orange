@@ -249,7 +249,7 @@ class FourPointTests(FourPointFlightFixture, unittest.TestCase):
         h, _, _, _, _, ok = self.flight('no_posctl', hold_s=.05)
         self.assertTrue(ok)
         self.assertNotIn('posctl_confirmed_wall', h.runner.journal.flight)
-        self.assertIn(('W01', 'F31', 's'), {(w['code'], w['source'], w['unit']) for w in h.runner.journal.flight['warnings']})
+        self.assertIn(('0803', 'F31', 's'), {(w['code'], w['source'], w['unit']) for w in h.runner.journal.flight['warnings']})
         self.assertIn('touchdown_disarmed', h.runner.journal.flight)
         self.assertEqual([mode for _, mode in h.mode_calls], ['OFFBOARD'])
 

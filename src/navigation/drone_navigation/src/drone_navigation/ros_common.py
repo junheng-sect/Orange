@@ -1,4 +1,5 @@
 from orange_gates import LIMITS, DIGEST
+from orange_gates.policy import ERROR_POLICY_VERSION
 from orange_gates.events import WarnTracker, fault_event, format_error, format_warning, measurement
 import copy,json,math,threading,time
 import numpy as np
@@ -49,7 +50,7 @@ def age_metrics(msg, receipt, key, label, timeout):
             stamp_metric(msg, key, label, rospy.Time.now().to_sec(), timeout)]
 
 
-def fresh(m,receipt,age=LIMITS['navigation']['command_timeout_s']):
+def fresh(m,receipt,age=LIMITS['navigation']['status_timeout_s']):
     if m is None or time.monotonic()-receipt>age:return False
     stamp=m.header.stamp.to_sec();delta=rospy.Time.now().to_sec()-stamp
     return stamp>0 and -LIMITS['localization']['future_s']<=delta<=age
@@ -65,7 +66,7 @@ class TakeoffTransition:
 
     def on_extended(self, msg, receipt):
         if (self.first_air_at is None and msg.landed_state == msg.LANDED_STATE_IN_AIR
-                and fresh(msg, receipt, 1.0)):
+                and fresh(msg, receipt, LIMITS['landing']['feedback_age_s'])):
             self.first_air_at = receipt
 
     def on_estimator(self, msg):
@@ -80,9 +81,9 @@ class TakeoffTransition:
 
     def diagnosis(self, est, est_at, ext, ext_at):
         """Return the review source and reason from the same freshness check."""
-        if not fresh(est, est_at, 2.0):
+        if not fresh(est, est_at, LIMITS['navigation']['estimator_s']):
             return 'D12', '起飞时 EKF 状态过期'
-        if not fresh(ext, ext_at, 1.0):
+        if not fresh(ext, ext_at, LIMITS['landing']['feedback_age_s']):
             return 'D10', '起飞时着地状态过期'
         if self.expired:
             return 'G11', '离地超过 2 s，const_pos 未及时清除'
@@ -117,7 +118,14 @@ def warn(code, message, detail=None, *, phase='', **kw):
         rospy.logwarn('%s', format_warning(code, message, **kw))
 
 
+def warn_gap(code, message, metric, elapsed, limit, receipt, phase='', source=''):
+    if elapsed > limit:
+        warn(code, message, source=source, phase=phase, metric=metric, actual=elapsed,
+             limit=limit, unit='s', duration_s=elapsed-limit, episode=receipt)
+
+
 def status(pub,state,**kw):
+    kw['error_policy_version'] = ERROR_POLICY_VERSION
     if kw.get('error_event') is None:
         kw.pop('error_event', None)
     warnings = _warnings.summary()
