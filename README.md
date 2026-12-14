@@ -20,7 +20,7 @@ flowchart LR
     nav -->|启用实机输出后| mavros
 ```
 
-- **监护测试**　[统一门限](config/thresholds.yaml) · [共用起降接口](src/navigation/drone_flight_skills/README.md) · [错误码与告警速查](doc/错误码与告警速查.md) · [控制事件表](src/navigation/orange_gates/src/orange_gates/policy.py)。修改门限后需在地面重载对应进程，配置不会热切换。
+- **监护测试 V3**　[统一门限](config/thresholds.yaml) · [共用起降接口](src/navigation/drone_flight_skills/README.md) · [错误码与告警速查](doc/错误码与告警速查.md) · [控制事件表](src/navigation/orange_gates/src/orange_gates/policy.py)。修改门限后需在地面重载对应进程，配置不会热切换。
 - **通用巡检**　`drone_inspection` 从任务 YAML 加载巡检点、机头朝向和扫码动作，支持命令行和网页预设。[任务配置与验收](src/navigation/drone_inspection/README.md)
 - **定位与导航**　`livox_ros_driver2` 提供点云和 IMU。FAST-LIO2 输出 `/Odometry` 和配准点云，重力桥输出 `/fastlio/odom_world`。重定位用先验地图确认一次 `drone_map → drone_odom` 变换，导航据此把地图航点转换到局部规划坐标系。导航默认发布到 `/drone_nav/setpoint_preview`。[建图说明](src/localization/drone_mapping/README.md) · [重定位说明](src/localization/drone_relocalization/README.md) · [导航接口](src/navigation/drone_navigation/README.md)
 - **视觉巡检**　OV13855 的一路图像用于估计 AprilTag 位姿，另一路全分辨率图像用于读码。OV9281 可提供前视 ArUco 图像。`front_marker_control` 使用标记位姿做相对跟踪，室内 test4/test5 通过相机读码服务读取货架标签。[相机驱动](src/drivers/ov13855_cam/README.md) · [相机读码](src/perception/barcode_reader_camera/README.md)

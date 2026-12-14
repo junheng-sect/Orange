@@ -353,7 +353,8 @@ class Signals:
                     self.r.metric(EKF, label + name + '记录', int(np.sum(y == 1)), '条')
                     if field == 'innovation_rejected':
                         for stamp in t[(y == 1) & np.r_[True, y[:-1] != 1]]:
-                            self.r.event(stamp, label + '创新拒绝', 'warn')
+                            prefix = '0105/ULog · ' if aid.startswith('ev_') else ''
+                            self.r.event(stamp, prefix + label + '创新拒绝', 'warn')
             self.plot(EKF, label + ' · 融合与拒绝', keys,
                       '仅统计记录帧，未融合不等于被拒绝。创新反映估计一致性，绝对精度需外部真值。')
         self.plot(EKF, 'EKF 融合通道启用状态', flag_keys, '状态标志与逐条观测的 fused 分开显示。')

@@ -102,3 +102,7 @@ node --test --test-concurrency=1 tools/bag_review/tests/*.cjs
 ```
 
 新增专题通过 `Report.add` 录入以主包起点为零的秒级时间与数值序列，`plot`、`heatmap` 声明图表，`metric`、`span`、`event` 提供指标和时间线。改动分析口径时更新包内 `VERSION`，避免复用旧结果。已验证的旧 CLI 和实验库原脚本继续独立可用。
+
+## 故障策略版本
+
+`error_policy_version` 与报告格式版本独立。缺省按 V1 读取，V2 保留历史 E/W 编号。V3 按 errors、warnings、info_events 分组显示，保留前导零和异常累计时长。0105/ULog 标记来自飞后的显式 EV 创新拒绝，未融合的样本不自动归为拒绝。

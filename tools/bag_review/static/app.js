@@ -428,7 +428,7 @@ function faultReport(r,i,both){
     f.handover?.reason&&f.handover.reason!==reason?'请求接管 · '+esc(f.handover.reason):'',
     esc(f.conclusion)].filter(Boolean).map(x=>'<p>'+x+'</p>').join('');
   const body=rows.map(e=>{
-    const kind=String(e.code).slice(0,1);
+    const kind=f.errors.includes(e)?'E':f.warnings.includes(e)?'W':'I';
     const metrics=Array.isArray(e.metrics)&&e.metrics.length?e.metrics:[e];
     const evidence=metrics.map(m=>{
       const unit=esc(m.unit);
@@ -448,7 +448,8 @@ function faultReport(r,i,both){
     const jump=Number.isFinite(e.t)?'<button type="button" class="fault-jump" data-report="'+i+
       '" data-time="'+e.t+'" title="定位到对应曲线">'+fmt(e.t,2)+' s ↗</button>':'';
     return [badge([e.code,e.source].filter(Boolean).join('/'),kind==='E'?'cov-missing':kind==='W'?'warn':'')+
-      '<small>'+esc(e.name)+'</small>',where+jump,evidence,esc(e.count??1),text];
+      '<small>'+esc(e.name)+'</small>',where+jump,evidence,esc(e.count??1)+
+      (e.duration_s>0?'<small>累计 '+fmt(e.duration_s,3)+' s</small>':''),text];
   });
   return '<details class="box faults" '+(alerts||!f.clean?'open':'')+'>'+summary+notes+
     (body.length?table(['等级 / 码','阶段 · 首次','指标 · 实测值或峰值 / 门限','次数','首次 / 末次说明'],body):'')+'</details>';

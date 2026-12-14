@@ -1,2 +1,2 @@
 """Offline Orange flight log explorer."""
-VERSION = '1.6.1'
+VERSION = '1.7.0'

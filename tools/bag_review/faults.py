@@ -72,11 +72,12 @@ def attach(report, flight):
             if not isinstance(item, dict):
                 continue
             if level == "error":
-                item = _historical_readings(flight, item)
+                if policy_version in (1, 2):
+                    item = _historical_readings(flight, item)
                 if not item.get('name') and item.get('code') in names:
                     item = dict(item, name=names[item['code']])
             t = _time(report, item)
-            rows.append(dict(item, t=t))
+            rows.append(dict(item, t=t, level=level.upper()))
             if t is None or item.get('code') == 'I01':
                 continue
             label = '/'.join(str(s) for s in (item.get('code'), item.get('source')) if s)

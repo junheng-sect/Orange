@@ -15,7 +15,7 @@ class FaultReportTests(unittest.TestCase):
         tracker = WarnTracker()
         tracker.record('D27', 'alignment', metric='elapsed', actual=10.2, limit=10, unit='s')
         entry = dict(tracker.summary()[0], first_wall=101.5, last_wall=103.)
-        flight = dict(end='ABORTED', reason='handover', handover=dict(code='E11', wall=112.),
+        flight = dict(error_policy_version=3, end='ABORTED', reason='handover', handover=dict(code='0802', wall=112.),
                       warnings=[entry], info_events=[dict(code='I02', source='J17', wall=105.),
                                                    dict(code='I03', source='S09', wall=106.),
                                                    dict(code='I01', source='F12', wall=90.)])
@@ -25,7 +25,7 @@ class FaultReportTests(unittest.TestCase):
         self.assertEqual([e['level'] for e in self.report.events], ['error', 'warn', 'info', 'info'])
         data = json.loads(cache.pack(self.report)['metadata'].tobytes())['fault_report']
         self.assertEqual(data['retry_count'], 1)
-        self.assertEqual(data['errors'][0]['code'], 'E11')
+        self.assertEqual(data['errors'][0]['code'], '0802')
         self.assertEqual(data['manual_events'][0]['source'], 'J17')
         self.assertAlmostEqual(data['warnings'][0]['excess'], .2)
         self.assertNotIn('t', summary['warnings'][0])
@@ -53,10 +53,12 @@ class FaultReportTests(unittest.TestCase):
         from src.navigation.orange_gates.src.orange_gates.events import ClearanceStop, clearance_event
         hit = dict(source='grid', min_dist_m=.24, threshold_m=.56, wall=103.)
         event = clearance_event(ClearanceStop('E10 地图净空不足', True, dict(hit=hit)), 'ROUTE')
-        flight = dict(end='ABORTED', end_wall=115., first_fault=dict(reason='E10 停车', ros=112.),
-                      handover=dict(code='E10', reason='已停车', wall=110.), car_clearance_stop=event)
+        flight = dict(error_policy_version=3, end='ABORTED', end_wall=115.,
+                      handover=dict(code='0703', reason='已停车', wall=110.), car_clearance_stop=event)
         faults.attach(self.report, flight)
-        row, = self.report.fault_report['errors']
+        self.assertEqual(self.report.fault_report['errors'], [])
+        row, = self.report.fault_report['warnings']
+        self.assertEqual(row['code'], '0703')
         self.assertEqual(row['t'], 3.)
         self.assertEqual(row['node'], 'car_motion')
         self.assertAlmostEqual(row['metrics'][0]['excess'], .32)

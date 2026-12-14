@@ -42,6 +42,8 @@ test('预检晚到、待核验和缺失项不覆盖人工选择，兼容旧报�
       return route.fulfill({json:{run,sections}});
     }
     if(u.pathname==='/api/report/'+reportId)return route.fulfill({json:{
+      fault_report:{error_policy_version:3,errors:[{code:'0101',name:'定位断流'}],
+        warnings:[{code:'0304',name:'控制指令更新间隔异常',count:2,duration_s:.215}],info_events:[]},
       meta:{run:'first',files:[],name:'old.bag',start:'2026-12-11',choices:[],params:{}},
       ranges:[],charts:[],metrics:[],series:{},topics:[],events:[],info:{},warnings:[],arrays:{},duration:10,
     }});
@@ -71,6 +73,9 @@ test('预检晚到、待核验和缺失项不覆盖人工选择，兼容旧报�
   await page.goto('http://localhost/#review/'+reportId);
   await page.waitForSelector('#edit-scope');
   assert.equal(await page.locator('.coverage-report').count(),0);
+  assert.equal(await page.locator('.faults td .badge.cov-missing').textContent(),'0101');
+  assert.equal(await page.locator('.faults td .badge.warn').textContent(),'0304');
+  assert.match(await page.locator('.faults').textContent(),/累计 0.215 s/);
   await page.click('#edit-scope');
   assert.equal(await page.locator('#report-scope input:checked').count(),Object.keys(labels).length);
   assert.deepEqual(errors,[]);
