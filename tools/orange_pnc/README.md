@@ -1,6 +1,6 @@
 # OrangePNC 车端模块
 
-取自 `orange-pnc@93377fe` 的固定路线控制器及其必要依赖。主仓保留当前 test6、test7 对接和停车凭证。运行门限由 [thresholds.yaml](../../config/thresholds.yaml) 提供，修改后需要重新构建。
+主线已整合 `93377fe` 的固定路线控制器和空车对照工具。正式任务使用底座选择器、V3 控制器和当前 test6、test7 的停车凭证。运行门限由 [thresholds.yaml](../../config/thresholds.yaml) 提供，修改后需要重新构建。
 
 ## 离线验证
 
@@ -19,6 +19,23 @@ python3 -B tools/orange_pnc/test_bundle.py
 运行中循环间隔超过 60 ms 只计 0304。控制和应答超时共用 500 ms。输出线程独立置零并锁存，过期后不能被迟到更新复活。该变动延长了可能持续输出旧速度的时间。障碍、定位、控制权竞争、人工急停和驾驶模式检查独立有效。已触发 HELD 后必须重新确认停稳、清障并由现场人员明确请求恢复。
 
 本机离线编译与模拟车不能替代 M65 Melodic 编译、驱动验证或停车距离实测。
+
+### 仿真与历史对照
+
+沿用上面的构建目录，把 `SIM_WS` 指向 Orange-Sim 工作空间，`LOG_ANALYSIS_DIR` 指向实验主库。以下命令均离线运行。障碍回放要包含构建时生成的 V3 门限头文件。
+
+```bash
+g++ -std=c++14 -O2 -I"$out" tools/orange_pnc/obstacle_replay.cpp -o "$out/guard"
+python3 -B tools/orange_pnc/obstacle_replay.py --sim "$SIM_WS" --binary "$out/guard" --out "$out/obstacle"
+python3 -B tools/orange_pnc/simulate.py --scan-transfer --sim "$SIM_WS" --binary "$out/pnc_replay" --out "$out/test7"
+python3 -B tools/orange_pnc/simulate.py --sim "$SIM_WS" --outputs "$LOG_ANALYSIS_DIR/outputs" --binary "$out/pnc_replay" --out "$out/routes"
+```
+
+最后一项会读取 2026-12-07 的 S 线和 2026-12-12 的 ABC 栅格记录。障碍回放模拟人工恢复请求，核对清障和扫描恢复后的停等、控制心跳超时后的锁存。
+
+对照复算在实验目录的工作副本上运行 `python3 -B tools/orange_pnc/verify.py "$EXPERIMENT"` 和 `python3 -B tools/orange_pnc/compare.py "$EXPERIMENT"`。前者核验两组各三圈、每圈两段的原始反馈，后者按共同路径每厘米采样并生成 CSV、JSON、PNG 与 HTML。旧版 test6 V1 数据须带有原始 `source/src/navigation/car_motion/config/tether_test6.json` 快照，离线核对摘要后才使用。正式任务始终采用当前配置。
+
+`field.py` 是独立的单段空车实验入口，默认 `check` 会连接设备进行只读预检。`orange` 和 `vendor` 会实际动车，仅限现场确认空载、净空、控制权独占和急停监护的专项对照。不得与底座任务同时运行。此入口不参与网页派发或 test6、test7 控制器切换。
 
 ## 控制器选择
 
