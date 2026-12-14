@@ -652,6 +652,8 @@ class M65Link:
                         if m.get('motion_overdue') is True:
                             self.warn('M24', 'OrangePNC 行车等待超时', metric='leg_elapsed_s',
                                       actual=m.get('leg_elapsed_s'), limit=LIMITS['car']['move_timeout_s'], unit='s')
+                        if isinstance(m.get('lower_depth'), dict):
+                            self.leg['lower_depth'] = m['lower_depth']
                         scan_limit = LIMITS['car']['scan_timeout_s']
                         for i, age in enumerate(m.get('scan_gap_s') or []):
                             if type(age) in (int, float) and age > scan_limit:
@@ -1083,6 +1085,7 @@ class M65Link:
                     or str(floor[1].get('mapId')) != track.MAP_ID):
                 reason = '车图或连接未就绪'
             return dict(status, state=item.get('state', 'UNKNOWN'), ready=not reason, reason=reason,
+                        lower_depth=item.get('lower_depth'),
                         held=session.state == 'HELD' and self.sent and not self.cancelled)
 
     def require_pnc(self, car_only):

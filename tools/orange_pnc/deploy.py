@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "scripts/nav_test"))
 from car_bag_recorder import RobotSshClient
 
 HOME = '"$HOME/.local/share/orange_pnc"'
-FILES = ["CMakeLists.txt", "control.hpp", "safety.hpp", "replay.cpp", "vehicle.cpp", "test.cpp"]
+FILES = ["CMakeLists.txt", "control.hpp", "safety.hpp", "lower_depth.hpp", "lower_camera.hpp", "replay.cpp", "vehicle.cpp", "test.cpp", "test_lower_depth.cpp"]
 
 
 def archive():

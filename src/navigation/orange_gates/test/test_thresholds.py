@@ -238,6 +238,13 @@ class LimitsTest(unittest.TestCase):
                                         ('car','loop_warn_s', .5),
                                         ('car','rest_yaw_deg', 5.),
                                         ('car','rest_pose_m', .05),
+                                        ('car','lower_min_height_m', 1.1),
+                                        ('car','lower_max_height_m', .14),
+                                        ('car','lower_half_angle_deg', 90),
+                                        ('car','lower_range_m', 0),
+                                        ('car','lower_min_bin_points', 2.5),
+                                        ('car','lower_min_bin_points', 307201),
+                                        ('car','lower_min_bin_points', None),
                                         ('localization','odom_warn_s', .5),
                                         ('localization','cloud_timeout_s', None)):
                 data = snapshot()['values']

@@ -299,6 +299,27 @@ class TestOrangePath(unittest.TestCase):
         self.assertEqual((event['code'],event['source']), ('0701','M10'))
         self.assertNotIn(CUSTOM_PATH, [m['topic'] for m in self.h.published])
 
+    def test_lower_scan_diagnostics_preserve_camera_interlock(self):
+        d = dict(state='verified_empty', verified_empty=12, min_bin_points=108, fresh=True)
+        self.status('IDLE', lower_depth=d)
+        self.assertEqual(self.link.pnc_status()['lower_depth'], d)
+        self.status('IDLE', lower_depth=d, ready='camera_scan')
+        self.assertFalse(self.link.pnc_status()['ready'])  # upper stream still missing
+        self.status('IDLE', lower_depth=d)
+        self.start()
+        self.status('TRACKING', lower_depth=d)
+        self.assertEqual(self.link.leg['lower_depth'], d)
+        self.status('HELD', reason='bad_ranges', ready='camera_scan',
+                    lower_depth=dict(d, fresh=False, last_failure='near_point'))
+        self.assertEqual(self.link.leg['lower_depth']['last_failure'], 'near_point')
+        self.assertFalse(self.link.pnc_status()['ready'])
+
+    def test_pre_camera_v3_release_only(self):
+        self.assertIn(wire.PREVIOUS_V3_VERSION, command(self.key, 'release', wire.PREVIOUS_V3_VERSION))
+        for mode in wire.MODES:
+            with self.assertRaises(ValueError):
+                command(self.key, mode, wire.PREVIOUS_V3_VERSION, 'a'*64)
+
     def test_unloaded_session_never_enables_flight(self):
         self.link.orange = wire.Session(self.key, 'car')
         self.status('IDLE')

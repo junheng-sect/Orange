@@ -11,6 +11,9 @@ def header():
     car, loc = LIMITS['car'], LIMITS['localization']
     constants = dict(command_timeout=LIMITS['navigation']['command_timeout_s'],
                      loop_warn=car['loop_warn_s'], scan_timeout=car['scan_timeout_s'],
+                     lower_min_height=car['lower_min_height_m'], lower_max_height=car['lower_max_height_m'],
+                     lower_range=car['lower_range_m'], lower_half_angle=car['lower_half_angle_deg'],
+                     lower_min_bin_points=car['lower_min_bin_points'],
                      pose_timeout=loc['odom_timeout_s'], pose_warn=loc['odom_warn_s'],
                      rest_pose_m=car['rest_pose_m'], rest_yaw_deg=car['rest_yaw_deg'],
                      rest_speed=car['rest_speed_mps'], rest_rate=car['rest_yaw_rate_radps'],

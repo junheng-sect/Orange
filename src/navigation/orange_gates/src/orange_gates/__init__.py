@@ -73,6 +73,7 @@ REQUIRED = {
         'feedback_gap_s stopped_s yaw_deg corridor_pad_m corridor_y_m plan_lateral_m plan_reverse_m '
         'plan_length_ratio plan_length_slack_m plan_chord_m min_distance_m lap_timeout_s lap_cross_m '
         'lap_yaw_deg correction_timeout_s status_age_s heartbeat_period_s heartbeat_timeout_s '
+        'lower_min_height_m lower_max_height_m lower_range_m lower_half_angle_deg lower_min_bin_points '
         'loop_warn_s scan_timeout_s obstacle_hold_s obstacle_gap_m stop_wait_s action_sync_s path_points '
         'path_endpoint_m arrival_distance_m arrival_target_m station_xy_m station_yaw_deg '
         'correction_limit_m scan_status_age_s rest_pose_m rest_yaw_deg rest_speed_mps '
@@ -125,7 +126,7 @@ def load(path):
         raise ValueError('门限配置必须是字典')
     count_keys = {'pending_state_count', 'pending_cloud_count', 'alignment_pairs', 'max_waypoints',
                   'max_path_goals', 'entry_frames', 'max_path_points', 'prepare_attempts', 'mode_attempts',
-                  'auto_mode_attempts', 'max_retries', 'path_points', 'scan_min_points', 'max_tags',
+                  'auto_mode_attempts', 'max_retries', 'path_points', 'scan_min_points', 'lower_min_bin_points', 'max_tags',
                   'min_frames', 'min_samples', 'max_samples', 'confirmations', 'tries'}
     for section, values in data.items():
         if not isinstance(values, dict) or not values:
@@ -161,6 +162,10 @@ def load(path):
             or car['heartbeat_period_s'] >= car['heartbeat_timeout_s']
             or not car['station_xy_m'] <= car['correction_limit_m'] <= car['arrival_distance_m']):
         raise ValueError('起飞、导航或小车门限关系错误')
+    if (not car['lower_min_height_m'] < car['lower_max_height_m']
+            or car['lower_half_angle_deg'] >= 90
+            or car['lower_min_bin_points'] > 640 * 480):
+        raise ValueError('下路深度投影高度、视角或角格点数错误')
     loc = data['localization']
     if not (loc['odom_warn_s'] < loc['odom_timeout_s']
             and nav['fcu_warn_s'] < nav['fcu_timeout_s']

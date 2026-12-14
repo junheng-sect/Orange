@@ -1,5 +1,6 @@
 // ROS Melodic adapter. Only the watchdog thread can write a velocity to the chassis.
 #include "safety.hpp"
+#include "lower_camera.hpp"
 #include <ros/ros.h>
 #include <geometry_msgs/PoseStamped.h>
 #include <geometry_msgs/Twist.h>
@@ -129,6 +130,8 @@ struct Vehicle {
     ros::NodeHandle nh;
     tf2_ros::Buffer tf;
     tf2_ros::TransformListener listener{tf};
+    LowerDepth lower;
+    LowerCamera camera{tf};
     std::vector<ros::Subscriber> subs;
     ros::Publisher status=nh.advertise<String>("/orange_pnc/status",1);
     ros::Publisher cancel;
@@ -227,12 +230,25 @@ struct Vehicle {
         auto source=frame(m.header.frame_id);
         if (i==0 && (source!="scan" || m.ranges.size()<360 ||
             std::abs(m.angle_increment)*m.ranges.size()<6.1)) {holdForReview("scan_geometry"); return;}
-        geometry_msgs::TransformStamped ext;
-        try { ext=tf.lookupTransform("base_footprint",source,ros::Time(0)); }
-        catch(const tf2::TransformException&) { holdForReview("scan_tf"); return; }
+        auto refuse=[&](const char* why) {
+            if (i==1) lower.reject(why);
+            holdForReview(why);
+        };
         tf2::Transform tr;
-        tf2::fromMsg(ext.transform,tr);
-        if (!poses.fresh(now(),pose_timeout) || !(m.range_min>=0 && m.range_max>m.range_min)) {holdForReview("scan_pose"); return;}
+        if (i==1) {
+            if (source!="base_footprint" || !LowerProjection::geometry(m.ranges.size(),m.angle_min,
+                        m.angle_max,m.angle_increment)) { refuse("scan_geometry"); return; }
+            tr.setIdentity();
+        } else {
+            try { tf2::fromMsg(tf.lookupTransform("base_footprint",source,ros::Time(0)).transform,tr); }
+            catch(const tf2::TransformException&) { refuse("scan_tf"); return; }
+        }
+        if (!poses.fresh(now(),pose_timeout) || !(m.range_min>=0 && m.range_max>m.range_min)) {
+            refuse("scan_pose"); return;
+        }
+        if (i==1 && !LowerProjection::validRanges(m.ranges,m.range_min,m.range_max)) {
+            refuse("bad_ranges"); return;
+        }
         std::vector<Pose> hit;
         const double c=std::cos(pos.yaw),s=std::sin(pos.yaw);
         size_t count=0;
@@ -243,6 +259,13 @@ struct Vehicle {
             if (r>6.) continue;
             auto q=tr*tf2::Vector3(r*std::cos(a),r*std::sin(a),0);
             hit.push_back({pos.x+c*q.x()-s*q.y(),pos.y+s*q.x()+c*q.y(),0});
+        }
+        if (i==1) {
+            const auto result=lower.scan(scans[1],m.header.stamp.toNSec(),
+                                         ros::Time::now().toNSec(),now(),count!=0);
+            if (result==LowerResult::invalid) holdForReview("bad_ranges");
+            else if (result==LowerResult::hit) clouds[1].swap(hit);
+            return;
         }
         if ((i==0 && count<100) || (i>0 && !count)) { holdForReview("bad_ranges"); return; }
         if (scans[i].update(m.header.stamp.toSec(),ros::Time::now().toSec(),now())) clouds[i].swap(hit);
@@ -258,8 +281,8 @@ struct Vehicle {
         if (!walls_ok) return "walls_unverified";
         if (!poses.fresh(t,pose_timeout) || !odoms.fresh(t,pose_timeout)) return "pose_timeout";
         if (!scans[0].fresh(t)) return "stale_sensor";
-        for (int i=1;i<=2;i++)
-            if ((!laser_only || scans[i].rx>0) && !scans[i].fresh(t)) return "camera_scan";
+        if (lower.invalid || ((!laser_only || lower.required) && !scans[1].fresh(t)) ||
+            ((!laser_only || scans[2].rx>=0) && !scans[2].fresh(t))) return "camera_scan";
         if (!valid(pos) || !std::isfinite(velocity.v+velocity.w) || std::abs(velocity.v)>.20 ||
             std::abs(velocity.w)>.55 || velocity.v<-.035) return "unexpected_velocity";
         if (drive && (out.timed_out || out.publisher.getNumSubscribers()==0)) return "output_unavailable";
@@ -314,8 +337,12 @@ struct Vehicle {
     }
     void update() {
         double tick=now();
-        if (last_tick>0 && running() && loops.observe(tick-last_tick)) abort("control_overrun");
+        if (last_tick>0 && (running() || !drive) && loops.observe(tick-last_tick)) abort("control_overrun");
         last_tick=tick;
+        camera.collect(lower);
+        const auto result=lower.poll(scans[1],ros::Time::now().toNSec(),tick);
+        if (result==LowerResult::empty) clouds[1].clear();
+        else if (result==LowerResult::invalid) holdForReview("bad_ranges");
         if (std::abs(velocity.v)>rest_speed || std::abs(velocity.w)>rest_rate || !odoms.fresh(tick,pose_timeout) ||
             !poses.fresh(tick,pose_timeout) || dist(pos,rest_pose)>rest_pose_m || std::abs(wrap(pos.yaw-rest_pose.yaw))>rest_yaw_deg*pi/180.)
             rest_at=-1;
@@ -350,6 +377,14 @@ struct Vehicle {
             for (int i=0;i<3;i++) {
                 if (scans[i].rx>=0) j["scan_gap_s"][i]=tick-scans[i].rx;
             }
+            auto& d=j["lower_depth"];
+            d["state"]=lower.detail; d["last_failure"]=lower.last_failure;
+            d["verified_empty"]=Json::UInt64(lower.verified);
+            d["rejected"]=Json::UInt64(lower.rejected); d["missed"]=Json::UInt64(lower.missed);
+            d["pending"]=unsigned(lower.waiting.size()); d["drops"]=camera.drops();
+            d["min_bin_points"]=lower.minimum;
+            d["cloud_ms"]=lower.cloud_ms; d["peak_ms"]=lower.peak_ms;
+            d["fresh"]=!lower.invalid && scans[1].fresh(tick);
             j["id"]=id; j["state"]=state; j["reason"]=reason; j["ready"]=ready();
             j["reflections"]=Json::Int64(reflections); j["conflict_node"]=conflict_node;
             j["floor_ok"]=floor_ok; j["map_ok"]=map_ok; j["walls_ok"]=walls_ok;
