@@ -44,6 +44,7 @@ class FaultReportTests(unittest.TestCase):
         data = json.loads(cache.pack(self.report)['metadata'].tobytes())['fault_report']
         self.assertEqual(len(self.report.events), 1)
         self.assertEqual(len(data['errors']), 1)
+        self.assertEqual(data['errors'][0]['name'], '空中对齐失锁')
         self.assertEqual(data['errors'][0]['t'], 4.)
         self.assertEqual(data['errors'][0]['metrics'], event['metrics'])
         self.assertNotIn('t', event)
@@ -77,6 +78,39 @@ class FaultReportTests(unittest.TestCase):
         self.assertEqual(data['warnings'][0]['node'], 'executor')
         self.assertEqual(data['warnings'][0]['count'], 4)
         self.assertEqual([e['t'] for e in self.report.events], [7.])
+
+    def test_error_policy_version_is_independent_of_summary_schema(self):
+        for version, expected in (
+            (None, [('E01', '主定位失效'), ('E02', '飞控或估计失效'), ('E03', '空中对齐失锁')]),
+            (2, [('E01', '定位与状态估计失效'), ('E02', '飞控通信失效')]),
+        ):
+            for stored in (False, True):
+                with self.subTest(version=version, stored=stored):
+                    rows = [dict(code=c, ros=101. + i) for i, (c, _) in enumerate(expected)]
+                    flight = dict(errors=rows)
+                    if version:
+                        flight['error_policy_version'] = version
+                    if stored:
+                        flight['fault_summary'] = dict(version=1, errors=rows, warnings=[], info_events=[])
+                    report = Report(100_000_000_000, 20.)
+                    faults.attach(report, flight)
+                    data = report.fault_report
+                    self.assertEqual(data['error_policy_version'], version or 1)
+                    self.assertEqual([(row['code'], row['name']) for row in data['errors']], expected)
+                    self.assertTrue(all('name' not in row for row in rows))
+        self.assertEqual(build_fault_summary(dict(error_policy_version=2, reason='E03 residual'))['errors'], [])
+
+    def test_new_sources_share_class_but_keep_distinct_timeline_entries(self):
+        flag = dict(code='E01', source='G11', node='gateway', ros=103., reason='水平速度无效')
+        residual = dict(code='E01', source='G05', node='gateway', ros=104., reason='对齐残差超限',
+                        metrics=[dict(metric='position_residual', actual=16., limit=15., unit='cm', excess=1.)])
+        flight = dict(error_policy_version=2, errors=[flag, residual],
+                      stop_state=dict(error_code='E01', error_event=residual))
+        faults.attach(self.report, flight)
+        rows = self.report.fault_report['errors']
+        self.assertEqual([(e['source'], e['t']) for e in rows], [('G11', 3.), ('G05', 4.)])
+        self.assertEqual([e['t'] for e in self.report.events], [3., 4.])
+        self.assertEqual(rows[1]['metrics'], residual['metrics'])
 
     def test_old_evidence_requires_trip_limit_and_final_drift(self):
         summary = dict(version=1, errors=[dict(code='E10'), dict(code='E11')], warnings=[], info_events=[])

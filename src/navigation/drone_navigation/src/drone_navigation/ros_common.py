@@ -76,21 +76,25 @@ class TakeoffTransition:
             self.cleared = True
 
     def problem(self, est, est_at, ext, ext_at):
+        return self.diagnosis(est, est_at, ext, ext_at)[1]
+
+    def diagnosis(self, est, est_at, ext, ext_at):
+        """Return the review source and reason from the same freshness check."""
         if not fresh(est, est_at, 2.0):
-            return '起飞时 EKF 状态过期'
+            return 'D12', '起飞时 EKF 状态过期'
         if not fresh(ext, ext_at, 1.0):
-            return '起飞时着地状态过期'
+            return 'D10', '起飞时着地状态过期'
         if self.expired:
-            return '离地超过 2 s，const_pos 未及时清除'
+            return 'G11', '离地超过 2 s，const_pos 未及时清除'
         if not est.const_pos_mode_status_flag:
-            return ''
+            return '', ''
         if self.first_air_at is None and ext.landed_state == ext.LANDED_STATE_ON_GROUND:
-            return ''
+            return '', ''
         if (self.first_air_at is not None and not self.cleared
                 and ext.landed_state in (ext.LANDED_STATE_IN_AIR, ext.LANDED_STATE_ON_GROUND)
                 and time.monotonic() - self.first_air_at <= self.MAX_AIR_REST_S):
-            return ''
-        return '起飞时 const_pos 超出离地过渡条件'
+            return '', ''
+        return 'G11', '起飞时 const_pos 超出离地过渡条件'
 
 
 def odom_timeout(c):

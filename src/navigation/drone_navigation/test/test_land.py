@@ -718,6 +718,8 @@ class GatewayLandTests(unittest.TestCase):
         g.ext,g.ext_at=old,at;g.tick()
         self.assertEqual(g.land_state,'STOPPED')
         self.assertIn('landed status stale',g.fault)
+        self.assertEqual((g.error_code, g.error_event['source']), ('E02', 'D10'))
+        self.assertEqual(g.error_event['metrics'][0]['metric'], 'landed_gap')
 
     def test_offboard_exit_stops_the_descent_without_resuming(self):
         g = self.airborne()

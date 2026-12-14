@@ -106,9 +106,12 @@ class State:
 
     def ekf_problem(self):
         """网关真实输出要的飞控 EKF 标志（和 gateway.estimator_ok 同一套），缺哪项说哪项；都满足返回空串。"""
+        return self.ekf_diagnosis()[1]
+
+    def ekf_diagnosis(self):
         e = self.est
         if e is None or time.monotonic() - self.est_at > 2.0:
-            return '飞控 /mavros/estimator_status 2 s 没更新'
+            return 'D12', '飞控 /mavros/estimator_status 2 s 没更新'
         bad = [n for n, ok in (('姿态', e.attitude_status_flag), ('水平速度', e.velocity_horiz_status_flag),
                                ('垂直速度', e.velocity_vert_status_flag),
                                ('水平位置', e.pos_horiz_rel_status_flag or e.pos_horiz_abs_status_flag),
@@ -116,7 +119,7 @@ class State:
         why = ['%s无效' % '、'.join(bad)] if bad else []
         if e.const_pos_mode_status_flag:
             why.append('处于 const_pos（飞机静止在地面时 PX4 就报这个，起飞后消失）')
-        return '飞控 EKF %s' % '，'.join(why) if why else ''
+        return ('G11', '飞控 EKF %s' % '，'.join(why)) if why else ('', '')
 
     def resting_only(self):
         """EKF 只差 const_pos（飞机静止）：在地面待命时网关不就绪是正常的。"""

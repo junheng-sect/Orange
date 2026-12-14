@@ -7,8 +7,8 @@ localization:
   pending_state_count: 5       # P01 待配状态
   pending_cloud_count: 3       # P03 待配点云
   pairing_s: 0.08               # P01/G03 飞控配对
-  alignment_position_m: 0.15   # G04/G05 对齐残差
-  alignment_yaw_deg: 3.0       # G04/G05 对齐残差
+  alignment_position_m: 0.15   # G04 离线对齐，E01/G05 对齐残差
+  alignment_yaw_deg: 3.0       # G04 离线对齐，E01/G05 对齐残差
   alignment_pairs: 15          # G03 初始配对数
   alignment_span_s: 2.0        # G03 初始时间跨度
   alignment_scatter_m: 0.05    # G03 初始位置离散
@@ -26,7 +26,7 @@ navigation:
   status_timeout_s: 0.30       # D06 输入和网关状态
   clock_timeout_s: 0.30        # G08/G09 时钟
   owner_timeout_s: 1.5         # G07 发布权复核
-  fcu_timeout_s: 2.0           # D10/D12 飞控连接
+  fcu_timeout_s: 2.0           # E02/D10 飞控心跳，D12 估计器状态时效
   permit_timeout_s: 0.50       # G10 任务心跳
   rpc_timeout_s: 2.0           # D18 服务等待
   leg_timeout_s: 20.0          # D26 单段提醒
@@ -119,7 +119,7 @@ landing:
   press_timeout_s: 5.0         # G24 下压超时
   disarm_interval_s: 1.0       # G24 普通上锁间隔
   disarm_timeout_s: 5.0        # G24 上锁等待
-  feedback_age_s: 1.0          # G24 着地状态
+  feedback_age_s: 1.0          # E02/D10 着地状态接收时效
   low_height_m: 0.15           # G21 低慢候选高度
   low_xy_speed_mps: 0.25       # G21 水平速度
   low_vz_mps: 0.20             # G21 常规垂速

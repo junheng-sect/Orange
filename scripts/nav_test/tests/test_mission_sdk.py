@@ -454,21 +454,76 @@ class MissionSafetyTests(unittest.TestCase):
             state = nav.FullState()
             state.phase = 'ROUTE'
             clock = NS(monotonic=lambda: 20.)
-            for fcu in (NS(connected=True), NS(connected=False)):
+            for fcu in (None, NS(connected=True), NS(connected=False)):
                 state.begin(True, 'synthetic')
                 with self.assertRaises(MissionAbort):
                     nav.check_fcu_feedback(state, Mock(), fcu, 17.8, 2., clock)
                 self.assertEqual(state.error_event['code'], 'E02')
-                if fcu.connected:
+                if fcu is None:
+                    self.assertEqual(state.error_event['source'], 'D10')
+                    self.assertEqual(state.error_event['metrics'], [])
+                elif fcu.connected:
+                    self.assertEqual(state.error_event['source'], 'D10')
                     self.assertAlmostEqual(state.error_event['metrics'][0]['excess'], .2)
                 else:
+                    self.assertEqual(state.error_event['source'], 'D11')
                     self.assertEqual(state.error_event['metrics'], [])
                     self.assertIn('connected=false', state.error_event['reason'])
             state.begin(True, 'synthetic')
             fc = NS(ext_fresh=lambda: False, landed_at=18.8, p_at=19.9, v_at=19.4)
             with self.assertRaises(MissionAbort):
                 nav.check_fcu_feedback(state, fc, NS(connected=True), 19.9, 2., clock)
+            self.assertEqual((state.error_event['code'], state.error_event['source']), ('E02', 'D10'))
             self.assertEqual([v['metric'] for v in state.error_event['metrics']], ['landed_gap', 'vz_gap'])
+
+    def test_fcu_invalid_data_and_estimator_loss_have_different_sources(self):
+        h = Harness()
+        self.addCleanup(h.close)
+        s = h.state
+        s.phase = 'ROUTE'
+        h.mode, h.armed, h.landed, h.const_pos = 'OFFBOARD', True, 2, False
+        with patch.object(ros_common, 'time', h.clock):
+            for case in ('position', 'velocity', 'flag', 'const_pos', 'missing', 'stale'):
+                with self.subTest(case=case):
+                    h.publish()
+                    s.begin(True, 'synthetic')
+                    if case == 'position':
+                        h.fc.p[0] = float('nan')
+                    elif case == 'velocity':
+                        h.fc.vz = float('inf')
+                    elif case == 'flag':
+                        s.est.velocity_horiz_status_flag = False
+                        s.on_est(s.est)
+                    elif case == 'const_pos':
+                        s.est.const_pos_mode_status_flag = True
+                    elif case == 'missing':
+                        s.est = None
+                    else:
+                        s.est_at -= 2.25
+                    with self.assertRaises(MissionAbort):
+                        nav.check_fcu_feedback(s, h.fc, s.fcu, s.fcu_at, 2., h.clock)
+                    event = s.error_event
+                    expected = ('E02', 'D12') if case in ('missing', 'stale') else ('E01', 'G11')
+                    self.assertEqual((event['code'], event['source']), expected)
+                    if case == 'stale':
+                        self.assertAlmostEqual(event['metrics'][0]['excess'], .25)
+                    else:
+                        self.assertEqual(event['metrics'], [])
+                    if case == 'flag':
+                        self.assertIn('水平速度', event['reason'])
+                    s.end()
+
+    def test_gateway_disconnect_is_preserved_during_landing(self):
+        from orange_gates.events import fault_event
+        with patch.object(rospy, 'Subscriber'):
+            s = nav.FullState()
+            s.phase, s.land_requested = 'LANDING', True
+            s.begin(True, 'synthetic')
+            event = fault_event('E02', '飞控断连', 'gateway', 'D11', 5.)
+            s.on_status(String(json.dumps(dict(state='FAULT', reason=nav.EXIT_REASON, real_output=True,
+                                               error_code='E02', error_event=event))), 'gateway_status')
+            s.on_fcu(NS(connected=True, armed=True, mode='POSCTL'))
+            self.assertEqual(s.error_event, dict(event, phase='LANDING'))
 
     def test_fault_survives_cancel_and_idle_and_is_scoped_to_one_trip(self):
         from orange_gates.events import fault_event, measurement
@@ -532,9 +587,11 @@ class MissionSafetyTests(unittest.TestCase):
             journal = FlightJournal()
             journal.create(out, 'summary', 'test', False)
             self.assertNotIn('fault_summary', journal.flight)
+            self.assertEqual(journal.flight['error_policy_version'], 2)
             journal.warnings.record('D26', 'timeout', 'ROUTE', metric='leg_elapsed', actual=11., limit=10., unit='s')
             journal.flight.update(end='SUCCEEDED')
             journal.save()
+            self.assertEqual(journal.flight['fault_summary']['error_policy_version'], 2)
             self.assertEqual(set(Path(out).iterdir()), {Path(journal.flight_path), Path(journal.record_path)})
             event = json.loads(Path(journal.flight_path).read_text())['fault_summary']['warnings'][0]
             self.assertEqual((event['code'], event['source'], event['excess']), ('W01', 'D26', 1.))

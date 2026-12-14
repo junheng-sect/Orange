@@ -14,7 +14,7 @@ from .core import (Alignment, BoundaryError, LOC, brake, check_goal_bounds, clim
 from .ros_common import *
 
 from orange_gates import LIMITS, DIGEST
-from orange_gates.policy import ERRORS
+from orange_gates.policy import ERRORS, PRIMARY
 NAV, TK = LIMITS['navigation'], LIMITS['takeoff']
 LAND, ROOF = LIMITS['landing'], LIMITS['roof_landing']
 STOPPED='task stopped; prepare before next route'
@@ -200,7 +200,8 @@ class Gateway:
                     self.clear_hold_anchor()
                 else:
                     cause = '飞控断连' if not m.connected else '非预期上锁' if not m.armed else '飞行模式改变'
-                    self.fail('OFFBOARD exited; explicit prepare/start required', 'E07', source='D15',
+                    source = 'D15' if m.connected else 'D11'
+                    self.fail('OFFBOARD exited; explicit prepare/start required', PRIMARY[source], source=source,
                               mode_exit=m.connected and m.armed,
                               detail='%s，原模式 OFFBOARD，当前模式 %s，连接=%s，解锁=%s' %
                                      (cause, m.mode or '未知', m.connected, m.armed))
@@ -468,6 +469,7 @@ class Gateway:
     def on_pair(self,o,p):
         with self.lock:
             metrics = ()
+            pp = None
             try:
                 if o.header.frame_id!='drone_odom' or p.header.frame_id!='px4_map' or p.child_frame_id!='drone_base':raise ValueError('alignment frames')
                 if not fresh(o,time.monotonic(),self.odom_age) or not fresh(p,time.monotonic(),self.odom_age):
@@ -485,11 +487,11 @@ class Gateway:
                 elif not self.alignment.check(po,ao,pp,ap):
                     if not (self.state and not self.state.armed and self.on_ground() and not self.prepared):
                         distance, angle = self.alignment.residuals(po, ao, pp, ap)
-                        self.fail('LIO/PX4 frame residual', 'E03', [
+                        self.fail('LIO/PX4 frame residual', 'E01', [
                             measurement('position_residual', '三维位置残差', distance * 100,
                                         LOC['alignment_position_m'] * 100, 'cm'),
                             measurement('yaw_residual', '航向残差', math.degrees(angle),
-                                        LOC['alignment_yaw_deg'], '°')], 'G05')
+                                        LOC['alignment_yaw_deg'], '°')], 'G05', detail='LIO/PX4 对齐残差超限')
                         self.prepared = False
                     self.alignment = Alignment()
                 if self.land_state == 'DESCENDING' and self.fast_press is not None:
@@ -498,7 +500,11 @@ class Gateway:
                                             self.land_target_z <= self.ground_z)
             except Exception as e:
                 if self.prepared:
-                    self.fail(str(e), 'E03', metrics, 'G05')
+                    # Diagnose only a rejected pair. Keep frame/time checks ahead of numeric checks.
+                    if pp is not None and not np.isfinite(pp).all():
+                        self.fail(str(e), 'E01', metrics, 'G11', detail='PX4 局部位置含非有限值')
+                    else:
+                        self.fail(str(e), 'E01', metrics, 'G05', detail='LIO/PX4 配对或对齐异常，' + str(e))
                     self.prepared = False
                 self.alignment=Alignment()
     def clear_hold_anchor(self):
@@ -976,10 +982,14 @@ class Gateway:
     def _fail_estimate(self):
         metrics = []
         e = self.est
+        source = 'G11'
         if not fresh(self.px, self.px_at, self.odom_age):
-            why = 'PX4 局部里程计缺失或时间无效'
-            metrics = age_metrics(self.px, self.px_at, 'px4', 'PX4 里程计', self.odom_age)
+            # self.px advances only on a synchronized pair, not every MAVROS message.
+            source = 'G05'
+            why = 'LIO/PX4 配对里程计缺失或时间无效'
+            metrics = age_metrics(self.px, self.px_at, 'px4', '配对 PX4 里程计', self.odom_age)
         elif not fresh(e, self.est_at, 2.):
+            source = 'D12'
             why = 'PX4 估计器状态缺失或时间无效'
             metrics = age_metrics(e, self.est_at, 'estimator', '估计器', 2.)
         else:
@@ -992,15 +1002,18 @@ class Gateway:
                 why = 'PX4 估计无效，' + '、'.join(missing) + '标志未通过'
             elif self.takeoff_transition is not None and self.climb is not None:
                 transition = self.takeoff_transition
-                why = transition.problem(e, self.est_at, self.ext, self.ext_at)
-                if not fresh(self.ext, self.ext_at, 1.):
+                transition_source, why = transition.diagnosis(e, self.est_at, self.ext, self.ext_at)
+                source = transition_source or source
+                if source == 'D10':
                     metrics = age_metrics(self.ext, self.ext_at, 'landed', '着地反馈', 1.)
+                elif source == 'D12':
+                    metrics = age_metrics(e, self.est_at, 'estimator', '估计器', 2.)
                 elif transition.first_air_at is not None:
                     metrics = [measurement('air_const_pos', '离地后等待退出 const_pos',
                                            time.monotonic()-transition.first_air_at, transition.MAX_AIR_REST_S, 's')]
             else:
                 why = 'PX4 仍处于 const_pos，当前阶段不满足静止估计豁免条件'
-        self.fail('PX4 local estimate unavailable', 'E02', metrics, 'G11', detail=why)
+        self.fail('PX4 local estimate unavailable', PRIMARY[source], metrics, source, detail=why)
 
     def _command_age(self):
         if self.cmd is None:
@@ -1055,10 +1068,10 @@ class Gateway:
                                     NAV['command_timeout_s'], 's')], 'G14')
                 if not pxok:self._fail_estimate()
                 if self.land_state in LAND_ACTIVE and (self.ext is None or wall-self.ext_at>=LAND['feedback_age_s']):
-                    self.fail('PX4 landed status stale during landing', 'E09',
+                    self.fail('PX4 landed status stale during landing', 'E02',
                               [measurement('landed_gap', '着地状态接收间隔', wall-self.ext_at,
                                            LAND['feedback_age_s'], 's', strict=True)] if self.ext is not None else [],
-                              'G24', detail='下降期间着地状态过期' if self.ext is not None else '未收到飞控着地状态')
+                              'D10', detail='下降期间着地状态过期' if self.ext is not None else '未收到飞控着地状态')
                 # Takeoff ends when PX4 leaves the ground; still landed 3 s after the climb means it never lifted.
                 if self.takeoff_mode and self.climb_end is not None and not self.fault:
                     if self.ext is not None and wall-self.ext_at<1. and not self.on_ground():self.takeoff_mode=False;self.takeoff_state='DONE'

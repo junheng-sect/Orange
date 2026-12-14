@@ -5,7 +5,8 @@ from threading import Lock
 import time
 
 from . import LIMITS
-from .policy import ERRORS, WARNS, INFOS, INFO_BY_SOURCE, error_event, normalize_warn_code
+from .policy import (ERROR_POLICY_VERSION, WARNS, INFOS, INFO_BY_SOURCE, error_event,
+                     normalize_warn_code, review_error_names)
 
 
 def _number(value):
@@ -36,7 +37,8 @@ def fault_event(code, reason, node, source, ros, metrics=(), *, wall=None):
 
 def format_error(event):
     reason = event.get('reason') or event.get('first_message', '')
-    parts = ['[ERROR][%s] %s · %s' % (event['code'], event['name'], reason)]
+    label = '/'.join(filter(None, (event['code'], event.get('source'))))
+    parts = ['[ERROR][%s] %s · %s' % (label, event['name'], reason)]
     for item in event.get('metrics', ()):
         def display(value):
             if _number(value):
@@ -148,32 +150,42 @@ def _row(item, code, name, source='', node=''):
     return row
 
 
-def _collect_error(errors, item, code, source, node):
+def _collect_error(entries, item, code, name, source, node, snapshot):
     """Coalesce a propagated fault and its text-only stop snapshot, not unrelated trips/times."""
-    row = _row(item, code, ERRORS[code][0], source, node)
+    row = _row(item, code, name, source, node)
     metrics = _rows(item.get('metrics'))
     if not metrics and item.get('metric'):
         metrics = [measurement(item['metric'], item.get('label'), item.get('actual'),
                                item.get('limit'), item.get('unit', ''), minimum=item.get('minimum', False))]
-    when = row.get('ros') or row.get('first_wall')
-    for old in errors:
+    for i, (old, old_snapshot) in enumerate(entries):
         if old['code'] != code:
             continue
-        # Forwarded executor events retain their original node and trigger stamps.
-        old_when = old.get('ros') or old.get('first_wall')
-        if metrics and old.get('metrics') and when and old_when and when != old_when:
-            continue
-        if (metrics and not old.get('metrics')) or (node and not old.get('node') and not old.get('metrics')):
+        # Forwarding preserves the trigger identity even for state faults without metrics.
+        # A bare stop code or handover is a snapshot, not a second trigger.
+        if not snapshot and not old_snapshot:
+            if any(row[k] and old[k] and row[k] != old[k] for k in ('source', 'node')):
+                continue
+            when = row.get('ros') or row.get('first_ros')
+            old_when = old.get('ros') or old.get('first_ros')
+            if when and old_when and when != old_when:
+                continue
+            if row['first_wall'] and old['first_wall'] and row['first_wall'] != old['first_wall']:
+                continue
+        richer = not old.get('metrics') and (metrics or (node and not old['node']))
+        if not snapshot and (old_snapshot or richer):
             # A guard may have synthesized a later ROS timestamp when handling the stop.
             # If the actual trigger has only wall time, use that rather than the guard timestamp.
             if row.get('first_wall') and not row.get('ros') and not row.get('first_ros'):
                 old.pop('first_ros', None)
                 old.pop('ros', None)
             old.update({k: v for k, v in row.items() if v is not None and v != ''})
+            entries[i] = (old, False)
+        if not snapshot and source and not old['source']:
+            old['source'] = source
         row = old
         break
     else:
-        errors.append(row)
+        entries.append((row, snapshot))
     if metrics:
         saved = row.setdefault('metrics', [])
         for metric in metrics:
@@ -188,31 +200,32 @@ def _collect_error(errors, item, code, source, node):
 
 def build_fault_summary(flight):
     """Normalize a final or legacy flight record without changing the original."""
+    policy_version = flight.get('error_policy_version', 1)
+    names = review_error_names(policy_version)
     end, reason = flight.get('end', ''), flight.get('reason', '')
     handover = flight.get('handover') or {}
     first = flight.get('first_fault') or {}
     stop = flight.get('stop_state') or {}
-    errors, warnings, infos = [], [], []
+    entries, warnings, infos = [], [], []
     first_reason = first.get('reason') if isinstance(first, dict) else str(first)
     seen = {}
     phases = _rows(flight.get('phases'))
     last_phase = phases[-1].get('phase', '') if phases else ''
 
-    def collect(item, node=''):
+    def collect(item, node='', *, snapshot=False):
         code = item.get('code') or item.get('error_code') or ''
         source = item.get('source') or ''
         node = item.get('node') or node
         if not code:
             # Only an explicit E-code prefix is authoritative in legacy text.
+            snapshot = True
             code = str(item.get('reason', '')).partition(' ')[0]
-            if code not in ERRORS:
+            if code not in names:
                 return
-        if code in ERRORS:
+        if code in names:
             item = dict(item, message=item.get('message') or item.get('reason') or reason)
             item.setdefault('phase', last_phase)
-            if not item.get('wall') and not item.get('first_wall') and not item.get('ros'):
-                item['wall'] = flight.get('end_wall')
-            _collect_error(errors, item, code, source, node)
+            _collect_error(entries, item, code, names[code], source, node, snapshot)
             return
         elif code in INFOS or code in INFO_BY_SOURCE:
             if code in INFO_BY_SOURCE:
@@ -238,7 +251,7 @@ def build_fault_summary(flight):
     for group in (first, flight.get('roof_recovery_error'), flight.get('car_clearance_stop'),
                   handover, flight.get('errors'), flight.get('error')):
         for item in _rows(group):
-            collect(item)
+            collect(item, snapshot=group is handover)
     if reason:
         collect(dict(reason=reason))
     if isinstance(stop, dict):
@@ -253,10 +266,10 @@ def build_fault_summary(flight):
                 requested_exit = True
             else:
                 collect(event)
-        if stop.get('error_code') in ERRORS and not (requested_exit and stop['error_code'] == 'E07'):
-            collect(dict(code=stop['error_code'], reason=reason, phase=stop.get('phase') or last_phase))
-    if flight.get('error_code') in ERRORS:
-        collect(dict(code=flight['error_code'], reason=reason))
+        if stop.get('error_code') in names and not (requested_exit and stop['error_code'] == 'E07'):
+            collect(dict(code=stop['error_code'], reason=reason, phase=stop.get('phase') or last_phase), snapshot=True)
+    if flight.get('error_code') in names:
+        collect(dict(code=flight['error_code'], reason=reason), snapshot=True)
     for item in _rows(flight.get('info_events')):
         collect(item)
     for item in _rows(flight.get('manual_events')):
@@ -283,6 +296,10 @@ def build_fault_summary(flight):
                          message='车顶慢降第 %d 次重试' % i, metric='xy_error',
                          actual=1000 * error if _number(error) else None, unit='mm',
                          wall=previous.get('drift_wall') or attempt.get('start_wall')))
+    errors = [row for row, _ in entries]
+    for row in errors:
+        if not (row['first_wall'] or row.get('ros') or row.get('first_ros')):
+            row['first_wall'] = row['last_wall'] = flight.get('end_wall')
     warnings.sort(key=lambda e: e['code'])
     manual = [e for e in infos if e['code'] == 'I02']
     retries = sum(e['count'] for e in infos if e['code'] == 'I03')
@@ -292,7 +309,8 @@ def build_fault_summary(flight):
                   '未记录结构化故障或告警，请结合任务终态和原始记录核对' if not errors and not warnings else '')
     # A gateway or executor callback may supply the only phase in legacy runners.
     first_phase = first.get('phase') if isinstance(first, dict) else ''
-    return dict(version=1, end=end, reason=reason, first_phase=first_phase or (errors[0].get('phase', '') if errors else ''),
+    return dict(version=1, error_policy_version=policy_version, end=end, reason=reason,
+                first_phase=first_phase or (errors[0].get('phase', '') if errors else ''),
                 first_reason=first_reason or
                 (errors[0]['first_message'] if errors else reason), handover=handover,
                 errors=errors, warnings=warnings, info_events=infos, manual_events=manual,
@@ -349,6 +367,7 @@ def capture_node_warnings(flight, get_status):
 
 
 def update_journal(flight, tracker):
+    flight['error_policy_version'] = ERROR_POLICY_VERSION
     flight['warnings'] = tracker.summary()
     flight['warn_count'] = sum(e['count'] for e in flight['warnings'])
     if flight.get('end') and flight['end'] != 'RUNNING':

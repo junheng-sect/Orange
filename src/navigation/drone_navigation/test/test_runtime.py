@@ -196,7 +196,7 @@ class RuntimeTests(unittest.TestCase):
                 self.assertFalse(g.prepared)
                 g.tick()
                 data = json.loads(g.stat.publish.call_args[0][0].data)
-                self.assertEqual(data['error_code'], 'E03')
+                self.assertEqual((data['error_code'], data['error_event']['source']), ('E01', 'G05'))
                 pos, yaw = data['error_event']['metrics']
                 self.assertAlmostEqual(pos['actual'], x * 100)
                 self.assertAlmostEqual(pos['excess'], max(0., x * 100 - 15))
@@ -208,11 +208,32 @@ class RuntimeTests(unittest.TestCase):
         o.header.frame_id, p.header.frame_id, p.child_frame_id = 'drone_odom', 'px4_map', 'drone_base'
         o.header.stamp -= rospy.Duration(.8)
         g.on_pair(o, p)
-        self.assertEqual(g.error_code, 'E03')
+        self.assertEqual((g.error_code, g.error_event['source']), ('E01', 'G05'))
         lio, px = g.error_event['metrics']
         self.assertAlmostEqual(lio['actual'], .8)
         self.assertAlmostEqual(lio['excess'], .8 - g.odom_age)
         self.assertAlmostEqual(px['excess'], 0.)
+
+    def test_rejected_pair_distinguishes_timestamp_from_invalid_px4_position(self):
+        for invalid_position in (True, False):
+            g = self.gateway()
+            self.now += .01
+            o, p = self.odom(), self.odom()
+            o.header.frame_id, p.header.frame_id, p.child_frame_id = 'drone_odom', 'px4_map', 'drone_base'
+            if invalid_position:
+                p.pose.pose.position.x = float('nan')
+            else:
+                p.header.stamp = g.px.header.stamp
+            g.on_pair(o, p)
+            self.assertFalse(g.prepared)
+            self.assertEqual(g.error_code, 'E01')
+            if invalid_position:
+                self.assertEqual(g.error_event['source'], 'G11')
+                self.assertIn('非有限', g.error_event['reason'])
+                self.assertEqual(g.error_event['metrics'], [])
+            else:
+                self.assertEqual(g.error_event['source'], 'G05')
+                self.assertEqual(g.error_event['metrics'][0]['metric'], 'px4_rollback')
 
     def test_invalid_commands_preserve_limits_and_nonfinite_reason(self):
         for follow in (False, True):
@@ -434,16 +455,34 @@ class RuntimeTests(unittest.TestCase):
         g = self.gateway()
         g.est.velocity_vert_status_flag = False
         g.tick()
-        self.assertEqual(g.error_code, 'E02')
+        self.assertEqual((g.error_code, g.error_event['source']), ('E01', 'G11'))
         self.assertIn('垂直速度', g.error_event['reason'])
         self.assertEqual(g.error_event['metrics'], [])
         g = self.gateway()
         g.est_at -= 2.7
         g.tick()
+        self.assertEqual((g.error_code, g.error_event['source']), ('E02', 'D12'))
         self.assertAlmostEqual(g.error_event['metrics'][0]['excess'], .7)
+        g = self.gateway()
+        g.est = None
+        g.tick()
+        self.assertEqual((g.error_code, g.error_event['source']), ('E02', 'D12'))
+        self.assertEqual(g.error_event['metrics'][0]['actual'], '未收到消息')
+        g = self.gateway()
+        g.px_at -= g.odom_age + .1
+        g.tick()
+        self.assertEqual((g.error_code, g.error_event['source']), ('E01', 'G05'))
+        self.assertIn('配对', g.error_event['reason'])
+        g = self.running_gateway(np.eye(3), np.zeros(3))
+        g.on_state(State(connected=False, armed=True, mode='OFFBOARD'))
+        self.assertEqual((g.error_code, g.error_event['source']), ('E02', 'D11'))
+        self.assertFalse(g.prepared)
+        self.assertFalse(g.error_event.get('mode_exit'))
+        g.on_state(State(connected=True, armed=True, mode='POSCTL'))
+        self.assertEqual(g.error_code, 'E02')
         g = self.running_gateway(np.eye(3), np.zeros(3))
         g.on_state(State(connected=True, armed=True, mode='POSCTL'))
-        self.assertEqual(g.error_code, 'E07')
+        self.assertEqual((g.error_code, g.error_event['source']), ('E07', 'D15'))
         self.assertIn('POSCTL', g.error_event['reason'])
         g = self.gateway()
         g.owners_ok, g.competitors = False, ['/second_publisher']

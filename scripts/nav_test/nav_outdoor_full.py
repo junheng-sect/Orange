@@ -99,6 +99,7 @@ from std_srvs.srv import Trigger
 from traj_utils.srv import CheckTrajectory
 from drone_navigation.msg import ExecuteRouteAction
 from drone_navigation.core import heading, wrap, check_goal_bounds
+from drone_navigation.ros_common import age_metrics
 from nav_forward import State, path_of, say
 from nav_square import SquareState, SquareRunner, Stopped, STOP_REASON
 from nav_global import GlobalRunner
@@ -106,7 +107,7 @@ from nav_land import EXT_TIMEOUT, FEEDBACK_TIMEOUT, Fc, precheck
 from orange_gates import snapshot as threshold_snapshot
 from orange_gates.events import (WarnTracker, capture_node_warnings, fault_event, format_error, format_warning,
                                  measurement, update_journal, record_info)
-from orange_gates.policy import AIRBORNE
+from orange_gates.policy import AIRBORNE, PRIMARY
 from drone_flight_skills.runtime import FullFlightAdapter
 
 
@@ -134,12 +135,13 @@ def odometry_problem(state, pose):
 
 def check_fcu_feedback(state, fc, fcu, fcu_at, timeout, clock):
     if fcu is None or clock.monotonic() - fcu_at >= timeout or not fcu.connected:
-        if fcu is None or not fcu.connected:
-            reason = '飞控状态断流或连接断开，' + ('未收到心跳' if fcu is None else 'connected=false')
-            raise Stopped(flight_problem(state, 'E02', 'D11', reason))
-        raise Stopped(flight_problem(state, 'E02', 'D10', '飞控状态断流或连接断开，心跳过期', [
+        if fcu is None:
+            raise Stopped(flight_problem(state, 'E02', 'D10', '未收到飞控心跳'))
+        if not fcu.connected:
+            raise Stopped(flight_problem(state, 'E02', 'D11', '飞控连接断开，connected=false'))
+        raise Stopped(flight_problem(state, 'E02', 'D10', '飞控心跳过期', [
             measurement('fcu_gap', '飞控心跳间隔', clock.monotonic()-fcu_at, timeout, 's', strict=True)]))
-    if not fc.ext_fresh() or fc.pos() is None or fc.descent() is None:
+    if not fc.ext_fresh() or (pos := fc.pos()) is None or (descent := fc.descent()) is None:
         now = clock.monotonic()
         missing, readings = [], []
         for key, label, received, limit in (
@@ -153,13 +155,12 @@ def check_fcu_feedback(state, fc, fcu, fcu_at, timeout, clock):
                 readings.append(measurement(key + '_gap', label + '接收间隔', now-received, limit, 's', strict=True))
         reason = '飞控着地/位置/速度状态断流' + ('，' + '、'.join(missing) if missing else '')
         raise Stopped(flight_problem(state, 'E02', 'D10', reason, readings))
-    pos = fc.pos()
-    if not np.isfinite(pos).all() or not math.isfinite(fc.descent()):
+    if not np.isfinite(pos).all() or not math.isfinite(descent):
         invalid = '局部位置' if not np.isfinite(pos).all() else '垂直速度'
-        raise Stopped(flight_problem(state, 'E02', 'D11', '飞控位置/速度数值无效，' + invalid + '含非有限值'))
-    why = state.ekf_problem()
+        raise Stopped(flight_problem(state, 'E01', 'G11', '飞控位置/速度数值无效，' + invalid + '含非有限值'))
+    why = state.estimator_fault()
     if why:
-        raise Stopped(state.estimator_fault(why))
+        raise Stopped(why)
 
 
 class FullState(SquareState):
@@ -180,17 +181,20 @@ class FullState(SquareState):
     def odometry_problem(self, pose):
         return odometry_problem(self, pose)
 
-    def estimator_fault(self, why):
-        metrics = []
-        source = 'D11'
-        if self.est is None or time.monotonic() - self.est_at > 2.:
-            source = 'D12'
-            if self.est is not None:
-                metrics.append(measurement('estimator_gap', '估计器状态接收间隔',
-                                           time.monotonic()-self.est_at, 2., 's'))
-            else:
-                why += '，未收到估计器状态'
-        return flight_problem(self, 'E02', source, why, metrics)
+    def estimator_fault(self):
+        with self.lock:
+            source, why = self._ekf_diagnosis()
+            if not why:
+                return ''
+            metrics = []
+            if source == 'D12':
+                if self.est is None:
+                    why += '，未收到估计器状态'
+                else:
+                    metrics = age_metrics(self.est, self.est_at, 'estimator', '估计器状态', 2.)
+            elif source == 'D10':
+                metrics = age_metrics(self.fc.ext, self.fc.landed_at, 'landed', '着地反馈', EXT_TIMEOUT)
+            return flight_problem(self, PRIMARY[source], source, why, metrics)
 
     def on_fcu(self, m):
         with self.lock:
@@ -234,28 +238,28 @@ class FullState(SquareState):
             if self.phase == 'WAIT_ARM' and self.arm_at is not None and not m.armed:
                 self.stop('解锁后又上锁，本轮终止')
 
-    def ekf_problem(self):
+    def ekf_diagnosis(self):
         with self.lock:
-            return self._ekf_problem()
+            return self._ekf_diagnosis()
 
-    def _ekf_problem(self):
-        why = State.ekf_problem(self)
+    def _ekf_diagnosis(self):
+        source, why = super().ekf_diagnosis()
         ground = self.fc is not None and self.fc.on_ground()
         ground_phase = self.phase in ('STARTUP', 'PREFLIGHT', 'WAIT_ARM', 'COUNTDOWN',
                                       'OFFBOARD_ENTRY', 'TAKEOFF', 'LAND_REQUEST', 'LANDING')
         const_only = why == '飞控 EKF 处于 const_pos（飞机静止在地面时 PX4 就报这个，起飞后消失）'
         if self.phase == 'TAKEOFF' and self.fc is not None and self.fc.takeoff_transition is not None:
             if why and not const_only:
-                return why
-            return self.fc.takeoff_transition.problem(self.est, self.est_at, self.fc.ext, self.fc.landed_at)
+                return source, why
+            return self.fc.takeoff_transition.diagnosis(self.est, self.est_at, self.fc.ext, self.fc.landed_at)
         if ground and ground_phase and const_only:
-            return ''
+            return '', ''
         # PX4 raises const_pos a moment before its landed state flips at touchdown: within 5 cm of the
         # recorded ground reference during the descent this is the ground, not an estimate fault.
         h = self.fc.agl() if self.fc is not None else None
         if const_only and self.phase in ('LAND_REQUEST', 'LANDING') and h is not None and h <= .05:
-            return ''
-        return why
+            return '', ''
+        return source, why
 
     def on_est(self, m):
         with self.lock:
@@ -263,9 +267,9 @@ class FullState(SquareState):
             if self.phase == 'TAKEOFF' and self.fc is not None and self.fc.takeoff_transition is not None:
                 self.fc.takeoff_transition.on_estimator(m)
             if self.monitor and self.real:
-                why = self.ekf_problem()
+                why = self.estimator_fault()
                 if why:
-                    self.stop(self.estimator_fault(why))
+                    self.stop(why)
 
     def begin(self, real, map_id):
         with self.lock:
@@ -312,6 +316,9 @@ class FullState(SquareState):
                 if not (normal or normal_exit or resting):
                     self._latch_error(d)
                     self.stop('网关故障：' + reason)
+                elif self.in_flight() and d.get('error_code') == 'E02':
+                    # The landing mode-exit exemption must not hide a recorded disconnect.
+                    self._latch_error(d)
             if self.monitor and d.get('real_output') is not self.real:
                 self.stop('网关输出模式改变')
 

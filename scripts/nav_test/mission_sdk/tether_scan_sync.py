@@ -1,5 +1,6 @@
 """Two parked shelf scans with one interlocked, shelf-facing roof transfer."""
 from orange_gates import LIMITS, snapshot
+from orange_gates.policy import ERROR_POLICY_VERSION
 from orange_gates.events import ClearanceStop, build_fault_summary, clearance_event, format_error, format_warning
 from argparse import Namespace
 from functools import partial
@@ -378,7 +379,8 @@ def run_car_only(args):
         out = Path(trip_directory(args.out, 'tether_test7_car'))
         car = CarSkill.from_base(args.frames, task_id='tether_test7_car', prepared_motion=True)
         log = dict(track_id=route.TRACK_ID, grid_sha256=route.GRID['sha256'], start_wall=time.time(),
-                   stages=[], end='ABORTED', thresholds=snapshot(), pnc_mode='car')
+                   stages=[], end='ABORTED', thresholds=snapshot(), pnc_mode='car',
+                   error_policy_version=ERROR_POLICY_VERSION)
 
         def guard():
             if rospy.is_shutdown():

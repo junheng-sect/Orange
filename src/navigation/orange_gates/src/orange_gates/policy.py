@@ -1,22 +1,32 @@
 """Review IDs index observations. Only the confirmed event can identify an error."""
 from types import MappingProxyType
 
+ERROR_POLICY_VERSION = 2
+
 # title, confirmed evidence, response, original review IDs
 ERRORS = MappingProxyType({
-    'E01': ('主定位失效', 'FAST-LIO 位姿无效、断流、跳变或时间回退', '停止依赖失效定位的自动运动', 'P02 P05 L02 L05'),
-    'E02': ('飞控或估计失效', '飞行中飞控断连、PX4 局部估计不可用', '拒绝使用失效估计', 'D10 D11 D12 G11'),
-    'E03': ('空中对齐失锁', '飞行中 LIO 与 PX4 对齐残差超限', '撤销失效的坐标对齐', 'G05'),
+    'E01': ('定位与状态估计失效', '定位无效、PX4 估计无效或 LIO/PX4 配对、对齐异常',
+            '停止依赖失效估计的自动运动，对齐失效时撤销对齐', 'P02 P05 L02 L05 G05 G11'),
+    'E02': ('飞控通信失效', '飞控明确断连、心跳或必要反馈缺失、过期',
+            '停止自动任务，现场核实飞控实际状态', 'D10 D11 D12'),
     'E04': ('飞行路径或高度越界', '执行路径占据、越界或超出室内限高', '阻止危险航段', 'P14 F17 F27'),
     'E05': ('避障不可用', 'EGO 紧急制动、规划心跳或空中避障点云失效', '制动并停止自动运动', 'P04 P15 P23'),
     'E06': ('控制参考非法', '非有限指令、动力学超限、轨迹瞬跳', '拒绝危险指令', 'G13 P25 P26'),
-    'E07': ('控制权丢失', '非预期退出 OFFBOARD 或真实竞争发布者', '让权，不自动抢回', 'D15 G06'),
+    'E07': ('控制权丢失', '连接正常时非预期退出 OFFBOARD 或真实竞争发布者', '让权，不自动抢回', 'D15 G06'),
     'E08': ('控制流失效', '所需控制指令断流或 ROS 时钟异常', '制动，拒绝失效指令', 'G08 G09 G14'),
-    'E09': ('触地异常', '触地反馈失效、下钻或下压超出物理限制', '停止异常下降，禁止自动复飞', 'G23 G24'),
+    'E09': ('触地异常', '下钻、下压异常或触地、上锁确认超时', '停止异常下降，禁止自动复飞', 'G23 G24'),
     'E10': ('小车碰撞风险', '小车或载机扫掠体命中障碍或越界', '急停并确认车况，飞机受控等待接管', 'M10 F03'),
     'E11': ('车顶偏心恢复失败', '偏心且无法安全恢复，或重试用尽', '暂停下降，允许悬停时维持监护等接管', 'F30 S05 S08 S10'),
 })
+# Only for offline reconstruction. Retired codes must never authorize a runtime abort.
+ERROR_NAMES = MappingProxyType({code: entry[0] for code, entry in ERRORS.items()})
+LEGACY_ERROR_NAMES = MappingProxyType(dict(ERROR_NAMES, E01='主定位失效', E02='飞控或估计失效', E03='空中对齐失锁'))
 PRIMARY = {source: code for code, (_, _, _, ids) in ERRORS.items() for source in ids.split()}
 AIRBORNE = frozenset(('TAKEOFF', 'ROUTE', 'HOVER', 'LAND_REQUEST', 'LANDING'))
+
+
+def review_error_names(policy_version):
+    return LEGACY_ERROR_NAMES if policy_version == 1 else ERROR_NAMES
 
 
 # Shared by track_lap and scan_transfer. Only explicit faults in the active session.

@@ -56,12 +56,16 @@ def _historical_readings(flight, row):
 def attach(report, flight):
     if not isinstance(flight, dict) or not flight:
         return
+    from src.navigation.orange_gates.src.orange_gates.policy import review_error_names
+
     summary = flight.get('fault_summary')
     if not (isinstance(summary, dict) and summary.get('version') == 1
             and all(isinstance(summary.get(key), list) for key in ('errors', 'warnings', 'info_events'))):
         from src.navigation.orange_gates.src.orange_gates.events import build_fault_summary
         summary = build_fault_summary(flight)
-    report.fault_report = dict(summary)
+    policy_version = summary.get('error_policy_version', flight.get('error_policy_version', 1))
+    names = review_error_names(policy_version)
+    report.fault_report = dict(summary, error_policy_version=policy_version)
     for key, level in (('errors', 'error'), ('warnings', 'warn'), ('info_events', 'info')):
         rows = []
         for item in summary[key]:
@@ -69,6 +73,8 @@ def attach(report, flight):
                 continue
             if level == "error":
                 item = _historical_readings(flight, item)
+                if not item.get('name') and item.get('code') in names:
+                    item = dict(item, name=names[item['code']])
             t = _time(report, item)
             rows.append(dict(item, t=t))
             if t is None or item.get('code') == 'I01':

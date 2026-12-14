@@ -49,7 +49,7 @@ class LimitsTest(unittest.TestCase):
         lengths = dict(A=18, D=29, F=32, G=24, J=18, L=25, M=29, O=8, P=26, S=27, X=21)
         ids = {f'{prefix}{i:02}' for prefix, n in lengths.items() for i in range(1, n + 1)}
         self.assertEqual(len(ids), 257)
-        self.assertEqual([len(g) for g in (ERRORS, WARNS, INFOS)], [11, 5, 3])
+        self.assertEqual([len(g) for g in (ERRORS, WARNS, INFOS)], [10, 5, 3])
         assigned = []
         for group, expected in ((ERRORS, 31), (WARNS, 65), (INFOS, 18)):
             entries = [(k, src) for k, values in group.items() for src in values[-1].split()]
@@ -68,8 +68,24 @@ class LimitsTest(unittest.TestCase):
     def test_only_registered_errors_can_request_abort(self):
         for code in ERRORS:
             self.assertTrue(can_abort(code))
-        for code in [*WARNS, *INFOS, *OFFLINE_METRICS, 'F01', 'F13', 'F18', 'M21', 'F27', 'E99', None]:
+        for code in [*WARNS, *INFOS, *OFFLINE_METRICS, 'F01', 'F13', 'F18', 'M21', 'F27', 'E03', 'E99', None]:
             self.assertFalse(can_abort(code), code)
+        with self.assertRaises(ValueError):
+            fault_event('E03', 'retired', 'gateway', 'G05', 1.)
+
+    def test_estimation_and_fcu_communication_sources(self):
+        self.assertEqual(set(ERRORS), {'E%02d' % n for n in range(1, 12) if n != 3})
+        for code, title, sources in (
+            ('E01', '定位与状态估计失效', 'P02 P05 L02 L05 G05 G11'),
+            ('E02', '飞控通信失效', 'D10 D11 D12'),
+        ):
+            for source in sources.split():
+                self.assertEqual(review_level(source), code)
+                event = fault_event(code, '实际原因', 'gateway', source, 1.)
+                self.assertEqual(format_error(event), '[ERROR][%s/%s] %s · 实际原因' % (code, source, title))
+        self.assertEqual((review_level('D15'), review_level('G24')), ('E07', 'E09'))
+        self.assertEqual(format_error(dict(code='E01', name='主定位失效', first_message='旧记录')),
+                         '[ERROR][E01] 主定位失效 · 旧记录')
 
     def test_removed_inactive_limits(self):
         self.assertTrue({'hover_xy_m', 'hover_speed_mps', 'cruise_yaw_deg'}.isdisjoint(LIMITS['follow']))
@@ -125,6 +141,31 @@ class LimitsTest(unittest.TestCase):
         self.assertEqual([m['metric'] for m in rows[0]['metrics']], ['position', 'yaw'])
         self.assertAlmostEqual(rows[0]['metrics'][1]['excess'], 1.2)
         self.assertNotIn('excess', yaw)
+
+    def test_same_class_preserves_sources_and_state_only_triggers(self):
+        first = fault_event('E01', '定位过期', 'inputs', 'P05', 5., wall=100.)
+        flag = fault_event('E01', '速度无效', 'gateway', 'G11', 5., wall=100.)
+        later = dict(flag, ros=6., wall=101., reason='姿态无效')
+        jump = fault_event('E01', '定位跳变', 'inputs', 'P02', 7.,
+                           [measurement('jump', '位移', .30, .28, 'm')], wall=102.)
+        flight = dict(error_policy_version=2, first_fault=dict(phase='ROUTE', error_event=first),
+                      errors=[first, flag, later, jump], stop_state=dict(error_event=jump, error_code='E01'),
+                      reason='E01 任务终止', end_wall=110.)
+        summary = build_fault_summary(flight)
+        self.assertEqual(summary['first_reason'], '定位过期')
+        self.assertEqual([(e['source'], e['ros'], e['first_message']) for e in summary['errors']],
+                         [('P05', 5., '定位过期'), ('G11', 5., '速度无效'), ('G11', 6., '姿态无效'),
+                          ('P02', 7., '定位跳变')])
+        self.assertAlmostEqual(summary['errors'][-1]['excess'], .02)
+
+    def test_explicit_trigger_times_survive_unstamped_stop_and_frozen_ros_clock(self):
+        first = dict(code='E02', reason='心跳过期', ros=5., wall=100.)
+        second = dict(first, reason='断连', wall=102.)
+        flight = dict(error_policy_version=2, errors=[first, second, second],
+                      reason='E02 终止', stop_state=dict(error_code='E02'), end_wall=104.)
+        rows = build_fault_summary(flight)['errors']
+        self.assertEqual([(r['first_wall'], r['first_message']) for r in rows],
+                         [(100., '心跳过期'), (102., '断连')])
 
     def test_signed_clearance_and_invalid_values(self):
         values = [measurement('gap', '净距', -.02, .1, 'm', minimum=True),
