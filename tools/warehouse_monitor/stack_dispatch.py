@@ -144,11 +144,13 @@ class StackManager:
         self.last_error = str(response.get("error") or "")
 
     def pnc(self, body):
-        if (not isinstance(body, dict) or set(body) != {"operation", "taskId", "confirmed"}
-                or body.get("taskId") not in ("tether_test6", "tether_test7") or body.get("confirmed") is not True
-                or body.get("operation") not in ("full", "laser", "car", "release")):
-            raise ValueError("请在 test6 或 test7 页面确认 OrangePNC 地面操作")
-        return self._call_mutation("stack_pnc", dict(operation=body["operation"]))
+        if (not isinstance(body, dict) or set(body) != {"operation", "expected", "confirmed"}
+                or body["confirmed"] is not True
+                or body["expected"] not in (*stack_model.stack_ctl.PNC_MODES, "off", "vendor", "unknown")
+                or body["operation"] not in (*stack_model.stack_ctl.PNC_MODES, "vendor", "release")):
+            raise ValueError("请在底座区重新确认控制器操作")
+        return self._call_mutation("stack_pnc", dict(operation=body["operation"],
+                                                     options=dict(expected=body["expected"])))
 
     def up(self, body):
         if not isinstance(body, dict) or set(body) - {"options"} != {"profile"}:
@@ -157,7 +159,7 @@ class StackManager:
         if not isinstance(profile, str) or profile not in stack_model.stack_ctl.PROFILE_SPECS:
             raise ValueError(f"未知底座 Profile：{profile}")
         options = body.get("options")
-        clean_opts = stack_model._validate_up_options(options) if options is not None else {}
+        clean_opts = stack_model._validate_up_options(options, profile)
         return self._call_mutation("stack_up", dict(profile=profile, options=clean_opts))
 
     def down(self, body):

@@ -24,7 +24,7 @@ class TestOrangePath(unittest.TestCase):
         self.link = self.h.link
         self.link.lap_backend = 'orange'
         self.key = 'e'*16
-        self.link.orange = wire.Session(self.key, 'full')
+        self.link.orange = wire.Session(self.key, 'lower')
         self.link.pnc_owner = True
         self.seq = 0
         self.status('IDLE')
@@ -32,7 +32,8 @@ class TestOrangePath(unittest.TestCase):
     def status(self, state, **kw):
         self.seq += 1
         packet = dict(thresholds_sha256=wire.DIGEST, id=self.link.orange.sid, seq=self.seq, state=state, ready='', drive=True,
-                      laser_only=self.link.orange.laser_only, map_ok=True, walls_ok=True, floor_ok=True,
+                      laser_only=self.link.orange.laser_only, sensor_mode=self.link.orange.sensor_mode,
+                      lower_depth=dict(fresh=True), map_ok=True, walls_ok=True, floor_ok=True,
                       stopped=state not in ('TRACKING', 'PENDING'))
         self.link.observe(wire.STATUS, dict(data=json.dumps(dict(packet, **kw))), self.h.now)
 
@@ -43,7 +44,7 @@ class TestOrangePath(unittest.TestCase):
         self.link._start_leg(False, lambda: None)
         self.assertEqual(self.h.published[0]['topic'], wire.PATH)
 
-    def transfer(self, *, mode='full', fault=None, start=scan_track.START, end=scan_track.END):
+    def transfer(self, *, mode='lower', fault=None, start=scan_track.START, end=scan_track.END):
         self.link.orange = wire.Session(self.key, mode)
         self.h.hold(start)
         self.status('IDLE')
@@ -116,9 +117,9 @@ class TestOrangePath(unittest.TestCase):
         self.assertFalse(self.h.published)
         with self.assertRaisesRegex(MotionError, '版本'):
             self.h.prepare('track_lap')
-        self.assertIn(wire.VERSION, command(self.key, 'full', wire.VERSION, 'f'*64))
+        self.assertIn(wire.VERSION, command(self.key, 'lower', wire.VERSION, 'f'*64))
         with self.assertRaises(ValueError):
-            command(self.key, 'full', wire.VERSION)
+            command(self.key, 'lower', wire.VERSION)
 
     def test_transfer_fault_is_not_arrival_or_vendor_fallback(self):
         for fault, code in [('brake_map', '0701'), ('other_command', '0402'), ('heartbeat', '0301')]:
@@ -238,8 +239,51 @@ class TestOrangePath(unittest.TestCase):
             self.link._station_ready(track.Q, lambda: None)
         self.assertEqual([m['topic'] for m in self.h.published], [wire.PATH])
 
+    def test_vendor_probe_only_reads_graph_and_rejects_competition(self):
+        self.link.orange = None
+        self.link.pnc_owner = False
+        node = self.h.make_node()
+        node.prepared_route, node.stop_confirmed = None, True
+        node._ground_only = Mock()
+        node.owner = Mock()
+        node.owner.path.exists.return_value = False
+        socket = Mock()
+        def replies(extra):
+            return [json.dumps(dict(id='pnc-probe-%d' % n, result=True, values={key: value}))
+                    for n, (key, value) in enumerate([
+                        ('subscribers', ['/clean_pnc']), ('subscribers', ['/clean_pnc']),
+                        ('publishers', ['/clean_pnc']), ('node', '/clean_pnc'), ('publishers', extra)])]
+        with patch.object(self.link, '_ws_connect', return_value=socket):
+            socket.recv.side_effect = replies(['/orange_pnc_live'])
+            self.assertFalse(node._pnc_control('vendor').success)
+            self.assertFalse(self.link.pnc_status()['ready'])
+            socket.recv.side_effect = replies([])
+            self.assertTrue(node._pnc_control('vendor').success)
+            self.assertEqual(self.link.pnc_status()['backend'], 'vendor')
+            with self.assertRaises(MotionError):
+                node._require_route_pnc('track_start', 'tether_test6-abc')
+            with self.assertRaises(MotionError):
+                node._require_route_pnc('scan_start', 'tether_test7-abc')
+        for call in socket.send.call_args_list:
+            req = json.loads(call.args[0])
+            self.assertEqual(req['op'], 'call_service')
+            self.assertTrue(req['service'].startswith('/rosapi/'))
+        node.owner.start.assert_not_called()
+        self.assertFalse(self.h.published)
+
+    def test_cold_start_subscriptions_declare_types(self):
+        sock = Mock()
+        with patch.object(self.link, '_ws_connect', return_value=sock), patch('car_motion.m65_core.threading.Thread'):
+            self.link.connect()
+        frames = [json.loads(c.args[0]) for c in sock.send.call_args_list]
+        types = {m['topic']: m.get('type') for m in frames if m['op'] == 'subscribe'}
+        self.assertEqual(types[wire.STATUS], 'std_msgs/String')
+        self.assertEqual(types[wire.PATH], 'map_msgs/PoseEntryList')
+        self.assertFalse(any(m['op'] == 'publish' for m in frames))
+
     def test_vendor_approach_stays_vendor(self):
         self.h.hold(track.START-[.2, .1, 0])
+        self.status('IDLE')
         path = self.h.prepare('track_start')
         poses = np.linspace(self.link.start, track.START, 12)
         self.h.run_route('track_start', path, ((p, .1) for p in poses))
@@ -304,7 +348,7 @@ class TestOrangePath(unittest.TestCase):
         self.status('IDLE', lower_depth=d)
         self.assertEqual(self.link.pnc_status()['lower_depth'], d)
         self.status('IDLE', lower_depth=d, ready='camera_scan')
-        self.assertFalse(self.link.pnc_status()['ready'])  # upper stream still missing
+        self.assertFalse(self.link.pnc_status()['ready'])
         self.status('IDLE', lower_depth=d)
         self.start()
         self.status('TRACKING', lower_depth=d)
@@ -313,6 +357,24 @@ class TestOrangePath(unittest.TestCase):
                     lower_depth=dict(d, fresh=False, last_failure='near_point'))
         self.assertEqual(self.link.leg['lower_depth']['last_failure'], 'near_point')
         self.assertFalse(self.link.pnc_status()['ready'])
+
+    def test_single_depth_and_legacy_modes(self):
+        with self.assertRaises(ValueError):
+            wire.Session(self.key, 'full')
+        self.assertIn(wire.DUAL_DEPTH_VERSION, command(self.key, 'release', wire.DUAL_DEPTH_VERSION))
+        for mode in wire.MODES:
+            with self.assertRaises(ValueError):
+                command(self.key, mode, wire.DUAL_DEPTH_VERSION, 'a'*64)
+            self.link.orange = wire.Session(self.key, mode)
+            unloaded = mode in wire.CAR_MODES
+            self.status('IDLE', lower_depth={'fresh': False})
+            self.assertEqual(self.link.pnc_status()['ready'], mode in ('laser', 'car'))
+            self.status('IDLE', sensor_mode='full')
+            self.assertFalse(self.link.pnc_status()['ready'])
+            self.status('IDLE')
+            self.link.require_pnc(unloaded)
+            with self.assertRaises(MotionError):
+                self.link.require_pnc(not unloaded)
 
     def test_pre_camera_v3_release_only(self):
         self.assertIn(wire.PREVIOUS_V3_VERSION, command(self.key, 'release', wire.PREVIOUS_V3_VERSION))
@@ -370,13 +432,13 @@ class TestOrangePath(unittest.TestCase):
         node.owner.start.return_value = self.link.orange
         node._ground_only = Mock(side_effect=MotionError('未着地'))
         self.link.pnc_owner = False
-        self.assertFalse(node._pnc_control('full').success)
+        self.assertFalse(node._pnc_control('lower').success)
         node.owner.start.assert_not_called()
         node._ground_only.side_effect = None
         node.owner.path.exists.return_value = True
         with patch('car_motion.node.time', self.h.clock):
             node.shutdown_event.wait = lambda _: self.status('IDLE')
-            result = node._pnc_control('full')
+            result = node._pnc_control('lower')
             self.assertTrue(result.success, result.message)
             self.assertTrue(self.link.pnc_status()['ready'])
             node.lease_active = True
@@ -412,7 +474,7 @@ class TestOrangePath(unittest.TestCase):
             owner.release()
         self.assertIn('--supervised-laser-only', command(self.key, 'car', wire.VERSION, 'f'*64))
         self.assertIn('--supervised-laser-only', command(self.key, 'laser', wire.VERSION, 'f'*64))
-        self.assertNotIn('--supervised-laser-only', command(self.key, 'full', wire.VERSION, 'f'*64))
+        self.assertNotIn('--supervised-laser-only', command(self.key, 'lower', wire.VERSION, 'f'*64))
         self.assertIn('readlink', command(self.key, 'release'))
         with self.assertRaises(ValueError):
             command('bad', 'release')

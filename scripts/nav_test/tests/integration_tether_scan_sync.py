@@ -245,7 +245,7 @@ def simulate_empty(fake, car):
         start, preview, transfer = report['stages']
         assert start['path_backend'] == 'vendor' and fake.goal_count == 1
         assert preview['preview_only'] and not transfer['preview_only']
-        assert report['end'] == 'SUCCEEDED' and transfer['pnc_mode'] == 'car'
+        assert report['end'] == 'SUCCEEDED' and transfer['pnc_mode'] == fake.pnc_mode
         assert transfer['path_backend'] == 'orange' and transfer['path_echo']
         assert len(fake.paths) == 1 and len(fake.paths[0]) == 31
         assert transfer['legs'][0]['pnc_state'] == 'ARRIVED'
@@ -253,7 +253,7 @@ def simulate_empty(fake, car):
 
 
 if __name__ == '__main__':
-    if os.environ.get('FIXTURE_PNC_MODE') == 'car':
+    if os.environ.get('FIXTURE_PNC_MODE') in ('car', 'car_lower'):
         run_fixture(simulate_empty, 'tether_test7_car', route)
     else:
         run_fixture(simulate, 'tether_test7', route)

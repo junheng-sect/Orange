@@ -370,6 +370,7 @@ class M65Link:
             raise ValueError('unknown lap backend')
         self.lap_backend = lap_backend
         self.orange = None
+        self.vendor_verified = False
         self.pnc_owner = False
         self.pnc_wake = threading.Event()
         self.url = url
@@ -438,8 +439,14 @@ class M65Link:
             for topic in (orange_path.STATUS, orange_path.PATH, POSE, ODOM, DRIVER, NAV, SCAN, GRID,
                           FLOOR, LOC, ANDROID_LOC, TASK, GOAL,
                           CUSTOM_PATH, STOP, '/task_op'):
-                ws.send(json.dumps(dict(op='subscribe', topic=topic, queue_length=1,
-                                        throttle_rate=100 if topic == SCAN else 0)))
+                # rosbridge cannot infer these types before the first controller starts.
+                sub = dict(op='subscribe', topic=topic, queue_length=1,
+                           throttle_rate=100 if topic == SCAN else 0)
+                if topic == orange_path.STATUS:
+                    sub['type'] = 'std_msgs/String'
+                elif topic == orange_path.PATH:
+                    sub['type'] = 'map_msgs/PoseEntryList'
+                ws.send(json.dumps(sub))
             for topic, kind in ((GOAL, 'geometry_msgs/PoseStamped'), (STOP, 'std_msgs/Int16'),
                                 (CUSTOM_PATH, 'map_msgs/PoseEntryList'), *orange_path.PUBLICATIONS):
                 ws.send(json.dumps(dict(op='advertise', topic=topic, type=kind)))
@@ -471,6 +478,7 @@ class M65Link:
             self.ws = None
             self.reader = None
             self.connected = False
+            self.vendor_verified = False
         if ws is not None:
             try:
                 ws.close()
@@ -979,9 +987,9 @@ class M65Link:
                                start_map=self.start.tolist(), goal_map=self.goal.tolist(),
                                distance_m=self.distance, plan_xyyaw=path.tolist(), plan_map=points.tolist())
             self.report['path_backend'] = self.lap_backend if mode in FIXED_MODES else 'vendor'
-            if self.lap_backend == 'orange' and (mode in FIXED_MODES or mode == 'scan_start'):
+            if self.lap_backend == 'orange':
                 # The node checks the client role. Capture the prepared session here,
-                # including the first test7 goal which still goes to the vendor.
+                # including the approach to P or P1 which still goes to the vendor.
                 status = self.pnc_status()
                 require(status['owned'] and status['ready'], 'OrangePNC ' + status['reason'])
                 if mode in SCAN_MODES:
@@ -1060,16 +1068,45 @@ class M65Link:
         pts = self.checked_plan(guard, stage='navigation')
         return self._execute_route('goal', pts, guard, on_feedback)
 
+    def verify_vendor(self):
+        """Read the M65 graph on a separate socket. No goal, plan or velocity is sent."""
+        timeout = LIMITS['readiness']['service_wait_s']
+        probe = self._ws_connect(timeout)
+        try:
+            checks = (('subscribers', 'topic', GOAL), ('subscribers', 'topic', CUSTOM_PATH),
+                      ('publishers', 'topic', NAV), ('service_node', 'service', PLAN),
+                      ('publishers', 'topic', orange_path.STATUS))
+            for index, (method, key, resource) in enumerate(checks):
+                identity = 'pnc-probe-%d' % index
+                probe.send(json.dumps(dict(op='call_service', id=identity,
+                                           service='/rosapi/' + method, args={key: resource})))
+                reply = json.loads(probe.recv())
+                require(reply.get('id') == identity and reply.get('result') is True,
+                        '厂商 PNC 接口查询未确认')
+                values = reply.get('values') or {}
+                if resource == orange_path.STATUS:
+                    require(values.get(method) == [], '检测到未释放的 OrangePNC 进程')
+                else:
+                    nodes = [values.get('node')] if method == 'service_node' else values.get(method)
+                    require(isinstance(nodes, list) and '/clean_pnc' in nodes,
+                            '厂商 PNC 接口不可用 ' + resource)
+        finally:
+            probe.close()
+
     def pnc_status(self):
         with self.lock:
             session = self.orange
-            status = dict(owned=self.pnc_owner, ready=False, state='OFF', reason='尚未准备',
+            status = dict(owned=self.pnc_owner, backend='orange' if self.pnc_owner else None,
+                          ready=False, state='OFF', reason='尚未准备',
                           version=orange_path.VERSION, mode=None, laser_only=None,
                           supported_track_ids=[track.TRACK_ID, scan_track.TRACK_ID],
                           track_id=track_for_mode(self.track_phase).TRACK_ID if self.track_phase else '')
             if not session:
                 if self.pnc_owner:
                     status.update(state='UNKNOWN', reason='进程待复核，请释放后重新准备')
+                elif self.vendor_verified and self.connected and not self.link_error:
+                    status.update(backend='vendor', state='VERIFIED', reason='', ready=True,
+                                  version=None, supported_track_ids=[])
                 return status
             status.update(mode=session.mode, laser_only=session.laser_only, version=session.version)
             if session.version != orange_path.VERSION:
@@ -1090,8 +1127,12 @@ class M65Link:
 
     def require_pnc(self, car_only):
         status = self.pnc_status()
+        require(status['backend'] != 'vendor', '固定路线须在底座区切换为 OrangePNC')
         require(status['owned'] and status['ready'], 'OrangePNC ' + status['reason'])
-        require(car_only or status['mode'] in ('full', 'laser'), '空车会话不能联飞，请释放后选择载机模式')
+        if car_only:
+            require(status['mode'] in orange_path.CAR_MODES, '空车验收须选择空车模式')
+        else:
+            require(status['mode'] in orange_path.FLIGHT_MODES, '空车会话不能联飞，请释放后选择载机模式')
 
     def resume_path(self):
         with self.lock:
@@ -1191,7 +1232,7 @@ class M65Link:
                           metric='pnc_return_ready', actual='other_activity')
                 return False
             require(self.orange.mode == self.report['pnc_mode'], 'OrangePNC 本趟传感器模式已变化')
-            self.require_pnc(self.report['pnc_mode'] == 'car')
+            self.require_pnc(self.report['pnc_mode'] in orange_path.CAR_MODES)
             self.leg['return_ready_seq'] = self.orange.last_seq
         self.leg.update(parked_map=p.tolist(), confirmed_wall=time.time(),
                         stop_error_m=float(np.linalg.norm(p[:2] - self.goal[:2])),

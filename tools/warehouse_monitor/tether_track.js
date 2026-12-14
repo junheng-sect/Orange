@@ -15,7 +15,7 @@ export function pncSupports(pnc, trackId) {
 export function flightPncReady(pnc, trackId, expectedMode) {
   return pnc?.owned === true && pnc.ready === true && pncSupports(pnc, trackId)
     && (expectedMode === undefined || expectedMode === pnc.mode)
-    && ((pnc.mode === "full" && pnc.laser_only === false) || (pnc.mode === "laser" && pnc.laser_only === true));
+    && ((pnc.mode === "lower" && pnc.laser_only === false) || (pnc.mode === "laser" && pnc.laser_only === true));
 }
 
 export function trackConfirm(id) {

@@ -512,7 +512,7 @@ def run_car_only(args):
         out = Path(trip_directory(args.out, 'tether_test7_car'))
         car = CarSkill.from_base(args.frames, task_id='tether_test7_car', prepared_motion=True)
         log = dict(track_id=route.TRACK_ID, grid_sha256=route.GRID['sha256'], start_wall=time.time(),
-                   stages=[], end='ABORTED', thresholds=snapshot(), pnc_mode='car',
+                   stages=[], end='ABORTED', thresholds=snapshot(), pnc_mode=None,
                    error_policy_version=ERROR_POLICY_VERSION)
 
         warnings = WarnTracker()
@@ -549,6 +549,7 @@ def run_car_only(args):
             car.capture(route.LENGTH)
             preparing = True
             start, report = prepare_track(car, 'scan_start', call, route=route)
+            log['pnc_mode'] = report['pnc_mode']
             log['stages'].append(report)
             if not report['already_at_start']:
                 start = car.backend.navigate(guard, distance=route.LENGTH, approach=True)

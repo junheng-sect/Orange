@@ -17,7 +17,10 @@ def main(argv=None):
     parser.add_argument('--out', default='')
     parser.add_argument('--dry-run', action='store_true', help='离线打印路线，不连接 ROS')
     parser.add_argument('--car-only', action='store_true', help='实车空载归位后行驶一圈，先移开无人机和系留线')
+    parser.add_argument('--pnc-mode', choices=('lower', 'laser'), help='核对已准备的载机模式，不切换控制器')
     args = parser.parse_args(argv)
+    if args.car_only and args.pnc_mode:
+        parser.error('空车仅使用已准备的 car_lower 或 car 模式')
     if Path(args.map).expanduser().resolve().name != MAP:
         parser.error('系留 test6 需要地图 ' + MAP)
     if args.dry_run:
@@ -30,9 +33,9 @@ def main(argv=None):
             x, y, yaw = data['points'][index]
             print('%s  (%.3f, %.3f) m  %.1f°' % (name, x, y, math.degrees(yaw) % 360))
         car, follow = LIMITS['car'], LIMITS['follow']
-        print('原厂归位到 P。OrangePNC 须在地面单独准备，禁止自动切换厂家补位。')
-        print('空车可选有人监护纯激光' if args.car_only else
-              '载机默认激光和双深度，也可在地面明确选择载机监护纯激光。空车会话不能联飞，不自动降级。')
+        print('原厂归位到 P。在底座区准备 OrangePNC，禁止自动切换厂家补位。')
+        print('空车默认激光和下深度，可选监护纯激光' if args.car_only else
+              '载机默认激光和下深度，也可在地面明确选择载机监护纯激光。空车会话不能联飞，不自动降级。')
         print('P → B → C → Q 停稳，Q → D → A → P 停稳。每站复核 %g cm / %g° / %g s。' %
               (100 * car['station_xy_m'], car['station_yaw_deg'], car['stopped_s']))
         print('厂家归位报到复核：距目标和剩余路径 ≤%g cm，单目标回报偏差 ≤%g cm。' %
@@ -54,7 +57,7 @@ def main(argv=None):
     try:
         if args.car_only:
             return run_car_only(args)
-        return run_example(args, TETHER_TRACK, TetherTrackMission, prepared_motion=True)
+        return run_example(args, TETHER_TRACK, TetherTrackMission, prepared_motion=True, pnc_mode=args.pnc_mode)
     except (MissionAbort, OSError, RuntimeError, ValueError, rospy.ROSException) as error:
         say(f'{TETHER_TRACK} 地面终止：{error}')
         return 1

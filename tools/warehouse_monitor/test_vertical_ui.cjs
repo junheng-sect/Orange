@@ -279,7 +279,7 @@ test('test6 两次轮询之间分别到期，失效的任务回执不清空有�
   const car = {pathBackend:'orange', mapId:track.map_id, online:true, pose:track.points[0], freshMs:1200,
     pnc:{track_id:track.track_id, owned:true, mode:'laser', ready:true, laser_only:true}};
   stack.online = status.online = true;
-  stack.modules.car_motion = {ros:car};
+  stack.modules.car_motion = {running:true, ros:car};
   const active = status.board.active = {id:'6'.repeat(32), taskId:'tether_test6', state:'wait_arm',
     trackId:track.track_id, armed:false, landed:1, mode:'POSCTL', trackFreshMs:250,
     message:'小车已就位，可在 POSCTL 人工解锁'};

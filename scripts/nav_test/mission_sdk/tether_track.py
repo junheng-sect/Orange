@@ -50,23 +50,18 @@ def prepare_track(car, mode, call, *, route=track):
             or path.ndim != 2 or path.shape[1] != 3 or len(path) < 2 or not np.isfinite(path).all()
             or (mode != 'scan_transfer' and report.get('already_at_start') is not route.at_start(start))):
         raise TrackNotReady('小车预检结果与固定路线不匹配')
-    if mode in ('track_lap', 'scan_start', 'scan_transfer'):
-        pnc_mode = report.get('pnc_mode')
-        task = getattr(backend, 'task_id', None)
-        allowed = ('full', 'laser')
-        if task == TETHER_TRACK + '_car':
-            allowed += ('car',)
-        elif task == TETHER_SCAN_SYNC + '_car':
-            allowed = ('car',)
-        if (report.get('path_backend') != ('vendor' if mode == 'scan_start' else 'orange')
-                or pnc_mode not in allowed or report.get('laser_only') is not (pnc_mode != 'full')
-                or getattr(backend, 'expected_pnc_mode', None) not in (None, pnc_mode)):
-            raise TrackNotReady('OrangePNC 未确认或传感器模式不符')
-        if mode in ('scan_start', 'scan_transfer'):
-            from car_motion.orange_path import VERSION
-            if report.get('pnc_version') != VERSION:
-                raise TrackNotReady('OrangePNC 车端版本与转场任务不符')
-            backend.expected_pnc_mode = pnc_mode
+    from car_motion.orange_path import CAR_MODES, FLIGHT_MODES, VERSION
+    pnc_mode = report.get('pnc_mode')
+    task = getattr(backend, 'task_id', None)
+    unloaded = task in (TETHER_TRACK + '_car', TETHER_SCAN_SYNC + '_car')
+    if (report.get('path_backend') != ('vendor' if mode in ('track_start', 'scan_start') else 'orange')
+            or pnc_mode not in (CAR_MODES if unloaded else FLIGHT_MODES)
+            or report.get('laser_only') is not (pnc_mode in ('laser', 'car'))
+            or getattr(backend, 'expected_pnc_mode', None) not in (None, pnc_mode)):
+        raise TrackNotReady('OrangePNC 未确认或传感器模式不符')
+    if report.get('pnc_version') != VERSION:
+        raise TrackNotReady('OrangePNC 车端版本与固定路线任务不符')
+    backend.expected_pnc_mode = pnc_mode
     if mode in ('track_lap', 'scan_transfer') and (
             (mode == 'track_lap' and not route.at_start(start)) or not np.array_equal(path, route.POINTS)):
         raise TrackNotReady('固定路线预检起点或轨迹不符')
@@ -186,7 +181,7 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
     arm_prompt = '小车已归位，等待本趟起点与飞控复核，请以网页当前提示为准'
     extra_columns = TRACK_SAMPLE_COLUMNS
 
-    def __init__(self, **kwargs):
+    def __init__(self, *, pnc_mode=None, **kwargs):
         super().__init__(car_mode='track_lap', **kwargs)
         self.drone.on_request_blocked = self.ctx.wait_for_operator
         self.car.backend.on_track_warning = self.ctx.warn
@@ -202,7 +197,7 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
         self.pending = None
         self.clearance_at = -math.inf
         self.lap_lease = None
-        self.pnc_mode = None
+        self.pnc_mode = self.car.backend.expected_pnc_mode = pnc_mode
 
     def _create_records(self):
         super()._create_records()
@@ -222,7 +217,7 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
         elif now - self.published_at < .18:
             return
         self.published_at = now
-        payload = dict(track_id=track.TRACK_ID, run_seq=self.run_seq, stage=stage,
+        payload = dict(track_id=track.TRACK_ID, pnc_mode=self.pnc_mode, run_seq=self.run_seq, stage=stage,
                        landing_attempt=len(self.journal.flight.get('landing_attempts', [])),
                        recovering=self.ctx.recovering, hold_reason=self.ctx.waiting_for_operator,
                        ready=stage == 'WAIT_ARM', xy_error_m=self.follow.xy_error_m)
@@ -428,6 +423,7 @@ def run_car_only(args):
             for mode in ('track_start', 'track_lap'):
                 car.capture(track.LENGTH)
                 start, report = prepare_track(car, mode, call)
+                log.update(pnc_mode=report['pnc_mode'], pnc_version=report['pnc_version'])
                 log['stages'].append(report)
                 if mode == 'track_start' and report['already_at_start']:
                     continue

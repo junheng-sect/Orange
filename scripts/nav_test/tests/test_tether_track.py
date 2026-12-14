@@ -25,6 +25,23 @@ from vertical_profile import MAP, TETHER_TRACK
 
 
 class LapLandingTests(unittest.TestCase):
+    def test_pnc_switch_reuses_existing_mode_and_never_replays(self):
+        import pnc_control
+        with patch.object(pnc_control, 'current', return_value=dict(owned=True, mode='lower', ready=True)), \
+                patch.object(pnc_control, 'invoke') as invoke:
+            pnc_control.apply('lower')
+            for expected in (None, 'vendor'):
+                with self.assertRaises(ValueError):
+                    pnc_control.apply('car_lower', expected)
+            invoke.assert_not_called()
+            pnc_control.apply('vendor', 'lower')
+            self.assertEqual([c.args[0] for c in invoke.call_args_list], ['release', 'vendor'])
+            invoke.reset_mock()
+            invoke.side_effect = RuntimeError('unconfirmed')
+            with self.assertRaises(RuntimeError):
+                pnc_control.apply('laser', 'lower')
+            invoke.assert_called_once_with('release')
+
     def test_early_pnc_status_error_requires_matching_active_lease(self):
         client = CarMotionClient.__new__(CarMotionClient)
         client.lease_id = 'trip#2'
@@ -177,9 +194,10 @@ class TrackMissionTests(unittest.TestCase):
             path[3, 0] += .01
         self.status = dict(lease_id=kwargs['lease_id'], track_phase=mode, track_id=track.TRACK_ID,
                            state='READY', lease_active=True, path_backend='orange',
-                           pnc=dict(ready=True, owned=True, mode='full', laser_only=False, track_id=track.TRACK_ID))
-        report = dict(track_id=track.TRACK_ID, mode=mode, already_at_start=track.at_start(self.at),
-                      plan_xyyaw=path.tolist(), path_backend='orange', pnc_mode='full', laser_only=False)
+                           pnc=dict(ready=True, owned=True, mode='lower', laser_only=False, track_id=track.TRACK_ID))
+        from car_motion.orange_path import VERSION
+        report = dict(track_id=track.TRACK_ID, mode=mode, pnc_version=VERSION, already_at_start=track.at_start(self.at),
+                      plan_xyyaw=path.tolist(), path_backend='vendor' if mode == 'track_start' else 'orange', pnc_mode='lower', laser_only=False)
         return SimpleNamespace(success=True, start_xyyaw=self.at, goal_xyyaw=track.START,
                                report_json=json.dumps(report))
 

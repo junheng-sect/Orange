@@ -280,16 +280,29 @@ def merge_module_lamps(modules, stack_health=None):
     return merged
 
 
-def _validate_up_options(options):
+def _validate_up_options(options, profile):
     if options is None:
-        return {}
+        options = {}
     if not isinstance(options, dict):
         raise ValueError("底座启动选项格式无效")
     allowed = {"mapId", "liveGridOnly", "noCarBag", "preview", "allowUnsyncedClock"}
+    controls_car = 'car_motion' in stack_ctl.PROFILES[profile]
+    if controls_car:
+        allowed.update(('pncBackend', 'pncMode', 'pncConfirmed'))
     extra = set(options) - allowed
     if extra:
         raise ValueError("不支持的底座选项：" + ", ".join(sorted(extra)))
     clean = {}
+    if controls_car:
+        if options.get('pncConfirmed') is not True:
+            raise ValueError('请在底座区重新确认控制器')
+        backend, mode = options.get('pncBackend'), options.get('pncMode')
+        operation = stack_ctl.pnc_operation(backend, mode)
+        if profile == 'debug_car_winch' and operation in ('lower', 'laser'):
+            raise ValueError('小车调试底座仅允许空车模式')
+        clean.update(pncBackend=backend, pncConfirmed=True)
+        if mode is not None:
+            clean['pncMode'] = mode
     for flag in ("liveGridOnly", "noCarBag", "preview", "allowUnsyncedClock"):
         if flag in options:
             if type(options[flag]) is not bool:

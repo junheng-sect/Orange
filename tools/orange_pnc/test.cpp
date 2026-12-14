@@ -64,6 +64,19 @@ int main() {
         assert(sensor.update(1., 1., 0.));
         assert(sensor.fresh(gap)==(gap<=scan_timeout));
     }
+    Stamp lower;
+    assert(!lowerReady(false,false,false,lower,0));
+    assert(lowerReady(true,false,false,lower,0));
+    for (bool laser : {false,true}) {
+        lower=Stamp{};
+        assert(!lowerReady(laser,true,false,lower,0));
+        assert(lower.update(1.,1.,0));
+        assert(lowerReady(laser,true,false,lower,scan_timeout));
+        assert(!lowerReady(laser,true,true,lower,0.1));
+        assert(!lowerReady(laser,true,false,lower,scan_timeout+1e-6));
+        assert(lower.update(2.,2.,1.));
+        assert(lowerReady(laser,true,false,lower,1.));
+    }
     CommandLease stale;
     assert(!stale.renew(.4,0,.501));
     assert(!stale.renew(0,.4,.501));

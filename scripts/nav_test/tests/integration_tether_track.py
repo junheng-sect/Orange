@@ -60,7 +60,7 @@ class TrackServer(_MockM65Server):
         self.route_spec = route_spec
         self.sid = ''
         self.sequence = 0
-        self.pnc_mode = os.environ.get('FIXTURE_PNC_MODE', 'full')
+        self.pnc_mode = os.environ.get('FIXTURE_PNC_MODE', 'lower')
         self.scan_hit = False
         self.pending = None
         self.goal_pose = None
@@ -162,7 +162,8 @@ class TrackServer(_MockM65Server):
                              else 'ARRIVED' if self.sid else 'IDLE')
                     publish(sock, orange_path.STATUS, dict(data=json.dumps(dict(
                         seq=self.sequence, id=self.sid, drive=True, ready='', stopped=not self.moving_goal,
-                        state=phase, thresholds_sha256=orange_path.DIGEST, laser_only=self.pnc_mode in ('laser', 'car'), floor_ok=True, map_ok=True, walls_ok=True))))
+                        state=phase, thresholds_sha256=orange_path.DIGEST, laser_only=self.pnc_mode in ('laser', 'car'),
+                        lower_depth={'fresh': True}, sensor_mode='laser' if self.pnc_mode in ('laser','car') else 'lower', floor_ok=True, map_ok=True, walls_ok=True))))
                     if arrived and not self.sid:
                         publish(sock, NAV, dict(status=2, x=self.x, y=self.y, z=0.))
 
@@ -397,7 +398,7 @@ def run_fixture(simulation, task, route_spec):
         vehicle.owner.path.exists.return_value = True
         vehicle._ground_only = Mock()
         reply = rospy.ServiceProxy('/car_motion/pnc_' + fake.pnc_mode, Trigger)()
-        vehicle._ground_only.assert_called_once_with(fake.pnc_mode == 'car')
+        vehicle._ground_only.assert_called_once_with(fake.pnc_mode in orange_path.CAR_MODES)
         assert vehicle.link.pnc_status()['mode'] == fake.pnc_mode
         assert reply.success and not fake.paths and not fake.goal_count, reply.message
         client = CarMotionClient(task_id=task, expected_map_id=fake.map_id, prepared_motion=True)

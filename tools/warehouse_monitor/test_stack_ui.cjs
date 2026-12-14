@@ -107,16 +107,20 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
 
       case '/api/stack/pnc': {
         const body = route.request().postDataJSON();
-        assert.ok(['tether_test6','tether_test7'].includes(body.taskId));
+        assert.equal(body.expected, car.pnc.mode || car.pnc.backend || 'off');
         assert.equal(body.confirmed, true);
-        const owned = body.operation !== 'release';
-        Object.assign(car.pnc, {owned, ready:owned, mode:owned?body.operation:null,
-          laser_only:owned && body.operation !== 'full', state:owned?'IDLE':'OFF'});
+        const owned = !['release', 'vendor'].includes(body.operation);
+        Object.assign(car.pnc, {owned, ready:body.operation !== 'release', mode:owned?body.operation:null,
+          backend:owned?'orange':body.operation === 'vendor' ? 'vendor' : null,
+          laser_only: ['laser', 'car'].includes(body.operation), state:owned?'IDLE':'OFF'});
         return route.fulfill({json:buildStackSnapshot()});
       }
       case '/api/stack/up': {
         const body = route.request().postDataJSON();
         stackCalls.push({ action: 'up', body });
+        assert.equal(body.options.pncConfirmed,true);
+        Object.assign(car.pnc, {owned:true, backend:'orange', mode:body.options.pncMode,
+          laser_only:false, state:'IDLE', ready:true});
         baseRunning = true;
         if (body.profile === 'tether_scan_base') scanRunning = true;
         stackJob = {
@@ -237,12 +241,22 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   assert.match(await page.innerText('#base-gate-text'), /车机协同（扫码）/);
 
   // 1. Start tether_test2_base Profile
+  assert.equal(await page.locator('#base-panel #pnc-orange').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('#mission-panel #pnc-panel').count(), 0);
+  assert.equal(await page.locator('#pnc-mode').inputValue(), 'lower');
+  await page.selectOption('#profile-select', 'debug_car_winch');
+  assert.equal(await page.locator('#pnc-role').inputValue(), 'car');
+  await page.selectOption('#profile-select', 'debug_lidar');
+  assert.equal(await page.locator('#pnc-panel').isHidden(), true);
   await page.locator('#profile-select').selectOption('tether_test2_base');
+  page.once('dialog', dialog => dialog.accept());
   await Promise.all([
     page.waitForResponse('**/api/stack/up'),
     page.locator('#btn-profile-up').click(),
   ]);
   assert.equal(stackCalls[0].action, 'up');
+  assert.equal(stackCalls[0].body.options.pncBackend, 'orange');
+  assert.equal(stackCalls[0].body.options.pncMode, 'lower');
   assert.equal(stackCalls[0].body.profile, 'tether_test2_base');
   assert.match(await page.innerText('#stack-job-badge'), /车机协同（标准）/);
   assert.match(await page.innerText('#stack-term-label'), /启动车机协同（标准）/);
@@ -360,6 +374,7 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
   await page.locator('#btn-select-profile').click();
   assert.equal(await page.locator('#profile-select').inputValue(), 'tether_scan_base');
+  page.once('dialog', dialog => dialog.accept());
   await Promise.all([page.waitForResponse('**/api/stack/up'), page.locator('#btn-profile-up').click()]);
   assert.equal(await page.locator('#module-grid .module-card[data-lamp="ready"]').count(), 9);
   await page.locator('#opt-scan-save-frames').selectOption('failed');
@@ -396,19 +411,31 @@ test('底座 + 任务双栏控制台：一键启停、逐模块灯、单独重�
   assert.equal(taskSubmits[4].carMode, 'goal');
 
   await page.locator('#mission-choice').selectOption('tether_test6');
-  assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
+  assert.equal(await page.locator('#btn-mission-dispatch').isEnabled(), true);
   async function pncClick(id) {
     page.once('dialog', dialog => dialog.accept());
     await Promise.all([page.waitForResponse('**/api/stack/pnc'), page.locator(id).click()]);
+    await page.waitForFunction(() => !document.querySelector('#pnc-orange').disabled);
   }
-  await page.selectOption('#pnc-mode', 'car');
+  await page.click('#pnc-vendor');
+  assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
+  assert.equal(await page.locator('#pnc-mode').isHidden(), true);
   await pncClick('#pnc-prepare');
   assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
+  assert.match(await page.innerText('#base-gate'), /OrangePNC/);
+  await page.selectOption('#mission-choice', 'tether_test7');
+  assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
+  await page.selectOption('#mission-choice', 'tether_test6');
+  await page.click('#pnc-orange');
+  await page.selectOption('#pnc-role', 'car');
+  await pncClick('#pnc-prepare');
+  assert.equal(car.pnc.mode, 'car_lower');
+  assert.equal(await page.locator('#btn-mission-dispatch').isDisabled(), true);
   await pncClick('#pnc-release');
-  await page.selectOption('#pnc-mode', 'full');
+  await page.selectOption('#pnc-role', 'flight');
+  await page.selectOption('#pnc-mode', 'lower');
   await pncClick('#pnc-prepare');
   assert.equal(await page.locator('#btn-mission-dispatch').isEnabled(), true);
-  await pncClick('#pnc-release');
   await page.selectOption('#pnc-mode', 'laser');
   await pncClick('#pnc-prepare');
   assert.match(await page.locator('#pnc-status').innerText(), /载机监护纯激光/);

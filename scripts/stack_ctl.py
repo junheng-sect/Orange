@@ -957,9 +957,41 @@ def resolve_profile_opts(targets, cli_opts):
     return resolved
 
 
+PNC_MODES = ('lower', 'laser', 'car_lower', 'car')
+PNC_RECEIPT = Path.home() / '.cache' / 'orange' / 'test6-owner.json'
+
+
+def pnc_operation(backend, mode):
+    if backend == 'vendor' and mode is None:
+        return 'vendor'
+    if backend == 'orange' and mode in PNC_MODES:
+        return mode
+    raise ValueError('控制器或运行模式无效，请重新选择')
+
+
+def run_pnc(operation):
+    # A child keeps rospy initialization separate from stack_ctl's readiness probes.
+    return subprocess.call([sys.executable, '-uB', str(NT_DIR / 'pnc_control.py'), operation])
+
+
+def release_before_stop(modules):
+    if 'car_motion' in modules and PNC_RECEIPT.exists():
+        if run_pnc('release') or PNC_RECEIPT.exists():
+            print('[BLOCK] OrangePNC 释放未确认，保留底座供复核', flush=True)
+            return False
+    return True
+
+
 def cmd_up(args):
     skip = [s.strip() for s in (args.skip or '').split(',') if s.strip()]
     modules = expand_targets(args.targets, skip=skip)
+    operation = None
+    if args.pnc_backend or args.pnc_mode:
+        if 'car_motion' not in modules or args.no_wait:
+            raise ValueError('控制器准备需要启动并等待 M65 运动控制模块')
+        operation = pnc_operation(args.pnc_backend, args.pnc_mode)
+        if 'debug_car_winch' in args.targets and operation in ('lower', 'laser'):
+            raise ValueError('小车调试底座仅允许空车模式')
     cli_opts = dict(
         map=args.map,
         frames=args.frames,
@@ -1009,6 +1041,9 @@ def cmd_up(args):
             if mod == 'recorder' and optional_recording:
                 continue
             wait_module_ready(mod, timeout_s=args.timeout)
+    if operation:
+        print('[READY] 底座模块已启动，正在准备所选控制器', flush=True)
+        return run_pnc(operation)
     return 0
 
 
@@ -1030,6 +1065,8 @@ def cmd_down(args):
             if not allowed:
                 print('[BLOCK] 整组未停止：%s' % reason, file=sys.stderr, flush=True)
                 return 1
+    if not release_before_stop(modules):
+        return 1
     for mod in modules:
         # Recheck at the point of action: a slow shutdown can outlive preflight.
         if not stop_module(mod, force=args.force):
@@ -1041,6 +1078,8 @@ def cmd_restart(args):
     mod = args.module
     if mod not in ALL_MODULES:
         raise ValueError('restart 仅支持单个模块：%s' % ', '.join(ALL_MODULES))
+    if not release_before_stop([mod]):
+        return 1
     prev = load_module_record(mod)
     opts = dict(prev.get('meta', {}).get('opts', {})) if prev else {}
     if not stop_module(mod, force=args.force):
@@ -1121,6 +1160,8 @@ def build_parser():
     p_up.add_argument('--reloc-config', default=str(DEFAULT_RELOC_CONFIG))
     p_up.add_argument('--nav-config', default=str(DEFAULT_NAV_CONFIG))
     p_up.add_argument('--car', default=None)
+    p_up.add_argument('--pnc-backend', choices=('orange', 'vendor'))
+    p_up.add_argument('--pnc-mode', choices=PNC_MODES)
     p_up.add_argument('--bag-dir', default=None)
     p_up.add_argument('--bag-prefix', default=None)
     p_up.add_argument('--ev-mode', default=None)

@@ -16,8 +16,11 @@ CAR = LIMITS['car']
 LEGACY_VERSION = '61b8876fe3b4022c'
 V2_VERSION = '76d4e2778508eb30'
 PREVIOUS_V3_VERSION = '0719477052380cc0'
-VERSION = '8d8f210946f285e6'
-MODES = ('full', 'laser', 'car')
+DUAL_DEPTH_VERSION = '8d8f210946f285e6'
+VERSION = '9193d104e3cf040c'
+FLIGHT_MODES = ('lower', 'laser')
+CAR_MODES = ('car_lower', 'car')
+MODES = FLIGHT_MODES + CAR_MODES
 
 
 class Session:
@@ -28,6 +31,7 @@ class Session:
         self.version = VERSION
         self.mode = mode
         self.laser_only = mode in ('laser', 'car')
+        self.sensor_mode = 'laser' if self.laser_only else 'lower'
         self.reset()
 
     def reset(self):
@@ -40,10 +44,14 @@ class Session:
     def blocked(self, status):
         if self.version != VERSION or status.get('thresholds_sha256') != DIGEST:
             return '版本或门限摘要不一致，请在地面重新准备'
-        if status.get('drive') is not True or status.get('laser_only') is not self.laser_only:
+        if (status.get('drive') is not True or status.get('laser_only') is not self.laser_only
+                or status.get('sensor_mode') != self.sensor_mode):
             return '输出或传感器模式不符'
         if status.get('ready') != '':
             return str(status.get('ready') or '车端未就绪')
+        lower = status.get('lower_depth')
+        if not self.laser_only and (not isinstance(lower, dict) or lower.get('fresh') is not True):
+            return 'camera_scan'
         if not all(status.get(k) is True for k in ('map_ok', 'floor_ok', 'walls_ok', 'stopped')):
             return '等待车图、虚拟墙或停车复核'
         if status.get('state') in ('FAULT', 'REJECTED'):
@@ -76,6 +84,7 @@ class Session:
             return
         self.received, self.last_seq, self.state = now, seq, item.get('state')
         if (item.get('drive') is not True or item.get('laser_only') is not self.laser_only
+                or item.get('sensor_mode') != self.sensor_mode
                 or self.state not in ACTIVE + ('ARRIVED',)
                 or (self.arrival is not None and self.state != 'ARRIVED')):
             raise ValueError('OrangePNC ' + str(item.get('reason') or self.state))

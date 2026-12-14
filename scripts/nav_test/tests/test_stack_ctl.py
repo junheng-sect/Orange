@@ -33,6 +33,25 @@ class StackCtlTests(unittest.TestCase):
             self.assertNotIn('recorder', modules)
             self.assertEqual(stack_ctl.main(['up', 'recorder']), 1)
 
+    def test_pnc_after_base_and_before_shutdown(self):
+        events = []
+        with patch.object(stack_ctl, 'spawn_module'), patch.object(stack_ctl, 'wait_module_ready',
+                side_effect=lambda mod, **kw: events.append(mod)), patch.object(stack_ctl, 'run_pnc',
+                side_effect=lambda op: events.append(op) or 0):
+            self.assertEqual(stack_ctl.main(['up', 'car_motion', '--pnc-backend', 'orange',
+                                             '--pnc-mode', 'car_lower']), 0)
+            self.assertEqual(events, ['car_motion', 'car_lower'])
+        receipt = Path(self.tmp.name) / 'owner'
+        receipt.touch()
+        with patch.object(stack_ctl, 'PNC_RECEIPT', receipt), patch.object(stack_ctl, 'run_pnc',
+                return_value=1) as release, patch.object(stack_ctl, 'stop_module') as stop:
+            self.assertEqual(stack_ctl.main(['down', 'car_motion']), 1)
+            release.assert_called_once_with('release')
+            stop.assert_not_called()
+            release.side_effect = lambda op: receipt.unlink() or 0
+            self.assertEqual(stack_ctl.main(['down', 'car_motion']), 0)
+            stop.assert_called_once()
+
     def tearDown(self):
         # Stop any leftover sleeper test processes.
         for mod in stack_ctl.ALL_MODULES:

@@ -142,8 +142,8 @@ struct Vehicle {
     Pose pos{},rest_pose{};
     Twist velocity{},cmd{};
     Grid grid;
-    Stamp poses,odoms,scans[3];
-    std::vector<Pose> clouds[3];
+    Stamp poses,odoms,scans[2];
+    std::vector<Pose> clouds[2];
     double driver_at=-10, manager_at=-10, rest_at=-1, sent=-1, busy=-10, last_tick=-1;
     double min_gap=100, max_loop=0, last_status=-1, terminal_at=-10;
     int location=-1, task=-1, emergency=-1, charge=-1, mapping=-1, loc_change=-1;
@@ -267,7 +267,7 @@ struct Vehicle {
             else if (result==LowerResult::hit) clouds[1].swap(hit);
             return;
         }
-        if ((i==0 && count<100) || (i>0 && !count)) { holdForReview("bad_ranges"); return; }
+        if (count<100) { holdForReview("bad_ranges"); return; }
         if (scans[i].update(m.header.stamp.toSec(),ros::Time::now().toSec(),now())) clouds[i].swap(hit);
     }
     std::string ready() const {
@@ -281,8 +281,7 @@ struct Vehicle {
         if (!walls_ok) return "walls_unverified";
         if (!poses.fresh(t,pose_timeout) || !odoms.fresh(t,pose_timeout)) return "pose_timeout";
         if (!scans[0].fresh(t)) return "stale_sensor";
-        if (lower.invalid || ((!laser_only || lower.required) && !scans[1].fresh(t)) ||
-            ((!laser_only || scans[2].rx>=0) && !scans[2].fresh(t))) return "camera_scan";
+        if (!lowerReady(laser_only,lower.required,lower.invalid,scans[1],t)) return "camera_scan";
         if (!valid(pos) || !std::isfinite(velocity.v+velocity.w) || std::abs(velocity.v)>.20 ||
             std::abs(velocity.w)>.55 || velocity.v<-.035) return "unexpected_velocity";
         if (drive && (out.timed_out || out.publisher.getNumSubscribers()==0)) return "output_unavailable";
@@ -374,7 +373,7 @@ struct Vehicle {
             if (poses.rx>=0) j["pose_gap_s"]=tick-poses.rx;
             if (sent>=0) j["leg_elapsed_s"]=tick-sent;
             if (running() && tick-sent>motion_timeout) j["motion_overdue"]=true;
-            for (int i=0;i<3;i++) {
+            for (int i=0;i<2;i++) {
                 if (scans[i].rx>=0) j["scan_gap_s"][i]=tick-scans[i].rx;
             }
             auto& d=j["lower_depth"];
@@ -388,6 +387,7 @@ struct Vehicle {
             j["id"]=id; j["state"]=state; j["reason"]=reason; j["ready"]=ready();
             j["reflections"]=Json::Int64(reflections); j["conflict_node"]=conflict_node;
             j["floor_ok"]=floor_ok; j["map_ok"]=map_ok; j["walls_ok"]=walls_ok;
+            j["sensor_mode"]=laser_only ? "laser" : "lower";
             j["seq"]=Json::Int64(++seq); j["drive"]=drive; j["laser_only"]=laser_only;
             j["stopped"]=rest_at>=0 && tick-rest_at>=stopped_s;
             j["v"]=cmd.v; j["w"]=cmd.w; j["min_gap_m"]=min_gap;
@@ -466,7 +466,6 @@ struct Vehicle {
         sub<std_msgs::Int32>("/wall_update",[this](const auto&){walls_ok=false;abort("wall_change");});
         sub<Laser>("/scan",[this](const auto&m){scan(m,0);});
         sub<Laser>("/camera01_scan",[this](const auto&m){scan(m,1);});
-        sub<Laser>("/camera02_scan",[this](const auto&m){scan(m,2);});
         subs.push_back(nh.subscribe("/cmd_vel",5,&Vehicle::manual,this));
         subs.push_back(nh.subscribe("/navi_cmd_vel",5,&Vehicle::navigation,this));
         sub<List>("/orange_pnc/path",[this](const auto&m){path(m);});

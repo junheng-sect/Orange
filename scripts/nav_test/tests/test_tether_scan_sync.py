@@ -64,7 +64,7 @@ class ScanSyncTests(FourPointFlightFixture, unittest.TestCase):
                 raise MissionAbort('模拟人工结束，' + reason)
 
             mission.ctx.wait_for_operator = operator_cancel
-            mode_name = 'full' if scenario == 'full' else 'laser'
+            mode_name = 'lower' if scenario == 'lower' else 'laser'
 
             def targets(i):
                 origin = np.asarray(mission.route[i][1])
@@ -114,7 +114,7 @@ class ScanSyncTests(FourPointFlightFixture, unittest.TestCase):
                     if scenario == 'vendor':
                         report['path_backend'] = 'vendor'
                     if scenario == 'mode_changed':
-                        report.update(pnc_mode='full', laser_only=False)
+                        report.update(pnc_mode='lower', laser_only=False)
                 return SimpleNamespace(success=True, start_xyyaw=h.at, goal_xyyaw=goal, report_json=json.dumps(report))
             backend.prepare_motion = prepare
 
@@ -205,10 +205,10 @@ class ScanSyncTests(FourPointFlightFixture, unittest.TestCase):
         m.follow.start.assert_called_once()
         m.follow.finish.assert_called_once()
 
-    def test_full_mode(self):
-        h, ok = self.run_scan('full')
+    def test_lower_mode(self):
+        h, ok = self.run_scan('lower')
         self.assertTrue(ok, h.runner.journal.flight.get('reason'))
-        self.assertEqual(h.runner.journal.flight['pnc_mode'], 'full')
+        self.assertEqual(h.runner.journal.flight['pnc_mode'], 'lower')
 
     def test_p2_retry_does_not_go_back_to_p1(self):
         h, ok = self.run_scan('retry')

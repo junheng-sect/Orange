@@ -455,14 +455,28 @@
   .stack-col .check-detail { -webkit-line-clamp:1; }
 }
 
-#pnc-panel:not([hidden]) { display:grid; min-width:0; gap:4px; }
-#pnc-status { font-size:12px; color:#ffcb74; overflow-wrap:anywhere; }
-#pnc-status[data-ready=true] { color:#63efe7; }
-.pnc-controls { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
-.pnc-controls select { flex:1; min-width:115px; }
-.pnc-controls :is(select, button) { padding:4px 7px; font-size:12px; min-height:28px; }
+#pnc-panel:not([hidden]) { display:grid; min-width:0; gap:5px; }
+.pnc-controls,.pnc-feedback,.pnc-backends { display:flex; align-items:center; gap:6px; min-width:0; }
+.pnc-controls { flex-wrap:wrap; }
+.pnc-backends { background:#101922; border:1px solid #364d5d; border-radius:7px; padding:2px; gap:2px; }
+#pnc-panel :is(select,button) { font-size:13px; min-height:27px; padding:3px 9px; }
+#pnc-panel .pnc-backends button { color:#b5c7d6; background:none; border:1px solid transparent; border-radius:5px; }
+#pnc-panel .pnc-backends button[aria-pressed=true] { background:#193b45; border-color:#367784; color:#83ebf6; font-weight:600; }
+#pnc-panel .pnc-backends button:enabled:hover { border-color:#589eaa; }
+.pnc-controls select { flex:1 1 auto; min-width:0; }
+#pnc-status { flex:1; min-width:0; font-size:12px; color:var(--amber); overflow-wrap:anywhere; }
+#pnc-status[data-ready=true] { color:var(--green); }
+#pnc-status[data-idle=true] { color:#a2b6c6; }
+#mission-pnc { font-size:12px; margin:0; }
+@container workspace (max-width:969px) {
+  #pnc-panel :is(select,button) { padding-inline:6px; font-size:12px; }
+}
+@container workspace (max-width:460px) {
+  .pnc-backends { flex-basis:100%; }
+  .pnc-backends button { flex:1; }
+}
 @container workspace (max-height:745px) {
-  #mission-panel:has(#pnc-panel:not([hidden])) :is(#track-inline,.mission-brief) { display:none; }
+  #mission-panel:has(#mission-pnc:not([hidden])) :is(#track-inline,.mission-brief) { display:none; }
 }
 
 #track-map { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }

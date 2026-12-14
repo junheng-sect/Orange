@@ -519,10 +519,10 @@ def script_command(task, damper_deg=None, vertical=None, attach_base=False, out_
             command += ["--car-mode", vertical_profile.validate_car_mode(car_mode)]
         if task["id"] == vertical_profile.TETHER_SCAN_SYNC:
             command += ["--scan-save-frames", vertical_profile.validate_scan_save_frames(scan_save_frames)]
-            if pnc_mode is not None:
-                if pnc_mode not in ("laser", "full"):
-                    raise ValueError("test7 载机模式无效")
-                command += ["--pnc-mode", pnc_mode]
+        if task["id"] in TRACK_TASKS and pnc_mode is not None:
+            if pnc_mode not in ("laser", "lower"):
+                raise ValueError("固定路线载机模式无效")
+            command += ["--pnc-mode", pnc_mode]
         if out_dir:
             command += ["--out", str(out_dir)]
         return command
@@ -1066,7 +1066,7 @@ class Progress:
                      and car.get("path_backend") == "orange"
                      and vertical_profile.flight_pnc_ready(car.get("pnc"), spec["track_id"], status.get("pnc_mode"))
                      and car["pnc"].get("track_id") == spec["track_id"]
-                     and (not scanning or status.get("pnc_mode") in ("laser", "full"))
+                     and status.get("pnc_mode") in ("laser", "lower")
                      and (not scanning or (gw.get("scan_run") is True and car.get("state") == "READY"
                                            and car.get("lease_active") is True and status.get("lease_id")
                                            and status["lease_id"] == car.get("lease_id")))
@@ -1418,7 +1418,7 @@ def supervise(request_id):
         if not can_start_on_ground(launch_health, require_posctl):
             raise ValueError("启动时飞控地面上锁状态已变化")
         if task["id"] in TRACK_TASKS and not vertical_profile.flight_pnc_ready(
-                (launch_health.get("car_motion") or {}).get("pnc"), value["trackId"], value.get("pncMode", "full")):
+                (launch_health.get("car_motion") or {}).get("pnc"), value["trackId"], value["pncMode"]):
             raise ValueError("启动时 OrangePNC 未就绪或载机模式已变化，请重新确认")
         if attach_base:
             message = "已附着常驻底座，正在执行重定位核验、装参回读与预收"

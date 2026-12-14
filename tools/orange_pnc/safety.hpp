@@ -104,6 +104,10 @@ struct Stamp {
     }
     bool fresh(double now, double timeout=scan_timeout) const { return rx>=0 && now>=rx && now-rx<=timeout; }
 };
+// A supervised laser session may begin without depth. Once seen, it is monitored.
+inline bool lowerReady(bool laser_only, bool seen, bool invalid, const Stamp& scan, double now) {
+    return !invalid && ((laser_only && !seen) || scan.fresh(now));
+}
 // Called under Output's mutex by both the producer and the independent zero-output loop.
 // A delayed update must never refresh an already expired command.
 struct CommandLease {

@@ -11,7 +11,7 @@ test('底座与任务在可用高度内显示，长日志和趟次记录通过�
     time: '11:08:30', text: '第' + i + '条 · ' + (i === 42 ? '中文记录'.repeat(100) : '模拟回执'),
   }));
   const modules = Object.fromEntries(profiles.flatMap(p => p.modules).map(m => [m, {
-    name: m, state: 'RUNNING', lamp: 'ready', lampText: '就绪', detail: '实时状态正常', pids:[1234],
+    name: m, running:true, state: 'RUNNING', lamp: 'ready', lampText: '就绪', detail: '实时状态正常', pids:[1234],
   }]));
   const stack = {enabled: true, online: true, readyProfiles: [], profiles, modules, hasActiveTask:true,
     job: {state: 'done', action:'up', target:'tether_scan_base', logs}};
@@ -93,10 +93,10 @@ for (const taskId of ['tether_test6','tether_test7']) test(taskId + ' 单屏显�
   const [data, profiles] = catalog();
   const {carTrack: track, attachProfile} = data.tasks.find(t => t.id === taskId);
   const modules = Object.fromEntries(profiles.flatMap(p => p.modules).map(m => [m, {
-    name: m, state: 'RUNNING', lamp: 'ready', lampText: '就绪', detail: '实时状态正常', pids:[1234],
+    name: m, running:true, state: 'RUNNING', lamp: 'ready', lampText: '就绪', detail: '实时状态正常', pids:[1234],
   }]));
   modules.car_motion.ros = {pose:track.points[0],mapId:track.map_id,freshMs:1200,
-    pathBackend:'orange', pnc:{owned:true, ready:true, state:'IDLE', mode:'full', laser_only:false, track_id:track.track_id},
+    pathBackend:'orange', pnc:{owned:true, ready:true, state:'IDLE', mode:'lower', laser_only:false, track_id:track.track_id},
     trackId:track.track_id, trackPhase:taskId === 'tether_test7' ? 'scan_transfer' : 'track_lap',
     stopped:true, stopConfirmed:true, state:'READY', driveModeOk:true, online:true};
   const stack = {enabled:true, online:true, readyProfiles:[attachProfile], profiles, modules, hasActiveTask:true};

@@ -6,14 +6,14 @@ import re
 import secrets
 import shlex
 
-from .orange_path import LEGACY_VERSION, V2_VERSION, PREVIOUS_V3_VERSION, MODES, VERSION, Session
+from .orange_path import LEGACY_VERSION, V2_VERSION, PREVIOUS_V3_VERSION, DUAL_DEPTH_VERSION, CAR_MODES, MODES, VERSION, Session
 
 # Prior versions are accepted only to release the exact process in an existing receipt.
 SCAN_SITE_SHA = '00e19627c67001ef15f5bda561d2b529b62fdf87017237f065d5767fa884a42f'
 
 
 def command(key, action, version=LEGACY_VERSION, binary_sha=None):
-    if version != VERSION and (action != 'release' or version not in (LEGACY_VERSION, V2_VERSION, PREVIOUS_V3_VERSION)):
+    if version != VERSION and (action != 'release' or version not in (LEGACY_VERSION, V2_VERSION, PREVIOUS_V3_VERSION, DUAL_DEPTH_VERSION)):
         raise ValueError('未知的 OrangePNC 版本')
     if action != 'release' and not re.fullmatch('[0-9a-f]{64}', binary_sha or ''):
         raise ValueError('OrangePNC 二进制摘要无效')
@@ -105,7 +105,7 @@ class Owner:
     def car_only(self):
         data = json.loads(self.path.read_text())
         # A legacy laser receipt was exclusively for an unloaded car.
-        return data.get('mode') == 'car' if 'mode' in data else data.get('laser_only') is True
+        return data.get('mode') in CAR_MODES if 'mode' in data else data.get('laser_only') is True
 
     def release(self):
         data = json.loads(self.path.read_text())

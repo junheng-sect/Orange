@@ -175,9 +175,9 @@ def task_for(data, task_id, map_key):
 
 
 def check_track(body, task):
-    if task['id'] == vertical_profile.TETHER_SCAN_SYNC and 'pncMode' not in body:
-        raise ValueError('请重新确认 test7 载机 OrangePNC 模式')
-    if 'pncMode' in body and (task['id'] not in TRACK_TASKS or body['pncMode'] not in ('full', 'laser')):
+    if task['id'] in TRACK_TASKS and 'pncMode' not in body:
+        raise ValueError('请重新确认本趟载机 OrangePNC 模式')
+    if 'pncMode' in body and (task['id'] not in TRACK_TASKS or body['pncMode'] not in ('lower', 'laser')):
         raise ValueError('系留 test6、test7 仅接受载机 OrangePNC 模式')
     if task['id'] in TRACK_TASKS:
         if body.get('trackId') != task['carTrack']['track_id']:
@@ -414,7 +414,7 @@ class Dispatch:
                 if car.get('thresholds_sha256', vertical_profile.DIGEST) != vertical_profile.DIGEST:
                     raise TaskConflict('车端门限与当前派发版本不一致，请在地面重新加载')
                 pnc = car.get('pnc') or {}
-                if not vertical_profile.flight_pnc_ready(pnc, task['carTrack']['track_id'], body.get('pncMode', 'full')):
+                if not vertical_profile.flight_pnc_ready(pnc, task['carTrack']['track_id'], body['pncMode']):
                     raise TaskConflict('请在地面准备与本趟确认一致的 OrangePNC 载机模式')
             base_map = (stack.get("profileStates") or {}).get(task["attachProfile"], {}).get("mapId")
             if task["mapId"] is not None and base_map is not None and base_map != task["mapId"]:

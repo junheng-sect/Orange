@@ -300,6 +300,27 @@
             <button type="button" data-sheet="profile-options" id="advanced-open">高级设置</button>
           </div>
           <p id="profile-desc" class="dim"></p>
+          <div id="pnc-panel" hidden>
+            <div class="pnc-controls">
+              <div class="pnc-backends" role="group" aria-label="小车控制器">
+                <button type="button" id="pnc-orange" aria-pressed="true">OrangePNC</button>
+                <button type="button" id="pnc-vendor" aria-pressed="false">厂商 PNC</button>
+              </div>
+              <select id="pnc-role" aria-label="运行方式">
+                <option value="flight">载机</option>
+                <option value="car">空车</option>
+              </select>
+              <select id="pnc-mode" aria-label="避障传感器">
+                <option value="lower">激光＋下深度</option>
+                <option value="laser">监护纯激光</option>
+              </select>
+            </div>
+            <div class="pnc-feedback">
+              <span id="pnc-status" role="status">控制器未启动</span>
+              <button type="button" id="pnc-prepare" class="quick-btn" hidden disabled>切换控制器</button>
+              <button type="button" id="pnc-release" class="quick-btn" hidden disabled>释放</button>
+            </div>
+          </div>
           <div class="profile-actions">
             <button id="btn-profile-up" type="button" disabled class="primary">启动底座</button>
             <button id="btn-profile-down" type="button" disabled class="warn-btn">停止所选底座</button>
@@ -355,18 +376,7 @@
           </div>
           <p class="mission-brief dim" id="mission-brief"></p>
           <p class="mission-brief dim" id="mission-outcome"></p>
-          <div id="pnc-panel" hidden>
-            <div id="pnc-status" role="status"></div>
-            <div class="pnc-controls">
-              <select id="pnc-mode" aria-label="OrangePNC 传感器模式">
-                <option value="full">载机 · 激光和双深度</option>
-                <option value="laser">载机 · 监护纯激光</option>
-                <option value="car">空车 · 监护纯激光</option>
-              </select>
-              <button type="button" id="pnc-prepare" disabled>准备 OrangePNC</button>
-              <button type="button" id="pnc-release" disabled>释放</button>
-            </div>
-          </div>
+          <p id="mission-pnc" class="dim" hidden></p>
           <div id="track-inline">
             <div id="track-map" hidden>
               <canvas id="track-canvas" width="960" height="556" aria-label="M65 车图与任务路线"></canvas>

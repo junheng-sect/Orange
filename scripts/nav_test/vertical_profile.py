@@ -62,7 +62,7 @@ def flight_pnc_ready(pnc, track_id, expected_mode=None):
     if not isinstance(pnc, dict):
         return False
     mode = pnc.get('mode')
-    return (mode in ('full', 'laser') and (expected_mode is None or mode == expected_mode)
+    return (mode in ('lower', 'laser') and (expected_mode is None or mode == expected_mode)
             and pnc.get('laser_only') is (mode == 'laser') and pnc_supports(pnc, track_id)
             and pnc.get('owned') is True and pnc.get('ready') is True)
 

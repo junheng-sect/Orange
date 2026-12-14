@@ -236,11 +236,13 @@ class StackConsoleHttpTests(unittest.TestCase):
             code, _ = post("/api/stack/restart", {"module": "ego_planner"}, origin="http://evil.local")
             self.assertEqual(code, 403)
 
-            pnc = dict(taskId='tether_test6', operation='full', confirmed=True)
+            pnc = dict(expected='off', operation='lower', confirmed=True)
             self.assertEqual(post('/api/stack/pnc', dict(pnc, operation='drive'))[0], 400)
             self.assertEqual(post('/api/stack/pnc', dict(pnc, confirmed=False))[0], 400)
             self.assertEqual(post('/api/stack/pnc', pnc, origin='http://evil.local')[0], 403)
-            for operation in ('car', 'release', 'full', 'release', 'laser', 'release'):
+            self.assertEqual(post('/api/stack/pnc', dict(pnc, operation='full'))[0], 400)
+            self.assertEqual(post('/api/stack/up', dict(profile='tether_scan_base', options={}))[0], 400)
+            for operation in ('vendor', 'car_lower', 'car', 'release', 'lower', 'release', 'laser', 'release'):
                 code, result = post('/api/stack/pnc', dict(pnc, operation=operation))
                 self.assertEqual(code, 202, result)
                 self.assertEqual(result['job']['action'], 'pnc')
@@ -378,12 +380,12 @@ class StackConsoleHttpTests(unittest.TestCase):
                             dict(vertical={"height": .8}), dict(confirmAuto=False)):
                 with self.subTest(invalid=invalid):
                     self.assertEqual(post("/task/submit", dict(track, **invalid))[0], 400)
-            self.assertEqual(post("/task/submit", track)[0], 409)
+            self.assertEqual(post("/task/submit", track)[0], 400)
             _TelemetryStub.stack_health["car_motion"]["pnc"] = dict(
                 track_id=track["trackId"], ready=True, mode="laser", laser_only=True, owned=True)
             with opener.open(base + "/telemetry?epoch=pnc", timeout=3) as resp:
                 self.assertTrue(json.load(resp)["stackHealth"]["car_motion"]["pnc"]["ready"])
-            self.assertEqual(post("/task/submit", track)[0], 409)
+            self.assertEqual(post("/task/submit", track)[0], 400)
             self.assertEqual(post("/task/submit", dict(track, pncMode="car"))[0], 400)
             self.assertEqual(post("/task/submit", dict(track, pncMode="laser"))[0], 202)
             stored = board_tasks.get_record(track["id"])
@@ -410,7 +412,7 @@ class StackConsoleHttpTests(unittest.TestCase):
                 track_id="", supported_track_ids=[track["trackId"], scan["trackId"]])
             with opener.open(base + "/telemetry?epoch=scan", timeout=3) as resp:
                 self.assertTrue(json.load(resp)["stackHealth"]["car_motion"]["pnc"]["ready"])
-            self.assertEqual(post("/task/submit", dict(scan, pncMode="full"))[0], 409)
+            self.assertEqual(post("/task/submit", dict(scan, pncMode="lower"))[0], 409)
             self.assertEqual(post("/task/submit", {k: v for k, v in scan.items() if k != "pncMode"})[0], 400)
             for invalid in (dict(trackId=track["trackId"]), dict(scanSaveFrames="invalid"), dict(carMode="path"),
                             dict(attachBase=False), dict(vertical=dict(task["fixedParameters"], hold=9))):

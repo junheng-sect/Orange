@@ -683,6 +683,7 @@ class Monitor:
                             pnc=cm.get("pnc") if cm and now - self.car_motion_at < LIMITS['readiness']['track_age_s'] else None,
                             pathBackend=cm.get("path_backend") if cm else None,
                             trackId=cm.get("track_id") if cm else None,
+                            leaseActive=bool(cm and cm.get("lease_active")),
                             trackPhase=cm.get("track_phase") if cm else None,
                             segment=cm.get("segment") if cm else None,
                             progress=cm.get("progress") if cm else None,

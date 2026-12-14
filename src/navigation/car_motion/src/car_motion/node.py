@@ -134,7 +134,7 @@ class CarMotionNode:
             sys.path.pop(0)
         self.owner = Owner(self.url, RobotSshClient)
         self.link.pnc_owner = self.owner.path.exists()
-        for action in (*orange_path.MODES, 'release'):
+        for action in (*orange_path.MODES, 'release', 'vendor'):
             self.pnc_services.append(rospy.Service('/car_motion/pnc_' + action, Trigger,
                                                    lambda _, op=action: self._pnc_control(op)))
 
@@ -165,7 +165,8 @@ class CarMotionNode:
             if self.lease_active or self.prepared_route or self.link.track_phase or self.link.stop_unconfirmed:
                 raise MotionError('任务、停车锚点或行车租约尚未释放')
             release = action == 'release'
-            self._ground_only(action == 'car' or (release and self.owner.car_only()))
+            self._ground_only(action in orange_path.CAR_MODES or action == 'vendor'
+                              or (release and self.owner.car_only()))
             if self.shutdown_event.is_set():
                 raise MotionError('运动控制器正在退出')
             with self.link.lock:
@@ -175,17 +176,29 @@ class CarMotionNode:
                     current = self.link.latest.get(orange_path.STATUS)
                     if current and current[1].get('state') in orange_path.ACTIVE:
                         raise MotionError('车端仍有活动会话')
+                elif action == 'vendor':
+                    self.link.vendor_verified = False
+                    if self.link.pnc_owner or self.owner.path.exists():
+                        raise MotionError('请先释放已有 OrangePNC')
+                    self.link._stationary_pose()
                 else:
                     self.link._stationary_pose()
                     if (self.link.pnc_owner or self.link.map_id != track.MAP_ID or self.link.track_grid_error
                             or str(self.link.get(FLOOR).get('floorId')) != track.FLOOR_ID):
                         raise MotionError('请核对车图或先释放已有进程')
+            if action == 'vendor':
+                self.link.verify_vendor()
+                with self.link.lock:
+                    self.link._stationary_pose()
+                    self.link.vendor_verified = True
+                return TriggerResponse(True, '厂商 PNC 接口已核验，未发车')
             if release:
                 self.owner.release()
                 with self.link.lock:
                     self.link.orange = None
                     self.link.latest.pop(orange_path.STATUS, None)
                 return TriggerResponse(True, '已释放本次 OrangePNC')
+            self.link.vendor_verified = False
             session = self.owner.start(action)
             with self.link.lock:
                 self.link.latest.pop(orange_path.STATUS, None)
@@ -506,8 +519,6 @@ class CarMotionNode:
         self.link.require_pnc(unloaded)
         if mode in SCAN_MODES and self.link.orange and self.link.orange.version != orange_path.VERSION:
             raise MotionError('车端尚未安装本版 test7 控制器')
-        if mode in SCAN_MODES and unloaded and self.link.pnc_status()['mode'] != 'car':
-            raise MotionError('test7 空车验收请先在地面准备空车模式')
 
     def _prepare_motion(self, req):
         if not self.op_lock.acquire(blocking=False):

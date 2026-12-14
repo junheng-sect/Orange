@@ -131,7 +131,9 @@ for i in {{1..30}}; do if ! kill -0 "$pid" 2>/dev/null; then break; fi; sleep .1
 ! kill -0 "$pid" 2>/dev/null || exit 1
 mv active "$ver/last-$key"''')
         return
-    key = secrets.token_hex(8)
+    if a.key is not None and not re.fullmatch('[0-9a-f]{16}', a.key):
+        p.error('--key 须为 16 位小写十六进制凭证')
+    key = a.key if a.key is not None else secrets.token_hex(8)
     flags = " --enable-output" if a.operation == "drive" else ""
     if a.supervised_laser_only:
         flags += " --supervised-laser-only"

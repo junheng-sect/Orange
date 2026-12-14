@@ -108,8 +108,24 @@ class BoardStackTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "已有其他导航或附着任务正在运行"):
                     board_tasks.verify_idle(attach_base=True, task=t2)
 
+    def test_controller_selection(self):
+        for mode in ('lower', 'car_lower', 'laser', 'car'):
+            opts = dict(pncBackend='orange', pncMode=mode, pncConfirmed=True)
+            cmd = board_stack.build_stack_command('up', 'tether_scan_base', opts)
+            self.assertEqual(cmd[-4:], ['--pnc-backend', 'orange', '--pnc-mode', mode])
+        vendor = dict(pncBackend='vendor', pncConfirmed=True)
+        self.assertEqual(board_stack.build_stack_command('up', 'tether_test2_base', vendor)[-2:],
+                         ['--pnc-backend', 'vendor'])
+        for profile, opts in [('tether_test2_base', dict(vendor, pncMode='laser')),
+                              ('debug_lidar', vendor), ('tether_scan_base', dict(vendor, pncConfirmed=False)),
+                              ('debug_car_winch', dict(vendor, pncBackend='orange', pncMode='lower')),
+                              ('tether_scan_base', dict(vendor, pncBackend='orange', pncMode='full'))]:
+            with self.assertRaises(ValueError):
+                board_stack.build_stack_command('up', profile, opts)
+
     def test_stack_commands_never_use_force_and_validate_whitelist(self):
-        cmd_up = board_stack.build_stack_command("up", "tether_test2_base", {"liveGridOnly": True, "noCarBag": True})
+        cmd_up = board_stack.build_stack_command("up", "tether_test2_base", {"liveGridOnly": True, "noCarBag": True,
+            "pncBackend": "orange", "pncMode": "lower", "pncConfirmed": True})
         self.assertIn("tether_test2_base", cmd_up)
         self.assertIn("--live-grid-only", cmd_up)
         self.assertIn("--no-car-bag", cmd_up)
@@ -341,7 +357,7 @@ class BoardStackTests(unittest.TestCase):
                      car_motion=dict(online=True, map_ok=True, map_id=spec["map_id"], track_id=spec["track_id"],
                                      localized=True, stopped=True, stop_confirmed=True, drive_mode_ok=True,
                                      state="STOPPED", track_phase="track_lap", allow_landing=False,
-                                     path_backend="orange", pnc=dict(ready=True, owned=True, mode="full",
+                                     path_backend="orange", pnc=dict(ready=True, owned=True, mode="lower",
                                                                     laser_only=False, track_id=spec["track_id"])))
 
         def stage(**overrides):
@@ -352,10 +368,12 @@ class BoardStackTests(unittest.TestCase):
         self.assertEqual(stage(), "verify_start")
         p.collect(["tether_test6 阶段：WAIT_ARM"])
         self.assertNotEqual(stage(), "wait_arm")
-        state["track"].update(stage="WAIT_ARM", ready=True, xy_error_m=.02)
+        state["track"].update(stage="WAIT_ARM", ready=True, xy_error_m=.02, pnc_mode="lower")
         self.assertEqual(stage(), "wait_arm")
         pnc = state["car_motion"]["pnc"]
         pnc.update(mode="laser", laser_only=True)
+        self.assertNotEqual(stage(), "wait_arm")
+        state["track"]["pnc_mode"] = "laser"
         self.assertEqual(stage(), "wait_arm")
         for change in (dict(mode="car"), dict(mode=None), dict(laser_only=False), dict(owned=False), dict(ready=False)):
             with self.subTest(pnc=change):
@@ -433,7 +451,7 @@ class BoardStackTests(unittest.TestCase):
         self.assertNotEqual(stage()[0], "wait_arm")
         status.update(stage="WAIT_ARM", ready=True)
         self.assertEqual(stage()[0], "wait_arm")
-        for changed in (dict(mode="car"), dict(mode="full", laser_only=False), dict(ready=False),
+        for changed in (dict(mode="car"), dict(mode="lower", laser_only=False), dict(ready=False),
                         dict(track_id=""), dict(owned=False), dict(track_id="previous")):
             self.assertNotEqual(stage(car_motion=dict(car, pnc=dict(car["pnc"], **changed)))[0], "wait_arm")
         self.assertNotEqual(stage(car_motion=dict(car, path_backend="vendor"))[0], "wait_arm")

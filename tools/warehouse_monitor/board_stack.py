@@ -157,14 +157,25 @@ def verify_base_for_task(task_id, modules=None, *, map_dir=None):
 def build_stack_command(action, target, options=None, modules=None):
     cmd = ["python3", "-uB", str(SCRIPTS / "stack_ctl.py")]
     if action == "pnc":
-        if target not in ("car", "full", "laser", "release") or options is not None:
-            raise ValueError("OrangePNC 操作无效")
-        return ["python3", "-uB", str(SCRIPTS / "nav_test/pnc_control.py"), target]
+        expected = options.get("expected") if isinstance(options, dict) else None
+        if (target not in (*stack_ctl.PNC_MODES, "vendor", "release")
+                or expected not in (*stack_ctl.PNC_MODES, "vendor", "unknown", "off")):
+            raise ValueError("控制器操作无效")
+        mods = collect_modules() if modules is None else modules
+        if not mods["car_motion"]["running"]:
+            raise ValueError("请先启动 M65 运动控制")
+        if target in ("lower", "laser") and mods["winch"]["meta"].get("debug_mode"):
+            raise ValueError("小车调试底座仅允许空车模式")
+        return ["python3", "-uB", str(SCRIPTS / "nav_test/pnc_control.py"), "--expected", expected, target]
     if action == "up":
         if target not in stack_ctl.PROFILE_SPECS:
             raise ValueError(f"未知底座 Profile：{target}")
-        opts = _validate_up_options(options)
+        opts = _validate_up_options(options, target)
         cmd += ["up", target]
+        if "pncBackend" in opts:
+            cmd += ["--pnc-backend", opts["pncBackend"]]
+            if "pncMode" in opts:
+                cmd += ["--pnc-mode", opts["pncMode"]]
         if opts.get("mapId"):
             cmd += ["--map", str(MAPS / opts["mapId"])]
         for key, flag in (("liveGridOnly", "--live-grid-only"), ("noCarBag", "--no-car-bag"),
@@ -212,7 +223,7 @@ def _start_job(action, target, options=None, has_active_task=False):
     cmd = build_stack_command(action, target, options=options)
     job_id = uuid.uuid4().hex
     label = {"up": f"启动底座 Profile：{target}", "down": f"停止受管底座：{target}",
-             "restart": f"单独重启模块：{target}", "pnc": f"OrangePNC 地面操作 {target}"}[action]
+             "restart": f"单独重启模块：{target}", "pnc": f"小车控制器操作 {target}"}[action]
     job = dict(id=job_id, boot=BOOT, action=action, target=target, startedAt=time.time(),
                endedAt=None, state="running", cmd=cmd, logs=[], message=label)
     if not cmd:
@@ -287,7 +298,8 @@ def run_job(job_id):
                 state = "done"
                 message = {"up": f"底座 {cur['target']} 已就绪", "down": f"受管底座 {cur['target']} 已安全停止",
                            "restart": f"模块 {cur['target']} 重启完成并已就绪",
-                           "pnc": "OrangePNC 已释放" if cur["target"] == "release" else "OrangePNC 已准备，未发车"}[cur['action']]
+                           "pnc": {"release": "OrangePNC 已释放", "vendor": "厂商 PNC 已核验，未发车"}.get(
+                               cur["target"], "OrangePNC 已准备，未发车")}[cur['action']]
             elif blocked_reason:
                 state, message = "blocked", "安全守卫拦截：" + blocked_reason
             else:
