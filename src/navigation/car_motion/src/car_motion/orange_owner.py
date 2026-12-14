@@ -6,24 +6,18 @@ import re
 import secrets
 import shlex
 
-from .orange_path import LEGACY_VERSION, MODES, VERSION, Session
+from .orange_path import LEGACY_VERSION, V2_VERSION, MODES, VERSION, Session
 
-# Field-tested 4b88045 build. Its site file only supplies the immutable map / floor /
-# grid identity to Vehicle::readGrid. Both actual legs are supplied by the board.
-BINARY_SHA = '933fa5fb861d4d2a157bd30365eb43642ffc0214a7abc446f0ae00b8b56d6811'
-SITE_SHA = '91e7856aab77467289fd734d177b82322a84b1bd06676dc32d9b9fe5946d1320'
-# The scan release also binds the immutable 31-point route in site.json.
-SCAN_SITE_SHA = '747b8c5408f3c492216456d9c9ba84dbccc7006953ede2c6d51ddf6e32ba38a4'
+# Prior versions are accepted only to release the exact process in an existing receipt.
+SCAN_SITE_SHA = 'd76e57004a6229f8f58a659027ce2fd2752bdb36b7d7a1ae33a6cdd477cdb34c'
 
 
 def command(key, action, version=LEGACY_VERSION, binary_sha=None):
-    if version not in (VERSION, LEGACY_VERSION):
+    if version != VERSION and (action != 'release' or version not in (LEGACY_VERSION, V2_VERSION)):
         raise ValueError('未知的 OrangePNC 版本')
-    if version == LEGACY_VERSION:
-        binary_sha = BINARY_SHA
     if action != 'release' and not re.fullmatch('[0-9a-f]{64}', binary_sha or ''):
         raise ValueError('OrangePNC 二进制摘要无效')
-    site_sha = SCAN_SITE_SHA if version == VERSION else SITE_SHA
+    site_sha = SCAN_SITE_SHA
     if not re.fullmatch('[0-9a-f]{16}', key) or action not in (*MODES, 'release'):
         raise ValueError('进程凭证或操作无效')
     # Same lock file convention and process identity checks as the upstream deploy tool.
@@ -98,7 +92,7 @@ class Owner:
         try:
             binary_sha = pin.read_text().strip()
         except FileNotFoundError:
-            session.version, binary_sha = LEGACY_VERSION, BINARY_SHA
+            raise RuntimeError('缺少 V3 安装摘要，禁止回退到旧控制器') from None
         if not re.fullmatch('[0-9a-f]{64}', binary_sha):
             raise RuntimeError('OrangePNC 安装摘要无效')
         # Retain the receipt even on an ambiguous start. Never adopt somebody else's process.

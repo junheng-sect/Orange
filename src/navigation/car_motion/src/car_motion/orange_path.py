@@ -1,8 +1,8 @@
-"""M65 OrangePNC wire protocol (orange-pnc 4b88045). Never expose the SID in reports."""
+"""M65 OrangePNC V3 wire protocol. Never expose the SID in reports."""
 import re
 import secrets
 
-from orange_gates import LIMITS
+from orange_gates import DIGEST, LIMITS
 
 PATH = '/orange_pnc/path'
 STATUS = '/orange_pnc/status'
@@ -14,7 +14,8 @@ PUBLICATIONS = ((PATH, 'map_msgs/PoseEntryList'), (HEARTBEAT, 'std_msgs/String')
 ACTIVE = ('PENDING', 'TRACKING', 'HELD')
 CAR = LIMITS['car']
 LEGACY_VERSION = '61b8876fe3b4022c'
-VERSION = '76d4e2778508eb30'
+V2_VERSION = '76d4e2778508eb30'
+VERSION = '0719477052380cc0'
 MODES = ('full', 'laser', 'car')
 
 
@@ -36,6 +37,8 @@ class Session:
         self.last_heartbeat = None
 
     def blocked(self, status):
+        if self.version != VERSION or status.get('thresholds_sha256') != DIGEST:
+            return '版本或门限摘要不一致，请在地面重新准备'
         if status.get('drive') is not True or status.get('laser_only') is not self.laser_only:
             return '输出或传感器模式不符'
         if status.get('ready') != '':
@@ -65,6 +68,8 @@ class Session:
             if item.get('state') in ACTIVE:
                 raise ValueError('OrangePNC 检测到其他行车会话')
             return
+        if item.get('thresholds_sha256') != DIGEST:
+            raise ValueError('OrangePNC 门限摘要不一致')
         seq = item.get('seq')
         if type(seq) is not int or seq <= self.last_seq:
             return

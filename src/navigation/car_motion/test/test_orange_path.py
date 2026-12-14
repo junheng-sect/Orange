@@ -7,6 +7,8 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_car_motion as harness
 from car_motion import orange_path as wire, scan_track, track
 from car_motion.orange_owner import Owner, command
@@ -29,7 +31,7 @@ class TestOrangePath(unittest.TestCase):
 
     def status(self, state, **kw):
         self.seq += 1
-        packet = dict(id=self.link.orange.sid, seq=self.seq, state=state, ready='', drive=True,
+        packet = dict(thresholds_sha256=wire.DIGEST, id=self.link.orange.sid, seq=self.seq, state=state, ready='', drive=True,
                       laser_only=self.link.orange.laser_only, map_ok=True, walls_ok=True, floor_ok=True,
                       stopped=state not in ('TRACKING', 'PENDING'))
         self.link.observe(wire.STATUS, dict(data=json.dumps(dict(packet, **kw))), self.h.now)
@@ -75,7 +77,7 @@ class TestOrangePath(unittest.TestCase):
         self.assertEqual(self.link.report['legs'][0]['name'], 'P1P2')
         self.assertNotIn(self.key, json.dumps(self.link.report))
         self.assertTrue(self.link.report['path_echo'])
-        self.h.hold(parked + [.016, 0., 0.])
+        self.h.hold(parked + [.031, 0., 0.])
         self.assertFalse(self.link.stopped())
         self.assertFalse(self.link.snapshot()['scan_complete'])
         np.testing.assert_array_equal(self.link.rest_pose, parked)
@@ -102,27 +104,28 @@ class TestOrangePath(unittest.TestCase):
         entries = paths[0]['msg']['poseEntrys']
         self.assertTrue(all(p['point_name'] == scan_track.TRACK_ID for p in entries))
         self.assertEqual(entries[0]['position']['x'], scan_track.START[0])
-        self.h.hold(parked + [.016, 0., 0.])
+        self.h.hold(parked + [.031, 0., 0.])
         self.assertFalse(self.link.snapshot()['scan_complete'])
         np.testing.assert_array_equal(self.link.rest_pose, parked)
 
-    def test_legacy_binary_only_advertises_test6(self):
+    def test_legacy_binary_cannot_start_v3_trip(self):
         self.link.orange.version = wire.LEGACY_VERSION
         self.assertEqual(self.link.pnc_status()['supported_track_ids'], [track.TRACK_ID])
-        with self.assertRaisesRegex(MotionError, 'test7'):
+        with self.assertRaisesRegex(MotionError, '版本'):
             self.h.prepare('scan_start')
         self.assertFalse(self.h.published)
-        self.h.prepare('track_lap')
+        with self.assertRaisesRegex(MotionError, '版本'):
+            self.h.prepare('track_lap')
         self.assertIn(wire.VERSION, command(self.key, 'full', wire.VERSION, 'f'*64))
         with self.assertRaises(ValueError):
             command(self.key, 'full', wire.VERSION)
 
     def test_transfer_fault_is_not_arrival_or_vendor_fallback(self):
-        for fault, code in [('brake_map', 'E10'), ('other_command', 'E07'), ('heartbeat', 'E08')]:
+        for fault, code in [('brake_map', '0701'), ('other_command', '0402'), ('heartbeat', '0301')]:
             with self.subTest(fault=fault):
                 self.link.reset_trip()
                 self.h.published.clear()
-                with self.assertRaises(CarClearanceStop if code == 'E10' else MotionError):
+                with self.assertRaises(CarClearanceStop if code == '0701' else MotionError):
                     self.transfer(fault=fault)
                 self.assertEqual(self.link.snapshot()['pnc_fault']['code'], code)
                 self.assertFalse(self.link.snapshot()['scan_complete'])
@@ -213,7 +216,7 @@ class TestOrangePath(unittest.TestCase):
         self.assertFalse(self.link._station_ready(track.Q, lambda: None))
         self.status('ARRIVED', ready='other_activity')
         self.assertFalse(self.link._station_ready(track.Q, lambda: None))
-        self.assertEqual(self.link.report['warnings'][0]['source'], 'M27')
+        self.assertIn('M27', {w['source'] for w in self.link.report['warnings']})
         self.assertEqual(self.link.report['goal_attempts'], 1)
         self.assertEqual(len(self.link.report['legs']), 1)
         self.assertEqual([m['topic'] for m in self.h.published], [wire.PATH])
@@ -255,8 +258,8 @@ class TestOrangePath(unittest.TestCase):
         self.status('FAULT', reason='heartbeat', id='other')
         self.assertNotIn('pnc_fault', self.link.report)
         self.status('FAULT', reason='heartbeat')
-        self.assertEqual(self.link.report['pnc_fault']['code'], 'E08')
-        self.assertEqual(self.link.snapshot()['pnc_fault']['code'], 'E08')
+        self.assertEqual(self.link.report['pnc_fault']['code'], '0301')
+        self.assertEqual(self.link.snapshot()['pnc_fault']['code'], '0301')
         self.assertNotIn(self.key, json.dumps(self.link.report))
 
     def test_fresh_challenge_wakes_guard_and_duplicate_cannot_feed(self):
@@ -293,7 +296,7 @@ class TestOrangePath(unittest.TestCase):
         with self.assertRaises(CarClearanceStop) as ctx:
             self.link.navigate(track.LENGTH, lambda:None, prepared=('track_lap',path))
         event = clearance_event(ctx.exception, 'ROUTE')
-        self.assertEqual((event['code'],event['source']), ('E10','M10'))
+        self.assertEqual((event['code'],event['source']), ('0701','M10'))
         self.assertNotIn(CUSTOM_PATH, [m['topic'] for m in self.h.published])
 
     def test_unloaded_session_never_enables_flight(self):
@@ -364,7 +367,12 @@ class TestOrangePath(unittest.TestCase):
         self.assertFalse(self.h.published)
 
     def test_owner_never_retries_unknown_start_or_kills_by_name(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, patch('car_motion.orange_owner.Path.home', return_value=Path(tmp)):
+            pin = Path(tmp)/'.config'/'orange'/('pnc-' + wire.VERSION + '.sha256')
+            pin.parent.mkdir(parents=True)
+            with self.assertRaisesRegex(RuntimeError, '禁止回退'):
+                Owner('ws://mock', Mock()).start('car')
+            pin.write_text('b'*64)
             runner = Mock()
             runner.return_value.run.side_effect = TimeoutError()
             owner = Owner('ws://mock', runner, Path(tmp)/'receipt')
@@ -381,9 +389,9 @@ class TestOrangePath(unittest.TestCase):
             self.assertTrue(owner.start('laser').laser_only)
             self.assertFalse(owner.car_only())
             owner.release()
-        self.assertIn('--supervised-laser-only', command(self.key, 'car'))
-        self.assertIn('--supervised-laser-only', command(self.key, 'laser'))
-        self.assertNotIn('--supervised-laser-only', command(self.key, 'full'))
+        self.assertIn('--supervised-laser-only', command(self.key, 'car', wire.VERSION, 'f'*64))
+        self.assertIn('--supervised-laser-only', command(self.key, 'laser', wire.VERSION, 'f'*64))
+        self.assertNotIn('--supervised-laser-only', command(self.key, 'full', wire.VERSION, 'f'*64))
         self.assertIn('readlink', command(self.key, 'release'))
         with self.assertRaises(ValueError):
             command('bad', 'release')

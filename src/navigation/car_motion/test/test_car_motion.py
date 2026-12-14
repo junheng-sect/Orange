@@ -357,7 +357,9 @@ class TrackMotionTests(unittest.TestCase):
         self.assertFalse(snap['lap_complete'])
         self.assertEqual((snap['track_id'], snap['track_phase'], snap['segment'], snap['progress']),
                          (scan_track.TRACK_ID, 'scan_transfer', 'P1P2', 1.))
-        self.frame(b + [.03, 0., 0.])
+        self.frame(b + [.02999, 0., 0.])
+        self.assertTrue(self.link.snapshot()['scan_complete'])
+        self.frame(b + [.03001, 0., 0.])
         self.assertIn('静止阶段偏移', self.link.error)
         self.assertFalse(self.link.snapshot()['scan_complete'])
 
@@ -390,7 +392,7 @@ class TrackMotionTests(unittest.TestCase):
             self.assertFalse(self.link.error or self.link.arrived or self.link.snapshot()['scan_complete'])
             yield from ((pose, .1) for pose in scan_track.POINTS)
         self.run_route('scan_transfer', path, partial(), scan_track.END)
-        self.assertEqual(self.link.report['warnings'][0]['source'], 'M21')
+        self.assertIn('M21', {w['source'] for w in self.link.report['warnings']})
 
     def test_scan_waiting_blocks_dispatch_after_obstacle_or_heading_error(self):
         self.hold(scan_track.START)
@@ -541,7 +543,7 @@ class TrackMotionTests(unittest.TestCase):
             path = self.prepare('track_lap')
             self.run_route('track_lap', path, self.lap_samples((0., 0., .22)))
         event = next(e for e in self.link.report['warnings'] if e['metric'] == 'motion_elapsed')
-        self.assertEqual((event['code'], event['source'], event['unit'], event['limit']), ('W01', 'M24', 's', .01))
+        self.assertEqual((event['code'], event['source'], event['unit'], event['limit']), ('0803', 'M24', 's', .01))
         self.assertGreater(event['peak'], .01)
 
     def test_q_drift_retains_samples_and_rechecks_station_before_return(self):
@@ -669,10 +671,11 @@ class TrackMotionTests(unittest.TestCase):
         self.run_route('track_lap', path, samples())
         self.assertTrue(self.link.snapshot()['lap_complete'])
         self.assertEqual(len(self.published), 2)
-        warnings = self.link.report['warnings']
+        self.assertIn('0106', {w['code'] for w in self.link.report['warnings']})
+        warnings = [w for w in self.link.report['warnings'] if w['source']=='M21']
         self.assertEqual({item['metric'] for item in warnings}, {'arrival_distance', 'arrival_remaining'})
         for item in warnings:
-            self.assertEqual((item['code'], item['source'], item['unit']), ('W02', 'M21', 'm'))
+            self.assertEqual((item['code'], item['source'], item['unit']), ('0805', 'M21', 'm'))
             self.assertEqual(item['limit'], LIMITS['car']['arrival_distance_m'])
             self.assertGreater(item['peak'], item['limit'])
 
@@ -681,7 +684,7 @@ class TrackMotionTests(unittest.TestCase):
         self.run_route('track_lap', path, self.lap_samples((0., 0., .22), fault='stale'))
         self.assertTrue(self.link.snapshot()['lap_complete'])
         self.assertFalse(self.link.error)
-        event, = self.link.report['warnings']
+        event, = [w for w in self.link.report['warnings'] if w['source']=='M21']
         self.assertEqual((event['source'], event['metric']), ('M21', 'arrival_state'))
 
     def test_arrival_echo_is_scoped_to_point_goals_and_keeps_peak(self):
@@ -698,7 +701,7 @@ class TrackMotionTests(unittest.TestCase):
             self.assertFalse(link.error)
         row, = link.snapshot()['warnings']
         self.assertEqual((row['code'], row['source'], row['metric'], row['unit'], row['count']),
-                         ('W02', 'M21', 'arrival_target', 'm', 2))
+                         ('0805', 'M21', 'arrival_target', 'm', 2))
         self.assertAlmostEqual(row['peak'], .21)
         self.assertAlmostEqual(row['actual'], .12)
         self.assertEqual(row['limit'], LIMITS['car']['arrival_target_m'])
@@ -829,7 +832,7 @@ class TrackMotionTests(unittest.TestCase):
             node._watch_waiting_lap()
 
         def execute(lease_id):
-            goal = SimpleNamespace(lease_id=lease_id, distance=scan_track.LENGTH, heartbeat_timeout_s=.8)
+            goal = SimpleNamespace(lease_id=lease_id, distance=scan_track.LENGTH, heartbeat_timeout_s=.5)
             node._run_action(goal, server, use_prepared=True)
 
         with patch('car_motion.node.time', self.clock), patch('car_motion.node.rospy') as ros:

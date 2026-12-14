@@ -25,6 +25,7 @@ LOC, ANDROID_LOC = '/location_status', '/androidmsg_locationstatus'
 TASK = '/androidmsg_navigationstatus'
 DRIVER = '/driver_info'
 MAX_GAP = LIMITS['car']['feedback_gap_s']
+SCAN_GAP = LIMITS['car']['scan_timeout_s']
 REST_S = LIMITS['car']['stopped_s']
 YAW_LIMIT = math.radians(LIMITS['car']['yaw_deg'])
 CORRIDOR_X_PAD = LIMITS['car']['corridor_pad_m']
@@ -529,6 +530,13 @@ class M65Link:
             require(stamp > 0 and math.isfinite(stamp), '车端时间戳无效')
             if previous == stamp:
                 return
+            if topic == POSE and previous is not None and topic in self.latest:
+                receipt = self.latest[topic][0]
+                gap = now-receipt
+                warn_at = LIMITS['localization']['odom_warn_s']
+                if gap > warn_at:
+                    self.warn('L02', '小车定位间隔异常', metric='pose_gap', actual=gap, limit=warn_at,
+                              unit='s', episode=receipt, duration_s=gap-warn_at)
             offset = now - stamp
             self.offsets[topic] = min(offset, self.offsets.get(topic, offset))
             if previous is not None and (
@@ -631,6 +639,42 @@ class M65Link:
                         code, source = PNC_FAULTS[why]
                         self.report['pnc_fault'] = fault_event(code, 'OrangePNC ' + why,
                                                                'car_motion', source, None)
+                    if m.get('id') == self.orange.sid:
+                        count = m.get('loop_warn_count', 0)
+                        if type(count) is int and count > self.leg.get('loop_warn_count', 0):
+                            elapsed = m.get('loop_duration_s', 0.)
+                            self.warn('0304', 'OrangePNC 控制循环延迟', source='G14',
+                                      metric='control_gap', actual=m.get('loop_peak_s'),
+                                      limit=LIMITS['car']['loop_warn_s'], unit='s',
+                                      duration_s=elapsed-self.leg.get('loop_duration_s', 0.),
+                                      occurrences=count-self.leg.get('loop_warn_count', 0))
+                            self.leg.update(loop_warn_count=count, loop_duration_s=elapsed)
+                        if m.get('motion_overdue') is True:
+                            self.warn('M24', 'OrangePNC 行车等待超时', metric='leg_elapsed_s',
+                                      actual=m.get('leg_elapsed_s'), limit=LIMITS['car']['move_timeout_s'], unit='s')
+                        scan_limit = LIMITS['car']['scan_timeout_s']
+                        for i, age in enumerate(m.get('scan_gap_s') or []):
+                            if type(age) in (int, float) and age > scan_limit:
+                                self.warn('M11', 'OrangePNC 扫描间隔超限', metric='scan_%d_gap' % i,
+                                          actual=age, limit=scan_limit, unit='s',
+                                          episode=round(m.get('stamp', now)-age, 3), duration_s=age-scan_limit)
+                        gap = m.get('pose_gap_s')
+                        if type(gap) in (int, float) and gap > LIMITS['localization']['odom_warn_s']:
+                            self.warn('L02', '小车定位更新间隔异常', metric='pose_gap',
+                                      actual=gap, limit=LIMITS['localization']['odom_warn_s'], unit='s')
+                        if m.get('state') == 'HELD' and self.orange.state != 'HELD':
+                            if why == 'settling_timeout':
+                                self.warn('M24', '车端到站对准超时，等待复核', metric='settle_elapsed',
+                                          actual=m.get('settle_elapsed_s'), limit=LIMITS['follow']['park_timeout_s'], unit='s')
+                            elif why in ('camera_scan', 'stale_sensor', 'scan_geometry', 'scan_tf', 'scan_pose', 'bad_ranges'):
+                                self.warn('M11', '车端避障数据异常，停等复核', actual=why)
+                            else:
+                                self.warn('M10', 'OrangePNC 障碍停等', metric='clearance',
+                                          actual=m.get('min_gap_m'), limit=LIMITS['car']['obstacle_gap_m'],
+                                          unit='m', minimum=True)
+                        if why == 'no_heartbeat':
+                            self.warn('M27', 'OrangePNC 首次应答超时，禁止起步', metric='first_ack',
+                                      actual=m.get('leg_elapsed_s'), limit=LIMITS['car']['action_sync_s'], unit='s')
                     self.orange.observe(m, now)
                     self.active |= self.orange.state == 'TRACKING'
                     if m.get('id') == self.orange.sid:
@@ -781,7 +825,8 @@ class M65Link:
         anchor = self.parked if self.parked is not None else (None if self.sent else self.start)
         if anchor is not None:
             require(
-                np.linalg.norm(p[:2] - anchor[:2]) <= 0.02 and abs(wrap(p[2] - anchor[2])) <= math.radians(2),
+                np.linalg.norm(p[:2] - anchor[:2]) <= LIMITS['car']['rest_pose_m']
+                and abs(wrap(p[2] - anchor[2])) <= math.radians(LIMITS['car']['rest_yaw_deg']),
                 '小车在静止阶段偏移',
             )
 
@@ -887,7 +932,7 @@ class M65Link:
         else:
             pts = path_points(self.plan, self.start, self.goal, record)
         with self.lock:
-            clearance(pts, self.get(GRID), self.get(SCAN, MAX_GAP), self.check(), record=self.report)
+            clearance(pts, self.get(GRID), self.get(SCAN, SCAN_GAP), self.check(), record=self.report)
             if stage == 'preflight':
                 self.plan_id = None
         return pts
@@ -926,7 +971,7 @@ class M65Link:
                 # Validate the unchanged corridor, independently of station accuracy.
                 self.route_progress.update(pose)
             self.distance = self.route_progress.length
-            clearance(np.vstack((pose[:2], points)), self.get(GRID), self.get(SCAN, MAX_GAP),
+            clearance(np.vstack((pose[:2], points)), self.get(GRID), self.get(SCAN, SCAN_GAP),
                       pose, record=self.report)
             self.report.update(mode=mode, track_id=route.TRACK_ID, already_at_start=aligned,
                                start_map=self.start.tolist(), goal_map=self.goal.tolist(),
@@ -962,7 +1007,7 @@ class M65Link:
                 pose = self._stationary_pose()
                 if phase == 'track_lap':
                     require(track.at_start(pose), '等待发车时偏离固定起点或朝向')
-                grid, scan = self.get(GRID), self.get(SCAN, MAX_GAP)
+                grid, scan = self.get(GRID), self.get(SCAN, SCAN_GAP)
             except MotionError as exc:
                 self.error = str(exc)
                 return
@@ -993,7 +1038,7 @@ class M65Link:
         else:
             points = straight_path(self.start, self.goal)
             with self.lock:
-                clearance(points, self.get(GRID), self.get(SCAN, MAX_GAP), self.check(),
+                clearance(points, self.get(GRID), self.get(SCAN, SCAN_GAP), self.check(),
                           record=self.report)
         self.report.update(mode=mode, plan_map=points.tolist())
         return points
@@ -1054,7 +1099,7 @@ class M65Link:
                     and item.get('id') == session.sid and item.get('ready') == '', '未处于本趟停稳待恢复状态')
             p = self.check()
             self.require_drive_mode()
-            clearance(self.route_progress.remaining(p), self.get(GRID), self.get(SCAN, MAX_GAP), p,
+            clearance(self.route_progress.remaining(p), self.get(GRID), self.get(SCAN, SCAN_GAP), p,
                       record=self.report)
             self._send(dict(op='publish', topic=orange_path.RESUME, msg=dict(data=session.sid)))
 
@@ -1085,7 +1130,7 @@ class M65Link:
             # Q is a mandatory stop, never a landing point. Recheck the complete
             # next leg against the latest scan before issuing a second path.
             clearance(np.vstack((p[:2], route.points[begin:])), self.get(GRID),
-                      self.get(SCAN, MAX_GAP), p, record=self.report)
+                      self.get(SCAN, SCAN_GAP), p, record=self.report)
         route.begin, route.end = begin, end
         route.s = float(route.arc[begin])
         self.goal = track.POINTS[end].copy()
@@ -1107,7 +1152,7 @@ class M65Link:
         require(abs(diff) <= LAP_YAW_LIMIT, '停车航向超出跑道保护范围 (%.2f° / %g°)' %
                 (math.degrees(abs(diff)), LIMITS['car']['lap_yaw_deg']))
         clearance(np.vstack((p[:2], self.goal[:2])), self.get(GRID),
-                  self.get(SCAN, MAX_GAP), p, record=self.report)
+                  self.get(SCAN, SCAN_GAP), p, record=self.report)
         move_xy = error > track.XY_TOL
         xy = self.goal[:2] if move_xy else p[:2]
         target = [float(xy[0]), float(xy[1]), yaw]
@@ -1176,7 +1221,7 @@ class M65Link:
                     else:
                         require(not self.report['already_at_start'] and not route.at_start(p),
                                 '小车已在起点，不重复发车')
-                clearance(np.vstack((p[:2], pts)), self.get(GRID), self.get(SCAN, MAX_GAP), p, record=self.report)
+                clearance(np.vstack((p[:2], pts)), self.get(GRID), self.get(SCAN, SCAN_GAP), p, record=self.report)
             guard()
             self.sent, self.sent_at = True, time.monotonic()
             self.command_at = self.sent_at
@@ -1206,7 +1251,7 @@ class M65Link:
                 if orange_fixed:
                     self.pnc_wake.clear()
                 fault = self.report.get('pnc_fault')
-                if fault and fault['code'] == 'E10':
+                if fault and fault['code'] == '0701':
                     raise CarClearanceStop('OrangePNC 制动轨迹命中地图障碍或越界',
                                            report=dict(hit=dict(source='brake_map', wall=fault['wall'])))
                 p = self.check()
@@ -1227,7 +1272,16 @@ class M65Link:
                               actual=time.monotonic()-self.command_at, limit=LIMITS['car']['activation_timeout_s'], unit='s')
                 remaining = (self.route_progress.remaining(p) if self.route_progress is not None
                              else np.array([p[:2], self.goal[:2]]))
-                clearance(remaining, self.get(GRID), self.get(SCAN, MAX_GAP), p, record=self.report)
+                # During a confirmed sensor hold the car is already outputting zero.
+                # Keep supervising the session and rest; do not use an expired scan for clearance.
+                scan = self.latest.get(SCAN)
+                held = orange_fixed and self.orange and self.orange.state == 'HELD'
+                if scan and time.monotonic()-scan[0] > SCAN_GAP:
+                    age = time.monotonic()-scan[0]
+                    self.warn('M11', '小车激光扫描断流', metric='scan_age', actual=age, limit=SCAN_GAP,
+                              unit='s', duration_s=age-SCAN_GAP, episode=scan[0])
+                if not held or (scan and time.monotonic()-scan[0] <= SCAN_GAP):
+                    clearance(remaining, self.get(GRID), self.get(SCAN, SCAN_GAP), p, record=self.report)
                 if orange_fixed:
                     require(self.orange and self.orange.sid, 'OrangePNC 会话失效')
                     if self.leg.get('path_echo'):
@@ -1386,6 +1440,7 @@ class M65Link:
             pose_item = self.latest.get(POSE)
             odom_item = self.latest.get(ODOM)
             floor_item = self.latest.get(FLOOR)
+            pose_gap = now-pose_item[0] if pose_item is not None else None
             pose_fresh = pose_item is not None and now - pose_item[0] <= MAX_GAP
             odom_fresh = odom_item is not None and now - odom_item[0] <= MAX_GAP
             drive_ok, drive_reason = self.drive_mode_ok()
@@ -1424,6 +1479,7 @@ class M65Link:
                 drive_mode_ok=drive_ok,
                 drive_reason=drive_reason,
                 stopped=bool(self.connected and not self.link_error and self.stopped()),
+                pose_gap_s=pose_gap,
                 pose_xyyaw=pose_item[1].tolist() if pose_fresh else None,
                 speed_mps=float(odom_item[1][0]) if odom_fresh else None,
                 map_ok=map_ok,

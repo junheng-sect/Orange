@@ -1,6 +1,6 @@
 """Resident L2 ROS node for M65 motion control, heartbeat stop watchdog and recovery."""
 from orange_gates import LIMITS, DIGEST
-from orange_gates.events import clearance_event, format_error, format_warning
+from orange_gates.events import clearance_event, format_error, format_warning, fault_event, measurement
 import json
 import threading
 import time
@@ -21,7 +21,7 @@ from .m65_core import (APPROACH_MODES, FIXED_MODES, SCAN_MODES, TRACK_MODES, FLO
 
 DEFAULT_HEARTBEAT_TIMEOUT_S = LIMITS['car']['heartbeat_timeout_s']
 MIN_HEARTBEAT_TIMEOUT_S = 0.2
-MAX_HEARTBEAT_TIMEOUT_S = 5.0
+MAX_HEARTBEAT_TIMEOUT_S = DEFAULT_HEARTBEAT_TIMEOUT_S
 DEFAULT_STATUS_RATE_HZ = 10.0
 
 
@@ -69,6 +69,8 @@ class CarMotionNode:
             heartbeat_timeout_s if heartbeat_timeout_s is not None
             else rospy.get_param('~heartbeat_timeout_s', DEFAULT_HEARTBEAT_TIMEOUT_S)
         )
+        if not MIN_HEARTBEAT_TIMEOUT_S <= self.default_hb_timeout <= MAX_HEARTBEAT_TIMEOUT_S:
+            raise ValueError('任务心跳超出全局范围')
         rate = float(
             status_rate_hz if status_rate_hz is not None
             else rospy.get_param('~status_rate_hz', DEFAULT_STATUS_RATE_HZ)
@@ -254,6 +256,7 @@ class CarMotionNode:
         with self.state_lock:
             self.lease_active = False
             self.lease_id = ''
+            self.lease_fault = None
             self._scan_heartbeat_stamp = None
             self._abort_reason = ''
 
@@ -695,12 +698,15 @@ class CarMotionNode:
             err_msg = str(exc)
             preempted = server.is_preempt_requested()
             release_lease = True  # Release the lease even for failures before activation.
+            if getattr(self, 'lease_fault', None):
+                self.link.report['lease_fault'] = dict(self.lease_fault, lease_id=self.lease_id)
+                rospy.logerr('%s', format_error(self.lease_fault))
             fault = self.link.report.get('pnc_fault')
-            if fault and mode in FIXED_MODES and fault.get('code') in ('E07', 'E08'):
+            if fault and mode in FIXED_MODES and fault.get('code') in ('0402', '0301', '0101', '0102', '0103', '0801'):
                 self.link.report['pnc_lease'] = lease_id
                 rospy.logerr('%s', format_error(fault))
             if isinstance(exc, CarClearanceStop):
-                self.clearance_stop = dict(code='E10', lease_id=lease_id, confirmed=False, reason=err_msg,
+                self.clearance_stop = dict(code=clearance_event(exc, mode)['code'], lease_id=lease_id, confirmed=False, reason=err_msg,
                                            hit=exc.report.get('hit') or self.link.report.get('clearance_hit'))
                 self.link.report['clearance_stop'] = self.clearance_stop
             confirmed, stop_msg = self._perform_stop_locked(err_msg)
@@ -708,7 +714,13 @@ class CarMotionNode:
                 self.clearance_stop = dict(self.clearance_stop, confirmed=confirmed)
                 self.link.report['clearance_stop'] = self.clearance_stop
                 self.publish_status(force=True)
-                rospy.logerr('%s', format_error(clearance_event(exc, self.link.report.get('mode', 'motion'))))
+                event = clearance_event(exc, self.link.report.get('mode', 'motion'))
+                if event['level'] == 'ERROR':
+                    rospy.logerr('%s', format_error(event))
+                else:
+                    rospy.logwarn('%s', format_warning(event['code'], err_msg, source=event['source'],
+                                                       actual=event.get('actual'), limit=event.get('limit'),
+                                                       unit=event.get('unit', '')))
             if not confirmed:
                 rospy.logwarn('%s', format_warning('M28', stop_msg, actual='停车未确认'))
             else:
@@ -763,6 +775,9 @@ class CarMotionNode:
                 if self.lease_active and not self._abort_reason:
                     age = now - self.lease_last_at
                     if age > self.lease_timeout_s:
+                        self.lease_fault = fault_event('0301', '小车任务监护心跳中断', 'car_motion', 'M25',
+                                                      None, [measurement('lease_gap', '任务租约间隔', age,
+                                                                         self.lease_timeout_s, 's')])
                         self._abort_reason = '任务心跳超时（%.2f s > %.2f s），触发兜底停车' % (age, self.lease_timeout_s)
             if now - last_lap_check >= .1:
                 self._watch_waiting_lap()
