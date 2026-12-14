@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import shlex
+import subprocess
 import sys
 import tarfile
 import textwrap
@@ -25,6 +26,10 @@ FILES = ["CMakeLists.txt", "control.hpp", "safety.hpp", "replay.cpp", "vehicle.c
 def archive():
     cfg = json.loads((ROOT / "src/navigation/car_motion/config/tether_test6.json").read_text())
     del cfg["grid"]["data"]
+    scan = json.loads((ROOT / "src/navigation/car_motion/config/tether_test7.json").read_text())
+    if any(scan[k] != cfg[k] for k in ("map_id", "floor_id", "grid")):
+        raise ValueError("test7 与车端地图不匹配")
+    cfg["scan_transfer"] = {k: scan[k] for k in ("track_id", "points")}
     files = {f: (Path(__file__).parent / f).read_bytes() for f in FILES}
     files["site.json"] = json.dumps(cfg, separators=(",", ":")).encode()
     data = io.BytesIO()
@@ -44,7 +49,10 @@ def main():
     p.add_argument("--endpoint", default=os.getenv("CAR_ROSBRIDGE_URL"))
     p.add_argument("--supervised-laser-only", action="store_true")
     p.add_argument("--key")
+    p.add_argument("--pin-board", metavar="SSH_HOST", help="安装并校验后在指定 Orange Pi 登记该版本的二进制摘要")
     a = p.parse_args()
+    if a.pin_board and (a.operation != "install" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]*", a.pin_board)):
+        p.error("--pin-board 仅用于安装，须指定有效的 SSH 主机名")
     client = RobotSshClient(a.endpoint, timeout=90)
 
     def remote(script):
@@ -54,6 +62,7 @@ def main():
         if rc or "PNC_RC_OK" not in data.splitlines():
             raise RuntimeError("M65 command failed: " + data[-2500:])
         print(data.replace("PNC_RC_OK", "").strip(), flush=True)
+        return data
 
     data = archive()
     digest = hashlib.sha256(data).hexdigest()
@@ -74,6 +83,23 @@ tail -10 ../build.log
 sha256sum orange_pnc
 cd ../..
 if [ ! -e {version} ]; then mv -T {job} {version}; else cmp {job}/src.tar.gz {version}/src.tar.gz; fi''')
+        if a.pin_board:
+            with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+                site = hashlib.sha256(tar.extractfile("site.json").read()).hexdigest()
+            report = remote(f'''cd {version}
+echo "{digest}  src.tar.gz" | sha256sum -c -
+echo "{site}  site.json" | sha256sum -c -
+if test -e ../{job}; then cmp build/orange_pnc ../{job}/build/orange_pnc; fi
+sha256sum build/orange_pnc''')
+            sha, = re.findall(r"^([a-f0-9]{64})  build/orange_pnc$", report, re.M)
+            subprocess.run(["ssh", "-o", "BatchMode=yes", a.pin_board, f"""set -eu
+umask 077
+test ! -e "$HOME/.cache/orange/test6-owner.json"
+mkdir -p "$HOME/.config/orange"
+cd "$HOME/.config/orange"
+tmp=$(mktemp)
+echo {sha} > "$tmp"
+mv -T "$tmp" pnc-{version}.sha256"""], check=True)
         return
     if a.operation == "status":
         remote(

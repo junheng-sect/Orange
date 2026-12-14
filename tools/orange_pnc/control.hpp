@@ -18,6 +18,10 @@ struct Point : Pose {
 struct Twist { double v = 0, w = 0; };
 inline bool valid(Pose p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.yaw); }
 inline double dist(Pose a, Pose b) { return std::hypot(a.x-b.x, a.y-b.y); }
+inline bool matchesScanPoint(Pose a, Pose b) {
+    // Same numeric round-trip tolerance as the board's path echo.
+    return dist(a,b)<=1e-7 && std::abs(wrap(a.yaw-b.yaw))<=1e-7;
+}
 inline Pose predict(Pose p, Twist u, double dt) {
     double mid = p.yaw + u.w*dt/2;
     return {p.x + u.v*dt*std::cos(mid), p.y + u.v*dt*std::sin(mid), p.yaw + u.w*dt};
@@ -89,7 +93,18 @@ struct Controller {
     Projection error;
     Twist previous;
     const char* fault="";
-    explicit Controller(Path route) : path(std::move(route)) {}
+    // Set only for a verified, site-bound scan transfer.
+    const bool scan_transfer;
+    explicit Controller(Path route, bool scan=false) : path(std::move(route)), scan_transfer(scan) {}
+    static bool insideCorridor(const Projection& e) {
+        return e.distance<=.10 && std::abs(e.heading)<=pi/6;
+    }
+    bool startAllowed(Pose pose) const {
+        if (!valid(pose)) return false;
+        if (scan_transfer) return insideCorridor(path.project(pose,0.));
+        const auto &start=path.p.front();
+        return dist(pose,start)<=.05 && std::abs(wrap(pose.yaw-start.yaw))<=pi/36;
+    }
     Twist fail(const char* reason) { phase=Phase::fault; fault=reason; return {}; }
     void pause() { previous={}; last=rest=since=-1; }
     Twist step(double now, Pose pose, Twist feedback) {
@@ -99,7 +114,7 @@ struct Controller {
         double dt=last<0?.02:std::min(.04,now-last);
         last=now;
         error=path.project(pose,s);
-        if (error.distance>.10 || std::abs(error.heading)>pi/6) return fail("corridor");
+        if (!insideCorridor(error)) return fail("corridor");
         s=std::max(s,error.s);
         const Point &goal=path.p.back();
         double left=path.arc.back()-s, yaw=wrap(goal.yaw-pose.yaw);
@@ -112,6 +127,11 @@ struct Controller {
             if (now-since>10) return fail("settling_timeout");
             if (std::abs(feedback.v)>.01 || std::abs(feedback.w)>.05) rest=-1;
             else if (rest<0) rest=now;
+            if (scan_transfer) {
+                // Entered only at the normal braking point, never during tracking or HELD.
+                if (rest>=0 && now-rest>=2.) phase=Phase::arrived;
+                return previous=Twist{};
+            }
             if (phase==Phase::brake && rest>=0 && now-rest>=.45) {
                 if (dist(pose,goal)>.05 || left>.05) return fail("missed_goal");
                 phase=std::abs(yaw)>.035 ? Phase::align : Phase::settle;

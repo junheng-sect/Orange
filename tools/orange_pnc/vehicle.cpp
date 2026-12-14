@@ -259,14 +259,30 @@ struct Vehicle {
         std::string why=ready();
         if (!why.empty()) {finish("REJECTED",why); return;}
         if (rest_at<0 || sent-rest_at<2 || sent-terminal_at<1.1) {finish("REJECTED","not_at_rest");return;}
+        const auto& scan=cfg["scan_transfer"];
+        const auto& points=scan["points"];
+        const auto& tag=msg.poseEntrys.front().point_name;
+        const bool transfer=!tag.empty();
+        if (transfer && (tag!=scan["track_id"].asString() || !points.isArray() ||
+                         points.size()!=msg.poseEntrys.size())) {
+            finish("REJECTED","scan_route"); return;
+        }
         std::vector<Point> pts;
         for (const auto& e:msg.poseEntrys) {
             if (e.session_id!=id) { finish("REJECTED","different_session");return; }
-            pts.emplace_back(pose(e.position,e.orientation),e.point_line_speed,e.point_angular_speed);
+            Pose p=pose(e.position,e.orientation);
+            if (e.point_name!=tag) {finish("REJECTED","scan_route");return;}
+            if (transfer) {
+                const auto& row=points[Json::ArrayIndex(pts.size())];
+                if (!row.isArray() || row.size()!=3 ||
+                    !matchesScanPoint(p,{row[0].asDouble(),row[1].asDouble(),row[2].asDouble()})) {
+                    finish("REJECTED","scan_route");return;
+                }
+            }
+            pts.emplace_back(p,e.point_line_speed,e.point_angular_speed);
         }
-        ctl.reset(new Controller(Path(pts)));
-        if (dist(pos,pts.front())>.05 || std::abs(wrap(pos.yaw-pts[0].yaw))>pi/36 ||
-            !gridClear(grid,ctl->path)) { finish("REJECTED","start_or_map");return; }
+        ctl.reset(new Controller(Path(pts),transfer));
+        if (!ctl->startAllowed(pos) || !gridClear(grid,ctl->path)) { finish("REJECTED","start_or_map");return; }
         last_status=-1;
     }
     void heartbeat(const String& msg) {
@@ -296,8 +312,7 @@ struct Vehicle {
             else if (tick-sent>45) abort("leg_timeout");
             else if (state=="PENDING" && lock.heartbeat<0) {
                 if (tick-sent>1.) abort("no_heartbeat");
-            } else if (state=="PENDING" && (!ctl || dist(pos,ctl->path.p.front())>.05 ||
-                std::abs(wrap(pos.yaw-ctl->path.p.front().yaw))>pi/36 || rest_at<0 || tick-rest_at<2)) {
+            } else if (state=="PENDING" && (!ctl || !ctl->startAllowed(pos) || rest_at<0 || tick-rest_at<2)) {
                 abort("moved_before_start");
             } else run(tick);
         }

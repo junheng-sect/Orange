@@ -6,6 +6,26 @@ int main() {
     std::vector<Point> points;
     for (int i=0;i<=20;++i) points.emplace_back(Pose{i*.05,0,0},max_v,max_w);
     Path path(points);
+    Controller scan(path,true), strict(path);
+    const Pose offset{0,.06283,pi/30};
+    assert(scan.startAllowed(offset) && !strict.startAllowed(offset));
+    assert(!scan.startAllowed({0,.101,0}) && !scan.startAllowed({0,0,.53}));
+    assert(!scan.startAllowed({1.,0,0}));
+    assert(matchesScanPoint(offset,{0,.06283,pi/30+2*pi}));
+    assert(!matchesScanPoint(offset,{0,.063,pi/30}));
+    for (int i=0;i<=20;++i) scan.step(.02*i,{i*.05,0,0},{});
+    assert(scan.phase==Phase::brake);
+    for (int i=1;i<110;++i) {
+        auto u=scan.step(.4+i*.02,{.937,.0,pi/30},{});
+        assert(u.v==0 && u.w==0);
+        if (i<100) assert(scan.phase!=Phase::arrived);
+    }
+    assert(scan.phase==Phase::arrived);
+    Controller early(path,true);
+    for (int i=0;i<120;++i) early.step(.02*i,{0,0,0},{});
+    assert(early.phase==Phase::tracking);
+    early.step(2.4,{0,.101,0},{});
+    assert(early.phase==Phase::fault);
     auto bad=points;
     for (double v : {-.15,.16,0.,std::nan("")}) {
         bad[3].v=v;

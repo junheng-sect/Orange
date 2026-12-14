@@ -81,7 +81,8 @@ def closed_loop(proc, drive, route, offset, angle, delay, seed):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--sim", required=True, type=Path)
-    parser.add_argument("--outputs", required=True, type=Path)
+    parser.add_argument("--outputs", type=Path)
+    parser.add_argument("--scan-transfer", action="store_true", help="只回放 test7 固定转场，记录到站精度")
     parser.add_argument("--binary", required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -90,16 +91,20 @@ def main():
 
     args.out.mkdir(parents=True, exist_ok=True)
     results = []
-    with subprocess.Popen([args.binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
-        for name, path in routes(args.outputs).items():
-            for offset, angle, delay in [
-                (0, 0, 0),
-                (0, 0, 2),
-                (0.03, 2, 3),
-                (-0.03, -2, 3),
-                (0.035, -4, 4),
-                (-0.035, 4, 4),
-            ]:
+    cmd = [args.binary]
+    cases = [(0, 0, 0), (0, 0, 2), (0.03, 2, 3), (-0.03, -2, 3), (0.035, -4, 4), (-0.035, 4, 4)]
+    if args.scan_transfer:
+        cmd.append("--scan-transfer")
+        cfg = json.loads((ROOT / "src/navigation/car_motion/config/tether_test7.json").read_text())
+        paths = {"P1P2": np.array(cfg["points"])}
+        cases += [(.06283, 0, 0), (-.063, 6, 2), (0, -6, 3)]
+    else:
+        if args.outputs is None:
+            parser.error("--outputs is required unless --scan-transfer is set")
+        paths = routes(args.outputs)
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
+        for name, path in paths.items():
+            for offset, angle, delay in cases:
                 row, trace = closed_loop(p, m65_response, path, offset, angle, delay, len(results))
                 row.update(route=name, start_cross_m=offset, start_yaw_deg=angle, delay_s=delay * 0.02)
                 results.append(row)
@@ -118,7 +123,8 @@ def main():
     for k in ["p95_cm", "max_cm", "parked_cm", "heading_deg"]:
         print("worst", k, max(r[k] for r in results))
     if not all(
-        r["success"] and r["parked_cm"] <= 5 and r["heading_deg"] <= 5 and r["max_cm"] <= 10
+        r["success"] and r["max_cm"] <= 10
+        and (args.scan_transfer or (r["parked_cm"] <= 5 and r["heading_deg"] <= 5))
         for r in results
     ):
         sys.exit(1)
