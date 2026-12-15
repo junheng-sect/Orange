@@ -21,14 +21,17 @@ import time
 from urllib.parse import urlparse
 from urllib.request import urlopen
 
-# The recorder also runs directly before a catkin environment has been sourced.
-try:
-    from car_bridge.clock import measure
-except ModuleNotFoundError as exc:
-    if exc.name not in ('car_bridge', 'car_bridge.clock'):
-        raise
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src/localization/car_bridge/src'))
-    from car_bridge.clock import measure
+
+def _measure_clock(endpoint):
+    # 只在录包测时时加载 car_bridge，独立的 RobotSshClient 无需 ROS 工作空间。
+    try:
+        from car_bridge.clock import measure
+    except ModuleNotFoundError as exc:
+        if exc.name not in ('car_bridge', 'car_bridge.clock'):
+            raise
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src/localization/car_bridge/src'))
+        from car_bridge.clock import measure
+    return measure(RobotSshClient(endpoint)._open)
 
 
 def format_clock_offset(offset):
@@ -371,7 +374,7 @@ class CarBagRecorder:
         self.http_ttl_s = int(http_ttl_s)
         self.verify_bag_fn = verify_bag_fn
         self.download_fn = download_fn
-        self.clock_probe = clock_probe or (lambda: measure(RobotSshClient(self.endpoint)._open))
+        self.clock_probe = clock_probe or (lambda: _measure_clock(self.endpoint))
 
     def _event_clock(self, prefix, car_wall, board_received):
         # The event occurs on the car. Use an independent probe to translate it.

@@ -1,0 +1,74 @@
+#include "control.hpp"
+#include <cassert>
+using namespace ugv;
+
+static bool zero(Twist u) { return u.v==0 && u.w==0; }
+
+// 用差速底盘运动学闭环跑到停车，包含初始朝向偏差与终点转正。
+static void drive(Pose car, Path raw) {
+    Controller c;
+    c.start(car,raw);
+    Twist u;
+    double stopped=0;
+    for (int i=0; i<4000 && c.state=="MOVING"; ++i) {
+        Twist next=c.step(car,u,i*.02,{},i*.02);
+        assert(next.v>=0 && next.v<=c.cfg.max_v && std::abs(next.w)<=c.cfg.max_w+1e-9);
+        assert(next.v-u.v<=c.cfg.accel_v*.02+1e-9);
+        u=next;
+        stopped=zero(u) ? stopped+.02 : 0;
+        car.x+=u.v*.02*std::cos(car.yaw+u.w*.01);
+        car.y+=u.v*.02*std::sin(car.yaw+u.w*.01);
+        car.yaw+=u.w*.02;
+    }
+    assert(c.state=="ARRIVED" && stopped>=1.);
+    assert(dist(car,raw.back())<=.05 && std::abs(wrap(car.yaw-raw.back().yaw))<=3*std::acos(-1.)/180.);
+    assert(zero(c.step(car,{},100,{},100)));
+}
+
+int main() {
+    Controller c;
+    assert(c.state=="IDLE" && zero(c.step({}, {},0,{},0)));
+    c.start({0,0,1},{{1,0,-1}});
+    Twist u=c.step({0,0,1},{},0,{},0);
+    assert(u.v==0 && u.w<0);
+    Pose turned{.01,.01,-.01};
+    assert(c.step(turned,{},.02,{},.02).v>0 && dist(c.path.front(),turned)==0);
+    drive({0,0,2},{{1,0,-1}});
+    drive({},{{0,0,1}});
+    drive({},{{0,0,0},{0,0,-2}});
+    Path curve{{},{},{.001,0},{.5,0},{.55,.01},{.7,.1},{.8,.25},{.8,1,-1}};
+    Path samples=resamplePath(curve,.05);
+    assert(std::abs(samples[1].x-.05)<1e-9 && samples[0].yaw==0);
+    for (size_t i=1; i<samples.size(); ++i) assert(dist(samples[i-1],samples[i])<=.050001);
+    drive({0,-.12,.4},curve);
+    drive({},{{0,0},{1,0},{1,1},{0,1},{0,0,1}});
+
+    c.start({},{{3,0}});
+    assert(c.step({}, {},0,{{2.04,0}},0).v>0);  // 前方 1.5 m 加膨胀半径之外
+    assert(c.obstacle({},{{2.035,0}}));
+    assert(c.obstacle({},{{-.536,0}}));
+    assert(!c.obstacle({},{{-.54,0}}));
+    assert(zero(c.step({},u,.02,{{.725,.536}},.02)) && c.state=="MOVING");
+    assert(zero(c.step({},{},1,{},1)));
+    c.start({},{{4,0}});
+    assert(zero(c.step({},{},3,{},2.99)));  // 控制时钟不能代替新的清障帧
+    assert(zero(c.step({},{},3,{{1,0}},3)));
+    assert(zero(c.step({},{},4,{},4)));
+    assert(c.step({},{},6,{},6).v>0 && c.state=="MOVING");
+    assert(zero(c.stop()) && c.state=="IDLE" && c.path.empty());
+    assert(zero(c.step({},{},7,{},7)));
+
+    c.start({},{{0,0}});
+    for (int i=0; i<100; ++i) c.step({}, {},8,{},8+i*.02);
+    assert(c.state=="MOVING");  // 同一帧里程计不能累计停稳时间
+    c.step({}, {.02,0},9,{},9);
+    c.step({}, {},10,{},10);
+    assert(c.state=="MOVING");
+    c.step({}, {},11,{},11);
+    assert(c.state=="ARRIVED");
+    c.start({},curve);
+    assert(c.step({}, {},12,{},12).v>0);
+    c.start({},{{0,1}});
+    u=c.step({}, {},13,{},13);
+    assert(u.v==0 && u.w>0);
+}
