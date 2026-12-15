@@ -3,6 +3,12 @@ from collections import deque
 import math
 
 
+def pose_remaining(cfg, age):
+    if not -cfg["future_tolerance_s"] <= age < cfg["pose_timeout_s"]:
+        raise ValueError("无效定位时间")
+    return cfg["pose_timeout_s"] - max(0.0, age)
+
+
 def endpoint(position, quaternion, offset):
     """将机体或车体局部偏移旋转到位姿所在坐标系。"""
     norm = math.hypot(*quaternion)
@@ -18,8 +24,7 @@ def endpoint(position, quaternion, offset):
 
 class Controller:
     def __init__(self, cfg, mode):
-        self.cfg = cfg
-        self.fit = cfg[mode]
+        self.cfg, self.fit = cfg, cfg[mode]
         self.auto = True
         self.manual_until = None
         self.samples = deque()
@@ -71,14 +76,12 @@ class Controller:
             self.reset()
             return
         samples = self.samples
-        if samples and not 0 < stamp - samples[-1][0] <= self.cfg["pose_timeout_s"]:
-            self.reset()
         now = stamp if now is None else now
-        if self.received is not None and now - self.received > self.cfg["pose_timeout_s"]:
+        timeout = self.cfg["pose_timeout_s"]
+        if samples and (not 0 < stamp - samples[-1][0] <= timeout or now - self.received > timeout):
             self.reset()
         was_ready = len(samples) >= self.fit["min_samples"]
-        self.received = now
-        self.distance = distance
+        self.received, self.distance = now, distance
         samples.append((stamp, distance))
         while stamp - samples[0][0] > self.fit["window_s"] + 1e-9:
             samples.popleft()
@@ -103,7 +106,7 @@ class Controller:
             return
         fast = speed < c["high_enter_speed"] and c["high_duty"] > c["mid_duty"]
         if self.level == "LOW":
-            self.peak = max(d, self.peak)
+            self.peak = d if math.isnan(self.peak) else max(d, self.peak)
             if speed >= c["enter_speed"]:
                 self.mid_since = None
             elif self.mid_since is None:
@@ -134,5 +137,4 @@ class Controller:
         elif self.high_since is None:
             self.high_since = stamp
         elif stamp - self.high_since + 1e-9 >= c["hold_s"]:
-            self.level = "HIGH"
-            self.slack_until = None
+            self.level, self.slack_until = "HIGH", None

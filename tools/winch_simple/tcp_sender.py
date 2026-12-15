@@ -1,16 +1,20 @@
 """一个发送线程只取最新值，短连接写出没有设备执行回执。"""
+import os
 import socket
 import threading
+
+
+def tcp_options(parser, cfg):
+    parser.add_argument("--host", default=os.getenv("WINCH_HOST", cfg["host"]))
+    parser.add_argument("--port", type=int, default=os.getenv("WINCH_PORT", cfg["port"]))
 
 
 class Sender:
     def __init__(self, cfg, changed):
         self.cfg, self.changed = cfg, changed
         self.address = cfg["host"], cfg["port"]
-        self.target = 0
-        self.last_sent_duty = -1
-        self.stopping = False
-        self.wake = threading.Event()
+        self.target, self.last_sent_duty = 0, -1
+        self.stopping, self.wake = False, threading.Event()
         self.thread = threading.Thread(target=self._run)
         self.thread.start()
 
