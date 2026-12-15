@@ -43,7 +43,7 @@ class Mission:
     def on_odom(self,m):self.odom=m;self.odom_at=time.monotonic()
     def on_gateway(self, m):
         data = read_status(m)
-        self.ready = data.get('state') == 'READY'
+        self.ready = policy_matches(data) and data.get('state') == 'READY'
         self.motion_blocked = data.get('motion_blocked') is True
         self.gw_at = time.monotonic()
         if data.get('run_seq') != self.warning_run:
@@ -58,12 +58,19 @@ class Mission:
         try:
             check_goal_bounds(points, self.c, labels)
         except BoundaryError as exc:
-            self._warn('P14', str(exc), metric=exc.face, actual=exc.gap, limit=exc.margin,
+            self._warn('0520', str(exc), source='P14', metric=exc.face, actual=exc.gap, limit=exc.margin,
                        minimum=True, unit='m')
             raise
 
+    def _reloc_code(self):
+        if self.map_result.get('map') != self.c['map_id']:
+            return '0183'
+        if self.reloc_at and time.monotonic() - self.reloc_at >= LIMITS['localization']['reloc_status_s']:
+            return '0184'
+        return '0180'
+
     def _warn_reloc(self):
-        self._warn('D07', '重定位状态异常，保持已验证的里程计参考', metric='relocation_age',
+        self._warn(self._reloc_code(), '重定位状态异常，保持已验证的里程计参考', source='D07', metric='relocation_age',
                    actual=time.monotonic()-self.reloc_at if self.reloc_at else None,
                    limit=LIMITS['localization']['reloc_status_s'], unit='s',
                    detail=dict(state=self.reloc.get('state'), map=self.map_result.get('map'),
@@ -164,7 +171,7 @@ class Mission:
                     server.set_succeeded(ExecutePathResult(success=True, reason='path endpoint settled'))
                     return
                 if now - start >= NAV['path_timeout_s']:
-                    self._warn('P09', '路径跟踪超时，继续监视', metric='path_elapsed',
+                    self._warn('0824', '路径跟踪超时，继续监视', source='P09', metric='path_elapsed',
                                actual=now-start, limit=NAV['path_timeout_s'], unit='s')
                 time.sleep(.02)
             raise ValueError('ROS shutdown')
@@ -251,12 +258,12 @@ class Mission:
                             ('heading', abs(math.degrees(wrap(yaw(quat(o.pose.pose.orientation))-yaw(quat(goal.pose.orientation))))),
                              NAV['settle_yaw_deg'], '°')):
                         if value > limit:
-                            self._warn('0804', '到点偏差', source='P08', metric=key, actual=value, limit=limit, unit=unit)
+                            self._warn({'waypoint_xy': '0840', 'speed': '0842', 'heading': '0841'}[key], '到点偏差', source='P08', metric=key, actual=value, limit=limit, unit=unit)
                 settled=(settled or time.monotonic()) if ok else None
                 self.server.publish_feedback(ExecuteRouteFeedback(waypoint_index=i,state='SETTLING' if ok else 'NAVIGATING'))
                 if settled and time.monotonic()-settled>=NAV['settle_s']:break
                 if time.monotonic()-start>NAV['waypoint_timeout_s']:
-                    self._warn('P09', '航点跟踪超时，继续监视', metric='waypoint_elapsed',
+                    self._warn('0812', '航点跟踪超时，继续监视', source='P09', metric='waypoint_elapsed',
                                actual=time.monotonic()-start, limit=NAV['waypoint_timeout_s'], unit='s')
                 time.sleep(.02)
             self.last_completed_goal=xyz(goal.pose.position).copy()

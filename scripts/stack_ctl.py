@@ -15,6 +15,7 @@ SCRIPTS = ROOT / 'scripts'
 NT_DIR = SCRIPTS / 'nav_test'
 sys.path.insert(0, str(ROOT / 'src/navigation/orange_gates/src'))
 from orange_gates import LIMITS, DIGEST
+from orange_gates.policy import ERROR_POLICY_VERSION
 
 TETHER_TEST2_MODULES = (
     'fusion',
@@ -353,6 +354,7 @@ def _prepare_nav_config(nav_config_path, map_dir, preview):
     cfg = doc['config']
     cfg['map_id'] = str(Path(map_dir).expanduser().resolve())
     cfg['thresholds_sha256'] = DIGEST
+    cfg['error_policy_version'] = ERROR_POLICY_VERSION
     cfg['odom_timeout'] = LIMITS['localization']['odom_timeout_s']
     cfg['bounds_min'] = [*cfg['bounds_min'][:2], -0.20]
     cfg['takeoff_height'] = float(cfg.get('takeoff_height', 0.70))
@@ -1028,7 +1030,7 @@ def cmd_up(args):
             if mod != 'recorder' or not optional_recording:
                 raise
             from orange_gates.events import format_warning
-            print(format_warning('O03', '录包模块启动失败，' + str(exc)), flush=True)
+            print(format_warning('1004', '录包模块启动失败，' + str(exc), source='O03'), flush=True)
             continue
         if not args.no_wait:
             # Stage ordering: wait for fusion odom before reloc, reloc before L2.

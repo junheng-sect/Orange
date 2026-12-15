@@ -34,7 +34,7 @@ def land(self, *, test_name='mission', guard, pre_land_check=None,
         pre_land_check()
     reply = self.service_call('land', self._land_srv, guard=guard)
     if not reply.success:
-        self.warn('D28', reply.message, metric='landing_request', actual='rejected', limit='accepted')
+        self.warn('0861', reply.message, source='D28', metric='landing_request', actual='rejected', limit='accepted')
         self.request_blocked('慢速降落被拒：' + reply.message)
     self.s.land_requested = True
     if self.journal.flight is not None:
@@ -75,7 +75,7 @@ def land(self, *, test_name='mission', guard, pre_land_check=None,
             self.stage_deadline = None
             return True
         if now >= reminder:
-            self.warn('D29', self.land_timeout_reason(), metric='landing_elapsed',
+            self.warn('0819', self.land_timeout_reason(), source='D29', metric='landing_elapsed',
                       actual=now-start, limit=timeout, unit='s')
             reminder = now + timeout
         self._clock.sleep(0.05)

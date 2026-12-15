@@ -310,7 +310,7 @@ def simulate(fake, car):
                     if seq != 2 or 'fixture obstacle' not in str(exc):
                         raise
                     event = follow.first_fault['error_event']
-                    assert (event['code'], event['source']) == ('0701', 'F27'), event
+                    assert (event['code'], event['source']) == ('0702', 'F27'), event
                     follow.abort()
                     detail = car.stop_and_verify()
                     assert '已复核停车' in detail and fake.stop_count > 0 and fake.v == 0., detail
@@ -318,7 +318,7 @@ def simulate(fake, car):
                     assert track.at_q([fake.x, fake.y, fake.yaw])
                     assert len(fake.paths) == 3 and fake.paths[0][0]['session_id'] != fake.paths[2][0]['session_id']
                     assert fake.goal_count == 1 and not client.status['lap_complete']
-                    print('Repeated PBCQ, 0701 during Q stop: both stopped, no return path', flush=True)
+                    print('Repeated PBCQ, 0702 during Q stop: both stopped, no return path', flush=True)
                     continue
                 assert seq == 1 and segments == list(track.SEGMENTS), segments
                 assert early_sent and client.report['path_backend'] == 'orange'
@@ -370,10 +370,10 @@ def check_scan_stop(fake, car):
         client.navigate(lambda: None, distance=track.LENGTH)
     except ClearanceStop as stop:
         event = clearance_event(stop, 'ROUTE')
-        assert (event['code'], event['source']) == ('0703', 'M10')
+        assert (event['code'], event['source']) == ('0714', 'M10')
         assert stop.confirmed and stop.report['hit']['source'] == 'scan'
         assert len(fake.paths) == count+1 and fake.v == 0. and fake.goal_count == 1
-        print('0703/M10 on laser hit: stopped, no Q departure or vendor correction', flush=True)
+        print('0714/M10 on laser hit: stopped, no Q departure or vendor correction', flush=True)
     else:
         raise AssertionError('laser hit did not reach the action result')
 

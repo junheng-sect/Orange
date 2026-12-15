@@ -632,12 +632,26 @@ class GatewayLandTests(unittest.TestCase):
         self.advance(g,.02,p=(1.,2.,g.land_limit_z))
         self.assertEqual(g.land_state,'STOPPED')
         self.assertIn('measured 0.10 m',g.fault)
-        self.assertEqual(g.error_code, '0801')
+        self.assertEqual(g.error_code, '0803')
         row, = g.error_event['metrics']
         self.assertTrue(row['minimum'] and row['at_limit'])
         self.assertEqual(row['limit'], g.land_limit_z)
         self.assertEqual(self.sent(g).velocity.z,0.)
         self.assertEqual(g.land_disarm_count,0)
+
+    def test_pressing_discriminates_height_vertical_and_horizontal_speed(self):
+        for expected, z, velocity in [('0806', .19, (0., 0., 0.)),
+                                      ('0807', .04, (0., 0., -.45)),
+                                      ('0808', .04, (.30, 0., 0.))]:
+            with self.subTest(code=expected):
+                g = self.airborne()
+                self.assertTrue(g.land_start(None).success)
+                self.advance(g, 3.1)
+                self.assertEqual(g.land_state, 'PRESSING')
+                self.advance(g, .02, p=(1., 2., g.ground_z + z), velocity=velocity)
+                self.assertEqual(g.error_code, expected)
+                self.assertEqual(g.land_state, 'STOPPED')
+                self.assertEqual(g.land_disarm_count, 0)
 
     def test_pressing_aborts_on_motion_or_mode_takeover_and_never_disarms(self):
         for fault in ('motion','mode'):

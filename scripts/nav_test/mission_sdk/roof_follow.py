@@ -1,6 +1,6 @@
 """Bounded position and velocity references for a moving M65 roof."""
 from orange_gates import LIMITS
-from orange_gates.events import fault_event
+from orange_gates.events import fault_event, refusal_code
 from bisect import bisect_right
 from collections import deque
 from copy import copy
@@ -17,7 +17,7 @@ from traj_utils.srv import CheckTrajectory
 
 from drone_navigation.core import BoundaryError, check_goal_bounds, heading, wrap
 from drone_navigation.msg import NavigationCommand
-from drone_navigation.ros_common import age_metrics, boundary_measurement, quat, rotation, xyz
+from drone_navigation.ros_common import odom_fault_code, age_metrics, boundary_measurement, quat, rotation, xyz
 from drone_navigation.srv import SetRoofFollow
 from nav_forward import path_of, yaw_of
 from tether_m65 import rotate
@@ -71,8 +71,9 @@ def roof_arc_step(transform, offset, yaw, twist, dt):
 
 class TelemetryIssue(MissionAbort):
     """Keep the failed check and its readings together even when older samples are selected."""
-    def __init__(self, source, reason, metric, actual=None, limit=None):
+    def __init__(self, code, source, reason, metric, actual=None, limit=None):
         super().__init__(reason)
+        self.code = code
         self.source, self.metric, self.actual, self.limit = source, metric, actual, limit
 
 
@@ -80,7 +81,7 @@ def body_velocity(msg):
     v = msg.twist
     values = np.array([v.linear.x, v.linear.y, v.angular.z])
     if not np.isfinite(values).all():
-        raise TelemetryIssue('F24', '车速含无效数值', 'twist_invalid')
+        raise TelemetryIssue('0174', 'F24', '车速含无效数值', 'twist_invalid')
     return values
 
 
@@ -195,31 +196,32 @@ class RoofFollow:
         if st is not None:
             bridge_age = time.monotonic() - st[0]
             if bridge_age > bridge_limit:
-                raise TelemetryIssue('F21', '车桥状态过期', 'bridge_age', bridge_age, bridge_limit)
-        if st is None or not (
-            st[1].get('valid') and st[1].get('clock') and st[1].get('drone_map_ok')
-        ):
-            raise MissionAbort('车桥地图、定位或对时失效')
+                raise TelemetryIssue('0155', 'F21', '车桥状态过期', 'bridge_age', bridge_age, bridge_limit)
+        if st is None:
+            raise TelemetryIssue('0155', 'F20', '车桥状态缺失', 'bridge_missing')
+        for flag in ('valid', 'clock', 'drone_map_ok'):
+            if not st[1].get(flag):
+                raise TelemetryIssue('0156', 'F20', '车桥地图、定位或对时失效：' + flag, flag)
         if st[1].get('calibration') != self.calibration:
-            raise MissionAbort('车桥标定与本趟标定不一致')
+            raise TelemetryIssue('0156', 'F20', '车桥标定与本趟标定不一致', 'calibration')
         for name, items in (('pose', poses), ('twist', twists)):
             if not items:
-                raise TelemetryIssue('F21', '车位姿或速度缺失', name + '_missing')
+                raise TelemetryIssue('0161', 'F21', '车位姿或速度缺失', name + '_missing')
             if not is_msg_fresh(*items[-1], MAX_AGE):
                 reason = '车位姿或速度时间戳无效或超过 %g s' % MAX_AGE
                 for suffix in ('_age_s', '_receipt_age_s'):
                     key = name + suffix
                     if self.input_times[key] > MAX_AGE and self.input_times[name + '_stamp'] > 0:
-                        raise TelemetryIssue('F21', reason, key, self.input_times[key], MAX_AGE)
+                        raise TelemetryIssue('0161', 'F21', reason, key, self.input_times[key], MAX_AGE)
                 future = -self.input_times[name + '_age_s']
                 if future > LIMITS['localization']['future_s']:
-                    raise TelemetryIssue('F21', reason, name + '_future', future, LIMITS['localization']['future_s'])
-                raise TelemetryIssue('F21', reason, name + '_stamp')
+                    raise TelemetryIssue('0161', 'F21', reason, name + '_future', future, LIMITS['localization']['future_s'])
+                raise TelemetryIssue('0161', 'F21', reason, name + '_stamp')
         if skew_since is not None and wall - skew_since >= HEAD_SKEW_DURATION:
             self.input_times['head_skew_duration_s'] = wall - skew_since
             self.input_times.update(head_skew_s=abs(self.input_times['pose_stamp'] - self.input_times['twist_stamp']),
                                     head_skew_limit_s=HEAD_SKEW)
-            raise TelemetryIssue('F23', '车位姿与速度最新源戳持续偏斜', 'head_skew_duration',
+            raise TelemetryIssue('0173', 'F23', '车位姿与速度最新源戳持续偏斜', 'head_skew_duration',
                                  wall - skew_since, HEAD_SKEW_DURATION)
 
         twist_stamps = [msg.header.stamp.to_sec() for msg, _ in twists]
@@ -237,13 +239,13 @@ class RoofFollow:
                                         selected_twist_stamp=twist_stamps[feed], paired_twist_stamp=twist_stamps[paired])
             if not pair_ok:
                 if abs(age) > MAX_AGE:
-                    raise TelemetryIssue('F22', '车位姿与查询时刻无法按源戳配对', 'pose_query_skew', abs(age), MAX_AGE)
-                raise TelemetryIssue('F22', '车位姿与速度无法按源戳配对', 'pose_twist_skew', skew, PAIR_SKEW)
+                    raise TelemetryIssue('0171', 'F22', '车位姿与查询时刻无法按源戳配对', 'pose_query_skew', abs(age), MAX_AGE)
+                raise TelemetryIssue('0172', 'F22', '车位姿与速度无法按源戳配对', 'pose_twist_skew', skew, PAIR_SKEW)
             p = pose.pose
             local = self.car_map_from_world @ np.r_[xyz(p.position), 1.]
             yaw = wrap(yaw_of(p.orientation) + self.car_map_yaw)
             if not np.isfinite(np.r_[local, yaw]).all():
-                raise TelemetryIssue('F24', '车姿含无效数值', 'pose_invalid')
+                raise TelemetryIssue('0174', 'F24', '车姿含无效数值', 'pose_invalid')
             xy, cursor = local[:2], stamp
             velocity = body_velocity(twists[paired][0])
             if live or (self.track_heading and when >= stamp):
@@ -277,8 +279,8 @@ class RoofFollow:
 
     def _telemetry_warning(self, error):
         if not isinstance(error, TelemetryIssue):
-            error = TelemetryIssue('F20', str(error), 'follow_telemetry')
-        self.drone.warn(error.source, str(error), metric=error.metric, actual=error.actual,
+            error = TelemetryIssue('0156', 'F20', str(error), 'follow_telemetry')
+        self.drone.warn(error.code, str(error), source=error.source, metric=error.metric, actual=error.actual,
                         limit=error.limit, unit='s' if error.limit is not None else '', detail=self.input_times.copy())
 
     def check_carried(self, home_z):
@@ -305,7 +307,7 @@ class RoofFollow:
             for key, unit in (('carry_xy_m', 'm'), ('carry_z_m', 'm'), ('carry_yaw_deg', '°')):
                 value, limit = self.input_times[key], LIMITS['follow'][key]
                 if abs(value) > limit:
-                    self.drone.warn('F06', '载机相对位姿偏差', metric=key, actual=value, limit=limit, unit=unit)
+                    self.drone.warn({'carry_xy_m': '0833', 'carry_z_m': '0834', 'carry_yaw_deg': '0835'}[key], '载机相对位姿偏差', source='F06', metric=key, actual=value, limit=limit, unit=unit)
             self.carry_samples.append([stamp, self.input_times['carry_xy_m'],
                                        self.input_times['carry_z_m'], self.input_times['carry_yaw_deg']])
         return True
@@ -335,7 +337,9 @@ class RoofFollow:
                                         run_seq=run_seq, start=start, profile=self.profile)
         if not reply.success:
             if getattr(self.drone, 'on_request_blocked', None) is not None:
-                self.drone.warn('F19' if start else 'G16', reply.message, metric='roof_follow_mode', actual='拒绝')
+                code = refusal_code(reply.message, ('0776', '0878', '0430', '0389', '0368'), '0878')
+                self.drone.warn(code, reply.message, source='F19' if start else 'G16',
+                                cause='enter' if start else 'exit', metric='roof_follow_mode', actual='拒绝')
                 self.drone.request_blocked(reply.message)
             raise MissionAbort(reply.message)
 
@@ -435,27 +439,29 @@ class RoofFollow:
                                             odom_age_s=stamp.to_sec()-stamp_s if stamp_s is not None else None)
                     reason = '飞机里程计过期' if odom is not None else '未收到飞机里程计'
                     metrics = age_metrics(odom, received, 'odom', '飞机里程计', LIMITS['localization']['odom_timeout_s'])
-                    odom_error = fault_event('0101', reason, 'roof_follow', 'P05', stamp.to_sec(), metrics)
+                    odom_error = fault_event(odom_fault_code(odom, received, LIMITS['localization']['odom_timeout_s']), reason, 'roof_follow', 'P05', stamp.to_sec(), metrics)
                     raise MissionAbort(reason)
                 now, sample_stamp = stamp.to_sec(), odom.header.stamp.to_sec()
                 p = xyz(odom.pose.pose.position)
                 velocity = rotation(quat(odom.pose.pose.orientation)) @ xyz(odom.twist.twist.linear)
                 if not np.isfinite(np.r_[p, velocity]).all():
-                    reason = '0102 飞机里程计含无效数值，' + ('位置非有限' if not np.isfinite(p).all() else '速度非有限')
-                    odom_error = fault_event('0102', reason, 'roof_follow', 'P02', now)
+                    reason = '0122 飞机里程计含无效数值，' + ('位置非有限' if not np.isfinite(p).all() else '速度非有限')
+                    odom_error = fault_event('0122', reason, 'roof_follow', 'P02', now)
                     raise MissionAbort(reason)
                 if pending:
                     self.last_clearance = pending[0]
                     if (self.last_clearance.get('transport_error') or
                             self.last_clearance.get('reason', '').startswith(('stale map', 'nonfinite path', 'path segment too long'))):
-                        self.drone.warn('F28', self.last_clearance['reason'], metric='clearance_rpc',
+                        clearance_code = ('0736' if self.last_clearance.get('transport_error') else
+                                          '0734' if self.last_clearance['reason'].startswith('stale map') else '0738')
+                        self.drone.warn(clearance_code, self.last_clearance['reason'], source='F28', metric='clearance_rpc',
                                         actual=self.last_clearance.get('elapsed_s'), limit=CLEARANCE_LEASE, unit='s')
                         checked = -math.inf
                     elif self.last_clearance['reason']:
                         if self.last_clearance.get('braking'):
                             raise FlightPathFault('制动路径净空失效：' + self.last_clearance['reason'],
-                                                  'F27', node='roof_follow')
-                        self.drone.warn('F27', self.last_clearance['reason'], metric='clearance_brake')
+                                                  'F27', node='roof_follow', code='0702')
+                        self.drone.warn('0711', self.last_clearance['reason'], source='F27', metric='clearance_brake')
                         self.clearance_ready.clear()
                         checked = -math.inf
                     else:
@@ -471,7 +477,7 @@ class RoofFollow:
                     unavailable = True
                 if wall - checked > CLEARANCE_LEASE:
                     if wall-last_approved > CLEARANCE_LEASE:
-                        self.drone.warn('F28', '净空待复验，制动保持', metric='clearance_lease',
+                        self.drone.warn('0740', '净空待复验，制动保持', source='F28', metric='clearance_lease',
                                         actual=wall-last_approved, episode=last_approved,
                                         duration_s=wall-last_approved-CLEARANCE_LEASE,
                                         limit=CLEARANCE_LEASE, unit='s')
@@ -526,7 +532,7 @@ class RoofFollow:
                                              ('yaw_error_deg', math.degrees(yaw_error), '°')):
                         limit = LIMITS['follow'][key]
                         if abs(value) > limit and (key == 'xy_error_m' or self.track_heading):
-                            self.drone.warn('F25', '机车随动偏差', metric=key, actual=value, limit=limit, unit=unit)
+                            self.drone.warn('0843' if key == 'xy_error_m' else '0844', '机车随动偏差', source='F25', metric=key, actual=value, limit=limit, unit=unit)
                     self.input_times.update(relative_yaw_error_rad=yaw_error, xy_error_m=self.xy_error_m)
                 dt = max(.001, wall - previous)
                 previous = wall
@@ -544,7 +550,7 @@ class RoofFollow:
                     check_goal_bounds([ref], self.drone.cfg, ['roof follow'])
                     check_map_height((r @ ref + t)[2], MAX_MAP_Z, '随动参考', 'roof_follow')
                 except (BoundaryError, FlightPathFault) as exc:
-                    self.drone.warn('P14', str(exc), metric='reference_bounds')
+                    self.drone.warn('0520' if isinstance(exc, BoundaryError) else '0522', str(exc), source='P14', metric='reference_bounds')
                     self.reference = prior_reference
                     self.clearance_ready.clear()
                     pending = None
@@ -598,7 +604,7 @@ class RoofFollow:
                                         inputs=self.input_times.copy(), last_clearance=self.last_clearance,
                                         pending_clearance_s=wall-check_at if pending == [] else None)
                 if isinstance(exc, BoundaryError):
-                    exc = FlightPathFault(reason, 'F17', [boundary_measurement(exc)], 'roof_follow')
+                    exc = FlightPathFault(reason, 'F17', [boundary_measurement(exc)], 'roof_follow', code='0505')
                 if isinstance(exc, FlightPathFault):
                     self.first_fault['error_event'] = exc.event
                 elif odom_error:

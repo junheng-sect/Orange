@@ -226,7 +226,7 @@ echo resumed
         h, success = self.run_flight(1., odom_hook=miss)
         self.assertFalse(success)
         event = next(w for w in h.runner.flight['warnings'] if w['source'] == 'D27')
-        self.assertEqual((event['code'], event['unit'], event['limit']), ('0803', 's', 10.))
+        self.assertEqual((event['code'], event['unit'], event['limit']), ('0828', 's', 10.))
         self.assertGreaterEqual(event['actual'], event['limit'])
         self.assertAlmostEqual(event['detail']['xy_mm'], 101.)
         waited = h.runner.flight['end_wall'] - h.runner.record['legs'][0]['hold_end_wall']
@@ -428,7 +428,7 @@ echo resumed
                     self.assertNotIn('J17', {w['source'] for w in h.runner.flight['warnings']})
                     self.assertEqual([e['source'] for e in h.runner.flight['fault_summary']['manual_events']], ['J17'])
                 elif scenario == 'winch_fault':
-                    self.assertIn(('0902', 'J16'), {(w['code'], w['source']) for w in h.runner.flight['warnings']})
+                    self.assertIn(('0915', 'J16'), {(w['code'], w['source']) for w in h.runner.flight['warnings']})
 
     def test_rejects_bad_landing_or_interruption(self):
         for scenario, stop_x in [('ok', 1.12), ('disconnect', 1.), ('old_only', 1.),

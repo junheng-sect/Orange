@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src/navigation/orange_gates/src'))
 from orange_gates import LIMITS, DIGEST
+from orange_gates.policy import policy_matches
 LAND, TK = LIMITS['landing'], LIMITS['takeoff']
 import argparse
 

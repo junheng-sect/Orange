@@ -7,6 +7,10 @@ import rospy
 from std_msgs.msg import String
 
 
+class RecorderRefused(RuntimeError):
+    pass
+
+
 def switch_recorder_session(bag_dir, bag_prefix, timeout_s=LIMITS['recording']['switch_timeout_s']):
     """Switch resident recorder session without truncating any active CH6 bag."""
     from recorder_msgs.srv import SetRecorderSession
@@ -14,7 +18,7 @@ def switch_recorder_session(bag_dir, bag_prefix, timeout_s=LIMITS['recording']['
     srv = rospy.ServiceProxy('/recorder/set_session', SetRecorderSession)
     resp = srv(bag_dir=str(Path(bag_dir).expanduser().resolve()), bag_prefix=str(bag_prefix))
     if not resp.success:
-        raise RuntimeError('切换录包会话失败：%s' % resp.message)
+        raise RecorderRefused('切换录包会话失败：%s' % resp.message)
     return dict(
         deferred=bool(resp.deferred),
         message=resp.message,
@@ -78,6 +82,8 @@ class RecorderSession:
         if not done.wait(self.timeout_s):
             raise RuntimeError('录包会话回执超时，未重发')
         if 'error' in result:
+            if isinstance(result['error'], RecorderRefused):
+                raise result['error']
             raise RuntimeError(str(result['error'])) from result['error']
         return result['info']
 

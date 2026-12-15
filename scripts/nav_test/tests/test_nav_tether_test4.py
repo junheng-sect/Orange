@@ -260,7 +260,7 @@ class LandingRetryTests(FourPointFlightFixture, unittest.TestCase):
         self.assertAlmostEqual(journal.flight['landing_start_odom'][0], .015)
         self.assertEqual(h.takeoff_calls, 1)
         self.assertEqual([mode for _, mode in h.mode_calls], ['OFFBOARD'])
-        retries = [e for e in journal.flight['info_events'] if e['code'] == 'I03']
+        retries = [e for e in journal.flight['state_events'] if e['kind'] == 'retry']
         self.assertEqual([e['retry'] for e in retries], [1, 2, 3])
         self.assertTrue(all(e['actual'] > e['limit'] == 80 and e['unit'] == 'mm' for e in retries))
         self.assertEqual(journal.flight['fault_summary']['retry_count'], 3)
@@ -296,8 +296,8 @@ class LandingRetryTests(FourPointFlightFixture, unittest.TestCase):
         self.assertEqual(summary['errors'], [])
         self.assertIn('POSCTL', summary['reason'])
         event, = [w for w in summary['warnings'] if w.get('metric') == 'retries_used']
-        self.assertEqual((event['code'], event['actual']), ('0805', 3))
-        self.assertIn('0804', {w['code'] for w in summary['warnings']})
+        self.assertEqual((event['code'], event['actual']), ('0865', 3))
+        self.assertIn('0846', {w['code'] for w in summary['warnings']})
         car.stop_and_verify.assert_called_once()
         winch.publish_permit.assert_called_once_with(False)
 
@@ -315,7 +315,7 @@ class LandingRetryTests(FourPointFlightFixture, unittest.TestCase):
                 self.assertEqual((h.land_calls, len(h.pauses)), (1, pauses))
                 errors = h.runner.journal.flight['fault_summary']['errors']
                 if scenario in ('low', 'no_ack', 'press'):
-                    event, = [e for e in errors if e['code'] == '0802']
+                    event, = [e for e in errors if e['code'] == {'low':'0859', 'no_ack':'0855', 'press':'0850'}[scenario]]
                     self.assertAlmostEqual(event['metrics'][0]['excess'], 1.7)
                     if scenario == 'low':
                         self.assertTrue(event['metrics'][1]['minimum'])
@@ -325,7 +325,7 @@ class LandingRetryTests(FourPointFlightFixture, unittest.TestCase):
                     if scenario == 'press':
                         self.assertIn('PRESSING', event['first_message'])
                 elif scenario == 'takeover':
-                    self.assertNotIn('0802', {e['code'] for e in errors})
+                    self.assertFalse(any(e.get('node') == 'roof_landing' for e in errors))
                 self.assertEqual(len(h.client.goals), 5)
                 car.stop_and_verify.assert_called_once()
                 winch.publish_permit.assert_called_once_with(False)
@@ -502,7 +502,7 @@ class TetherScanTests(FourPointFlightFixture, unittest.TestCase):
                 if scenario == 'corners_lost':
                     self.assertNotIn(code, {e['source'] for e in warnings})
                 else:
-                    self.assertIn(('1001', code, 's'), {(e['code'], e['source'], e['unit']) for e in warnings})
+                    self.assertIn(('1030', code, 's'), {(e['code'], e['source'], e['unit']) for e in warnings})
                 self.assertEqual(h.land_calls, 1)
                 if scenario == 'timeout':
                     self.assertTrue(h.scan_rig.cancelled.wait(.5))

@@ -1,5 +1,5 @@
 from orange_gates import LIMITS, DIGEST
-from orange_gates.policy import ERROR_POLICY_VERSION
+from orange_gates.policy import ERROR_POLICY_VERSION, policy_matches
 from orange_gates.events import WarnTracker, fault_event, format_error, format_warning, measurement
 import copy,json,math,threading,time
 import numpy as np
@@ -12,6 +12,8 @@ from .core import rotation,yaw,finite
 
 def config():
     values = rospy.get_param('/drone_nav/config')
+    if 'error_policy_version' in values and not policy_matches(values):
+        raise ValueError('导航模块错误码版本与底座不一致')
     if values.get('thresholds_sha256', DIGEST) != DIGEST:
         raise ValueError('导航模块门限配置与底座不一致')
     return values
@@ -48,6 +50,19 @@ def age_metrics(msg, receipt, key, label, timeout):
     return [measurement(key + '_gap', label + '接收间隔',
                         time.monotonic() - receipt if receipt is not None else None, timeout, 's'),
             stamp_metric(msg, key, label, rospy.Time.now().to_sec(), timeout)]
+
+
+def odom_fault_code(msg, received, age):
+    if msg is None or received is None:
+        return '0103'
+    return '0101' if time.monotonic() - received > age else '0105'
+
+
+def dynamic_violations(metrics):
+    # dynamics() returns both readings, even if only one exceeds its limit.
+    for item in metrics:
+        if item.get('excess'):
+            yield ('0355' if item['metric'] in ('speed', 'vertical_speed') else '0356'), item
 
 
 def fresh(m,receipt,age=LIMITS['navigation']['status_timeout_s']):

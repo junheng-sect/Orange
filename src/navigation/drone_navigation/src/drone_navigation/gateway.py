@@ -14,7 +14,8 @@ from .core import (Alignment, BoundaryError, LOC, brake, check_goal_bounds, clim
 from .ros_common import *
 
 from orange_gates import LIMITS, DIGEST
-from orange_gates.policy import ERRORS, PRIMARY
+from orange_gates.policy import ERRORS, can_abort
+from orange_gates.events import refusal
 from .process_health import ProcessWatch
 NAV, TK = LIMITS['navigation'], LIMITS['takeoff']
 LAND, ROOF = LIMITS['landing'], LIMITS['roof_landing']
@@ -193,7 +194,7 @@ class Gateway:
             if self.prepared and self.goal_stamp is not None and not self.roof_follow and not self.fault:
                 name = self.process_watch.exited()
                 if name:
-                    self.fail(name+' 进程已退出', '0601', source='P23')
+                    self.fail(name+' 进程已退出', '0602' if name == 'executor' else '0601', source='P23')
 
     def ownership(self):
         try:
@@ -206,7 +207,7 @@ class Gateway:
         except Exception:
             # Keep the last observation during a transient master query failure.
             # A verified competitor still revokes ownership immediately.
-            warn('G07', 'ROS master 发布权查询失败', phase='OWNERSHIP', metric='owner_age',
+            warn('0420', 'ROS master 发布权查询失败', source='G07', phase='OWNERSHIP', metric='owner_age',
                  actual=time.monotonic()-self.owners_at if self.owners_at else None, limit=NAV['owner_timeout_s'], unit='s')
     def on_state(self,m):
         with self.lock:
@@ -218,7 +219,7 @@ class Gateway:
                 else:
                     cause = '飞控断连' if not m.connected else '非预期上锁' if not m.armed else '飞行模式改变'
                     source = 'D15' if m.connected else 'D11'
-                    self.fail('OFFBOARD exited; explicit prepare/start required', PRIMARY[source], source=source,
+                    self.fail('OFFBOARD exited; explicit prepare/start required', '0201' if not m.connected else '0401' if m.armed else '0402', source=source,
                               mode_exit=m.connected and m.armed,
                               detail='%s，原模式 OFFBOARD，当前模式 %s，连接=%s，解锁=%s' %
                                      (cause, m.mode or '未知', m.connected, m.armed))
@@ -284,7 +285,7 @@ class Gateway:
             self.ext=m;self.ext_at=time.monotonic()
             if (self.vertical_test and self.prepared and self.takeoff_state == 'GROUND'
                     and m.landed_state == m.LANDED_STATE_IN_AIR):
-                self.fail('airborne before takeoff request', '0401', source='D15',
+                self.fail('airborne before takeoff request', '0403', source='D15',
                           detail='尚未请求起飞，飞控已报告在空中')
             if self.takeoff_transition is not None and self.climb is not None:
                 self.takeoff_transition.on_extended(m, self.ext_at)
@@ -295,20 +296,32 @@ class Gateway:
     def on_input(self,m):
         data = read_status(m)
         with self.lock:
+            if not policy_matches(data):
+                self.input_ok = self.cloud_ok = False
+                self.input_error, self.input_event = None, None
+                self.input_reason = '导航输入事件版本不一致'
+                return
             self.cloud_ok = data.get('cloud_ok', data.get('state') == 'READY')
             self.input_ok = data.get('state') == 'READY' or (
                 self.prepared and data.get('state') == 'WAITING' and data.get('pose_ok') is True)
-            self.input_error = data.get('error_code')
+            self.input_error = data.get('error_code') if can_abort(data.get('error_code')) else None
             event = data.get('error_event')
             self.input_event = event if (isinstance(event, dict) and event.get('code') == self.input_error
-                                         and event.get('node') == 'inputs') else None
+                                         and policy_matches(event) and event.get('level') == 'ERROR' and event.get('node') == 'inputs') else None
             self.input_reason = data.get('reason')
             self.input_at = time.monotonic()
     def on_executor(self,m):
         with self.lock:
             status_msg = read_status(m)
             if status_msg.get('state') == 'FAULT' and self.running:
-                self.fail('executor fault', status_msg.get('error_code'), event=status_msg.get('error_event'))
+                code = status_msg.get('error_code')
+                event = status_msg.get('error_event')
+                if not policy_matches(status_msg) or not can_abort(code):
+                    self.fail('executor fault', '0131', source='P05', detail='执行器故障，未取得本版有效事件')
+                    return
+                if not policy_matches(event) or event.get('code') != code or event.get('level') != 'ERROR':
+                    event = None
+                self.fail('executor fault', code, event=event)
     def on_cancel(self, message):
         with self.lock:
             following = self.roof_follow
@@ -404,14 +417,16 @@ class Gateway:
             return dynamics(abs(v[2]), abs(a[2]), vz, az, vertical=True)
         return []
 
-    def reject_command(self, reason, metrics, code='0305'):
+    def reject_command(self, reason, metrics, code='0351'):
         # Switch to a measured brake. Never keep publishing the rejected reference.
         if (not fresh(self.px, self.px_at, self.odom_age) or self.alignment.r is None
                 or not np.isfinite(np.r_[xyz(self.px.pose.pose.position), xyz(self.px.twist.twist.linear)]).all()):
-            self.fail(reason, '0302', metrics, 'G13')
+            self.fail(reason, '0320', metrics, 'G13')
             return
-        for item in metrics:
-            warn(code, reason, source='G13', phase='CONTROL', metric=item['metric'],
+        readings = (dynamic_violations(metrics) if metrics and metrics[0]['metric'] in ('speed', 'vertical_speed')
+                    else ((code, item) for item in metrics))
+        for reading_code, item in readings:
+            warn(reading_code, reason, source='G13', phase='CONTROL', metric=item['metric'],
                  actual=item['actual'], limit=item.get('limit'), unit=item.get('unit', ''),
                  minimum=item.get('minimum', False))
         self.capture_brake()
@@ -422,8 +437,8 @@ class Gateway:
     def accept_command(self, msg):
         now = time.monotonic()
         if self.running:
-            warn_gap('G14', '运动参考更新间隔', 'reference_gap', now-self.cmd_at,
-                     NAV['command_warn_s'], self.cmd_at, 'CONTROL')
+            warn_gap('0340', '运动参考更新间隔', 'reference_gap', now-self.cmd_at,
+                     NAV['command_warn_s'], self.cmd_at, 'CONTROL', source='G14')
         self.braking_since = None
         self.clear_hold_anchor()
         self.cmd, self.cmd_at, self.running = msg, now, True
@@ -436,7 +451,7 @@ class Gateway:
                 if self.cmd is not None and m.header.stamp <= self.cmd.header.stamp:
                     return
                 if m.header.frame_id != 'drone_odom':
-                    self.reject_command('控制参考坐标系错误', [measurement('frame', '坐标系', m.header.frame_id)])
+                    self.reject_command('控制参考坐标系错误', [measurement('frame', '坐标系', m.header.frame_id)], '0350')
                     return
                 invalid = self._invalid_reference(xyz(m.position), xyz(m.velocity), xyz(m.acceleration), m.yaw)
                 if invalid:
@@ -445,7 +460,7 @@ class Gateway:
                 try:
                     check_goal_bounds([xyz(m.position)], self.c, ['command'])
                 except BoundaryError as exc:
-                    self.reject_command(str(exc), [boundary_measurement(exc)], '0503')
+                    self.reject_command(str(exc), [boundary_measurement(exc)], '0520')
                     return
                 self.accept_command(m)
 
@@ -469,20 +484,20 @@ class Gateway:
             try:
                 self.check_planner_inflation()
             except Exception as exc:
-                return SetRoofFollowResponse(False, str(exc))
+                return SetRoofFollowResponse(False, refusal('0776', str(exc)))
         with self.lock:
             if (req.run_seq != self.run_seq or not self.allow_planner_motion or not self.vertical_test
                     or not self.ready or self.fault or self.vertical_aborted
                     or self.takeoff_state != 'DONE' or self.land is not None):
-                return SetRoofFollowResponse(False, 'roof follow requires this run in READY airborne hold')
+                return SetRoofFollowResponse(False, refusal('0878', 'roof follow requires this run in READY airborne hold'))
             if req.start:
                 if self.running or self.goal_stamp is not None or self.follow_used_run == self.run_seq:
-                    return SetRoofFollowResponse(False, 'navigation busy or roof follow already used')
+                    return SetRoofFollowResponse(False, refusal('0430', 'navigation busy or roof follow already used'))
                 if self.scan_run and (not self.scan_follow_ready or not self._scan_airborne_hold()):
-                    return SetRoofFollowResponse(False, 'scan transfer requires a settled planner arrival and prepare')
+                    return SetRoofFollowResponse(False, refusal('0430', 'scan transfer requires a settled planner arrival and prepare'))
                 profile = req.profile or 'legacy-pva'
                 if profile not in ('legacy-pva', 'legacy-pv', 'shaped-pva'):
-                    return SetRoofFollowResponse(False, 'unknown roof follow profile')
+                    return SetRoofFollowResponse(False, refusal('0389', 'unknown roof follow profile'))
                 self.follow_used_run = self.run_seq
                 self.scan_follow_ready = False
                 self.follow_profile = profile
@@ -490,9 +505,9 @@ class Gateway:
                 self.roof_follow = True
                 return SetRoofFollowResponse(True, 'roof follow enabled')
             if not self.roof_follow or self.cmd is None or not fresh(self.cmd, self.cmd_at, NAV['command_timeout_s']):
-                return SetRoofFollowResponse(False, 'active fresh roof reference required')
+                return SetRoofFollowResponse(False, refusal('0368' if self.roof_follow and self.cmd is not None else '0878', 'active fresh roof reference required'))
             if np.linalg.norm(xyz(self.cmd.velocity)) > LIMITS['follow']['park_speed_mps']:
-                return SetRoofFollowResponse(False, 'roof reference is still moving')
+                return SetRoofFollowResponse(False, refusal('0368', 'roof reference is still moving'))
             r, t = self.alignment.r, self.alignment.t
             self.hold_p = r @ xyz(self.cmd.position) + t
             self.hold_yaw = heading(r, self.cmd.yaw)
@@ -507,17 +522,17 @@ class Gateway:
                     or (self.cmd is not None and m.header.stamp <= self.cmd.header.stamp)):
                 return
             if m.header.frame_id != 'drone_odom':
-                self.reject_command('随动参考坐标系错误', [measurement('frame', '坐标系', m.header.frame_id)])
+                self.reject_command('随动参考坐标系错误', [measurement('frame', '坐标系', m.header.frame_id)], '0350')
                 return
             if not fresh(m, time.monotonic(), LIMITS['follow']['command_age_s']):
                 self.reject_command('随动指令时间无效', [stamp_metric(m, 'follow', '随动参考',
-                                    rospy.Time.now().to_sec(), LIMITS['follow']['command_age_s'])])
+                                    rospy.Time.now().to_sec(), LIMITS['follow']['command_age_s'])], '0360')
                 return
             p, v, a = xyz(m.position), xyz(m.velocity), xyz(m.acceleration)
             try:
                 check_goal_bounds([p], self.c, ['roof follow'])
             except BoundaryError as exc:
-                self.reject_command(str(exc), [boundary_measurement(exc)], '0503')
+                self.reject_command(str(exc), [boundary_measurement(exc)], '0520')
                 return
             except ValueError as exc:
                 self.reject_command(str(exc), [measurement('invalid_field', '非法字段', '位置含非有限值'
@@ -532,17 +547,21 @@ class Gateway:
         with self.lock:
             metrics = ()
             pp = None
+            pair_code = '0108'
             try:
                 if o.header.frame_id!='drone_odom' or p.header.frame_id!='px4_map' or p.child_frame_id!='drone_base':raise ValueError('alignment frames')
+                pair_code = '0119'
                 if not fresh(o,time.monotonic(),self.odom_age) or not fresh(p,time.monotonic(),self.odom_age):
                     now = rospy.Time.now().to_sec()
                     metrics = [stamp_metric(msg, label.lower(), label, now, self.odom_age) for msg, label in
                                ((o, 'LIO'), (p, 'PX4'))]
                     raise ValueError('alignment stale')
                 if self.px is not None and p.header.stamp<=self.px.header.stamp:
+                    pair_code = '0115'
                     rollback = (self.px.header.stamp - p.header.stamp).to_sec()
                     metrics = [measurement('px4_rollback', 'PX4 时间戳重复或回退量', rollback, 0., 's')]
                     raise ValueError('PX4 timestamp rollback')
+                pair_code = '0122'
                 po,pp=xyz(o.pose.pose.position),xyz(p.pose.pose.position);ao,ap=yaw(quat(o.pose.pose.orientation)),yaw(quat(p.pose.pose.orientation))
                 if not np.isfinite(np.r_[po, pp, xyz(p.twist.twist.linear)]).all():
                     raise ValueError('invalid paired odometry')
@@ -554,7 +573,7 @@ class Gateway:
                             ('position_residual', distance, LOC['alignment_position_m'], 'm'),
                             ('yaw_residual', math.degrees(angle), LOC['alignment_yaw_deg'], '°')):
                         if value > limit:
-                            warn('G05', 'LIO/PX4 配对残差超限', phase='ALIGNMENT',
+                            warn('0151' if key == 'position_residual' else '0152', 'LIO/PX4 配对残差超限', source='G05', phase='ALIGNMENT',
                                  metric=key, actual=value, limit=limit, unit=unit)
                     if self.state and not self.state.armed and self.on_ground() and not self.prepared:
                         self.alignment = Alignment()
@@ -568,9 +587,9 @@ class Gateway:
                 if self.prepared:
                     # Diagnose only a rejected pair. Keep frame/time checks ahead of numeric checks.
                     if pp is not None and not np.isfinite(pp).all():
-                        self.fail(str(e), '0102', metrics, 'G11', detail='PX4 局部位置含非有限值')
+                        self.fail(str(e), '0122', metrics, 'G11', detail='PX4 局部位置含非有限值')
                     else:
-                        self.fail(str(e), '0102', metrics, 'G05', detail='LIO/PX4 配对或对齐异常，' + str(e))
+                        self.fail(str(e), pair_code, metrics, 'G05', detail='LIO/PX4 配对或对齐异常，' + str(e))
                     self.prepared = False
                 self.alignment=Alignment()
     def clear_hold_anchor(self):
@@ -618,7 +637,7 @@ class Gateway:
             metrics.append(measurement('permit_age', '监护心跳间隔', age, NAV['permit_timeout_s'], 's'))
         # Explicit withdrawal is a control action, not a missing heartbeat.
         self.fail('vertical test aborted or supervisor heartbeat lost',
-                  '0301' if age is not None else None, metrics, 'G10')
+                  '0305' if age is not None else None, metrics, 'G10')
 
     def vertical_permit(self, message):
         with self.lock:
@@ -837,50 +856,50 @@ class Gateway:
         with self.lock:
             wall = time.monotonic()
             if req.run_seq != self.run_seq:
-                return AnchorHoldResponse(False, 'stale run_seq', 0.)
+                return AnchorHoldResponse(False, refusal('0422', 'stale run_seq'), 0.)
             if self.scan_run and not (self._scan_return_hold() and req.anchor_yaw):
-                return AnchorHoldResponse(False, 'scan anchor requires a post-transfer planner hold and heading', 0.)
+                return AnchorHoldResponse(False, refusal('0864', 'scan anchor requires a post-transfer planner hold and heading'), 0.)
             if (not self.prepared or not self.ready or self.fault or self.vertical_aborted
                     or self.running or self.takeoff_mode or self.climb is not None
                     or self.land is not None or self.land_state in LAND_ACTIVE or self.land_state == 'PAUSED'
                     or self.hold_p is None):
-                return AnchorHoldResponse(False, 'gateway must be READY in stationary hold', 0.)
+                return AnchorHoldResponse(False, refusal('0864', 'gateway must be READY in stationary hold'), 0.)
             if self.real and (not self.was_offboard or self.state is None or not self.state.connected
                               or not self.state.armed or self.state.mode != 'OFFBOARD'
                               or wall - self.state_at >= NAV['fcu_timeout_s'] or not self.estimator_ok()):
-                return AnchorHoldResponse(False, 'fresh armed OFFBOARD state and estimator required', 0.)
+                return AnchorHoldResponse(False, refusal('0373', 'fresh armed OFFBOARD state and estimator required'), 0.)
             if (not self.owners_ok or wall - self.owners_at > NAV['owner_timeout_s'] or wall - self.clock_at > NAV['clock_timeout_s']
                     or (self.vertical_test and self.ground_z is not None and wall - self.vertical_guard_at > NAV['permit_timeout_s'])):
-                return AnchorHoldResponse(False, 'fresh ownership, clock and supervisor required', 0.)
+                return AnchorHoldResponse(False, refusal('0373', 'fresh ownership, clock and supervisor required'), 0.)
             if (self.alignment.r is None or not fresh(self.odom, self.px_at, self.odom_age)
                     or not fresh(self.px, self.px_at, self.odom_age)
                     or not self.input_ok or wall - self.input_at > self.odom_age):
-                return AnchorHoldResponse(False, 'fresh alignment and paired odometry required', 0.)
+                return AnchorHoldResponse(False, refusal('0188', 'fresh alignment and paired odometry required'), 0.)
             if (not all(math.isfinite(v) for v in (req.x_odom, req.y_odom, req.yaw_odom, req.max_offset_m))
                     or not 0. < req.max_offset_m <= MAX_ANCHOR_HOLD_OFFSET_M):
-                return AnchorHoldResponse(False, 'invalid anchor coordinates or max_offset_m', 0.)
+                return AnchorHoldResponse(False, refusal('0363', 'invalid anchor coordinates or max_offset_m'), 0.)
 
             target_odom = np.array([req.x_odom, req.y_odom, self.odom.pose.pose.position.z])
             try:
                 check_goal_bounds([target_odom], self.c, ['anchor_hold'])
             except ValueError as exc:
-                return AnchorHoldResponse(False, str(exc), 0.)
+                return AnchorHoldResponse(False, refusal('0520', str(exc)), 0.)
 
             r, t = self.alignment.r, self.alignment.t
             target_xy = (r @ target_odom + t)[:2]
             px_xy = xyz(self.px.pose.pose.position)[:2]
             offset = float(np.linalg.norm(target_xy - px_xy))
             if offset > req.max_offset_m + 1e-9:
-                return AnchorHoldResponse(False, 'anchor XY offset %.1f mm exceeds %.1f mm' % (
-                    offset * 1000., req.max_offset_m * 1000.), offset)
+                return AnchorHoldResponse(False, refusal('0365', 'anchor XY offset %.1f mm exceeds %.1f mm' % (
+                    offset * 1000., req.max_offset_m * 1000.)), offset)
             if np.linalg.norm(target_xy - self.hold_p[:2]) > req.max_offset_m + 1e-9:
-                return AnchorHoldResponse(False, 'anchor XY jump from current hold exceeds limit', offset)
+                return AnchorHoldResponse(False, refusal('0365', 'anchor XY jump from current hold exceeds limit'), offset)
 
             if req.anchor_yaw:
                 new_yaw = heading(r, req.yaw_odom)
                 px_yaw = yaw(quat(self.px.pose.pose.orientation))
                 if any(abs(wrap(new_yaw - a)) > MAX_ANCHOR_HOLD_YAW_RAD + 1e-9 for a in (px_yaw, self.hold_yaw)):
-                    return AnchorHoldResponse(False, 'anchor yaw offset exceeds limit', offset)
+                    return AnchorHoldResponse(False, refusal('0367', 'anchor yaw offset exceeds limit'), offset)
                 self.hold_yaw = new_yaw
 
             self.hold_p[:2] = target_xy
@@ -960,8 +979,8 @@ class Gateway:
         finally:
             with self.lock:
                 if session==self.land_session:self.land_disarm_pending=False;self.land_disarm_result=result
-    def stop_landing(self, reason, detail, metrics=(), source='G24'):
-        self.fail(reason, '0801', metrics, source, detail=detail)
+    def stop_landing(self, code, reason, detail, metrics=(), source='G24'):
+        self.fail(reason, code, metrics, source, detail=detail)
         self.capture_hold();self.land_velocity_only=False
         self.land_target_z=float(self.hold_p[2])
         return self.hold_p.copy(),self.hold_v.copy(),self.hold_yaw
@@ -974,21 +993,21 @@ class Gateway:
             self.land_target_z=float(self.hold_p[2])
             if self.state is not None and self.state.armed:
                 if wall-self.land_touch_at>=LAND_DISARM_TIMEOUT:
-                    warn('0803', '已着地，等待人工确认上锁', source='G24', phase='LANDING',
+                    warn('0820', '已着地，等待人工确认上锁', source='G24', phase='LANDING',
                          metric='disarm_wait', actual=wall-self.land_touch_at,
                          limit=LAND_DISARM_TIMEOUT, unit='s')
                     return self.hold_p.copy(),self.hold_v.copy(),self.hold_yaw
                 self.request_land_disarm(wall)
             return self.hold_p.copy(),self.hold_v.copy(),self.hold_yaw
         if self.land_state=='TOUCHED':
-            return self.stop_landing('PX4 touchdown confirmation lost; pilot takeover required',
+            return self.stop_landing('0802', 'PX4 touchdown confirmation lost; pilot takeover required',
                                      '已确认触地后丢失地面确认，当前 landed_state=%s' %
                                      getattr(self.ext, 'landed_state', '未收到'), source='G23')
         # A velocity setpoint has no fixed Z endpoint. Keep the previous 10 cm target clamp as a
         # diagnostic and enforce a measured-position floor while the Z position loop is bypassed.
         if float(self.px.pose.pose.position.z)<=self.land_limit_z:
             return self.stop_landing(
-                'landing not detected at measured %.2f m below ground; pilot takeover required' % LAND_PRESS,
+                '0803', 'landing not detected at measured %.2f m below ground; pilot takeover required' % LAND_PRESS,
                 '实测高度已到下降下界，仍未确认触地',
                 [measurement('px4_z', 'PX4 局部高度', self.px.pose.pose.position.z,
                              self.land_limit_z, 'm', minimum=True, strict=True)], 'G23')
@@ -997,7 +1016,7 @@ class Gateway:
             if (self.land_limit_at is not None and wall-self.land_limit_at >= LAND_CONFIRM_GRACE
                     and (self.vertical_test or source is None)):
                 return self.stop_landing(
-                    'landing not detected at target limit before near-ground confirmation; pilot takeover required',
+                    '0804', 'landing not detected at target limit before near-ground confirmation; pilot takeover required',
                     '下降目标已到下界，等待触地确认超时',
                     [measurement('touchdown_wait', '下界等待时长', wall-self.land_limit_at,
                                  LAND_CONFIRM_GRACE, 's', strict=True)])
@@ -1013,12 +1032,15 @@ class Gateway:
                     metrics = [measurement('ground_height', '相对地面高度', h, LAND['low_height_m'], 'm'),
                                measurement('press_vz', '垂直速度绝对值', abs(vz), LAND_PRESS_MAX_MEASURED_VZ, 'm/s'),
                                measurement('press_vxy', '水平速度', vxy, LAND['low_xy_speed_mps'], 'm/s')]
-                return self.stop_landing('near-ground velocity press lost low/slow condition; pilot takeover required',
+                # Keep all readings. Only a failing axis selects the primary fault.
+                code = next((key for key, reading in zip(('0806', '0807', '0808'), metrics)
+                             if reading['excess']), '0809')
+                return self.stop_landing(code, 'near-ground velocity press lost low/slow condition; pilot takeover required',
                                          '下压期间不再满足低高度、低速条件' if metrics else '下压期间缺少位置或地面参考',
                                          metrics, 'G23')
             if wall-self.land_press_at>=LAND_PRESS_TIMEOUT:
                 return self.stop_landing(
-                    'landing not detected after %.1f s velocity press; pilot takeover required'%LAND_PRESS_TIMEOUT,
+                    '0805', 'landing not detected after %.1f s velocity press; pilot takeover required'%LAND_PRESS_TIMEOUT,
                     '近地速度下压超时，飞控仍未确认触地',
                     [measurement('press_elapsed', '下压时长', wall-self.land_press_at,
                                  LAND_PRESS_TIMEOUT, 's', strict=True)])
@@ -1050,10 +1072,10 @@ class Gateway:
     def _fail_estimate(self):
         metrics = []
         e = self.est
-        source = 'G11'
+        source, code = 'G11', '0133'
         if not fresh(self.px, self.px_at, self.odom_age):
             # self.px advances only on a synchronized pair, not every MAVROS message.
-            source = 'G05'
+            source, code = 'G05', '0129'
             why = 'LIO/PX4 配对里程计缺失或时间无效'
             metrics = age_metrics(self.px, self.px_at, 'px4', '配对 PX4 里程计', self.odom_age)
         elif not fresh(e, self.est_at, NAV['estimator_s']):
@@ -1069,6 +1091,7 @@ class Gateway:
             if missing:
                 why = 'PX4 估计无效，' + '、'.join(missing) + '标志未通过'
             elif self.takeoff_transition is not None and self.climb is not None:
+                code = '0138'
                 transition = self.takeoff_transition
                 transition_source, why = transition.diagnosis(e, self.est_at, self.ext, self.ext_at)
                 source = transition_source or source
@@ -1080,11 +1103,12 @@ class Gateway:
                     metrics = [measurement('air_const_pos', '离地后等待退出 const_pos',
                                            time.monotonic()-transition.first_air_at, transition.MAX_AIR_REST_S, 's')]
             else:
+                code = '0138'
                 why = 'PX4 仍处于 const_pos，当前阶段不满足静止估计豁免条件'
         if source in ('D10', 'D12'):
-            warn(source, why, phase='CONTROL', detail=dict(metrics=metrics))
+            warn('0207' if source == 'D10' else '0208', why, source=source, phase='CONTROL', detail=dict(metrics=metrics))
             return
-        self.fail('PX4 local estimate unavailable', PRIMARY[source], metrics, source, detail=why)
+        self.fail('PX4 local estimate unavailable', code, metrics, source, detail=why)
 
     def check_envelope(self):
         # Physical envelope and braking endpoint use the active frame, without goal inset.
@@ -1100,11 +1124,11 @@ class Gateway:
             gap = float(gaps[index])
             metric = label + '_' + ('x_min','y_min','z_min','x_max','y_max','z_max')[index]
             if gap < 0:
-                self.fail('活动区域内无法保持或制动', '0501',
+                self.fail('活动区域内无法保持或制动', '0501' if label == 'actual' else '0502',
                           [measurement(metric, '到边界净距', gap, 0., 'm', minimum=True)], 'F17')
                 return
             if label == 'actual' and gap < NAV['boundary_warn_m']:
-                warn('F17', '接近活动区域边界', phase='ROUTE', metric=metric, actual=gap,
+                warn('0510', '接近活动区域边界', source='F17', phase='ROUTE', metric=metric, actual=gap,
                      limit=NAV['boundary_warn_m'], unit='m', minimum=True)
 
     def _command_age(self):
@@ -1121,7 +1145,7 @@ class Gateway:
                 self.postflight_mode = 'unconfirmed'
             if self.last_clock is None or now>self.last_clock:self.clock_at=wall
             if self.last_clock is not None and now < self.last_clock:
-                self.fail('ROS clock rollback', '0303', [
+                self.fail('ROS clock rollback', '0330', [
                     measurement('clock_rollback', 'ROS 时钟回退量', self.last_clock - now, 0., 's')], 'G08')
                 self.prepared = False
             self.last_clock=now
@@ -1129,7 +1153,7 @@ class Gateway:
             blocked = not getattr(self, 'cloud_ok', True) and (self.running or self.roof_follow)
             if (self.vertical_test and self.prepared and self.ground_z is not None and
                     self.land_state != 'DONE' and not self.vertical_aborted and wall - self.vertical_guard_at > NAV['permit_timeout_s']):
-                warn('G10', '任务监护心跳延迟', phase='SUPERVISION', metric='permit_age',
+                warn('0343', '任务监护心跳延迟', source='G10', phase='SUPERVISION', metric='permit_age',
                            actual=wall-self.vertical_guard_at, limit=NAV['permit_timeout_s'], unit='s')
                 if self.was_offboard or not self.supervisor.get_num_connections():
                     # Loss of the control owner is independent of winch telemetry.
@@ -1137,45 +1161,45 @@ class Gateway:
             if self.prepared:
                 if self.was_offboard and self.real:
                     gap = wall-self.state_at
-                    warn_gap('D10', '飞控心跳延迟', 'fcu_gap', gap, NAV['fcu_warn_s'], self.state_at, 'CONTROL')
+                    warn_gap('0204', '飞控心跳延迟', 'fcu_gap', gap, NAV['fcu_warn_s'], self.state_at, 'CONTROL', source='D10')
                     if gap >= NAV['fcu_timeout_s']:
-                        self.fail('飞控心跳过期', '0201',
+                        self.fail('飞控心跳过期', '0202',
                                   [measurement('fcu_gap', '飞控心跳间隔', gap, NAV['fcu_timeout_s'], 's', strict=True)], 'D10')
                 if getattr(self, 'output_at', None) is not None and self.was_offboard:
                     gap = wall-self.output_at
-                    warn_gap('G14', '最终控制指令更新延迟', 'output_gap', gap,
-                             NAV['command_warn_s'], self.output_at, 'CONTROL')
+                    warn_gap('0341', '最终控制指令更新延迟', 'output_gap', gap,
+                             NAV['command_warn_s'], self.output_at, 'CONTROL', source='G14')
                     if gap > NAV['command_timeout_s']:
-                        self.fail('最终控制流断流', '0301',
+                        self.fail('最终控制流断流', '0302',
                                   [measurement('output_gap', '输出间隔', gap, NAV['command_timeout_s'], 's')], 'G14')
                 if self.running:
-                    warn_gap('G14', '运动参考指令更新延迟', 'reference_gap', wall-self.cmd_at,
-                             NAV['command_warn_s'], self.cmd_at, 'CONTROL')
+                    warn_gap('0340', '运动参考指令更新延迟', 'reference_gap', wall-self.cmd_at,
+                             NAV['command_warn_s'], self.cmd_at, 'CONTROL', source='G14')
                 if pxok:
                     self.check_envelope()
                 if not self.owners_ok:
-                    self.fail('another setpoint publisher or ownership check lost', '0402', source='G06',
+                    self.fail('another setpoint publisher or ownership check lost', '0410', source='G06',
                               detail='存在其他设定值发布者，' + '、'.join(self.competitors)
                               if self.competitors else '未确认本节点独占设定值发布权')
                     self.prepared = False
                 elif wall - self.owners_at > NAV['owner_timeout_s']:
-                    warn('G07', '等待独占发布权复核', phase='OWNERSHIP', metric='owner_age',
+                    warn('0420', '等待独占发布权复核', source='G07', phase='OWNERSHIP', metric='owner_age',
                            actual=wall-self.owners_at, limit=NAV['owner_timeout_s'], unit='s')
                 if not self.input_ok or wall - self.input_at > self.odom_age:
-                    self.fail('navigation inputs/clock stale', self.input_error or '0102',
+                    self.fail('navigation inputs/clock stale', self.input_error or ('0130' if self.input_ok else '0131'),
                               [measurement('input_gap', '导航输入状态接收间隔', wall - self.input_at,
                                            self.odom_age, 's')] if self.input_at and self.input_ok else [],
                               'P05', event=self.input_event if not self.input_ok else None,
                               detail='导航输入状态断流' if self.input_ok else
                               '导航输入未就绪，' + (self.input_reason or '未收到有效状态'))
                 if wall - self.clock_at > NAV['clock_timeout_s']:
-                    self.fail('navigation inputs/clock stale', '0303', [
+                    self.fail('navigation inputs/clock stale', '0331', [
                         measurement('clock_stall', 'ROS 时钟停滞', wall - self.clock_at, NAV['clock_timeout_s'], 's')], 'G09')
                 if self.running and not fresh(self.cmd, self.cmd_at, NAV['command_timeout_s']):
                     self.fail('trajectory command stale', '0301', self._command_age(), 'G14')
                 if (self.roof_follow and not self.running and not getattr(self, 'braking_since', None)
                         and wall-self.follow_started_at > NAV['command_timeout_s']):
-                    self.fail('roof follow command missing', '0301', [
+                    self.fail('roof follow command missing', '0303', [
                         measurement('first_command_wait', '随动首帧等待', wall - self.follow_started_at,
                                     NAV['command_timeout_s'], 's')], 'G14')
                 if not pxok:
@@ -1185,7 +1209,7 @@ class Gateway:
                         blocked = True
                         pxok = True
                 if self.land_state in LAND_ACTIVE and (self.ext is None or wall-self.ext_at>=LAND['feedback_age_s']):
-                    warn('D10', '下降期间等待着地反馈', phase='LANDING', metric='landed_gap',
+                    warn('0207', '下降期间等待着地反馈', source='D10', phase='LANDING', metric='landed_gap',
                          actual=wall-self.ext_at if self.ext is not None else None,
                          limit=LAND['feedback_age_s'], unit='s')
                     blocked = True
@@ -1193,7 +1217,7 @@ class Gateway:
                 if self.takeoff_mode and self.climb_end is not None and not self.fault:
                     if self.ext is not None and wall-self.ext_at<1. and not self.on_ground():self.takeoff_mode=False;self.takeoff_state='DONE'
                     elif wall - self.climb_end > TK['liftoff_timeout_s']:
-                        warn('G17', '起飞未确认，等待飞控状态', phase='TAKEOFF', metric='liftoff_elapsed',
+                        warn('0823', '起飞未确认，等待飞控状态', source='G17', phase='TAKEOFF', metric='liftoff_elapsed',
                            actual=wall-self.climb_end, limit=TK['liftoff_timeout_s'], unit='s')
                         if self.on_ground():
                             # Never keep an expired climb target active at ground level.
@@ -1257,7 +1281,7 @@ class Gateway:
                 self.hold_p,self.hold_v=brake(self.hold_p,self.hold_v,self.c['max_acc']);p,v,a=self.hold_p,self.hold_v,self.hold_yaw
                 if self.takeoff_mode and self.on_ground() and (self.climb_end is None or self.fault):p=p-[0.,0.,GROUND_DROP]
             if not np.isfinite(np.r_[p, v, a, acc if acc is not None else []]).all():
-                self.fail('最终控制指令无法安全转换', '0302', source='G13')
+                self.fail('最终控制指令无法安全转换', '0323', source='G13')
                 return
             m=PositionTarget();m.header.stamp=rospy.Time.now();m.header.frame_id='px4_map';m.coordinate_frame=PositionTarget.FRAME_LOCAL_NED
             # Trajectory setpoints carry EGO's acceleration as PX4 feedforward (less overshoot when braking);
@@ -1271,6 +1295,6 @@ class Gateway:
                 try:
                     self.output.publish(m)
                 except rospy.ROSException as exc:
-                    self.fail('最终控制输出不可用', '0301', source='G14', detail=str(exc))
+                    self.fail('最终控制输出不可用', '0304', source='G14', detail=str(exc))
                     return
             self.output_at = time.monotonic()

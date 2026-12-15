@@ -36,6 +36,7 @@ except ImportError:
 
 from drone_navigation.core import Spline, rotation
 from orange_gates import LIMITS
+from orange_gates.policy import policy_matches
 
 from map_cloud import display_map, sample
 from recording_status import module_quality
@@ -633,17 +634,17 @@ class Monitor:
                         and not winch.get("communicationError"))
         cm = self.car_motion if now - self.car_motion_at <= 2.5 else None
         cm_state = str(cm.get("state") or "") if cm else ""
-        cm_ok = bool(cm and cm.get("online") and cm.get("map_ok") and cm.get("localized")
+        cm_ok = bool(policy_matches(cm) and cm.get("online") and cm.get("map_ok") and cm.get("localized")
                      and cm_state in ("READY", "IDLE", "STOPPED")
                      and cm.get("stop_confirmed") is True and not cm.get("error"))
         gw = self.gateway_status if now - self.gateway_at <= 1.5 else None
         gw_state = str(gw.get("state") or "") if gw else ""
         inp = self.input_status if now - self.input_at <= 1.5 else None
-        gw_ok = bool(gw and gw.get("real_output") is True and gw_state in ("READY", "PREPARED", "ALIGNING") and not gw.get("reason")
+        gw_ok = bool(policy_matches(gw) and policy_matches(inp) and gw.get("real_output") is True and gw_state in ("READY", "PREPARED", "ALIGNING") and not gw.get("reason")
                      and gw.get("vertical_aborted") is not True
                      and inp and inp.get("state") == "READY")
         prior_ok = self.prior_grid_ready if self.prior_grid_at > 0 else None
-        ego_ok = bool(exec_state and exec_state != "FAULT" and prior_ok is not False)
+        ego_ok = bool(exec_state and policy_matches(self.executor[1]) and exec_state != "FAULT" and prior_ok is not False)
         return dict(
             fusion=dict(ok=fusion_ok, state="READY" if fusion_ok else "WAITING",
                         detail="里程计新鲜" if fusion_ok else "等待 /fastlio/odom_world"),
@@ -677,6 +678,8 @@ class Monitor:
                        detail=((winch.get("communicationError") or winch.get("reason") or winch.get("mode") or "")
                                if winch else "等待绞盘")),
             car_motion=dict(ok=cm_ok,
+                            error_policy_version=cm.get('error_policy_version') if cm else None,
+                            thresholds_sha256=cm.get('thresholds_sha256') if cm else None,
                             mapId=str(cm.get("map_id", "")) if cm else "",
                             pose=cm.get("pose_xyyaw") if (cm and cm.get("online") and cm.get("map_ok")
                                                          and cm.get("localized") and now - self.car_motion_at < LIMITS['readiness']['track_age_s']) else None,
@@ -694,10 +697,13 @@ class Monitor:
                             allowLanding=bool(cm and cm.get("allow_landing")),
                             driveModeOk=bool(cm and cm.get("drive_mode_ok")),
                             reason=(cm.get("error") or cm.get("reason") or "") if cm else "",
-                            detail=((cm.get("error") or cm.get("reason") or
+                            detail=("错误码版本不一致" if cm and not policy_matches(cm) else
+                                    (cm.get("error") or cm.get("reason") or
                                      ("停稳已复核 · 允许下降" if cm.get("allow_landing") else cm_state))
                                     if cm else "等待 car_motion")),
             drone_gateway=dict(ok=gw_ok,
+                               error_policy_version=gw.get('error_policy_version') if gw else None,
+                               thresholds_sha256=gw.get('thresholds_sha256') if gw else None,
                                state=gw_state or "WAITING",
                                realOutput=bool(gw and gw.get("real_output")),
                                runSeq=gw.get("run_seq") if gw else None,
@@ -707,7 +713,8 @@ class Monitor:
                                postflightMode=gw.get("postflight_mode", "") if gw else "",
                                verticalAborted=bool(gw and gw.get("vertical_aborted")),
                                reason=gw.get("reason", "") if gw else "",
-                               detail=((gw.get("reason") or
+                               detail=("错误码版本不一致" if (gw and not policy_matches(gw)) or (inp and not policy_matches(inp)) else
+                                       (gw.get("reason") or
                                         f"{gw_state} · seq={gw.get('run_seq', 0)}")
                                        if gw else "等待网关")),
             ego_planner=dict(ok=ego_ok,

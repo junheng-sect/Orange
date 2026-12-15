@@ -37,10 +37,14 @@ def check_goal_bounds(points, config, labels=None):
     return True
 
 
+class QuaternionError(ValueError):
+    pass
+
+
 def rotation(q):
     x, y, z, w = finite(q, 4)
     if abs(x*x+y*y+z*z+w*w-1.) > .002:
-        raise ValueError('non-unit quaternion')
+        raise QuaternionError('non-unit quaternion')
     return np.array([[1-2*(y*y+z*z),2*(x*y-z*w),2*(x*z+y*w)],
                      [2*(x*y+z*w),1-2*(x*x+z*z),2*(y*z-x*w)],
                      [2*(x*z-y*w),2*(y*z+x*w),1-2*(x*x+y*y)]])
@@ -93,6 +97,12 @@ class Alignment:
         return distance <= LOC['alignment_position_m'] and angle <= math.radians(LOC['alignment_yaw_deg'])
 
 
+class SplineError(ValueError):
+    def __init__(self, code, reason):
+        super().__init__(reason)
+        self.code = code
+
+
 class Spline:
     def __init__(self, degree, knots, points, start, trajectory_id):
         self.degree=int(degree);self.knots=np.asarray(knots,dtype=float);self.points=np.asarray(points,dtype=float)
@@ -102,7 +112,7 @@ class Spline:
             raise ValueError('invalid spline structure')
         if np.any(np.diff(self.knots)<0):raise ValueError('unordered knots')
         self.begin=self.knots[k];self.duration=self.knots[n]-self.begin
-        if not LIMITS['navigation']['spline_min_s']<self.duration<LIMITS['navigation']['spline_max_s']:raise ValueError('invalid spline duration')
+        if not LIMITS['navigation']['spline_min_s']<self.duration<LIMITS['navigation']['spline_max_s']:raise SplineError('0629', 'invalid spline duration')
         if np.any(self.knots[k+1:n+1]-self.knots[1:n-k+1]<=0):raise ValueError('degenerate spline knots')
     @staticmethod
     def evaluate(points, knots, k, u):

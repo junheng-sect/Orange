@@ -106,8 +106,8 @@ from nav_global import GlobalRunner
 from nav_land import EXT_TIMEOUT, FEEDBACK_TIMEOUT, Fc, precheck
 from orange_gates import snapshot as threshold_snapshot
 from orange_gates.events import (WarnTracker, capture_node_warnings, fault_event, format_error, format_warning,
-                                 measurement, update_journal, record_info)
-from orange_gates.policy import AIRBORNE
+                                 measurement, update_journal, record_state)
+from orange_gates.policy import AIRBORNE, can_abort, policy_matches
 from drone_flight_skills.runtime import FullFlightAdapter
 
 
@@ -127,47 +127,50 @@ def odometry_problem(state, pose):
         at = getattr(state, 'odom_at', None)
         metrics = [measurement('odom_gap', '导航里程计接收间隔', time.monotonic()-at,
                                getattr(state, 'odom_receive_timeout', None), 's')] if at else []
-        return flight_problem(state, '0101', 'P05', '/drone_nav/odom 断流或数值无效，' +
+        return flight_problem(state, '0101' if at else '0103', 'P05', '/drone_nav/odom 断流或数值无效，' +
                               ('里程计过期' if at else '未收到里程计'), metrics)
     bad = [k for k, x in zip(('位置', '航向', '速度'), pose) if not np.isfinite(x).all()]
-    return flight_problem(state, '0102', 'P02', '/drone_nav/odom 断流或数值无效，' + '、'.join(bad) + '非有限')
+    return flight_problem(state, '0122', 'P02', '/drone_nav/odom 断流或数值无效，' + '、'.join(bad) + '非有限')
 
 
 def check_fcu_feedback(state, fc, fcu, fcu_at, timeout, clock):
     if fcu is None or clock.monotonic() - fcu_at >= timeout or not fcu.connected:
         if fcu is None:
-            raise Stopped(flight_problem(state, '0201', 'D10', '未收到飞控心跳'))
+            raise Stopped(flight_problem(state, '0203', 'D10', '未收到飞控心跳'))
         if not fcu.connected:
             raise Stopped(flight_problem(state, '0201', 'D11', '飞控连接断开，connected=false'))
-        raise Stopped(flight_problem(state, '0201', 'D10', '飞控心跳过期', [
+        raise Stopped(flight_problem(state, '0202', 'D10', '飞控心跳过期', [
             measurement('fcu_gap', '飞控心跳间隔', clock.monotonic()-fcu_at, timeout, 's', strict=True)]))
     record = getattr(state, 'record_warning', None)
     gap = clock.monotonic()-fcu_at
     warn_at = LIMITS['navigation']['fcu_warn_s']
     if gap > warn_at and record:
-        record('D10', '飞控心跳延迟', metric='fcu_gap', actual=gap, limit=warn_at,
+        record('0204', '飞控心跳延迟', source='D10', metric='fcu_gap', actual=gap, limit=warn_at,
                unit='s', duration_s=gap-warn_at, episode=fcu_at)
     if not fc.ext_fresh() or (pos := fc.pos()) is None or (descent := fc.descent()) is None:
         now = clock.monotonic()
         missing, readings = [], []
+        codes = {'landed': '0207', 'position': '0205', 'vz': '0206'}
         for key, label, received, limit in (
                 ('landed', '着地反馈', getattr(fc, 'landed_at', None), EXT_TIMEOUT),
                 ('position', '局部位置', getattr(fc, 'p_at', None), FEEDBACK_TIMEOUT),
                 ('vz', '垂直速度', getattr(fc, 'v_at', None), FEEDBACK_TIMEOUT)):
             if not isinstance(received, (int, float)) or not received:
                 missing.append(label + '未收到')
+                readings.append((key, None, None))
             elif now - received >= limit:
                 missing.append(label + '过期')
-                readings.append(measurement(key + '_gap', label + '接收间隔', now-received, limit, 's', strict=True))
+                readings.append((key, now-received, limit))
         reason = '飞控着地/位置/速度状态断流' + ('，' + '、'.join(missing) if missing else '')
         if record:
-            for metric in readings or [{}]:
-                record('D10', reason, metric=metric.get('metric', 'missing_feedback'),
-                       actual=metric.get('actual'), limit=metric.get('limit'), unit='s')
+            for key, elapsed, limit in readings:
+                record(codes[key], reason, source='D10', metric=key + '_gap',
+                       cause='missing' if elapsed is None else 'stale',
+                       actual=elapsed, limit=limit, unit='s')
         return False
     if not np.isfinite(pos).all() or not math.isfinite(descent):
         invalid = '局部位置' if not np.isfinite(pos).all() else '垂直速度'
-        raise Stopped(flight_problem(state, '0102', 'G11', '飞控位置/速度数值无效，' + invalid + '含非有限值'))
+        raise Stopped(flight_problem(state, '0122', 'G11', '飞控位置/速度数值无效，' + invalid + '含非有限值'))
     why = state.estimator_fault()
     if why:
         raise Stopped(why)
@@ -208,9 +211,12 @@ class FullState(SquareState):
                 metrics = age_metrics(self.fc.ext, self.fc.landed_at, 'landed', '着地反馈', EXT_TIMEOUT)
             if self.feedback_missing:
                 if getattr(self, 'record_warning', None):
-                    self.record_warning(source, why, detail=dict(metrics=metrics), metric='estimate_feedback')
+                    self.record_warning('0208' if source == 'D12' else '0207', why, source=source, detail=dict(metrics=metrics), metric='estimate_feedback')
                 return ''
-            return flight_problem(self, '0103', source, why, metrics)
+            code = '0138' if self.est is not None and self.est.const_pos_mode_status_flag and self.resting_only() else '0133'
+            if self.phase == 'TAKEOFF' and self.fc and self.fc.takeoff_transition and self.fc.takeoff_transition.expired:
+                code = '0138'
+            return flight_problem(self, code, source, why, metrics)
 
     def on_fcu(self, m):
         with self.lock:
@@ -250,7 +256,7 @@ class FullState(SquareState):
             if self.phase == 'WAIT_ARM' and old is not None and not old.armed and m.armed:
                 self.arm_at = time.monotonic()
             if self.phase in ('COUNTDOWN', 'OFFBOARD_ENTRY', 'TAKEOFF', 'ROUTE', 'HOVER') and not m.armed:
-                self.stop(flight_problem(self, '0401', 'D15', '飞控上锁，本轮终止'))
+                self.stop(flight_problem(self, '0402', 'D15', '飞控上锁，本轮终止'))
             if self.phase == 'WAIT_ARM' and self.arm_at is not None and not m.armed:
                 self.stop('解锁后又上锁，本轮终止')
 
@@ -298,7 +304,9 @@ class FullState(SquareState):
         # even if cancellation, a later IDLE or an abort hook replaces the status.
         event = status.get('error_event')
         if (self.monitor and self.error_event is None and status.get('state') == 'FAULT'
-                and isinstance(event, dict) and event.get('code') == status.get('error_code')
+                and policy_matches(status) and policy_matches(event)
+                and event.get('level') == 'ERROR' and can_abort(event.get('code'))
+                and event.get('code') == status.get('error_code')
                 and isinstance(event.get('wall'), (int, float))
                 and event['wall'] >= self.monitor_start_wall):
             self.error_event = dict(event, phase=self.phase)
@@ -332,7 +340,7 @@ class FullState(SquareState):
                 if not (normal or normal_exit or resting):
                     self._latch_error(d)
                     self.stop('网关故障：' + reason)
-                elif self.in_flight() and d.get('error_code') == '0201':
+                elif self.in_flight() and policy_matches(d) and d.get('error_code') in ('0201', '0202', '0203'):
                     # The landing mode-exit exemption must not hide a recorded disconnect.
                     self._latch_error(d)
             if self.monitor and d.get('real_output') is not self.real:
@@ -346,7 +354,7 @@ def check_frozen_transform(reference, current, airborne, warn):
         if actual > limit:
             if not airborne:
                 raise Stopped('地图变换已重置，保持本趟冻结参考')
-            warn('D09', '地图变换已重置，保持本趟冻结参考', metric=metric,
+            warn('0185', '地图变换已重置，保持本趟冻结参考', source='D09', metric=metric,
                  actual=actual, limit=limit, unit=unit)
 
 
@@ -523,7 +531,7 @@ class FullRunner(GlobalRunner):
             except (Stopped, tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException) as exc:
                 if not self.s.in_flight():
                     raise
-                self.warn('D09', str(exc), metric='transform_status', actual=str(exc))
+                self.warn('0187', str(exc), source='D09', metric='transform_status', actual=str(exc))
             else:
                 check_frozen_transform(self.reference, (r, t), self.s.in_flight(), self.warn)
         if self.real:
@@ -546,7 +554,7 @@ class FullRunner(GlobalRunner):
             if self.feedback_ready and phase in ('ROUTE', 'HOVER') and self.fc.landed != ExtendedState.LANDED_STATE_IN_AIR:
                 raise Stopped(flight_problem(self.s, '0801', 'G23', '航线期间飞控不再报在空中，landed_state=%s' % self.fc.landed))
             if phase in ('COUNTDOWN', 'OFFBOARD_ENTRY', 'TAKEOFF', 'ROUTE', 'HOVER') and not f.armed:
-                raise Stopped(flight_problem(self.s, '0401', 'D15', '飞控上锁'))
+                raise Stopped(flight_problem(self.s, '0402', 'D15', '飞控上锁'))
             if phase == 'PREFLIGHT' and f.armed:
                 raise Stopped('预检期间已解锁')
             if self.feedback_ready and phase in ('PREFLIGHT', 'WAIT_ARM', 'COUNTDOWN', 'OFFBOARD_ENTRY') and not self.fc.on_ground():
@@ -562,14 +570,15 @@ class FullRunner(GlobalRunner):
         if self.stage_deadline is not None and time.monotonic() >= self.stage_deadline:
             if self.s.phase in ('LAND_REQUEST', 'LANDING', 'TAKEOFF'):
                 limit = LIMITS['takeoff' if self.s.phase == 'TAKEOFF' else 'landing']['timeout_s']
-                self.warn('D23' if self.s.phase == 'TAKEOFF' else 'D29', '动作确认超时，继续监护',
+                self.warn('0810' if self.s.phase == 'TAKEOFF' else '0819', '动作确认超时，继续监护',
+                          source='D23' if self.s.phase == 'TAKEOFF' else 'D29',
                           metric='stage_elapsed', actual=time.monotonic()-self.stage_deadline+limit,
                           limit=limit, unit='s')
                 self.stage_deadline = None
                 return
             raise Stopped(self.s.phase + ' 阶段等待超时')
         if self.deadline is not None and time.monotonic() >= self.deadline:
-            self.warn('D26', '单段任务超时，继续等待', metric='leg_elapsed',
+            self.warn('0811', '单段任务超时，继续等待', source='D26', metric='leg_elapsed',
                       actual=time.monotonic() - self.deadline + self.leg_timeout, limit=self.leg_timeout, unit='s')
             self.deadline = None
         if self.holding and self.current == len(self.route) - 1:
@@ -868,7 +877,7 @@ class FullRunner(GlobalRunner):
                 if self.record['legs'] and self.record['legs'][-1]['end'] == 'RUNNING':
                     self.record['legs'][-1].update(end=self.record['end'], reason=reason)
             if isinstance(e, KeyboardInterrupt):
-                record_info(self.flight, 'D14', '用户主动取消任务', self.s.phase, time.time())
+                record_state(self.flight, 'D14', '用户主动取消任务', self.s.phase, time.time())
             self.flight.update(end='INTERRUPTED' if isinstance(e, KeyboardInterrupt) else 'ABORTED', reason=reason,
                                stop_state=self.snapshot())
             event = self.flight['stop_state'].get('error_event')

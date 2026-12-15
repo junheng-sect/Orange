@@ -70,8 +70,8 @@ class TelemetryTests(unittest.TestCase):
             follow._run(1, 1.06, 0., (1., 0.))
             with self.assertRaisesRegex(MissionAbort, '制动参考'):
                 follow.guard()
-            row, = build_fault_summary(dict(error_policy_version=3, first_fault=follow.first_fault))['errors']
-            self.assertEqual((row['source'], row['code'], row['ros']), ('F17', '0501', self.now))
+            row, = build_fault_summary(dict(error_policy_version=4, first_fault=follow.first_fault))['errors']
+            self.assertEqual((row['source'], row['code'], row['ros']), ('F17', '0503', self.now))
             self.assertAlmostEqual(row['actual'], 1.76)
             self.assertAlmostEqual(row['excess'], .06)
 

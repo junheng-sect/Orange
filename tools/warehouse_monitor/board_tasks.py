@@ -728,7 +728,7 @@ class FlightStatus:
             else:
                 ready = (localized and nav.get("state") == "READY" and gateway.get("real_output") is True
                          and not gateway.get('motion_blocked')
-                         and all(x.get('thresholds_sha256', vertical_profile.DIGEST) == vertical_profile.DIGEST
+                         and all(vertical_profile.policy_matches(x) and x.get('thresholds_sha256') == vertical_profile.DIGEST
                                  for x in (nav, gateway)))
                 observer_tracking, observer_note = False, ""
             stream = ready and self.prepared_at is not None and now - self.prepared_at >= 1.0

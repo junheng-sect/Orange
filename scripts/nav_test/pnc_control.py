@@ -9,7 +9,6 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from car_motion.orange_path import MODES
 from orange_gates import DIGEST, LIMITS
-from orange_gates.events import format_warning
 
 
 def invoke(operation):
@@ -71,10 +70,10 @@ def main():
     try:
         apply(args.operation, args.expected)
     except (rospy.ROSException, rospy.ServiceException, KeyError, TypeError):
-        print('[BLOCK]', format_warning('M27', '控制器操作回执未确认，请查看底座状态', actual='未确认'))
+        print('[BLOCK] 控制器操作回执未确认，请查看底座状态')
         return 1
     except ValueError as exc:
-        print('[BLOCK]', format_warning('M27', str(exc), actual='拒绝'))
+        print('[BLOCK] 控制器操作被拒绝', str(exc))
         return 1
     return 0
 

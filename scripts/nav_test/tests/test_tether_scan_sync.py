@@ -228,7 +228,7 @@ class ScanSyncTests(FourPointFlightFixture, unittest.TestCase):
                     self.assertAlmostEqual(h.runner.journal.flight['stop_error']['xy_m'], .08)
                     np.testing.assert_allclose(h.position[:2], h.runner._roof_odom()[:2], atol=1e-6)
                 else:
-                    self.assertTrue(any(w['code']=='1001' for w in h.runner.journal.flight['warnings']))
+                    self.assertTrue(any(w['code']=='1020' for w in h.runner.journal.flight['warnings']))
                     if scenario == 'camera_lost':
                         self.assertEqual(h.events[-1]['scan_missing'], 4)
                         self.assertEqual(h.events[-1]['scan_ok'], 0)
@@ -279,7 +279,7 @@ class ScanSyncTests(FourPointFlightFixture, unittest.TestCase):
             flight = json.loads(Path(journal.flight_path).read_text())
             self.assertEqual(flight['end'], 'SUCCEEDED')
             self.assertEqual(flight['warnings'][0]['source'], 'O07')
-            self.assertEqual(flight['warnings'][0]['code'], '1001')
+            self.assertEqual(flight['warnings'][0]['code'], '1006')
             self.assertEqual(journal.unsaved, {'goal'})
 
     def test_fixed_profile(self):

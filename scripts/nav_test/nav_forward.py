@@ -20,6 +20,7 @@ Ctrl+C：取消正在飞的任务（网关减速后原地保持，仍在 OFFBOAR
 import argparse, json, math, os, sys, time
 import numpy as np
 from orange_gates import LIMITS
+from orange_gates.policy import policy_matches
 import rospy, actionlib, tf2_ros
 from nav_msgs.msg import Odometry, Path
 from geometry_msgs.msg import PoseStamped
@@ -147,6 +148,9 @@ class State:
             s = None
         if not isinstance(s, dict):  # EGO 的 planner_status 是纯文本：状态号（"2" 会被解析成整数）或 "FAULT"
             s = {'state': m.data}
+        if name in ('input_status', 'gateway_status', 'executor_status', 'mission_status') and not policy_matches(s):
+            # Never interpret an old four-digit number using the new policy.
+            s = dict(state='FAULT', reason='错误码版本不一致，请在地面重新加载相关模块')
         s['_at'] = time.monotonic()
         self.st[name] = s
 

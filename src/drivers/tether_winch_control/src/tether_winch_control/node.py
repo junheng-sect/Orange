@@ -1,5 +1,6 @@
 """ROS adapter. Wall-clock watchdog keeps running when /clock stops."""
 from orange_gates import LIMITS
+from orange_gates.events import refusal
 WINCH = LIMITS['winch']
 from contextlib import nullcontext
 import json
@@ -119,6 +120,12 @@ class WinchNode:
             self._car_motion_status = data
             self._car_motion_at = time.monotonic()
 
+    @staticmethod
+    def _guard_rejection(message):
+        error = RuntimeError(message)
+        error.fault_code = '0947'
+        return error
+
     def _check_prewind_guards(self, check_car_stopped, epoch):
         now = time.monotonic()
         if self.stop_event.is_set() or rospy.is_shutdown():
@@ -128,33 +135,33 @@ class WinchNode:
             if auth['mode'] != 'auto' or auth.get('handoffs', 0) != epoch:
                 raise AuthorityLostError('绞盘已被桌面手动接管')
         if self._fcu_state is None or now - self._fcu_state_at > WINCH['prewind_fcu_s']:
-            raise RuntimeError('缺少新鲜的 /mavros/state，拒绝预收')
+            raise self._guard_rejection('缺少新鲜的 /mavros/state，拒绝预收')
         if not self._fcu_state.connected:
-            raise RuntimeError('飞控未连接，拒绝预收')
+            raise self._guard_rejection('飞控未连接，拒绝预收')
         if self._fcu_state.armed:
-            raise RuntimeError('飞控已解锁，禁止预收')
+            raise self._guard_rejection('飞控已解锁，禁止预收')
         if self._fcu_ext is None or now - self._fcu_ext_at > WINCH['prewind_landed_s']:
-            raise RuntimeError('缺少新鲜的 /mavros/extended_state，拒绝预收')
+            raise self._guard_rejection('缺少新鲜的 /mavros/extended_state，拒绝预收')
         if self._fcu_ext.landed_state != ExtendedState.LANDED_STATE_ON_GROUND:
-            raise RuntimeError('飞控未确认着地，禁止预收')
+            raise self._guard_rejection('飞控未确认着地，禁止预收')
         if check_car_stopped:
             if not isinstance(self._car_motion_status, dict) or now - self._car_motion_at > WINCH['prewind_car_s']:
-                raise RuntimeError('缺少新鲜的 /car_motion/status，拒绝预收')
+                raise self._guard_rejection('缺少新鲜的 /car_motion/status，拒绝预收')
             car = self._car_motion_status
             if not car.get('online'):
-                raise RuntimeError('小车未在线，拒绝预收')
+                raise self._guard_rejection('小车未在线，拒绝预收')
             if car.get('state') == 'STOP_UNCONFIRMED' or not car.get('allow_landing', False):
-                raise RuntimeError('小车停车未确认，禁止预收')
+                raise self._guard_rejection('小车停车未确认，禁止预收')
             if not car.get('drive_mode_ok'):
-                raise RuntimeError('M65 电机锁未关闭或状态异常，拒绝预收')
+                raise self._guard_rejection('M65 电机锁未关闭或状态异常，拒绝预收')
             if not car.get('stopped'):
-                raise RuntimeError('M65 小车未满足连续停稳条件，拒绝预收')
+                raise self._guard_rejection('M65 小车未满足连续停稳条件，拒绝预收')
 
     def on_prewind(self, request):
         if self.passive_only:
-            return PrewindResponse(success=False, message='被动调试绞盘禁止预收', writes_sent=0)
+            return PrewindResponse(success=False, message=refusal('0942', '被动调试绞盘禁止预收'), writes_sent=0)
         if not self._prewind_lock.acquire(blocking=False):
-            return PrewindResponse(success=False, message='已有预收正在执行', writes_sent=0)
+            return PrewindResponse(success=False, message=refusal('0942', '已有预收正在执行'), writes_sent=0)
         writes = 0
         was_enabled = False
         authority_lost = False
@@ -229,9 +236,11 @@ class WinchNode:
             )
         except AuthorityLostError as exc:
             authority_lost = True
-            return PrewindResponse(success=False, message=str(exc), writes_sent=writes)
+            return PrewindResponse(success=False, message=refusal('0960', str(exc)), writes_sent=writes)
         except (ValueError, RuntimeError, OSError) as exc:
-            return PrewindResponse(success=False, message=str(exc), writes_sent=writes)
+            code = ('0961' if isinstance(exc, OSError) else
+                    '0942' if isinstance(exc, ValueError) else getattr(exc, 'fault_code', '0957'))
+            return PrewindResponse(success=False, message=refusal(code, str(exc)), writes_sent=writes)
         finally:
             if paused and not authority_lost and not zero_sent:
                 try:

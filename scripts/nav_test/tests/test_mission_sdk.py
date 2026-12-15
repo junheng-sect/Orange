@@ -223,7 +223,7 @@ class MissionSdkUnitTests(unittest.TestCase):
 
         client = CarMotionClient.__new__(CarMotionClient)
         client.lock = __import__('threading').RLock()
-        client._on_status(String(data='{"state":"STOP_UNCONFIRMED","allow_landing":false,"online":true}'))
+        client._on_status(String(data='{"error_policy_version":4,"state":"STOP_UNCONFIRMED","allow_landing":false,"online":true}'))
         skill = CarSkill(client, {})
         with self.assertRaisesRegex(MissionAbort, 'STOP_UNCONFIRMED'):
             skill.check()
@@ -328,7 +328,7 @@ class MissionSdkUnitTests(unittest.TestCase):
 
         h, holder, ok = self._run_composed_mission(factory, winch_fault_at=2)
         self.assertTrue(ok, holder['mission'].journal.flight.get('reason'))
-        self.assertIn(('0902', 'J16'), {(e['code'], e['source']) for e in holder['mission'].journal.flight['warnings']})
+        self.assertIn(('0915', 'J16'), {(e['code'], e['source']) for e in holder['mission'].journal.flight['warnings']})
         self.assertEqual(h.land_calls, 1)
         self.assertEqual(holder['car_backend'].stop_calls, 0)
 
@@ -458,7 +458,7 @@ class MissionSafetyTests(unittest.TestCase):
                 state.begin(True, 'synthetic')
                 with self.assertRaises(MissionAbort):
                     nav.check_fcu_feedback(state, Mock(), fcu, 17.8, 2., clock)
-                self.assertEqual(state.error_event['code'], '0201')
+                self.assertEqual(state.error_event['code'], '0203' if fcu is None else '0202' if fcu.connected else '0201')
                 if fcu is None:
                     self.assertEqual(state.error_event['source'], 'D10')
                     self.assertEqual(state.error_event['metrics'], [])
@@ -508,7 +508,7 @@ class MissionSafetyTests(unittest.TestCase):
                     with self.assertRaises(MissionAbort):
                         nav.check_fcu_feedback(s, h.fc, s.fcu, s.fcu_at, 2., h.clock)
                     event = s.error_event
-                    expected = ('0102' if case in ('position','velocity') else '0103', 'G11')
+                    expected = ('0122' if case in ('position','velocity') else '0138' if case=='const_pos' else '0133', 'G11')
                     self.assertEqual((event['code'], event['source']), expected)
                     self.assertEqual(event['metrics'], [])
                     if case == 'flag':
@@ -522,7 +522,7 @@ class MissionSafetyTests(unittest.TestCase):
             s.phase, s.land_requested = 'LANDING', True
             s.begin(True, 'synthetic')
             event = fault_event('0201', '飞控断连', 'gateway', 'D11', 5.)
-            s.on_status(String(json.dumps(dict(state='FAULT', reason=nav.EXIT_REASON, real_output=True,
+            s.on_status(String(json.dumps(dict(error_policy_version=4, state='FAULT', reason=nav.EXIT_REASON, real_output=True,
                                                error_code='0201', error_event=event))), 'gateway_status')
             s.on_fcu(NS(connected=True, armed=True, mode='POSCTL'))
             self.assertEqual(s.error_event, dict(event, phase='LANDING'))
@@ -539,7 +539,7 @@ class MissionSafetyTests(unittest.TestCase):
             event = fault_event('0302', 'trajectory limits', 'executor', 'P25', 10., [
                 measurement('speed', '速度', .6, .5, 'm/s')])
             def send(event, status='FAULT'):
-                state.on_status(String(json.dumps(dict(state=status, error_code='0302', error_event=event,
+                state.on_status(String(json.dumps(dict(error_policy_version=4, state=status, error_code='0302', error_event=event,
                                                        reason='trajectory limits'))), 'executor_status')
             send(dict(event, wall=state.monitor_start_wall-1.))
             self.assertIsNone(state.error_event)
@@ -589,14 +589,14 @@ class MissionSafetyTests(unittest.TestCase):
             journal = FlightJournal()
             journal.create(out, 'summary', 'test', False)
             self.assertNotIn('fault_summary', journal.flight)
-            self.assertEqual(journal.flight['error_policy_version'], 3)
-            journal.warnings.record('D26', 'timeout', 'ROUTE', metric='leg_elapsed', actual=11., limit=10., unit='s')
+            self.assertEqual(journal.flight['error_policy_version'], 4)
+            journal.warnings.record('0811', 'timeout', 'ROUTE', source='D26', metric='leg_elapsed', actual=11., limit=10., unit='s')
             journal.flight.update(end='SUCCEEDED')
             journal.save()
-            self.assertEqual(journal.flight['fault_summary']['error_policy_version'], 3)
+            self.assertEqual(journal.flight['fault_summary']['error_policy_version'], 4)
             self.assertEqual(set(Path(out).iterdir()), {Path(journal.flight_path), Path(journal.record_path)})
             event = json.loads(Path(journal.flight_path).read_text())['fault_summary']['warnings'][0]
-            self.assertEqual((event['code'], event['source'], event['excess']), ('0803', 'D26', 1.))
+            self.assertEqual((event['code'], event['source'], event['excess']), ('0811', 'D26', 1.))
 
     def test_write_failure_does_not_suppress_abort_or_close(self):
         journal = FlightJournal()
@@ -619,7 +619,7 @@ class MissionSafetyTests(unittest.TestCase):
 
     def test_base_map_id_must_match_on_attach_capture_and_land(self):
         site = dict(drone_map=vertical.MAP, map_car=np.eye(4), car_map_id=101)
-        status = dict(map_id='202', state='READY', online=True, drive_mode_ok=True, map_ok=True,
+        status = dict(error_policy_version=4, map_id='202', state='READY', online=True, drive_mode_ok=True, map_ok=True,
                       localized=True, stopped=True, allow_landing=True, pose_xyyaw=[0, 0, 0])
         with patch('car_bridge.calib.load', return_value=site), \
                 patch.object(rospy, 'wait_for_message', return_value=String(data=json.dumps(status))), \
@@ -659,7 +659,7 @@ class MissionSafetyTests(unittest.TestCase):
                 with patch.object(inspection_shuttle, 'WAYPOINT_SAMPLE_TIMEOUT_S', timeout):
                     if timeout < .7:
                         self.assertEqual(mission._sample_waypoint(1, (), ())['status'], 'failed')
-                        self.assertEqual(mission.ctx.warn.call_args[0][0], 'S22')
+                        self.assertEqual(mission.ctx.warn.call_args[0][0], '1024')
                     else:
                         self.assertEqual(mission._sample_waypoint(1, (), ()), 'sample')
                         self.assertGreaterEqual(clock.t, .7)

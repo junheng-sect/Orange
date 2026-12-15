@@ -239,7 +239,7 @@ class TetherFourPointMission:
             if (self.drone.s.get('gateway_status', 'postflight_mode') == 'unconfirmed'
                     or self._clock.monotonic() >= deadline):
                 timeout = LIMITS['landing']['posctl_timeout_s']
-                self.ctx.warn('F31', '已着地上锁，自动切回 POSCTL 未确认', metric='posctl_elapsed',
+                self.ctx.warn('0821', '已着地上锁，自动切回 POSCTL 未确认', source='F31', metric='posctl_elapsed',
                               actual=self._clock.monotonic()-deadline+timeout, limit=timeout, unit='s')
                 return
             self._clock.sleep(.05)

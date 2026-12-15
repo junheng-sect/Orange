@@ -1,5 +1,6 @@
 """L3 WinchSkill: resident winch serial prewind, authority/status guard and vertical permit."""
 from orange_gates import LIMITS
+from orange_gates.events import refusal_code
 import math
 import threading
 import time
@@ -10,11 +11,20 @@ from std_msgs.msg import Bool
 from .runtime import MissionAbort, is_msg_fresh
 
 
+class PrewindError(RuntimeError):
+    def __init__(self, code, reason):
+        super().__init__(reason)
+        self.code = code
+
+
 def trigger_winch_prewind(duty=220, duration_sec=2.5, settle_sec=0.5,
                           check_car_stopped=True, timeout_s=LIMITS['winch']['prewind_timeout_s']):
     """Call resident /tether_winch_control/prewind serial service."""
     from tether_winch_control.srv import Prewind
-    rospy.wait_for_service('/tether_winch_control/prewind', timeout=timeout_s)
+    try:
+        rospy.wait_for_service('/tether_winch_control/prewind', timeout=timeout_s)
+    except rospy.ROSException as exc:
+        raise PrewindError('0940', str(exc)) from exc
     srv = rospy.ServiceProxy('/tether_winch_control/prewind', Prewind)
     resp = srv(
         duty=int(duty),
@@ -23,7 +33,8 @@ def trigger_winch_prewind(duty=220, duration_sec=2.5, settle_sec=0.5,
         check_car_stopped=bool(check_car_stopped),
     )
     if not resp.success:
-        raise RuntimeError('绞盘串行预收失败：%s' % resp.message)
+        code = refusal_code(resp.message, ('0942', '0947', '0957', '0960', '0961'), '0941')
+        raise PrewindError(code, '绞盘串行预收失败：%s' % resp.message)
     return dict(message=resp.message, writes_sent=int(resp.writes_sent))
 
 
@@ -75,7 +86,7 @@ class WinchSkill:
         except (RuntimeError, rospy.ROSException, rospy.ServiceException) as exc:
             callback = getattr(self._state, 'record_warning', None)
             if callback:
-                callback('J05', str(exc), metric='prewind', actual='未确认')
+                callback(getattr(exc, 'code', '0941'), str(exc), source='J05', metric='prewind', actual='未确认')
             raise  # Do not assume prewind succeeded or repeat an uncertain request.
 
     def publish_permit(self, allow):
@@ -91,7 +102,7 @@ class WinchSkill:
 
     def report_problem(self, reason, gap=None):
         if self._manual():
-            callback = getattr(self._state, 'record_info', None)
+            callback = getattr(self._state, 'record_state', None)
             if callback and not self.manual_recorded:
                 callback('J17', '绞盘已手动接管')
                 self.manual_recorded = True
@@ -103,11 +114,25 @@ class WinchSkill:
             if gap is None and self.status_at is not None:
                 gap = max(self._clock.monotonic() - self.status_at,
                           rospy.Time.now().to_sec() - self.status.header.stamp.to_sec())
-            callback('J15', reason, metric='winch_status_gap', actual=gap, limit=LIMITS['winch']['status_s'], unit='s')
+            callback('0904', reason, source='J15', metric='winch_status_gap', actual=gap, limit=LIMITS['winch']['status_s'], unit='s')
         else:
             msg = self.status
             fault = getattr(msg, 'fault_reason', '') or msg.communication_error or msg.reason or msg.mode
-            callback('J14' if getattr(msg, 'communication_error', '') else 'J16', reason, metric='winch_controller', actual=fault, detail=dict(fault_reason=fault, mode=msg.mode))
+            if msg.communication_error:
+                code = '0901'
+            elif msg._connection_header.get('anchor_mode') != self.anchor_mode or msg.transport != 'tcp':
+                code = '0910'
+            elif msg.mode == 'FAULT':
+                code = '0915'
+            elif not msg.input_valid:
+                code = '0914'
+            elif not msg.enabled or msg.mode not in ('LOW', 'MID', 'HIGH'):
+                code = '0912'
+            else:
+                code = '0913'
+            callback(code, reason, source='J14' if msg.communication_error else 'J16',
+                     metric='winch_controller', actual=fault,
+                     detail=dict(fault_reason=fault, mode=msg.mode))
 
     def problem(self):
         reason = self._problem()

@@ -49,7 +49,7 @@ class FollowSupport:
         wait_started = time.monotonic()
         thread.join(LIMITS['car']['stop_wait_s'])
         if not outcome:
-            self.ctx.warn('M29', '停车复核超时', metric='stop_wait', actual=time.monotonic() - wait_started,
+            self.ctx.warn('0818', '停车复核超时', source='M29', metric='stop_wait', actual=time.monotonic() - wait_started,
                           limit=LIMITS['car']['stop_wait_s'], unit='s')
         g = self.drone.s.st.get('gateway_status', {})
         cancel = g.get('first_follow_cancel') or g.get('first_cancel')
@@ -76,7 +76,7 @@ class FollowSupport:
                      'pose_age_s', 'twist_age_s'] + self.extra_columns,
             samples=samples, metrics=summarize(samples))
 
-    def _wait(self, condition, limit, reason, *, source='F29'):
+    def _wait(self, condition, limit, reason, *, source='F29', code='0883'):
         started = time.monotonic()
         deadline = started + limit
         while time.monotonic() < deadline:
@@ -85,10 +85,13 @@ class FollowSupport:
                 return
             time.sleep(.02)
         if self.drone.s.phase == 'LANDING' and self.drone.fc.on_ground() and not self.drone.s.fcu.armed and self.car.arrived:
-            self.ctx.warn('F32', reason, metric='wait_elapsed', actual=time.monotonic()-started, limit=limit, unit='s')
+            self.ctx.warn('0821', reason, source='F32', metric='wait_elapsed', actual=time.monotonic()-started, limit=limit, unit='s')
             return
-        report = self.ctx.record_info if source == 'F02' else self.ctx.warn
-        report(source, reason, metric='wait_elapsed', actual=time.monotonic()-started, limit=limit, unit='s')
+        timing = dict(metric='wait_elapsed', actual=time.monotonic()-started, limit=limit, unit='s')
+        if source == 'F02':
+            self.ctx.record_state(source, reason, **timing)
+        else:
+            self.ctx.warn(code, reason, source=source, **timing)
         while True:
             self.ctx.guard()
             if condition():
@@ -114,15 +117,15 @@ class FollowSupport:
                 valid = False
                 extra = dict(metric=key, actual=actual, limit=limit, unit=unit)
                 if self.drone.s.phase in ('PREFLIGHT', 'WAIT_ARM'):
-                    self.ctx.record_info('F08', '等待重新确认' + label, **extra)
+                    self.ctx.record_state('F08', '等待重新确认' + label, **extra)
                 else:
-                    self.ctx.warn('D20', label + '超限，等待人工处置', **extra)
+                    self.ctx.warn('0875', label + '超限，等待人工处置', source='D20', **extra)
         return p if valid and speed_ready else None
 
     def _ground_speed_ready(self, speed):
         if speed > FOLLOW['ground_speed_mps']:
             reason = '归位前飞机未停稳' if self.home is None else '地面预检后飞机未停稳'
-            self.ctx.warn('F01', reason, metric='ground_speed', actual=speed,
+            self.ctx.warn('0830', reason, source='F01', metric='ground_speed', actual=speed,
                           limit=FOLLOW['ground_speed_mps'], unit='m/s')
             return False
         return True
@@ -137,7 +140,7 @@ class FollowSupport:
             if offset is not None and before_approach:
                 for axis, value, limit in zip('xy', offset, (.325, .275)):
                     if abs(value) > limit:
-                        self.ctx.warn('F01', '飞机实测位置超出 M65 车顶投影，等待复核',
+                        self.ctx.warn('0832', '飞机实测位置超出 M65 车顶投影，等待复核', source='F01',
                                       metric='roof_offset_' + axis, actual=abs(value), limit=limit, unit='m')
                         ready = False
             if ready and self.car.stopped():
@@ -192,7 +195,7 @@ class TetherSyncMission(FollowSupport):
         check_map_height(actual_z, MAX_MAP_Z)
         gap = MAX_MAP_Z-actual_z
         if gap < LIMITS['navigation']['boundary_warn_m']:
-            self.ctx.warn('F17', '接近室内地图限高', metric='map_height_gap', actual=gap,
+            self.ctx.warn('0510', '接近室内地图限高', source='F17', metric='map_height_gap', actual=gap,
                           limit=LIMITS['navigation']['boundary_warn_m'], minimum=True, unit='m')
         self.car.check()
         self.winch.guard()
@@ -282,12 +285,12 @@ class TetherSyncMission(FollowSupport):
         self._wait(lambda: self.follow.clearance_ready.is_set()
                    and self.drone.s.get('gateway_status', 'roof_follow_streaming') is True
                    and self.drone.s.get('gateway_status', 'follow_profile') == self.follow.profile,
-                   FOLLOW['handoff_timeout_s'], '未确认网关随动配置、指令流和运行期净空', source='F19')
+                   FOLLOW['handoff_timeout_s'], '未确认网关随动配置、指令流和运行期净空', source='F19', code='0815')
         self.journal.flight['gateway_follow_profile'] = self.follow.profile
         self.drone.wait_settled(self._roof, LIMITS['roof_landing']['alignment_xy_m'], height_ref_z=self.home[2], target_height=self.height,
                                 yaw_ref=self.home_yaw, seconds=FOLLOW['dispatch_settle_s'],
                                 speed_limit=LIMITS['roof_landing']['alignment_speed_mps'],
-                                guard=self.ctx.guard, timeout_s=FOLLOW['dispatch_timeout_s'], stopped=False)
+                                guard=self.ctx.guard, timeout_s=FOLLOW['dispatch_timeout_s'], alignment_code='0814', stopped=False)
         parked = self.ctx.move_car(self.car, self.winch, follow=self.follow, grid=self.grid, distance=self.distance)
         self.car.landing_allowed()
         say('M65 已到达 %s 并复核停车，等待飞机对准车顶' % self.destination)
@@ -308,7 +311,7 @@ class TetherSyncMission(FollowSupport):
         self.ctx.skills.land_on_roof(self._roof, landing_yaw, check_parked=self.car.landing_allowed,
                                      roof_map_z=(r @ self.home + t)[2])
         self._wait(lambda: (self.drone.fc.on_ground() and not self.drone.s.fcu.armed
-                            and self.drone.s.fcu.mode == 'POSCTL'), LIMITS['landing']['posctl_timeout_s'], '着地上锁后未确认 POSCTL')
+                            and self.drone.s.fcu.mode == 'POSCTL'), LIMITS['landing']['posctl_timeout_s'], '着地上锁后未确认 POSCTL', code='0821')
 
     def _create_records(self):
         self.journal.create(self.out_dir, self.task, self.drone.cfg['map_id'], self.drone.real,

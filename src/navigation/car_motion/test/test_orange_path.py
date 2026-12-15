@@ -122,11 +122,11 @@ class TestOrangePath(unittest.TestCase):
             command(self.key, 'lower', wire.VERSION)
 
     def test_transfer_fault_is_not_arrival_or_vendor_fallback(self):
-        for fault, code in [('brake_map', '0701'), ('other_command', '0402'), ('heartbeat', '0301')]:
+        for fault, code in [('brake_map', '0703'), ('other_command', '0412'), ('heartbeat', '0307')]:
             with self.subTest(fault=fault):
                 self.link.reset_trip()
                 self.h.published.clear()
-                with self.assertRaises(CarClearanceStop if code == '0701' else MotionError):
+                with self.assertRaises(CarClearanceStop if code == '0703' else MotionError):
                     self.transfer(fault=fault)
                 self.assertEqual(self.link.snapshot()['pnc_fault']['code'], code)
                 self.assertFalse(self.link.snapshot()['scan_complete'])
@@ -302,9 +302,36 @@ class TestOrangePath(unittest.TestCase):
         self.status('FAULT', reason='heartbeat', id='other')
         self.assertNotIn('pnc_fault', self.link.report)
         self.status('FAULT', reason='heartbeat')
-        self.assertEqual(self.link.report['pnc_fault']['code'], '0301')
-        self.assertEqual(self.link.snapshot()['pnc_fault']['code'], '0301')
+        self.assertEqual(self.link.report['pnc_fault']['code'], '0307')
+        self.assertEqual(self.link.snapshot()['pnc_fault']['code'], '0307')
         self.assertNotIn(self.key, json.dumps(self.link.report))
+
+    def test_existing_wire_reasons_do_not_invent_measurements(self):
+        self.start()
+        for reason, code in [('pose_timeout', '0102'), ('unexpected_velocity', '0896'),
+                             ('control_gap', '0308'), ('control_overrun', '0308'),
+                             ('output_unavailable', '0311'), ('second_path', '0412'),
+                             ('map_change', '0132'), ('lost', '0140'), ('localization', '0140')]:
+            with self.subTest(reason=reason):
+                self.link.report.pop('pnc_fault', None)
+                self.status('FAULT', reason=reason, v=.05, w=0.)
+                event = self.link.report['pnc_fault']
+                self.assertEqual((event['code'], event['level'], event['error_policy_version']),
+                                 (code, 'ERROR', 4))
+                self.assertIn(reason, event['reason'])
+                self.assertEqual(event['metrics'], [])
+
+    def test_obstacle_hold_does_not_use_historical_minimum_or_stale_camera_cause(self):
+        self.start()
+        self.status('HELD', reason='obstacle', min_gap_m=.01,
+                    lower_depth=dict(fresh=True, last_failure='near_point'))
+        row, = self.link.report['warnings']
+        self.assertEqual((row['code'], row['level'], row['cause']), ('0718', 'WARN', 'obstacle'))
+        self.assertIsNone(row['actual'])
+        self.assertNotIn('pnc_fault', self.link.report)
+        self.status('TRACKING')
+        self.status('HELD', reason='bad_ranges', lower_depth=dict(fresh=False, last_failure='sparse_cloud'))
+        self.assertEqual([r['code'] for r in self.link.report['warnings']], ['0718', '0754'])
 
     def test_fresh_challenge_wakes_guard_and_duplicate_cannot_feed(self):
         self.start()
@@ -340,7 +367,7 @@ class TestOrangePath(unittest.TestCase):
         with self.assertRaises(CarClearanceStop) as ctx:
             self.link.navigate(track.LENGTH, lambda:None, prepared=('track_lap',path))
         event = clearance_event(ctx.exception, 'ROUTE')
-        self.assertEqual((event['code'],event['source']), ('0701','M10'))
+        self.assertEqual((event['code'],event['source']), ('0703','M10'))
         self.assertNotIn(CUSTOM_PATH, [m['topic'] for m in self.h.published])
 
     def test_lower_scan_diagnostics_preserve_camera_interlock(self):

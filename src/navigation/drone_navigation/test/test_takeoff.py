@@ -173,7 +173,7 @@ class GatewayTakeoffTests(unittest.TestCase):
                 expected = ('airborne before takeoff request' if reason == 'before_request'
                             else 'PX4 local estimate unavailable')
                 self.assertEqual(g.fault, expected)
-                expected_event = ('0401', 'D15') if reason=='before_request' else ('0103', 'G11')
+                expected_event = ('0403', 'D15') if reason=='before_request' else ('0138' if reason=='timeout' else '0133', 'G11')
                 self.assertEqual((g.error_code, g.error_event['source']), expected_event)
                 self.assertIsNone(g.climb)
 
@@ -262,7 +262,7 @@ class GatewayTakeoffTests(unittest.TestCase):
         self.now += 1.1; self.refresh(g, p=(1., 2., .2), state=False); self.landed(g, ExtendedState.LANDED_STATE_IN_AIR); g.tick()
         self.assertIsNone(g.climb); self.assertEqual(g.takeoff_state, 'STOPPED')
         g.on_state(State(connected=True, armed=True, mode='OFFBOARD')); g.tick()
-        self.assertEqual(g.error_code, '0201')
+        self.assertEqual(g.error_code, '0202')
         self.assertFalse(g.ready)
 
     def test_late_heartbeat_does_not_revoke_connected_supervisor(self):

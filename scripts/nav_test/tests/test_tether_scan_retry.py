@@ -98,7 +98,7 @@ class ScanRetryTests(FourPointFlightFixture, unittest.TestCase):
 class ScanRunClientTests(unittest.TestCase):
     def test_mismatched_gateway_thresholds_are_not_accepted(self):
         def subscribe(topic, kind, callback, **options):
-            callback(String(json.dumps(dict(run_seq=7, thresholds_sha256='stale', scan_run=False))))
+            callback(String(json.dumps(dict(run_seq=7, error_policy_version=4, thresholds_sha256='stale', scan_run=False))))
             return Mock()
         with patch.object(rospy, 'wait_for_service'), patch.object(rospy, 'ServiceProxy') as proxy, \
                 patch.object(rospy, 'Subscriber', side_effect=subscribe):
@@ -106,11 +106,24 @@ class ScanRunClientTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '门限配置'):
                 configure_gateway_run(.7, .1, 'map', timeout_s=.01)
 
+    def test_gateway_policy_must_match_even_with_same_thresholds(self):
+        for extra in ({}, dict(error_policy_version=3)):
+            def subscribe(topic, kind, callback, **kwargs):
+                echo = dict(run_seq=7, thresholds_sha256=DIGEST, scan_run=False, **extra)
+                callback(String(json.dumps(echo)))
+                return Mock()
+            with self.subTest(extra=extra), patch.object(rospy, 'wait_for_service'), \
+                    patch.object(rospy, 'ServiceProxy') as proxy, \
+                    patch.object(rospy, 'Subscriber', side_effect=subscribe):
+                proxy.return_value.return_value = SimpleNamespace(success=True, run_seq=7)
+                with self.assertRaisesRegex(RuntimeError, '错误码版本'):
+                    configure_gateway_run(.7, .1, 'map', timeout_s=.01)
+
     def test_uses_scan_endpoint_and_requires_matching_gateway_echo(self):
         for scan, echo in ((False, False), (True, True), (True, False), (False, True)):
             with self.subTest(scan=scan, echo=echo):
                 def subscribe(topic, kind, callback, **_):
-                    callback(String(json.dumps(dict(run_seq=7, thresholds_sha256=DIGEST, vertical_aborted=False, vertical_test_height=.70,
+                    callback(String(json.dumps(dict(run_seq=7, error_policy_version=4, thresholds_sha256=DIGEST, vertical_aborted=False, vertical_test_height=.70,
                                                     vertical_test_land_vel=.1, allow_short_goals=True, scan_run=echo))))
                     return Mock()
 

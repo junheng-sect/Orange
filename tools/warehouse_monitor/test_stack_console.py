@@ -174,7 +174,8 @@ class StackConsoleHttpTests(unittest.TestCase):
             "car_bridge": {"ok": True, "online": True, "mapOk": True, "detail": "车机已对齐"},
             "recorder": {"ok": True, "state": "IDLE", "healthy": True, "bags": 1, "detail": "IDLE · 1 包"},
             "winch": {"ok": True, "mode": "LOW", "anchorMode": "car", "enabled": True, "inputValid": True, "detail": "LOW"},
-            "car_motion": {"ok": True, "state": "READY", "stopConfirmed": True, "allowLanding": True, "detail": "停稳已复核 · 允许下降"},
+            "car_motion": {"ok": True, "state": "READY", "error_policy_version": 4,
+                           "thresholds_sha256": vertical_profile.DIGEST, "stopConfirmed": True, "allowLanding": True, "detail": "停稳已复核 · 允许下降"},
             "drone_gateway": {"ok": True, "state": "PREPARED", "runSeq": 2, "detail": "PREPARED · seq=2"},
             "ego_planner": {"ok": True, "executor": "IDLE", "priorGridReady": True, "detail": "执行器 IDLE · 先验栅格就绪"},
         }

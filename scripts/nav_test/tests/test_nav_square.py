@@ -121,6 +121,7 @@ class Harness:
             p.stop()
 
     def status(self, name, **data):
+        data.setdefault("error_policy_version", 4)
         self.state.on_status(String(json.dumps(data)), name)
 
     def publish(self):

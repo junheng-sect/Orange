@@ -101,13 +101,13 @@ class RuntimeTests(unittest.TestCase):
             g = self.running_gateway(np.eye(3), np.zeros(3))
             g.output_at = self.now-gap
             g.tick()
-            self.assertEqual(g.error_code, '0301' if gap>.5 else None)
+            self.assertEqual(g.error_code, '0302' if gap>.5 else None)
             rows = json.loads(g.stat.publish.call_args[0][0].data)['warnings']
-            self.assertEqual(any(row['code']=='0304' for row in rows), gap>.1)
+            self.assertEqual(any(row['code']=='0341' for row in rows), gap>.1)
         g = self.running_gateway(np.eye(3), np.zeros(3))
         g.px_at -= .6
         g.on_cmd(self.command((0.,0.,1.), acc=(.6,0.,0.)))
-        self.assertEqual(g.error_code, '0302')
+        self.assertEqual(g.error_code, '0320')
 
     def test_route_rejection_distinguishes_occupied_brake_corridor(self):
         for clear in (True,False):
@@ -119,7 +119,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(e.active, clear)
 
     def test_boundary_and_stopping_point_use_different_margins(self):
-        for x, velocity, expected in ((.69,0.,None), (.71,0.,'0502'), (.85,.45,'0501'), (1.01,0.,'0501')):
+        for x, velocity, expected in ((.69,0.,None), (.71,0.,'0510'), (.85,.45,'0502'), (1.01,0.,'0501')):
             from drone_navigation.ros_common import reset_warnings
             reset_warnings()
             g = self.running_gateway(np.eye(3), np.zeros(3))
@@ -128,7 +128,7 @@ class RuntimeTests(unittest.TestCase):
             g.odom.twist.twist.linear.x = velocity
             g.tick()
             rows = json.loads(g.stat.publish.call_args[0][0].data)['warnings']
-            self.assertEqual(g.error_code or next((r['code'] for r in rows if r['code']=='0502'),None), expected)
+            self.assertEqual(g.error_code or next((r['code'] for r in rows if r['code']=='0510'),None), expected)
 
     def test_prepare_move_one_metre_then_offboard_freezes_switch_pose(self):
         for switch_p in ((1., 0., 1.), (0., 0., 2.)):
@@ -262,7 +262,7 @@ class RuntimeTests(unittest.TestCase):
                     self.assertIsNot(g.px, p)
                     g.tick()
                     warnings = json.loads(g.stat.publish.call_args[0][0].data)['warnings']
-                    self.assertIn('0105', {w['code'] for w in warnings})
+                    self.assertIn('0152', {w['code'] for w in warnings})
                     self.assertAlmostEqual(next(w for w in warnings if w['metric']=='yaw_residual')['actual'], degrees)
 
     def test_stale_alignment_uses_each_source_stamp(self):
@@ -271,7 +271,7 @@ class RuntimeTests(unittest.TestCase):
         o.header.frame_id, p.header.frame_id, p.child_frame_id = 'drone_odom', 'px4_map', 'drone_base'
         o.header.stamp -= rospy.Duration(.8)
         g.on_pair(o, p)
-        self.assertEqual((g.error_code, g.error_event['source']), ('0102', 'G05'))
+        self.assertEqual((g.error_code, g.error_event['source']), ('0119', 'G05'))
         lio, px = g.error_event['metrics']
         self.assertAlmostEqual(lio['actual'], .8)
         self.assertAlmostEqual(lio['excess'], .8 - g.odom_age)
@@ -289,7 +289,7 @@ class RuntimeTests(unittest.TestCase):
                 p.header.stamp = g.px.header.stamp
             g.on_pair(o, p)
             self.assertFalse(g.prepared)
-            self.assertEqual(g.error_code, '0102')
+            self.assertEqual(g.error_code, '0122' if invalid_position else '0115')
             if invalid_position:
                 self.assertEqual(g.error_event['source'], 'G11')
                 self.assertIn('非有限', g.error_event['reason'])
@@ -328,7 +328,8 @@ class RuntimeTests(unittest.TestCase):
                 self.assertIsNone(g.cmd)
                 g.tick()
                 metrics = json.loads(g.stat.publish.call_args[0][0].data)['warnings']
-                self.assertIn('0503' if kind=='outside' else '0305', {w['code'] for w in metrics})
+                expected = {'outside': {'0520'}, 'nan': {'0351'}, 'both': {'0355', '0356'}}[kind]
+                self.assertTrue(expected <= {w['code'] for w in metrics})
                 if kind == 'nan':
                     self.assertTrue(any('非有限' in str(w['actual']) for w in metrics))
                 elif kind == 'outside':
@@ -353,7 +354,7 @@ class RuntimeTests(unittest.TestCase):
                 if case == 'missing':
                     g.running, g.roof_follow, g.follow_started_at = False, True, self.now - .54
                 g.tick()
-                self.assertEqual(g.error_code, '0303' if case in ('back', 'stall') else '0301')
+                self.assertEqual(g.error_code, {'back':'0330', 'stall':'0331', 'missing':'0303'}.get(case, '0301'))
                 self.assertEqual([m['metric'] for m in g.error_event['metrics'] if m['excess'] > 0], [expected])
                 event = g.error_event
                 g.fail('secondary', '0302')
@@ -367,7 +368,7 @@ class RuntimeTests(unittest.TestCase):
         g.running, g.roof_follow, g.follow_started_at = False, True, self.now - .24
         with patch.object(gateway, 'NAV', dict(gateway.NAV, command_timeout_s=.21)):
             g.tick()
-        self.assertEqual(g.error_code, '0301')
+        self.assertEqual(g.error_code, '0303')
         metric, = g.error_event['metrics']
         self.assertEqual((metric['metric'], metric['limit']), ('first_command_wait', .21))
         self.assertAlmostEqual(metric['excess'], .03)
@@ -380,7 +381,7 @@ class RuntimeTests(unittest.TestCase):
             if age is None:
                 self.assertIsNone(g.error_event)
             else:
-                self.assertEqual(g.error_code, '0301')
+                self.assertEqual(g.error_code, '0305')
                 self.assertAlmostEqual(g.error_event['metrics'][1]['excess'], .23)
 
     def test_executor_reference_limits_and_forwarded_snapshot(self):
@@ -404,7 +405,7 @@ class RuntimeTests(unittest.TestCase):
                 self.assertIsNone(e.error_event)
                 msg = json.loads(e.stat.publish.call_args[0][0].data)
                 self.assertEqual(msg['state'], 'VALIDATING')
-                code = {'rollback':'0604', 'map':'0703'}.get(kind, '0305')
+                code = {'rollback':'0638', 'map':'0711', 'jump':'0359', 'vertical':'0355', 'limits':'0356'}[kind]
                 self.assertIn(code, {w['code'] for w in msg['warnings']})
                 e.cancel.publish.assert_not_called()
                 e.on_goal(self.goal(seq=2))
@@ -437,7 +438,7 @@ class RuntimeTests(unittest.TestCase):
         self.now += .1
         msg = pair(.34)
         event, = json.loads(msg.data)['warnings']
-        self.assertEqual(event['code'], '0104')
+        self.assertEqual(event['code'], '0150')
         self.assertAlmostEqual(event['limit'], .28)
         self.assertAlmostEqual(event['excess'], .06)
         self.assertEqual(len(inputs.records), 1)
@@ -449,7 +450,7 @@ class RuntimeTests(unittest.TestCase):
         data = json.loads(pair(.34).data)
         self.assertEqual(data['state'], 'WAITING')
         self.assertTrue(data['pose_ok'])
-        self.assertIn('0704', {w['code'] for w in data['warnings']})
+        self.assertIn('0726', {w['code'] for w in data['warnings']})
         inputs.cloud_receipt = self.now
         inputs.tick()
         self.assertIsNone(inputs.error_event)
@@ -477,7 +478,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertIsNone(e.error_event)
             rows = json.loads(e.stat.publish.call_args[0][0].data)['warnings']
             row = rows[-1]
-            self.assertIn('0703' if cause=='collision' else '0704', {w['code'] for w in rows})
+            self.assertIn({'collision':'0710', 'prior':'0727', 'no_cloud':'0728', 'odom':'0728'}.get(cause, '0733'), {w['code'] for w in rows})
             if cause == 'collision':
                 self.assertTrue(row['minimum'])
                 self.assertAlmostEqual(row['excess'], .56)
@@ -488,8 +489,8 @@ class RuntimeTests(unittest.TestCase):
             self.assertIsNone(e.plan_evidence)
 
     def test_executor_timeout_metrics(self):
-        for source, code, metric in (('odom','0101','odom_gap'), ('plan','0602','planner_gap'),
-                                     ('candidate','0603','candidate_elapsed')):
+        for source, code, metric in (('odom','0101','odom_gap'), ('plan','0610','planner_gap'),
+                                     ('candidate','0612','candidate_elapsed')):
             e = self.executor()
             if source == 'odom':
                 e.odom_at -= .71
@@ -512,7 +513,7 @@ class RuntimeTests(unittest.TestCase):
         g = self.gateway()
         g.est.velocity_vert_status_flag = False
         g.tick()
-        self.assertEqual((g.error_code, g.error_event['source']), ('0103', 'G11'))
+        self.assertEqual((g.error_code, g.error_event['source']), ('0133', 'G11'))
         self.assertIn('垂直速度', g.error_event['reason'])
         self.assertEqual(g.error_event['metrics'], [])
         g = self.gateway()
@@ -525,11 +526,11 @@ class RuntimeTests(unittest.TestCase):
         g.tick()
         self.assertTrue(g.motion_blocked)
         self.assertIsNone(g.error_event)
-        self.assertIn('0202', {w['code'] for w in json.loads(g.stat.publish.call_args[0][0].data)['warnings']})
+        self.assertIn('0208', {w['code'] for w in json.loads(g.stat.publish.call_args[0][0].data)['warnings']})
         g = self.gateway()
         g.px_at -= g.odom_age + .1
         g.tick()
-        self.assertEqual((g.error_code, g.error_event['source']), ('0102', 'G05'))
+        self.assertEqual((g.error_code, g.error_event['source']), ('0129', 'G05'))
         self.assertIn('配对', g.error_event['reason'])
         g = self.running_gateway(np.eye(3), np.zeros(3))
         g.on_state(State(connected=False, armed=True, mode='OFFBOARD'))

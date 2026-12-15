@@ -21,7 +21,7 @@ def takeoff(self, target_height, expected_map_z, *, delay_s=TK['delay_s'], min_o
         result = self.service_call('prepare_takeoff', self._prepare_takeoff_srv, guard=guard)
         if result.success:
             break
-        self.warn('D21', 'prepare_takeoff 被拒，' + result.message, metric='prepare_attempt',
+        self.warn('0873', 'prepare_takeoff 被拒，' + result.message, source='D21', metric='prepare_attempt',
                   actual=attempt + 1, limit=TK['prepare_attempts'], unit='次')
         if attempt + 1 < TK['prepare_attempts']:
             self._clock.sleep(TK['prepare_retry_s'])
@@ -38,7 +38,7 @@ def takeoff(self, target_height, expected_map_z, *, delay_s=TK['delay_s'], min_o
     while not self.s.offboard() or self.s.get('gateway_status') != 'READY':
         guard()
         if self._clock.monotonic() - started > MODE_TIMEOUT:
-            self.warn('D21', '切 OFFBOARD 超时', metric='mode_wait', actual=self._clock.monotonic() - started,
+            self.warn('0862', '切 OFFBOARD 超时', source='D21', metric='mode_wait', actual=self._clock.monotonic() - started,
                       limit=MODE_TIMEOUT, unit='s')
             self.request_blocked('切 OFFBOARD 超时')
         if tries < TK['mode_attempts'] and self._clock.monotonic() >= next_try:
@@ -65,7 +65,7 @@ def takeoff(self, target_height, expected_map_z, *, delay_s=TK['delay_s'], min_o
         guard=guard,
     )
     if not reply.success:
-        self.warn('D22', reply.message, metric='takeoff_request', actual='rejected', limit='accepted')
+        self.warn('0860', reply.message, source='D22', metric='takeoff_request', actual='rejected', limit='accepted')
         self.request_blocked('takeoff 被拒：' + reply.message)
     if self.journal.flight is not None:
         self.journal.flight['takeoff_request_wall'] = self._clock.time()
@@ -77,20 +77,20 @@ def takeoff(self, target_height, expected_map_z, *, delay_s=TK['delay_s'], min_o
         now, p = self._clock.monotonic(), self.s.pose()
         h = float(self.fc.pos()[2] - self.ground_z)
         if now >= reminder:
-            self.warn('D23', '起飞确认超时，高度 %.3f m，速度 %.3f m/s' % (h, p[2]),
+            self.warn('0810', '起飞确认超时，高度 %.3f m，速度 %.3f m/s' % (h, p[2]), source='D23',
                       metric='takeoff_elapsed', actual=now-started, limit=TK['timeout_s'], unit='s')
             reminder = now + TK['timeout_s']
         map_z = float((self.reference[0] @ p[0] + self.reference[1])[2])
         drift = math.hypot(*(p[0]-origin)[:2])
         if drift > TK['hover_xy_m']:
-            self.warn('F15', '起飞水平漂移', metric='hover_xy', actual=drift, limit=TK['hover_xy_m'], unit='m')
+            self.warn('0836', '起飞水平漂移', source='F15', metric='hover_xy', actual=drift, limit=TK['hover_xy_m'], unit='m')
         if self.s.get('gateway_status', 'takeoff') == 'DONE':
             for metric, value, limit, unit in (
                     ('height_error', abs(h-target_height), TK['stable_position_m'], 'm'),
                     ('map_height_error', abs(map_z-expected_map_z), TK['stable_position_m'], 'm'),
                     ('settle_speed', p[2], TK['stable_speed_mps'], 'm/s')):
                 if value > limit:
-                    self.warn('S02', '起飞停稳偏差', metric=metric, actual=value, limit=limit, unit=unit)
+                    self.warn({'height_error': '0837', 'map_height_error': '0838', 'settle_speed': '0839'}[metric], '起飞停稳偏差', source='S02', metric=metric, actual=value, limit=limit, unit=unit)
         ok = (
             self.s.get('gateway_status', 'takeoff') == 'DONE'
             and self.fc.landed == ExtendedState.LANDED_STATE_IN_AIR

@@ -101,7 +101,7 @@ class FourPointFlightFixture:
             moving = route and scenario == 'moving'
             fault = route and scenario == 'car_fault'
             unconfirmed = route and scenario == 'stop_unconfirmed'
-            backend._on_status(String(json.dumps(dict(
+            backend._on_status(String(json.dumps(dict(error_policy_version=4,
                 online=True, drive_mode_ok=scenario != 'motor_locked', stopped=not moving,
                 allow_landing=not (moving or scenario == 'deny_landing'),
                 state='STOP_UNCONFIRMED' if unconfirmed else 'FAULT' if fault else 'READY',
@@ -249,7 +249,7 @@ class FourPointTests(FourPointFlightFixture, unittest.TestCase):
         h, _, _, _, _, ok = self.flight('no_posctl', hold_s=.05)
         self.assertTrue(ok)
         self.assertNotIn('posctl_confirmed_wall', h.runner.journal.flight)
-        self.assertIn(('0803', 'F31', 's'), {(w['code'], w['source'], w['unit']) for w in h.runner.journal.flight['warnings']})
+        self.assertIn(('0821', 'F31', 's'), {(w['code'], w['source'], w['unit']) for w in h.runner.journal.flight['warnings']})
         self.assertIn('touchdown_disarmed', h.runner.journal.flight)
         self.assertEqual([mode for _, mode in h.mode_calls], ['OFFBOARD'])
 

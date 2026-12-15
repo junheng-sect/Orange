@@ -110,7 +110,7 @@ class SquareState(State):
                 if not self.in_flight():
                     self.stop('重定位结果失效或地图改变')
                 elif hasattr(self, 'record_warning'):
-                    self.record_warning('D07', '重定位结果失效或地图改变', metric='map_id',
+                    self.record_warning('0183' if self.result.get('map') != self.map_id else '0180', '重定位结果失效或地图改变', source='D07', metric='map_id',
                                         actual=self.result.get('map'), limit=self.map_id)
 
     def on_est(self, m):
@@ -169,12 +169,12 @@ class SquareRunner:
         if s.get('reloc') != 'LOCALIZED' or s.get('reloc', 'valid') is not True:
             if not s.in_flight():
                 return '重定位未就绪'
-            self.warn('D07', '重定位未就绪，沿用已冻结变换', metric='relocation_state',
+            self.warn('0180', '重定位未就绪，沿用已冻结变换', source='D07', metric='relocation_state',
                       actual=s.get('reloc'), limit='LOCALIZED', detail=dict(valid=s.get('reloc', 'valid')))
         if s.result.get('confirmed') is not True or s.result.get('map') != self.cfg['map_id']:
             if not s.in_flight():
                 return '重定位结果与地图不一致'
-            self.warn('D07', '重定位结果与地图不一致，禁止切换参考', metric='map_id',
+            self.warn('0183' if s.result.get('map') != self.cfg['map_id'] else '0180', '重定位结果与地图不一致，禁止切换参考', source='D07', metric='map_id',
                       actual=s.result.get('map'), limit=self.cfg['map_id'], detail=dict(confirmed=s.result.get('confirmed')))
         p = s.pose()
         if p is None or not np.isfinite(np.r_[p[0], p[1], p[2]]).all():

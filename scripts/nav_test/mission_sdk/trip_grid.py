@@ -62,11 +62,11 @@ class TripGrid:
             if not pending or time.monotonic() >= limit:
                 reason = '本趟起飞走廊预检未通过：' + reply.reason
                 if not warmup:
-                    drone.warn('F13', reason, metric='entry_clearance', actual='拒绝')
+                    drone.warn('0770', reason, source='F13', metric='entry_clearance', actual='拒绝')
                     drone.request_blocked(reason)
                 if drone.on_request_blocked is None:
                     raise MissionAbort(reason)
-                drone.s.record_info('F12', reason, metric='entry_clearance', actual='未确认')
+                drone.s.record_state('F12', reason, metric='entry_clearance', actual='未确认')
             drone.pause(LIMITS['follow']['check_period_s'], guard=guard)
 
     def close(self):

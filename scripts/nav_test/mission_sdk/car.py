@@ -1,5 +1,6 @@
 """L3 CarSkill & CarMotionClient: resident car_motion orchestration, heartbeat lease and roof geometry."""
 from orange_gates import LIMITS, DIGEST
+from orange_gates.policy import PNC_ERROR_CODES, policy_matches
 from orange_gates.events import ClearanceStop, fault_event, measurement
 import json
 import math
@@ -32,6 +33,23 @@ DEFAULT_HEARTBEAT_TIMEOUT_S = LIMITS['car']['heartbeat_timeout_s']
 class TrackNotReady(MissionAbort):
     """An explicit refusal cannot authorize another movement or a landing."""
 
+    def __init__(self, reason, code='0863'):
+        super().__init__(reason)
+        self.code = code
+
+
+class CarStatusError(TripError):
+    def __init__(self, reason, code):
+        super().__init__(reason)
+        self.code = code
+
+
+class CarProblem(str):
+    def __new__(cls, error):
+        result = super().__new__(cls, str(error))
+        result.code = getattr(error, 'code', '0176')
+        return result
+
 
 class CarMotionClient:
     """L3 ROS client talking to resident /car_motion/{plan_check,go_to,stop,status,heartbeat}."""
@@ -51,6 +69,8 @@ class CarMotionClient:
             msg = rospy.wait_for_message('/car_motion/status', String, timeout=5.0)
             status = json.loads(msg.data)
             self._check_map_id(status)
+            if not policy_matches(status):
+                raise TripError('car_motion 错误码版本不一致，请在地面重新加载')
             if status.get('thresholds_sha256') != DIGEST:
                 raise TripError('小车与任务门限配置不一致，请在地面重载底座')
         self.lease_id = '%s-%s' % (self.task_id, uuid.uuid4().hex[:12])
@@ -104,6 +124,10 @@ class CarMotionClient:
         if not isinstance(data, dict):
             return
         with self.lock:
+            self.policy_mismatch = not policy_matches(data)
+            if self.policy_mismatch:
+                self.status = None
+                return
             if self._scan_client:
                 from car_motion.lease_time import source_age
                 stamp = data.get('stamp')
@@ -132,6 +156,8 @@ class CarMotionClient:
 
     def _fresh_status(self):
         with self.lock:
+            if getattr(self, 'policy_mismatch', False):
+                raise TripError('car_motion 错误码版本不一致，请在地面重新加载')
             if self.status is None:
                 raise TripError('car_motion 状态缺失或过期')
             received_age = time.monotonic() - self.status_at
@@ -141,12 +167,12 @@ class CarMotionClient:
                 from car_motion.lease_time import status_age
                 age = status_age(self.status, rospy.Time.now().to_sec(), received_age)
                 if age is None:
-                    raise TripError('扫码车位状态源时间戳或接收时间过期')
+                    raise CarStatusError('扫码车位状态源时间戳或接收时间过期', '0178')
                 if self.status.get('lease_active') and self.status.get('lease_id') == self.lease_id:
                     lease_age = self.status.get('lease_age_s')
                     if type(lease_age) not in (int, float) or not 0 <= lease_age <= self.heartbeat_timeout_s - age:
-                        raise TripError('扫码车位租约心跳已过期（租约龄期 %s s，状态龄期 %.3f s，有效期 %g s）'
-                                        % (lease_age, age, self.heartbeat_timeout_s))
+                        raise CarStatusError('扫码车位租约心跳已过期（租约龄期 %s s，状态龄期 %.3f s，有效期 %g s）'
+                                        % (lease_age, age, self.heartbeat_timeout_s), '0179')
             return dict(self.status)
 
     def _check_map_id(self, st):
@@ -182,17 +208,17 @@ class CarMotionClient:
             age = st.get('pose_gap_s')
             limit = LIMITS['localization']['odom_timeout_s']
             if isinstance(age, (int, float)) and age > limit:
-                raise CarControlFault(fault_event('0101', '小车有效定位断流', 'car_motion', 'L02', None,
+                raise CarControlFault(fault_event('0102', '小车有效定位断流', 'car_motion', 'L02', None,
                                       [measurement('pose_gap', '小车定位间隔', age, limit, 's')]))
             if st.get('localized') is False:
-                raise CarControlFault(fault_event('0103', '小车主定位失效', 'car_motion', 'L05', None))
+                raise CarControlFault(fault_event('0140', '小车主定位失效', 'car_motion', 'L05', None))
         if st.get('state') == 'STOP_UNCONFIRMED':
             raise TripError('小车停车未确认（STOP_UNCONFIRMED），禁止继续任务与自动下降')
         if st.get('error'):
             # Status can arrive before the Action result while the node verifies its stop.
             fault = st.get('pnc_fault')
             if (isinstance(fault, dict) and fault.get('node') == 'car_motion'
-                    and fault.get('code') in ('0402', '0301', '0101', '0102', '0103', '0801') and fault.get('reason')
+                    and policy_matches(fault) and fault.get('code') in PNC_ERROR_CODES and fault.get('reason')
                     and st.get('track_phase') in ('track_lap', 'scan_transfer') and st.get('lease_active') is True
                     and self.lease_id and st.get('lease_id') == self.lease_id):
                 raise CarControlFault(fault)
@@ -291,10 +317,13 @@ class CarMotionClient:
             result = self._action.get_result()
             if result is None:
                 if self._scan_client:
-                    raise TrackNotReady('car_motion go_to 未返回结果')
+                    raise TrackNotReady('car_motion go_to 未返回结果', '0880')
                 raise TripError('car_motion go_to 未返回结果')
             try:
-                self.report.update(json.loads(result.report_json))
+                payload = json.loads(result.report_json)
+                if ('warnings' in payload or 'pnc_fault' in payload or 'lease_fault' in payload) and not policy_matches(payload):
+                    raise TripError('car_motion 动作回执的错误码版本不一致')
+                self.report.update(payload)
             except ValueError:
                 pass
             if getattr(result, 'state', '') == 'CAR_CLEARANCE_STOP':
@@ -304,10 +333,10 @@ class CarMotionClient:
                 raise ClearanceStop(result.message, event.get('confirmed') is True, event)
             if not result.success:
                 lost = self.report.get('lease_fault') or {}
-                if lost.get('lease_id') == self.lease_id and lost.get('code') == '0301':
+                if lost.get('lease_id') == self.lease_id and policy_matches(lost) and lost.get('code') == '0306':
                     raise CarControlFault(lost)
                 fault = self.report.get('pnc_fault') or {}
-                if (self.report.get('pnc_lease') == self.lease_id and fault.get('code') in ('0402', '0301', '0101', '0102', '0103', '0801')
+                if (self.report.get('pnc_lease') == self.lease_id and policy_matches(fault) and fault.get('code') in PNC_ERROR_CODES
                         and self.report.get('mode') in ('track_lap', 'scan_transfer') and fault.get('node') == 'car_motion'):
                     raise CarControlFault(fault)
                 reason = result.message or ('car_motion 导航失败（%s）' % result.state)
@@ -322,15 +351,18 @@ class CarMotionClient:
                         or self.report.get('track_id') != scan_track.TRACK_ID
                         or self.report.get('pnc_mode') != self.expected_pnc_mode
                         or self.report.get('path_backend') != ('vendor' if approach else 'orange')):
-                    raise TrackNotReady('本趟扫码路线或控制器回执不符')
+                    raise TrackNotReady('本趟扫码路线或控制器回执不符', '0383')
                 if not approach:
                     legs = self.report.get('legs') or []
-                    if (len(legs) != 1 or legs[0].get('name') != 'P1P2'
-                            or legs[0].get('path_echo') is not True or legs[0].get('pnc_state') != 'ARRIVED'):
-                        raise TrackNotReady('本趟 OrangePNC 转场回显或到站证据缺失')
+                    if len(legs) != 1 or legs[0].get('name') != 'P1P2':
+                        raise TrackNotReady('本趟 OrangePNC 转场段身份不匹配', '0383')
+                    if legs[0].get('path_echo') is not True:
+                        raise TrackNotReady('本趟 OrangePNC 转场回显缺失', '0380')
+                    if legs[0].get('pnc_state') != 'ARRIVED':
+                        raise TrackNotReady('本趟 OrangePNC 转场到站证据缺失', '0381')
             self.parked = np.array(result.parked_xyyaw, dtype=float)
             if self._scan_client and (self.parked.shape != (3,) or not np.isfinite(self.parked).all()):
-                raise TrackNotReady('停车回执位姿无效')
+                raise TrackNotReady('停车回执位姿无效', '0382')
             if (self._scan_client or mode in ('track_start', 'track_lap')) and getattr(self, 'on_track_warning', None) is not None:
                 self._await_track_stop(guard, mode)
                 keep_lease = self._scan_client
@@ -410,7 +442,7 @@ class CarMotionClient:
                 why = str(exc)
             elapsed = time.monotonic() - started
             if elapsed >= limit:
-                self.on_track_warning('M27', why, metric='action_sync', actual=elapsed, limit=limit, unit='s')
+                self.on_track_warning('0881', why, source='M27', metric='action_sync', actual=elapsed, limit=limit, unit='s')
             time.sleep(.02)
 
     def stop_and_verify(self):
@@ -498,7 +530,7 @@ class CarSkill:
                 if require_stopped_before_start and self.backend.start is None and not self.backend.stopped():
                     return '等待 M65 连续静止 %g s' % LIMITS['car']['stopped_s']
         except TripError as error:
-            return str(error)
+            return CarProblem(error)
         return ''
 
     def check(self):
@@ -568,7 +600,7 @@ class CarSkill:
         if max_yaw_diff_deg is not None and abs(yaw_offset) > math.radians(max_yaw_diff_deg):
             reason = '车机起飞航向不一致（超过 %g°）' % max_yaw_diff_deg
             if warn:
-                warn('F01', reason, metric='initial_yaw', actual=math.degrees(abs(yaw_offset)),
+                warn('0831', reason, source='F01', metric='initial_yaw', actual=math.degrees(abs(yaw_offset)),
                      limit=max_yaw_diff_deg, unit='°')
                 return None
             raise MissionAbort(reason)
