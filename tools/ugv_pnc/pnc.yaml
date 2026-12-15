@@ -1,5 +1,6 @@
 max_v: 0.15
 max_w: 0.40
+min_turn_w: 0.06
 accel_v: 0.24
 resample_ds: 0.05
 goal_xy_tol: 0.05
@@ -11,3 +12,4 @@ obstacle_hold_s: 2.0
 rest_speed: 0.01
 rest_yaw_rate: 0.05
 rest_hold_s: 1.0
+zero_hold_s: 0.6

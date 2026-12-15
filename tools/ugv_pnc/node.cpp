@@ -43,7 +43,7 @@ class Node {
     Twist measured;
     Path hits, pending;
     bool have_pose=false;
-    double scan_time=-1, odom_time=-1;
+    double scan_time=-1, odom_time=-1, zero_until=0;
 
     void publishState() {
         std_msgs::String msg;
@@ -100,6 +100,7 @@ class Node {
     void stop(const std_msgs::Empty&) {
         pending.clear();
         command(control.stop());
+        zero_until=ros::SteadyTime::now().toSec()+control.cfg.zero_hold_s;
         publishState();
     }
 public:
@@ -108,6 +109,7 @@ public:
         auto& c=control.cfg;
         priv.getParam("max_v",c.max_v);
         priv.getParam("max_w",c.max_w);
+        priv.getParam("min_turn_w",c.min_turn_w);
         priv.getParam("accel_v",c.accel_v);
         priv.getParam("resample_ds",c.resample_ds);
         priv.getParam("goal_xy_tol",c.goal_xy_tol);
@@ -119,6 +121,7 @@ public:
         priv.getParam("rest_speed",c.rest_speed);
         priv.getParam("rest_yaw_rate",c.rest_yaw_rate);
         priv.getParam("rest_hold_s",c.rest_hold_s);
+        priv.getParam("zero_hold_s",c.zero_hold_s);
     }
     void run() {
         ros::WallRate rate(50);
@@ -127,19 +130,23 @@ public:
             ros::spinOnce();
             auto before=control.state;
             Twist u;
-            if (have_pose && scan_time>=0 && odom_time>=0) {
+            if (before=="MOVING" && have_pose && scan_time>=0 && odom_time>=0) {
                 if (!pending.empty()) {
                     control.start(car,std::move(pending));
                     pending.clear();
                 }
                 u=control.step(car,measured,odom_time,hits,scan_time);
             }
-            command(u);
+            double now=ros::SteadyTime::now().toSec();
+            if (before!=control.state) zero_until=now+control.cfg.zero_hold_s;
+            if (before=="MOVING" || now<zero_until) command(u);
             if (tick++%5==0 || before!=control.state) publishState();
             rate.sleep();
         }
-        command(control.stop());
-        ros::WallDuration(.04).sleep();
+        if (control.state=="MOVING") {
+            command(control.stop());
+            ros::WallDuration(.04).sleep();
+        }
     }
 };
 } // namespace

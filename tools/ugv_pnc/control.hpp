@@ -7,10 +7,10 @@
 
 namespace ugv {
 struct Params {
-    double max_v=.15, max_w=.40, accel_v=.24, resample_ds=.05;
+    double max_v=.15, max_w=.40, min_turn_w=.06, accel_v=.24, resample_ds=.05;
     double goal_xy_tol=.05, goal_yaw_tol_deg=3.;
     double body_radius=.436, obstacle_margin=.10, lookahead_obs_m=1.50, obstacle_hold_s=2.;
-    double rest_speed=.01, rest_yaw_rate=.05, rest_hold_s=1.;
+    double rest_speed=.01, rest_yaw_rate=.05, rest_hold_s=1., zero_hold_s=.6;
 };
 struct Pose { double x=0, y=0, yaw=0; };
 struct Twist { double v=0, w=0; };
@@ -120,7 +120,8 @@ struct Controller {
     }
     Twist turn(double yaw) {
         previous=0;
-        return {0,std::copysign(std::min(cfg.max_w,1.6*std::abs(yaw)),yaw)};
+        double rate=std::max(cfg.min_turn_w,1.6*std::abs(yaw));
+        return {0,std::copysign(std::min(cfg.max_w,rate),yaw)};
     }
     Twist step(Pose car, Twist measured, double odom_time, const Path& hits, double scan_time) {
         if (state!="MOVING") return {};
@@ -137,7 +138,8 @@ struct Controller {
         double tol=cfg.goal_yaw_tol_deg*std::acos(-1.)/180.;
         double v0=std::max(previous,std::abs(measured.v));
         double roll=.115*v0+.48*v0*v0;  // M65 实测零指令滑行距离
-        aligning=gap<=cfg.goal_xy_tol && (aligning || left<=roll+.004 || arc.back()<=cfg.goal_xy_tol);
+        // 到达刹车点后只转正，滑过终点也不再掉头回追。
+        aligning=aligning || left<=roll+.004 || (arc.back()<=cfg.goal_xy_tol && gap<=cfg.goal_xy_tol);
         if (aligning) {
             previous=0;
             bool still=std::abs(measured.v)<=cfg.rest_speed && std::abs(measured.w)<=cfg.rest_yaw_rate;

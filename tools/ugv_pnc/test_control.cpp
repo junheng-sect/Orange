@@ -71,4 +71,22 @@ int main() {
     c.start({},{{0,1}});
     u=c.step({}, {},13,{},13);
     assert(u.v==0 && u.w>0);
+
+    // 刹车后滑过终点 52 mm，不能掉头，仍需停稳满 1 s。
+    c.start({},{{.2,0}});
+    assert(c.step({}, {},14,{},14).v>0);
+    assert(zero(c.step({.19,0},{.1,0},14.1,{},14.1)) && c.aligning);
+    assert(zero(c.step({.252,0},{},15,{},15)) && c.state=="MOVING");
+    assert(zero(c.step({.252,0},{},16,{},16)) && c.state=="ARRIVED");
+    // 一帧直接越过刹车点，按目标 yaw 转正，不能按目标位置掉头。
+    c.start({},{{0,0},{.2,0,-.1}});
+    u=c.step({.252,0},{},17,{},17);
+    assert(c.aligning && u.v==0 && std::abs(u.w+.16)<1e-9);
+
+    // 默认 3° 容差下比例项已超过下限，缩小测试容差覆盖最小角速度分支。
+    c.cfg.goal_yaw_tol_deg=1.;
+    c.start({},{{0,0,-.025}});
+    assert(c.step({},{},18,{},18).w==-.06);
+    c.cfg.max_w=.04;
+    assert(c.step({},{},19,{},19).w==-.04);
 }
