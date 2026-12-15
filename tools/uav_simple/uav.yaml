@@ -1,0 +1,34 @@
+# drone_odom 控制参考点，含地面起降段；地图高度按 drone_map 计算。
+{
+  lever_body: [-0.016, -0.021, -0.053],
+  sensor_offset_imu: [-0.011, -0.02329, 0.04412],
+  body_half_extent: [0.27, 0.27, 0.15],
+  bounds_min: [-3.0, -3.0, -0.50],
+  bounds_max: [3.0, 3.0, 2.50],
+  max_map_z: 1.70,
+
+  max_vel: 0.50, max_acc: 0.50,
+  max_vel_z: 0.30, max_acc_z: 0.30,
+  yaw_rate_deg: 30,
+  follow_max_vel: 0.45, follow_max_acc: 0.40, follow_tau_s: 0.12,
+  follow_feed_gap_s: 0.30, follow_timeout_s: 0.50,
+
+  takeoff_delay_s: 3.0, ground_drop_m: 0.30,
+  land_vel: 0.10,
+  press_fast_height_m: 0.05, press_fast_vz_mps: 0.04, press_fast_hold_s: 0.50,
+  press_slow_height_m: 0.15, press_slow_vz_mps: 0.25, press_slow_hold_s: 3.0,
+  press_xy_mps: 0.25, press_depth_m: 0.10,
+  press_vel: 0.65,          # 近地下压指令幅值（m/s），ENU 输出为负
+  press_max_vz_mps: 0.40,  # 下压期间 PX4 实测垂速绝对值超过此值，停降悬停
+  press_timeout_s: 5.0,
+
+  odom_timeout_s: 0.50, future_tolerance_s: 0.05,
+  fcu_timeout_s: 2.0, pairing_s: 0.08,
+  alignment_s: 2.0, alignment_scatter_m: 0.05, alignment_scatter_deg: 2.0,
+  settled_mps: 0.10, settle_s: 1.0,
+  arrival_m: 0.15, arrival_deg: 5.0,  # 起飞、普通航点与短目标共用
+  short_leg_m: 0.20,
+  planner_timeout_s: 0.30, candidate_timeout_s: 3.0,
+  mode_retry_s: 1.5, mode_attempts: 3,
+  disarm_timeout_s: 5.0
+}

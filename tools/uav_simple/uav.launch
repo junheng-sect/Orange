@@ -1,0 +1,80 @@
+<launch>
+  <arg name="config" default="$(dirname)/uav.yaml"/>
+  <arg name="enable_output" default="false"/>
+  <arg name="output_switch" value="$(eval '--enable-output' if arg('enable_output') else '')"/>
+  <arg name="radius" default="0.4"/>
+  <arg name="half_height" default="0.3"/>
+  <arg name="max_vel" default="0.5"/>
+  <arg name="max_acc" default="0.5"/>
+  <arg name="max_vel_z" default="0.3"/>
+  <arg name="max_acc_z" default="0.3"/>
+  <arg name="map_dir" default=""/>
+  <arg name="prior_grid_file" default="$(eval (arg('map_dir').rstrip('/') + '/prior_grid.bin') if arg('map_dir') else '')"/>
+  <arg name="grid_path" value="$(eval env('HOME') + arg('prior_grid_file')[1:] if arg('prior_grid_file').startswith('~/') else arg('prior_grid_file'))"/>
+  <group ns="/uav/_ego/config" clear_params="true">
+    <rosparam file="$(arg config)"/>
+    <param if="$(eval arg('map_dir') != '')" name="map_id" type="str"
+           value="$(eval (env('HOME') + arg('map_dir')[1:] if arg('map_dir').startswith('~/') else arg('map_dir')).rstrip('/'))"/>
+  </group>
+  <node pkg="ego_planner" type="ego_planner_node" name="uav_ego" output="screen" clear_params="true">
+    <remap from="~odom_world" to="/uav/odom"/>
+    <remap from="~grid_map/odom" to="/uav/_ego/sensor_odom"/>
+    <remap from="~grid_map/cloud" to="/uav/_ego/cloud"/>
+    <remap from="/move_base_simple/goal" to="/uav/_ego/goal"/>
+    <remap from="~cancel" to="/uav/_ego/cancel"/>
+    <remap from="~planning/bspline" to="/uav/_ego/bspline"/>
+    <remap from="~nav_status" to="/uav/_ego/status"/>
+    <remap from="~fsm/waypoint_m" to="/uav/_ego/config/arrival_m"/>
+    <!-- 兼容规划器内置的绝对名，同时隔离未使用的多目标接口。 -->
+    <remap from="/drone_nav/config/bounds_min" to="/uav/_ego/config/bounds_min"/>
+    <remap from="/drone_nav/config/map_id" to="/uav/_ego/config/map_id"/>
+    <remap from="/drone_nav/config/bounds_max" to="/uav/_ego/config/bounds_max"/>
+    <remap from="/drone_nav/config/body_half_extent" to="/uav/_ego/config/body_half_extent"/>
+    <remap from="/drone_nav/config/allow_unknown_above" to="/uav/_ego/config/allow_unknown_above"/>
+    <remap from="/drone_nav/config/allow_short_goals" to="/uav/_ego/config/allow_short_goals"/>
+    <remap from="/drone_nav/config/yaw_rate_deg" to="/uav/_ego/config/yaw_rate_deg"/>
+    <remap from="/drone_nav/planner_path" to="~path"/>
+    <remap from="/drone_nav/path_start" to="~start"/>
+    <remap from="/drone_nav/arrived" to="~arrived"/>
+    <remap from="/drone_nav/path_trajectory" to="~path_trajectory"/>
+    <remap from="/drone_nav/planner_process" to="~process"/>
+    <rosparam>
+      fsm: {flight_type: 1, thresh_replan_time: 1.0, thresh_no_replan_meter: 1.0,
+            planning_horizon: 3.0, planning_horizen_time: 3.0, collision_period_s: 0.05,
+            collision_step_s: 0.01, emergency_time: 1.0, fail_safe: false, waypoint_num: 0}
+      grid_map: {resolution: 0.1, map_size_x: 20.0, map_size_y: 20.0, map_size_z: 6.0,
+                 local_update_range_x: 5.5, local_update_range_y: 5.5, local_update_range_z: 4.5,
+                 obstacles_inflation: 0.099, local_map_margin: 10, ground_height: -1.0,
+                 fx: 1.0, fy: 1.0, cx: 1.0, cy: 1.0, skip_pixel: 2, k_depth_scaling_factor: 1000.0,
+                 p_hit: 0.98, p_miss: 0.35, p_min: 0.12, p_max: 0.90, p_occ: 0.80,
+                 min_ray_length: 0.1, max_ray_length: 4.5, virtual_ceil_height: 5.0,
+                 visualization_truncate_height: 1.8, pose_type: 1, frame_id: drone_odom,
+                 odom_depth_timeout: 0.5, entry_length_m: 0.2, entry_frames: 3, max_path_points: 2000}
+      manager: {drone_id: 0, replan_ts_scale: 1.0, max_jerk: 4.0, control_points_distance: 0.2,
+                feasibility_tolerance: 0.05, planning_horizon: 3.0, use_distinctive_trajs: true}
+      optimization: {lambda_smooth: 1.0, lambda_collision: 10.0, lambda_feasibility: 1.0,
+                     lambda_fitness: 10.0, dist0: 0.15, swarm_clearance: 0.5}
+      bspline: {limit_ratio: 1.1}
+      prediction: {obj_num: 0, lambda: 1.0, predict_rate: 1.0}
+    </rosparam>
+    <param name="grid_map/nav_radius" value="$(arg radius)"/>
+    <param name="grid_map/nav_half_height" value="$(arg half_height)"/>
+    <param if="$(eval arg('grid_path') != '')" name="grid_map/prior_grid_file" type="str" value="$(arg grid_path)"/>
+    <param if="$(eval arg('grid_path') != '')" name="grid_map/prior_map_sha256" type="str"
+           command="python3 -c &quot;import sys; print(open(sys.argv[1], 'rb').readline(1025).split()[9].decode('ascii'), end='')&quot; &quot;$(arg grid_path)&quot;"/>
+    <!-- EGO 对每个轴分别限幅。 -->
+    <param name="manager/max_vel" value="$(eval arg('max_vel') / 3**0.5)"/>
+    <param name="manager/max_acc" value="$(eval arg('max_acc') / 3**0.5)"/>
+    <param name="manager/max_vel_z" value="$(eval min(arg('max_vel_z'), arg('max_vel') / 3**0.5))"/>
+    <param name="manager/max_acc_z" value="$(eval min(arg('max_acc_z'), arg('max_acc') / 3**0.5))"/>
+    <param name="optimization/max_vel" value="$(eval arg('max_vel') / 3**0.5)"/>
+    <param name="optimization/max_acc" value="$(eval arg('max_acc') / 3**0.5)"/>
+    <param name="optimization/max_vel_z" value="$(eval min(arg('max_vel_z'), arg('max_vel') / 3**0.5))"/>
+    <param name="optimization/max_acc_z" value="$(eval min(arg('max_acc_z'), arg('max_acc') / 3**0.5))"/>
+    <param name="bspline/limit_vel" value="$(eval arg('max_vel') / 3**0.5)"/>
+    <param name="bspline/limit_acc" value="$(eval arg('max_acc') / 3**0.5)"/>
+  </node>
+  <!-- ROS_PACKAGE_PATH="$PWD/tools/uav_simple:$ROS_PACKAGE_PATH" roslaunch tools/uav_simple/uav.launch -->
+  <node pkg="uav_simple" type="node.py" name="uav_simple" output="screen" required="true"
+        args="--config '$(arg config)' $(arg output_switch)"/>
+</launch>

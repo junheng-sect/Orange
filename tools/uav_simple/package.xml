@@ -1,0 +1,21 @@
+<package format="2">
+  <name>uav_simple</name>
+  <version>0.1.0</version>
+  <description>Independent preview-first UAV control and inspection scripts</description>
+  <maintainer email="junhengsect+1647307223@qq.com">zjh</maintainer>
+  <license>BSD</license>
+  <exec_depend>rospy</exec_depend>
+  <exec_depend>ego_planner</exec_depend>
+  <exec_depend>traj_utils</exec_depend>
+  <exec_depend>message_filters</exec_depend>
+  <exec_depend>tf2_geometry_msgs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>mavros_msgs</exec_depend>
+  <exec_depend>barcode_reader_camera</exec_depend>
+  <exec_depend>ov13855_apriltag_vision</exec_depend>
+</package>
