@@ -321,8 +321,10 @@ class CarMotionClient:
                 raise TripError('car_motion go_to 未返回结果')
             try:
                 payload = json.loads(result.report_json)
-                if ('warnings' in payload or 'pnc_fault' in payload or 'lease_fault' in payload) and not policy_matches(payload):
+                if ('pnc_fault' in payload or 'lease_fault' in payload) and not policy_matches(payload):
                     raise TripError('car_motion 动作回执的错误码版本不一致')
+                if not policy_matches(payload):
+                    payload.pop('warnings', None)
                 self.report.update(payload)
             except ValueError:
                 pass
@@ -340,7 +342,7 @@ class CarMotionClient:
                         and self.report.get('mode') in ('track_lap', 'scan_transfer') and fault.get('node') == 'car_motion'):
                     raise CarControlFault(fault)
                 reason = result.message or ('car_motion 导航失败（%s）' % result.state)
-                if getattr(self, 'on_track_warning', None) is not None:
+                if self._scan_client or getattr(self, 'task_id', '') in (TETHER_TRACK, TETHER_TRACK + '_car'):
                     raise TrackNotReady(reason)
                 raise TripError(reason)
             mode = self.report.get('mode')
@@ -363,7 +365,7 @@ class CarMotionClient:
             self.parked = np.array(result.parked_xyyaw, dtype=float)
             if self._scan_client and (self.parked.shape != (3,) or not np.isfinite(self.parked).all()):
                 raise TrackNotReady('停车回执位姿无效', '0336')
-            if (self._scan_client or mode in ('track_start', 'track_lap')) and getattr(self, 'on_track_warning', None) is not None:
+            if self._scan_client or mode in ('track_start', 'track_lap'):
                 self._await_track_stop(guard, mode)
                 keep_lease = self._scan_client
                 self.arrived = True
@@ -441,7 +443,7 @@ class CarMotionClient:
             except TripError as exc:
                 why = str(exc)
             elapsed = time.monotonic() - started
-            if elapsed >= limit:
+            if elapsed >= limit and getattr(self, 'on_track_warning', None):
                 self.on_track_warning('0874', why, source='M27', metric='action_sync', actual=elapsed, limit=limit, unit='s')
             time.sleep(.02)
 
@@ -602,8 +604,8 @@ class CarSkill:
             if warn:
                 warn('0830', reason, source='F01', metric='initial_yaw', actual=math.degrees(abs(yaw_offset)),
                      limit=max_yaw_diff_deg, unit='°')
-                return None
-            raise MissionAbort(reason)
+            else:
+                raise MissionAbort(reason)
         self.roof_yaw_offset = yaw_offset
         self.roof_offset = rotate(body[:2] - car_xyyaw[:2], -car_xyyaw[2])
         return self.roof_offset.copy()

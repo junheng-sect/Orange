@@ -107,28 +107,26 @@ class FollowSupport:
 
     def _ground_check(self):
         p, yaw, speed = self.drone.pose()
-        speed_ready = self._ground_speed_ready(speed)
+        self._record_ground_speed(speed)
         valid = True
         for key, label, actual, unit in (
                 ('ground_motion_m', '起飞点位移', float(np.linalg.norm(p - self.home)), 'm'),
                 ('ground_yaw_deg', '起飞朝向变化', math.degrees(abs(wrap(yaw - self.home_yaw))), '°')):
             limit = LIMITS['readiness'][key]
             if actual > limit:
-                valid = False
                 extra = dict(metric=key, actual=actual, limit=limit, unit=unit)
                 if self.drone.s.phase in ('PREFLIGHT', 'WAIT_ARM'):
+                    valid = False
                     self.ctx.record_state('F08', '等待重新确认' + label, **extra)
                 else:
-                    self.ctx.warn('0871', label + '超限，等待人工处置', source='D20', **extra)
-        return p if valid and speed_ready else None
+                    self.ctx.warn('0871', label + '超限', source='D20', **extra)
+        return p if valid else None
 
-    def _ground_speed_ready(self, speed):
+    def _record_ground_speed(self, speed):
         if speed > FOLLOW['ground_speed_mps']:
             reason = '归位前飞机未停稳' if self.home is None else '地面预检后飞机未停稳'
             self.ctx.warn('0829', reason, source='F01', metric='ground_speed', actual=speed,
                           limit=FOLLOW['ground_speed_mps'], unit='m/s')
-            return False
-        return True
 
     def _capture_when_ready(self, *, before_approach=False):
         # Only the successful sample becomes the reference for this stage.
@@ -136,14 +134,13 @@ class FollowSupport:
             p, yaw, speed = self.drone.pose()
             pose = self.car.check()
             offset = self.car.capture_roof_offset(p, yaw, pose, warn=self.ctx.warn)
-            ready = self._ground_speed_ready(speed) and offset is not None
+            self._record_ground_speed(speed)
             if offset is not None and before_approach:
                 for axis, value, limit in zip('xy', offset, (.325, .275)):
                     if abs(value) > limit:
-                        self.ctx.warn('0831', '飞机实测位置超出 M65 车顶投影，等待复核', source='F01',
+                        self.ctx.warn('0831', '飞机实测位置超出 M65 车顶投影', source='F01',
                                       metric='roof_offset_' + axis, actual=abs(value), limit=limit, unit='m')
-                        ready = False
-            if ready and self.car.stopped():
+            if offset is not None and self.car.stopped():
                 return p, yaw, pose
             self.ctx.guard()
             time.sleep(.04)

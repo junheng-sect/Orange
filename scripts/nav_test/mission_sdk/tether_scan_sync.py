@@ -39,9 +39,7 @@ def prepare_transfer(car, call, *, preview, guard=None):
         deadline = time.monotonic() + LIMITS['readiness']['service_wait_s']
         while (car.backend._fresh_status().get('pnc') or {}).get('reason') == 'other_activity':
             guard()
-            if time.monotonic() >= deadline:
-                if not getattr(car.backend, 'on_track_warning', None):
-                    raise TrackNotReady('原厂归位后 OrangePNC 尚未取得控制权')
+            if time.monotonic() >= deadline and getattr(car.backend, 'on_track_warning', None):
                 car.backend.on_track_warning('0410', '原厂归位后等待 OrangePNC 控制权', source='M27', metric='pnc_owner',
                                              actual='other_activity')
             time.sleep(.04)
@@ -583,16 +581,11 @@ def run_car_only(args):
                 say(format_error(event) if event['level'] == 'ERROR' else
                     format_warning(event['code'], event['reason'], source=event['source']))
             if isinstance(exc, (TrackNotReady, TripError)):
-                warn(getattr(exc, 'code', '0873'), str(exc) + '，保持停车，等待人工取消，不重发动作', source='M27',
-                     metric='track_authorization', actual='拒绝')
+                # The action has already refused/finished. No second dispatch or operator loop.
                 log['end'] = 'INTERRUPTED'
-                while not rospy.is_shutdown():
-                    problem = car.problem()
-                    if problem:
-                        warn(getattr(problem, 'code', '0133'), problem, source='M26', metric='car_status')
-                    elif not car.stopped():
-                        warn('0875', '停车尚未确认', source='M28', metric='stop_confirmed')
-                    time.sleep(.05)
+                warn(getattr(exc, 'code', '0873'), str(exc), source='M27',
+                     metric='track_authorization', actual='拒绝')
+                return 1
             if isinstance(exc, KeyboardInterrupt):
                 log['end'] = 'INTERRUPTED'
                 record_state(log, 'D14', '用户主动取消任务', 'car', time.time())

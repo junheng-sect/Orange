@@ -209,14 +209,16 @@ class ClearanceTests(unittest.TestCase):
         from orange_gates.events import clearance_event
         empty = np.empty((0, 2))
         obs = np.array([[.3, .18]])
-        for kind in ('boundary', 'grid', 'scan'):
+        for kind in ('boundary', 'scan'):
             end = 1.7 if kind == 'boundary' else 1.
-            grid = (obs if kind == 'grid' else empty, .05, [-2., -2., 2., 2.])
+            grid = (obs, .05, [-2., -2., 2., 2.])
             record = {}
             with self.assertRaises(CarClearanceStop) as stop:
                 clearance(np.array([[0.,0.],[end,0.]]), grid, obs if kind == 'scan' else empty,
                           np.zeros(3), record)
             hit = record['clearance_hit']
+            if kind == 'scan':
+                self.assertEqual(record['grid_observation']['source'], 'grid')
             self.assertEqual(hit['source'], kind)
             event = clearance_event(stop.exception, 'ROUTE')
             row, = event['metrics']
@@ -225,6 +227,17 @@ class ClearanceTests(unittest.TestCase):
             self.assertAlmostEqual(row['actual'], .3 if kind == 'boundary' else .18)
             self.assertAlmostEqual(row['excess'], hit['threshold_m'] - row['actual'])
             json.dumps(event, allow_nan=False)
+
+    def test_static_unknown_and_occupied_only_record_distance(self):
+        from car_motion.m65_core import clearance
+        record = {}
+        grid = (np.array([[-.13, .285], [-.13, .335]]), .05, [-2., -2., 2., 2.])
+        clearance(np.array([[0., 0.], [1., 0.]]), grid, np.empty((0, 2)), np.zeros(3), record)
+        self.assertNotIn('clearance_hit', record)
+        hit = record['grid_observation']
+        self.assertEqual(hit['hits'], 2)
+        self.assertAlmostEqual(hit['min_dist_m'], .313, places=3)
+        self.assertAlmostEqual(hit['threshold_m'], .561, places=3)
 
 
 class ParkingLimitTests(unittest.TestCase):
@@ -708,18 +721,18 @@ class TrackMotionTests(unittest.TestCase):
         link.observe(NAV, dict(status=2, x=link.goal[0], y=link.goal[1]), self.now)
         self.assertTrue(link.arrived)
 
-    def test_track_prepare_refusal_carries_this_lease_only(self):
+    def test_static_grid_never_refuses_this_lease(self):
         node = self.make_node()
         self.link.require_pnc = Mock()
         req = SimpleNamespace(mode='track_lap', distance=track.LENGTH, lease_id='fixture#1')
         grid = self.link.latest[GRID][1]
         self.link.latest[GRID] = self.now, (track.POINTS[45:46, :2], grid[1], grid[2])
         reply = node._prepare_motion(req)
-        self.assertFalse(reply.success)
+        self.assertTrue(reply.success, reply.message)
         report = json.loads(reply.report_json)
-        self.assertEqual((report['lease_id'], report['mode']), ('fixture#1', 'track_lap'))
-        self.assertEqual(report['clearance_hit']['source'], 'grid')
-        self.assertAlmostEqual(report['clearance_hit']['min_dist_m'], 0.)
+        self.assertNotIn('clearance_hit', report)
+        self.assertAlmostEqual(report['grid_observation']['min_dist_m'], 0.)
+        self.assertEqual(report['warnings'][0]['code'], '0729')
         req.distance = 0.
         self.assertFalse(node._prepare_motion(req).report_json)
 
@@ -949,9 +962,15 @@ class TrackMotionTests(unittest.TestCase):
         path = self.prepare('track_lap')
         grid = self.link.latest[GRID][1]
         self.link.latest[GRID] = (self.now, (path[45:46], grid[1], grid[2]))
-        with self.assertRaisesRegex(MotionError, '净空不足'):
-            self.link.navigate(track.LENGTH, lambda: None, prepared=('track_lap', path))
-        self.assertFalse(self.published)
+        self.link.check_waiting_lap()
+        self.link.check_waiting_lap()
+        self.assertFalse(self.link.error)
+        self.assertIsNone(self.link.snapshot()['waiting_clearance_hit'])
+        self.run_route('track_lap', path, self.lap_samples())
+        self.assertTrue(self.link.snapshot()['lap_complete'])
+        rows = [w for w in self.link.report['warnings'] if w.get('cause') == 'grid']
+        self.assertEqual([(w['code'], w['count']) for w in rows], [('0729', 1), ('0707', 1)])
+        self.assertEqual([m['topic'] for m in self.published], [CUSTOM_PATH, CUSTOM_PATH])
 
 
 class CarMotionCoreTests(unittest.TestCase):

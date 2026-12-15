@@ -546,7 +546,7 @@ class DroneSkill:
                           limit=limit, unit='s')
                 self.stage_deadline = None
                 return
-            if self.on_request_blocked is not None and self.s.phase in ('COUNTDOWN', 'OFFBOARD_ENTRY'):
+            if self.s.phase in ('COUNTDOWN', 'OFFBOARD_ENTRY'):
                 countdown = self.s.phase == 'COUNTDOWN'
                 reason = self.s.phase + ' 阶段等待超时'
                 takeoff = LIMITS['takeoff']
@@ -554,8 +554,9 @@ class DroneSkill:
                          else takeoff['mode_attempts'] * takeoff['mode_retry_s'])
                 self.warn('0870' if countdown else '0859', reason, source='D20' if countdown else 'D21', metric='stage_deadline', actual=now-self.stage_deadline+limit,
                           limit=limit, unit='s')
-                self.request_blocked(reason)
-            raise MissionAbort(self.s.phase + ' 阶段等待超时')
+                self.stage_deadline = None
+            else:
+                raise MissionAbort(self.s.phase + ' 阶段等待超时')
         if self.leg_deadline is not None and now >= self.leg_deadline:
             self.warn('0811', '单段任务超时，继续等待', source='D26', metric='leg_elapsed',
                       actual=now - self.leg_deadline + self._last_leg_timeout, limit=self._last_leg_timeout, unit='s')

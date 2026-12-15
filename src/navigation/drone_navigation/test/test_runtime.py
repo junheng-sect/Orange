@@ -488,6 +488,29 @@ class RuntimeTests(unittest.TestCase):
             e.on_goal(self.goal(2))
             self.assertIsNone(e.plan_evidence)
 
+    def test_mislabeled_warning_does_not_become_input_failure(self):
+        g = self.running_gateway(np.eye(3), np.zeros(3))
+        g.on_cmd(self.command((0., 0., 1.)))
+        self.assertTrue(g.running)
+        g.fail('参考间隔', '0314', source='G14')
+        g.on_executor(String(json.dumps(dict(state='FAULT', error_code='0615', error_policy_version=4))))
+        self.assertTrue(g.running)
+        self.assertFalse(g.fault)
+        self.assertIsNone(g.error_event)
+        g.cancel.publish.assert_not_called()
+
+    def test_warning_does_not_revoke_a_valid_command(self):
+        e = self.executor()
+        before = e.checked_id, e.approved_next, e.last_reference, e.braking
+        e.fail('候选轨迹迟到', '0615')
+        self.assertEqual((e.checked_id, e.approved_next, e.last_reference, e.braking), before)
+        self.assertTrue(e.active)
+        self.assertIsNone(e.error_code)
+        e.cancel.publish.assert_not_called()
+        e.pub.publish.reset_mock()
+        e.tick()
+        e.pub.publish.assert_called_once()
+
     def test_executor_timeout_metrics(self):
         for source, code, metric in (('odom','0101','odom_gap'), ('plan','0603','planner_gap'),
                                      ('candidate','0604','candidate_elapsed')):
@@ -656,10 +679,12 @@ class RuntimeTests(unittest.TestCase):
         e.on_spline(self.spline(2, .02)); e.validate(); e.tick()
         self.assertIs(e.spline_goal, e.goal); self.assertEqual(e.spline.id, 2)
 
-    def test_wait_target_after_missed_fault_stops_unfinished_trajectory(self):
+    def test_wait_target_diagnostic_preserves_validated_trajectory(self):
         e = self.executor(); e.on_plan(String('FAULT')); e.on_plan(String('1'))
         e.pub.publish.reset_mock(); e.tick()
-        self.assertTrue(e.active); self.assertIn('WAIT_TARGET', e.check_reason)
+        self.assertTrue(e.active)
+        self.assertIn('0612', {w['code'] for w in json.loads(e.stat.publish.call_args[0][0].data)['warnings']})
+        e.pub.publish.assert_called_once()
         e.cancel.publish.assert_not_called()
 
     def test_wait_target_at_normal_endpoint_and_initial_planning_is_allowed(self):

@@ -82,10 +82,14 @@ int main() {
     assert(!stale.renew(0,.4,.501));
     Grid grid{80,80,-2,-2,.05,std::vector<int8_t>(6400)};
     assert(gridClear(grid,path));
+    assert(pathInBounds(grid,path));
+    assert(!grid.contains({-1.6,0,0}));
     assert(!grid.free({-1.6,0,0}));
     for (int8_t value : {-1,50,100}) {
         grid.cells[40*80+60]=value;
+        assert(pathInBounds(grid,path));
         assert(!gridClear(grid,path));
+        assert(brakeClearance(grid,{}, {1.,0,0},{},{})<0.);
     }
     grid.cells[40*80+60]=0;
     assert(blocked(path,0,{0,0,0},{{1.15,.1,0}}));

@@ -7,11 +7,15 @@ struct Grid {
     int width=0, height=0;
     double x=0,y=0,r=0;
     std::vector<int8_t> cells;
-    bool free(Pose p) const {
+    bool contains(Pose p) const {
         double limit=radius+margin+r/std::sqrt(2.);
-        if (!valid(p) || !(r>0 && r<=.10) || width<=0 || height<=0 ||
-            cells.size()!=size_t(width)*size_t(height) ||
-            p.x<x+limit || p.y<y+limit || p.x>x+r*width-limit || p.y>y+r*height-limit) return false;
+        return valid(p) && r>0 && r<=.10 && width>0 && height>0 &&
+               cells.size()==size_t(width)*size_t(height) &&
+               p.x>=x+limit && p.y>=y+limit && p.x<=x+r*width-limit && p.y<=y+r*height-limit;
+    }
+    bool free(Pose p) const {
+        if (!contains(p)) return false;
+        double limit=radius+margin+r/std::sqrt(2.);
         for (int j=int((p.y-y-limit)/r); j<=std::min(height-1,int((p.y-y+limit)/r)); ++j) {
             for (int i=int((p.x-x-limit)/r); i<=std::min(width-1,int((p.x-x+limit)/r)); ++i) {
                 int z=cells.at(j*width+i);
@@ -21,6 +25,11 @@ struct Grid {
         return true;
     }
 };
+// The inset grid rectangle is convex, so checking all vertices covers all edges.
+inline bool pathInBounds(const Grid& grid, const Path& path) {
+    for (const auto& p : path.p) if (!grid.contains(p)) return false;
+    return !path.p.empty();
+}
 inline bool gridClear(const Grid& grid, const Path& path, double from=0) {
     for (double s=from; s<path.arc.back(); s+=.01) if (!grid.free(path.at(s))) return false;
     return grid.free(path.p.back());

@@ -296,6 +296,7 @@ def scan_points(m):
 
 
 def clearance(pts, grid, scan, car, record=None):
+    """Count static occupancy separately. Never let it mask a live scan or boundary hit."""
     obs, res, bounds = grid
     radius = math.hypot(0.325, 0.275) + LIMITS['car']['clearance_m']
     bounds = np.asarray(bounds)
@@ -339,12 +340,12 @@ def clearance(pts, grid, scan, car, record=None):
                     car_map_xyyaw=[round(float(car[0]), 4), round(float(car[1]), 4), round(float(car[2]), 4)],
                     path_endpoints_xy=[pts[0].tolist(), pts[-1].tolist()],
                 )
-                record['clearance_hit'] = hit
             if source == 'grid':
-                raise CarClearanceStop(
-                    '车身扫过区域内存在地图障碍或未知栅格，净空不足（%d 格，最近 %.3f/%.3f m，车体前 %+.2f m 左 %+.2f m）'
-                    % (hits, min_d, thresh, pt_car[0], pt_car[1]), report=dict(hit=hit)
-                )
+                if record is not None:
+                    record['grid_observation'] = hit
+                continue
+            if record is not None:
+                record['clearance_hit'] = hit
             raise CarClearanceStop(
                 '车身扫过区域内存在实时激光障碍，净空不足（%d 点，最近 %.3f/%.3f m，车体前 %+.2f m 左 %+.2f m，距车 %.2f m / %+.1f°）'
                 % (hits, min_d, thresh, pt_car[0], pt_car[1], car_range, car_angle_deg), report=dict(hit=hit)
@@ -417,6 +418,7 @@ class M65Link:
         self.trip_seq = 0
         self.report = _new_report()
         self.warnings = WarnTracker()
+        self._grid_episode = None
 
     def _ws_connect(self, timeout):
         if self._connect_fn is not None:
@@ -663,6 +665,10 @@ class M65Link:
                             event['trigger'] = sample
                         self.report['pnc_fault'] = event
                     if m.get('id') == self.orange.sid:
+                        if m.get('path_grid_observed') is True and not self.leg.get('path_grid_observed'):
+                            self.leg['path_grid_observed'] = True
+                            self.warn('0707', '车端固定路径命中静态栅格', source='M10',
+                                      metric='path_grid_observed', cause='pnc_grid', actual=True)
                         count = m.get('loop_warn_count', 0)
                         if type(count) is int and count > self.leg.get('loop_warn_count', 0):
                             elapsed = m.get('loop_duration_s', 0.)
@@ -899,6 +905,30 @@ class M65Link:
             logging.getLogger('rosout').warning(format_warning(code, message, **kw))
         self.report['warnings'] = self.warnings.summary()
 
+    def _observe_grid(self, hit):
+        # One continuous encounter per phase, including repeated checks before dispatch.
+        if hit is None:
+            self._grid_episode = None
+            return
+        code = '0707' if self.sent else '0729'
+        now = hit['wall']
+        key = (code, self.track_phase)
+        if self._grid_episode is None or self._grid_episode[0] != key:
+            self._grid_episode = (key, now)
+        self.report['grid_observation'] = hit
+        self.warn(code, '静态地图占用或未知栅格与路径相交', source='M10', cause='grid',
+                  metric='clearance', minimum=True, actual=hit['min_dist_m'],
+                  limit=hit['threshold_m'], unit='m', detail=hit,
+                  episode=self._grid_episode, duration_s=now - self._grid_episode[1])
+
+    def _check_clearance(self, pts, car):
+        observation = {}
+        try:
+            clearance(pts, self.get(GRID), self.get(SCAN, SCAN_GAP), car, observation)
+        finally:
+            self.report.update(observation)
+            self._observe_grid(observation.get('grid_observation'))
+
     def check_pose(self, p):
         if self.sent:
             fix = self._correction
@@ -976,6 +1006,7 @@ class M65Link:
             self.trip_seq += 1
             self.report = _new_report()
             self.warnings = WarnTracker()
+            self._grid_episode = None
 
     def _stationary_pose(self, require_drive=True):
         if require_drive:
@@ -1023,7 +1054,7 @@ class M65Link:
         else:
             pts = path_points(self.plan, self.start, self.goal, record)
         with self.lock:
-            clearance(pts, self.get(GRID), self.get(SCAN, SCAN_GAP), self.check(), record=self.report)
+            self._check_clearance(pts, self.check())
             if stage == 'preflight':
                 self.plan_id = None
         return pts
@@ -1062,8 +1093,7 @@ class M65Link:
                 # Validate the unchanged corridor, independently of station accuracy.
                 self.route_progress.update(pose)
             self.distance = self.route_progress.length
-            clearance(np.vstack((pose[:2], points)), self.get(GRID), self.get(SCAN, SCAN_GAP),
-                      pose, record=self.report)
+            self._check_clearance(np.vstack((pose[:2], points)), pose)
             self.report.update(mode=mode, track_id=route.TRACK_ID, already_at_start=aligned,
                                start_map=self.start.tolist(), goal_map=self.goal.tolist(),
                                distance_m=self.distance, plan_xyyaw=path.tolist(), plan_map=points.tolist())
@@ -1104,14 +1134,18 @@ class M65Link:
                 return
         # Telemetry replaces arrays, never mutates them. Keep the receive and
         # status locks free while testing each arc against the latest scan.
+        problem = ''
         try:
             points = pose[:2] if parked else route.points
             clearance(np.vstack((pose[:2], points)), grid, scan, pose, record)
         except MotionError as exc:
-            with self.lock:
-                if self.route_progress is route and (not self.sent or parked) and not self.cancelled and not self.error:
-                    self.report.update(record)
-                    self.error = str(exc)
+            problem = str(exc)
+        with self.lock:
+            if self.route_progress is route and (not self.sent or parked) and not self.cancelled and not self.error:
+                self.report.update(record)
+                self._observe_grid(record.get('grid_observation'))
+                if problem:
+                    self.error = problem
 
     def prepare_route(self, mode, distance, guard):
         with self.lock:
@@ -1129,8 +1163,7 @@ class M65Link:
         else:
             points = straight_path(self.start, self.goal)
             with self.lock:
-                clearance(points, self.get(GRID), self.get(SCAN, SCAN_GAP), self.check(),
-                          record=self.report)
+                self._check_clearance(points, self.check())
         self.report.update(mode=mode, plan_map=points.tolist())
         return points
 
@@ -1224,8 +1257,7 @@ class M65Link:
                     and item.get('id') == session.sid and item.get('ready') == '', '未处于本趟停稳待恢复状态')
             p = self.check()
             self.require_drive_mode()
-            clearance(self.route_progress.remaining(p), self.get(GRID), self.get(SCAN, SCAN_GAP), p,
-                      record=self.report)
+            self._check_clearance(self.route_progress.remaining(p), p)
             self._send(dict(op='publish', topic=orange_path.RESUME, msg=dict(data=session.sid)))
             record_state(self.report, 'D14', '人工确认并请求恢复 OrangePNC 停等',
                          self.track_phase or 'motion', time.time(), kind='manual',
@@ -1258,8 +1290,7 @@ class M65Link:
         if returning:
             # Q is a mandatory stop, never a landing point. Recheck the complete
             # next leg against the latest scan before issuing a second path.
-            clearance(np.vstack((p[:2], route.points[begin:])), self.get(GRID),
-                      self.get(SCAN, SCAN_GAP), p, record=self.report)
+            self._check_clearance(np.vstack((p[:2], route.points[begin:])), p)
         route.begin, route.end = begin, end
         route.s = float(route.arc[begin])
         self.goal = track.POINTS[end].copy()
@@ -1280,8 +1311,7 @@ class M65Link:
                 (track.CORRECTION_LIMIT * 100, error, remaining))
         require(abs(diff) <= LAP_YAW_LIMIT, '停车航向超出跑道保护范围 (%.2f° / %g°)' %
                 (math.degrees(abs(diff)), LIMITS['car']['lap_yaw_deg']))
-        clearance(np.vstack((p[:2], self.goal[:2])), self.get(GRID),
-                  self.get(SCAN, SCAN_GAP), p, record=self.report)
+        self._check_clearance(np.vstack((p[:2], self.goal[:2])), p)
         move_xy = error > track.XY_TOL
         xy = self.goal[:2] if move_xy else p[:2]
         target = [float(xy[0]), float(xy[1]), yaw]
@@ -1350,7 +1380,7 @@ class M65Link:
                     else:
                         require(not self.report['already_at_start'] and not route.at_start(p),
                                 '小车已在起点，不重复发车')
-                clearance(np.vstack((p[:2], pts)), self.get(GRID), self.get(SCAN, SCAN_GAP), p, record=self.report)
+                self._check_clearance(np.vstack((p[:2], pts)), p)
             guard()
             self.sent, self.sent_at = True, time.monotonic()
             self.command_at = self.sent_at
@@ -1410,7 +1440,7 @@ class M65Link:
                     self.warn('0722', '小车激光扫描断流', source='M11', metric='scan_age', actual=age, limit=SCAN_GAP,
                               unit='s', duration_s=age-SCAN_GAP, episode=scan[0])
                 if not held or (scan and time.monotonic()-scan[0] <= SCAN_GAP):
-                    clearance(remaining, self.get(GRID), self.get(SCAN, SCAN_GAP), p, record=self.report)
+                    self._check_clearance(remaining, p)
                 if orange_fixed:
                     require(self.orange and self.orange.sid, 'OrangePNC 会话失效')
                     if self.leg.get('path_echo'):

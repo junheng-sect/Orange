@@ -53,7 +53,7 @@ def main(argv=None):
             print('%s  (%.4f, %.4f) m  %.2f°' % (label, x, y, math.degrees(yaw)))
         print('车中心距货架前沿名义 1.00 m，直行 %.3f m，%d 点，速度字段 0.15 m/s、0.40 rad/s'
               % (route.LENGTH, len(route.POINTS)))
-        print('原厂归位 P1，OrangePNC 单段转场至 P2，不自动补位。地面单独准备，遇障停等须人工恢复。两站有效报到且停稳后仅记录精度。')
+        print('原厂归位 P1，OrangePNC 单段转场至 P2，不自动补位。地面单独准备，遇障清除且停稳后可自动续跑。两站有效报到且停稳后仅记录精度。')
         if args.car_only:
             print('空车模式 car_lower 或 car · 空车归位 P1 → 停稳 → 直行 P2 → 停车复核')
         else:

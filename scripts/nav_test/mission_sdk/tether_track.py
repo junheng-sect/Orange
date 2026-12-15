@@ -448,21 +448,11 @@ def run_car_only(args):
                 log['stop'] = car.stop_and_verify()
                 say(log['stop'])
             if isinstance(exc, TrackNotReady):
-                warn(exc.code, str(exc) + '，保持停车，等待人工取消，不重发动作', source='M27',
-                     metric='track_authorization', actual='拒绝')
-                try:
-                    while not rospy.is_shutdown():
-                        problem = car.problem()
-                        if problem:
-                            warn(getattr(problem, 'code', '0133'), problem, source='M26', metric='car_status', actual='待复核')
-                        elif not car.stopped():
-                            warn('0875', '停车尚未确认', source='M28', metric='stop_confirmed', actual='未确认')
-                        time.sleep(.05)
-                except KeyboardInterrupt:
-                    log['end'] = 'INTERRUPTED'
-                    record_state(log, 'D14', '用户主动取消任务', mode, time.time())
-                    raise
+                # The action has already refused/finished. No second dispatch or operator loop.
                 log['end'] = 'INTERRUPTED'
+                warn(getattr(exc, 'code', '0873'), str(exc), source='M27',
+                     metric='track_authorization', actual='拒绝')
+                return 1
             if isinstance(exc, CarControlFault):
                 log['errors'] = [dict(exc.event, phase=mode)]
                 say(format_error(exc.event))

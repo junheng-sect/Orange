@@ -115,6 +115,8 @@ class LimitsTest(unittest.TestCase):
         self.assertNotIn('hold_warning_mps', LIMITS['inspection'])
 
     def test_track_warnings_and_config(self):
+        # One margin serves static observations, live scans and the braking corridor.
+        self.assertEqual(LIMITS['car']['clearance_m'], .10)
         for code, source in [('0829', 'F01'), ('0863', 'M21'), ('0814', 'D27'),
                              ('0728', 'F18'), ('0705', 'F27'), ('0873', 'M27')]:
             self.assertIn(source, WARNS[code][1].split())

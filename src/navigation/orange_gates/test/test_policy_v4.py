@@ -136,6 +136,8 @@ class V4ContractTests(unittest.TestCase):
             code, level, name, trigger, keys, action, sources = map(str.strip, line[1:-1].split('|'))
             self.assertNotIn(code, documented)
             self.assertTrue(trigger and action)
+            if level == 'WARN':
+                self.assertEqual(action, '仅计数', code)
             documented[code] = level
             self.assertEqual((name, sources.replace('、', ' ')), (ERRORS if level == 'ERROR' else WARNS)[code])
             for key in re.findall(r'`(\w+\.\w+)`', keys):

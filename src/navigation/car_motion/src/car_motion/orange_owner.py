@@ -7,7 +7,7 @@ import secrets
 import shlex
 
 from .orange_path import (LEGACY_VERSION, V2_VERSION, PREVIOUS_V3_VERSION, DUAL_DEPTH_VERSION,
-                          PREVIOUS_V4_VERSION, CAR_MODES, MODES, VERSION, Session)
+                          PREVIOUS_V4_VERSION, AUTO_RESUME_VERSION, CAR_MODES, MODES, VERSION, Session)
 
 # Prior versions are accepted only to release the exact process in an existing receipt.
 SCAN_SITE_SHA = '5067b2bc3e56f2346b067f5bf9bbb20aafa02a27209372a2d457d5700e54d162'
@@ -15,7 +15,8 @@ SCAN_SITE_SHA = '5067b2bc3e56f2346b067f5bf9bbb20aafa02a27209372a2d457d5700e54d16
 
 def command(key, action, version=LEGACY_VERSION, binary_sha=None):
     if version != VERSION and (action != 'release' or version not in (
-            LEGACY_VERSION, V2_VERSION, PREVIOUS_V3_VERSION, DUAL_DEPTH_VERSION, PREVIOUS_V4_VERSION)):
+            LEGACY_VERSION, V2_VERSION, PREVIOUS_V3_VERSION, DUAL_DEPTH_VERSION, PREVIOUS_V4_VERSION,
+            AUTO_RESUME_VERSION)):
         raise ValueError('未知的 OrangePNC 版本')
     if action != 'release' and not re.fullmatch('[0-9a-f]{64}', binary_sha or ''):
         raise ValueError('OrangePNC 二进制摘要无效')

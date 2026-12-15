@@ -37,10 +37,6 @@ def takeoff(self, target_height, expected_map_z, *, delay_s=TK['delay_s'], min_o
     self.stage_deadline = started + MODE_TIMEOUT
     while not self.s.offboard() or self.s.get('gateway_status') != 'READY':
         guard()
-        if self._clock.monotonic() - started > MODE_TIMEOUT:
-            self.warn('0859', '切 OFFBOARD 超时', source='D21', metric='mode_wait', actual=self._clock.monotonic() - started,
-                      limit=MODE_TIMEOUT, unit='s')
-            self.request_blocked('切 OFFBOARD 超时')
         if tries < TK['mode_attempts'] and self._clock.monotonic() >= next_try:
             guard()
             self.service_call('set_mode', self._set_mode_srv, guard=guard,

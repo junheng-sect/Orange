@@ -14,7 +14,7 @@ from .core import (Alignment, BoundaryError, LOC, brake, check_goal_bounds, clim
 from .ros_common import *
 
 from orange_gates import LIMITS, DIGEST
-from orange_gates.policy import ERRORS, can_abort
+from orange_gates.policy import ERRORS, WARNS, can_abort
 from orange_gates.events import refusal
 from .process_health import ProcessWatch
 NAV, TK = LIMITS['navigation'], LIMITS['takeoff']
@@ -316,6 +316,10 @@ class Gateway:
             if status_msg.get('state') == 'FAULT' and self.running:
                 code = status_msg.get('error_code')
                 event = status_msg.get('error_event')
+                if policy_matches(status_msg) and isinstance(code, str) and code in WARNS:
+                    # A mislabelled advisory is not evidence of an input failure (0114).
+                    record_warning_metrics(code, status_msg.get('reason') or WARNS[code][0], phase='EXECUTOR')
+                    return
                 if not policy_matches(status_msg) or not can_abort(code):
                     self.fail('executor fault', '0114', source='P05', detail='执行器故障，未取得本版有效事件')
                     return
@@ -606,6 +610,9 @@ class Gateway:
         if self.px is not None:
             self.hold_p=xyz(self.px.pose.pose.position);self.hold_v=rotation(quat(self.px.pose.pose.orientation))@xyz(self.px.twist.twist.linear);self.hold_yaw=yaw(quat(self.px.pose.pose.orientation))
     def fail(self, reason, code=None, metrics=(), source='', event=None, detail=None, mode_exit=False):
+        if code in WARNS:
+            record_warning_metrics(code, reason, metrics, source=source, phase='CONTROL')
+            return
         previous_event = self.error_event
         if code and (not self.fault or self.fault == STOPPED):
             self.error_code = code

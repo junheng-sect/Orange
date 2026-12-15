@@ -149,7 +149,7 @@ class RoofLanding:
                 self._failure(getattr(error, 'fault_code', '0850'), str(error), source='M04')
             raise
         self.ctx.warn('0873', '已暂停，原停车授权失效', source='M27', metric='parking_permit')
-        self.ctx.hold_for_pilot('0845', reason, supervise, self._stationary)
+        self.ctx.supervise_stopped_action(reason, supervise, self._stationary)
         raise self.abort(reason)
 
     def _pause_descent(self, guard=None):
@@ -268,7 +268,7 @@ class RoofLanding:
                                                 '次', strict=True)]
             self.ctx.warn('0862', reason, source='S10', metric='retries_used', actual=attempt-1,
                           limit=R['max_retries'], unit='次')
-            self.ctx.hold_for_pilot('0862', reason, self._recovery_guard, self._stationary)
+            self.ctx.supervise_stopped_action(reason, self._recovery_guard, self._stationary)
             raise self.abort(reason)
         self.ctx.record_state('S09', '车顶偏心，开始第 %d 次慢降重试' % attempt, retry=attempt,
                              metric='xy_error', actual=entry['error_m'] * 1000,

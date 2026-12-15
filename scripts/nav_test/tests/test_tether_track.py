@@ -264,7 +264,7 @@ class TrackMissionTests(unittest.TestCase):
         self.assertEqual(flight['thresholds']['sha256'], DIGEST)
         return flight['fault_summary']
 
-    def test_ground_speed_warning_waits_then_recovers(self):
+    def test_ground_speed_warning_counts_without_recapture(self):
         normal = self.drone.pose.side_effect
         speeds = iter((.14, .17))
         def sample():
@@ -349,20 +349,29 @@ class TrackMissionTests(unittest.TestCase):
         self.assertAlmostEqual(row['excess'], .12)
         self.drone.wait_arm.assert_not_called()
 
+    def test_warning_cannot_request_handover(self):
+        ctx = self.mission.ctx
+        ctx.journal.flight = {}
+        guard = Mock(side_effect=AssertionError('WARN started a hold'))
+        ctx.hold_for_pilot('0862', '诊断', guard, guard)
+        guard.assert_not_called()
+        self.assertNotIn('handover', ctx.journal.flight)
+        self.assertEqual(ctx.journal.warnings.summary()[0]['count'], 1)
+
     def test_clearance_stop_never_counts_as_arrival(self):
         from orange_gates.events import ClearanceStop
 
         for confirmed in (False, True):
             with self.subTest(confirmed=confirmed):
-                self.backend.navigate.side_effect = ClearanceStop('obstacle', confirmed, {'source': 'grid'})
+                self.backend.navigate.side_effect = ClearanceStop('obstacle', confirmed, {'hit': {'source': 'scan'}})
                 self.mission.journal.flight = {}
                 self.mission.journal.save = Mock()
-                self.mission.ctx.hold_for_pilot = Mock(side_effect=MissionAbort('pilot'))
+                self.mission.ctx.supervise_stopped_action = Mock(side_effect=MissionAbort('pilot'))
                 with self.assertRaisesRegex(MissionAbort, 'pilot'):
                     self.mission.ctx.move_car(self.mission.car, self.mission.winch, distance=track.LENGTH,
                                               follow=self.mission.follow, grid=self.mission.grid)
                 self.assertEqual(self.mission.journal.flight['car_clearance_stop']['confirmed'], confirmed)
-                self.assertEqual(self.mission.ctx.hold_for_pilot.call_args[0][0], '0707')
+                self.assertEqual(self.mission.journal.flight['car_clearance_stop']['code'], '0707')
                 self.mission.follow.emergency_hold.set.assert_called()
                 self.drone.land.assert_not_called()
                 self.mission.follow.abort.assert_not_called()

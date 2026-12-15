@@ -157,6 +157,7 @@ struct Vehicle {
     LoopStats loops;
     double settle_elapsed=0;
     bool settle_overdue=false;
+    bool path_grid_observed=false;
     uint64_t hold_count=0, auto_resume_count=0;
     std::map<std::string, uint64_t> scan_warns;
     Json::Value trigger;
@@ -318,7 +319,7 @@ struct Vehicle {
         id=sid; used.insert(id); ctl.reset(); state="PENDING"; reason=""; sent=now();
         lock={}; loops={}; last_tick=sent; resume=false; ack=-1; min_gap=100;
         settle_elapsed=0; settle_overdue=false; hold_count=0; auto_resume_count=0;
-        scan_warns.clear(); trigger=Json::Value();
+        scan_warns.clear(); trigger=Json::Value(); path_grid_observed=false;
         lower.sparse_count=0; lower.sparse_min=0; lower.sparse_at=-1;
         std::string why=ready();
         if (!why.empty()) {finish("REJECTED",why); return;}
@@ -346,7 +347,9 @@ struct Vehicle {
             pts.emplace_back(p,e.point_line_speed,e.point_angular_speed);
         }
         ctl.reset(new Controller(Path(pts),transfer));
-        if (!ctl->startAllowed(pos) || !gridClear(grid,ctl->path)) { finish("REJECTED","start_or_map");return; }
+        if (!ctl->startAllowed(pos) || !pathInBounds(grid,ctl->path)) { finish("REJECTED","start_or_map");return; }
+        // Full-route occupancy is telemetry. brakeClearance still checks the stopping corridor.
+        path_grid_observed=!gridClear(grid,ctl->path);
         last_status=-1;
     }
     void heartbeat(const String& msg) {
@@ -404,6 +407,7 @@ struct Vehicle {
         if (tick-last_status>=.049) {
             Json::Value j;
             j["thresholds_sha256"]=thresholds_sha256;
+            j["path_grid_observed"]=path_grid_observed;
             if (!trigger.isNull()) j["trigger"]=trigger;
             j["hold_count"]=Json::UInt64(hold_count);
             j["auto_resume_count"]=Json::UInt64(auto_resume_count);

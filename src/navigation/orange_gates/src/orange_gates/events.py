@@ -302,7 +302,8 @@ def build_fault_summary(flight):
             requested_codes = ({'0701', '0702', '0703', '0706', '0707', '0708', '0729', '0845', '0862', '0873'}
                                if current else {'E10', 'E11', '0701', '0702', '0802', '0805', '0703'})
             if (event.get('code') in ('E07', '0401') and event.get('mode_exit') is True
-                    and isinstance(handover, dict) and handover.get('code') in requested_codes
+                    and isinstance(handover, dict)
+                    and (handover.get('code') in requested_codes or (current and handover.get('requested') is True))
                     and _number(handover.get('wall')) and _number(event.get('wall'))
                     and event['wall'] >= handover['wall']):
                 requested_exit = True

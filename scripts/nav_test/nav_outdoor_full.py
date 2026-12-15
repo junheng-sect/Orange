@@ -576,7 +576,16 @@ class FullRunner(GlobalRunner):
                           limit=limit, unit='s')
                 self.stage_deadline = None
                 return
-            raise Stopped(self.s.phase + ' 阶段等待超时')
+            if self.s.phase in ('COUNTDOWN', 'OFFBOARD_ENTRY'):
+                countdown = self.s.phase == 'COUNTDOWN'
+                limits = LIMITS['takeoff']
+                limit = limits['prepare_timeout_s'] if countdown else limits['mode_attempts'] * limits['mode_retry_s']
+                self.warn('0870' if countdown else '0859', self.s.phase + ' 阶段等待超时',
+                          source='D20' if countdown else 'D21', metric='stage_deadline',
+                          actual=time.monotonic()-self.stage_deadline+limit, limit=limit, unit='s')
+                self.stage_deadline = None
+            else:
+                raise Stopped(self.s.phase + ' 阶段等待超时')
         if self.deadline is not None and time.monotonic() >= self.deadline:
             self.warn('0811', '单段任务超时，继续等待', source='D26', metric='leg_elapsed',
                       actual=time.monotonic() - self.deadline + self.leg_timeout, limit=self.leg_timeout, unit='s')

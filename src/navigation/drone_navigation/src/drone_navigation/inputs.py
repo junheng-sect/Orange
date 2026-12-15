@@ -52,6 +52,9 @@ class Inputs:
             if abs(px.header.stamp.to_sec()-stamp)<=LOC['pairing_s']:
                 o,v=self.state_pending.pop(stamp);self.on_state(o,v,px)
     def fail(self, e, code='0114', metrics=(), source='P02'):
+        if code in WARNS:
+            record_warning_metrics(code, e, metrics, source=source, phase='INPUTS')
+            return
         with self.lock:
             self.bad = str(e)
             self.records.clear()

@@ -1,5 +1,5 @@
 from orange_gates import LIMITS, DIGEST
-from orange_gates.policy import ERROR_POLICY_VERSION, policy_matches
+from orange_gates.policy import ERROR_POLICY_VERSION, WARNS, policy_matches
 from orange_gates.events import WarnTracker, fault_event, format_error, format_warning, measurement
 import copy,json,math,threading,time
 import numpy as np
@@ -131,6 +131,15 @@ def reset_warnings():
 def warn(code, message, detail=None, *, phase='', **kw):
     if _warnings.record(code, message, phase, detail, **kw):
         rospy.logwarn('%s', format_warning(code, message, **kw))
+
+
+def record_warning_metrics(code, reason, metrics=(), *, source='', phase='', cause=''):
+    readings = (dynamic_violations(metrics) if metrics and code in ('0320', '0321') else
+                ((code, m) for m in metrics or ({},)))
+    for reading_code, reading in readings:
+        warn(reading_code, str(reason), phase=phase, source=source or WARNS[reading_code][1].split()[0],
+             cause=cause, metric=reading.get('metric', ''), actual=reading.get('actual'),
+             limit=reading.get('limit'), unit=reading.get('unit', ''), minimum=reading.get('minimum', False))
 
 
 def warn_gap(code, message, metric, elapsed, limit, receipt, phase='', source=''):

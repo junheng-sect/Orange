@@ -196,14 +196,8 @@ class MissionContext:
 
     def hold_for_pilot(self, code, reason, guard, verify):
         if code in WARNS:
-            self.journal.flight['handover'] = dict(code=code, reason=reason, phase=self.drone.s.phase,
-                                                   wall=self._clock.time())
-            self.journal.save()
-            while True:
-                guard()
-                if not verify():
-                    raise MissionAbort(reason + '，保持状态已改变')
-                self._clock.sleep(.04)
+            self.warn(code, reason, source=WARNS[code][1].split()[0])
+            return
         if not can_abort(code):
             raise ValueError('未注册的接管事件')
         # Keep the supervisor and the gateway alive. Do not issue another goal
@@ -215,7 +209,17 @@ class MissionContext:
             self._say(format_error(dict(event, reason=reason if reason == detail else reason + '，' + detail)))
         else:
             self._say('[ERROR][%s] %s' % (code, reason))
-        self.journal.flight['handover'] = dict(code=code, reason=reason, phase=self.drone.s.phase, wall=self._clock.time())
+        self.supervise_stopped_action(reason, guard, verify, code=code)
+
+    def supervise_stopped_action(self, reason, guard, verify, *, code=None):
+        """A terminated chassis action or an acknowledged PAUSED descent needs a pilot.
+
+        Neither can be resumed by returning a fictitious arrival/landing to its caller.
+        """
+        handover = dict(requested=True, reason=reason, phase=self.drone.s.phase, wall=self._clock.time())
+        if code is not None:
+            handover['code'] = code
+        self.journal.flight['handover'] = handover
         self.journal.save()
         while True:
             guard()
@@ -273,7 +277,11 @@ class MissionContext:
                 if follow is not None:
                     follow.guard()
             detail = '已确认停车' if stop.confirmed else '停车未确认，请现场复核'
-            self.hold_for_pilot(event['code'], '小车净空急停，' + detail + '，等待接管', supervise, lambda: True)
+            reason = '小车净空急停，' + detail + '，等待接管'
+            if can_abort(event['code']):
+                self.hold_for_pilot(event['code'], reason, supervise, lambda: True)
+            else:
+                self.supervise_stopped_action(reason, supervise, lambda: True)
             raise MissionAbort('车辆急停，禁止自动下降')
 
     def add_input_check(self, fn):
