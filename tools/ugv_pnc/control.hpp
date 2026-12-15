@@ -159,7 +159,14 @@ struct Controller {
             left=arc.back();
             turning=false;
         }
-        Pose target=at(s+.15+.30*previous);
+        const double lookahead=.15+.30*previous;
+        Pose target=at(s+lookahead);
+        // 只延伸转向前视点。末段切向来自倒数第二点，避障、刹车和转正仍用真实路径。
+        if (lookahead>left && path.size()>=2) {
+            const double extra=lookahead-left, tangent=path[path.size()-2].yaw;
+            target.x+=extra*std::cos(tangent);
+            target.y+=extra*std::sin(tangent);
+        }
         double alpha=wrap(bearing(car,target)-car.yaw);
         if (std::abs(alpha)>std::acos(-1.)/2) return turn(alpha);
         double k=2*std::sin(alpha)/std::max(.001,dist(car,target));  // Pure Pursuit
