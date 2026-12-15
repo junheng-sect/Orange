@@ -26,10 +26,10 @@ async function launch(t) {
     if (['/', '/stack', '/car'].includes(name)) {
       return route.fulfill({path: path.join(__dirname, 'web/index.html')});
     }
-    if (['/monitor.js', '/monitor.css', '/console.css', '/stack.css', '/log_pages.css', '/scene.css'].includes(name)) {
+    if (['/monitor.js', '/winch.js', '/monitor.css', '/console.css', '/stack.css', '/log_pages.css', '/scene.css'].includes(name)) {
       return route.fulfill({path: path.join(__dirname, 'web', name.slice(1))});
     }
-    if (['/rosbridge.js', '/maps.js', '/app.js', '/winch.js', '/car.css'].includes(name)) {
+    if (['/rosbridge.js', '/maps.js', '/app.js', '/car.css'].includes(name)) {
       return route.fulfill({path: path.join(__dirname, '../car_web', name === '/car.css' ? 'style.css' : name.slice(1))});
     }
     if (name === '/drone-status') return route.fulfill({json: {

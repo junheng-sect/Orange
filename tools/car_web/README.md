@@ -30,16 +30,18 @@ tools/car_web/serve.sh [端口] [--host 监听地址] [--winch-host 主机] [--w
 
 ## 系留绕线器
 
-- 行车控制的 **紧急停止** 向小车发出停止指令。绕线器面板独立控制线盘。
-- 点 **手动接管绞盘**，电脑探测设备后经 SSH 向板端请求让权。飞行中的 test1/test2 随即中止本轮自动飞行，飞手接管飞机，定位和录包继续。网页显示手动并成功写零后可以操作。
-- 快捷档位 **0 / 10 / 100 / 220 / 300** 和数值输入（整数 0～500）用于选值。按住 **按住输出** 或聚焦后按住空格才输出。松开、失焦回零；浏览器每 200 ms 续期，电脑端超过 600 ms 未收到续期就请求回零。设备断线会显示回零未确认，并优先重试零值，恢复后要重新按住。
-- 同一电脑上，主站和独立小车页使用同一板端 SSH 配置、工作目录和设备地址时共用手动发送后端。同一时间仅接管页面可操作。板端确认让权后，电脑与板端断开仍可直接控线；首次接管或恢复自动需要板端在线。点 **归还板端**，电脑先向绞盘写零。自动节点未启动时，板端收回控制权并待命，可再启动系流任务。自动节点已运行时，由节点复核定位、锚点输入与 TCP，通过后恢复自动收放线。回零或就绪检查失败时保留手动控制。
-- **电脑写出**和写出时间来自最后一次成功的 TCP 写入。设备没有执行回执。电脑掉电或设备网络中断时，软件无法保证电机收到零值。
-- 服务端按字段依次读取命令行、环境变量 `WINCH_HOST` / `WINCH_PORT`、同目录私有文件 `winch.local.json`（如 `{"host":"winch.local","port":8080}`）、仓库根目录 `.env`、驱动配置 `src/drivers/tether_winch_control/config/winch.yaml` 的 `tcp.host` 和 `tcp.port`。修改配置后重启服务。
-- `GET /api/winch/status` 读取控制方、请求值与最近写出；`?probe=1` 请求空握手。网页通过同源 POST 提交 `take`、`presence`、`press`、`duty`、`renew`、`release`、`leave` 和 `restore`。`duty` 需要当前页面会话、有效的按住凭据与递增序号，单独发送 DUTY 数字会被拒绝。
+独立小车页由电脑直连绕线器 TCP，板端关机也能点动。**同一时间只用一个发送端**。如果在运行 `winch_simple`，先将 `/winch/mode` 切到 `OFF`，核对已写零后再点动。旧联飞底座和空地控制台仍走旧协议，不要同时使用。
 
-- 不同电脑分别使用自己的本机发送进程，板端通过令牌和版本号决定绞盘归属。看到「其他电脑已接管」时，请原电脑先归还。关闭抽屉和站内切换会停止按住输出，隐藏或关闭浏览器释放页面会话。以上操作都不会代替「归还板端」。
-- 在 `:8765` 的三个 Tab 中可从顶栏打开绕线器抽屉。`:8080` 保留控线卡片。`/api/winch/status?owner=1` 还会异步核对板端归属。仅本机未接管不能证明板端已自动收放。
+1. 打开 [独立小车页](http://localhost:8080/)，点「探测」核对设备地址和 TCP 状态。选择预设档位，或用滑块和输入框指定 0～500 的整数。选择档位不会直接发送。
+2. 按住「按住发送」，也可以聚焦后按住空格或 Enter。按下立即发送，按住时每 200 ms 续发。松手、切到后台或失焦时发零。「急停归零」只操作绕线器，行车控制中的「紧急停止」只操作小车。
+3. 最近一次成功写出正值后，电脑服务若 0.6 s 没有续发，会尝试写零。设备没有执行回执。电脑断电、后端进程被强杀或设备断网时，软件无法保证线盘收到零值。
+
+| HTTP 请求 | 行为 |
+|---|---|
+| `GET /api/winch/status` | 返回 `configured`、`host`、`port`、`online`、`rtt_ms`、`last_sent_duty`。加 `?probe=1` 强制空握手，探测不延长点动时间。 |
+| `POST /api/winch/duty` | 同源提交 `application/json`，如 `{"duty":130}`。立即写设备，返回同样六个字段。写入失败返回 502，未配置返回 503。 |
+
+服务端按字段依次读取命令行、环境变量 `WINCH_HOST` / `WINCH_PORT`、同目录私有文件 `winch.local.json`（如 `{"host":"winch.local","port":8080}`）、仓库根目录 `.env`。设备端口默认 8080，修改配置后重启服务。
 
 ### 固定绕线器地址
 
@@ -47,7 +49,7 @@ tools/car_web/serve.sh [端口] [--host 监听地址] [--winch-host 主机] [--w
 2. 在运行控制台的电脑上创建 `tools/car_web/winch.local.json`，将 `host` 填为保留的地址，`port` 填为控制板的 TCP 端口。这个文件已由 Git 忽略。如果启动服务时指定了 `--winch-host` 或 `WINCH_HOST`，需要同步更新该设置。
 3. 重启网页服务，点击绕线器面板的「探测」。也可以请求 `/api/winch/status?probe=1`，核对返回的 `host`、`port` 和 `online`。探测只做 TCP 握手。
 
-香橙派的 `tether_winch_control` 自动节点从自己的 ROS 配置读取 `tcp.host` 和 `tcp.port`。启用自动绕线前，在板端核对这两个字段与保留地址一致。
+独立板端节点从 [winch.yaml](../winch_simple/winch.yaml) 读取 `host` 和 `port`。启用前核对板端地址和电脑直连的设备地址。
 
 ## rosbridge 端点配置
 
@@ -63,4 +65,4 @@ tools/car_web/serve.sh [端口] [--host 监听地址] [--winch-host 主机] [--w
 
 ## 回归测试
 
-在仓库根目录执行 `python3 -m unittest discover -s tools/car_web -p 'test_*.py' -v` 验证静态服务、配置优先级和回环 TCP 协议。开发机已安装 Chrome、Node.js 和 Node 可加载的 `playwright` 包时，执行 `node --test tools/car_web/test_map_switch.cjs` 验证切图、画布操作、桌面与窄屏布局和绕线器交互。浏览器测试使用模拟 rosbridge 与 HTTP 回执。
+在仓库根目录执行 `python3 -m unittest -v tools/car_web/test_serve.py` 验证静态服务、配置优先级和回环 TCP 协议。开发机已安装 Chrome、Node.js 和 Node 可加载的 `playwright` 包时，执行 `node --test tools/car_web/test_map_switch.cjs` 验证切图、画布操作、桌面与窄屏布局和绕线器交互。浏览器测试使用模拟 rosbridge 与 HTTP 回执。

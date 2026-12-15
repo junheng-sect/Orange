@@ -63,7 +63,7 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   const port = await listen(temp);
   await new Promise(resolve => temp.close(resolve));
   const base = 'http://127.0.0.1:' + port;
-  // Substitute only the SSH ownership RPC; both real web apps share their Unix broker.
+  // Only the monitor still uses the old ownership RPC. Simulate its board locally.
   const driver = path.resolve(__dirname, '../../src/drivers/tether_winch_control/src');
   await fs.writeFile(path.join(cache,'ssh'), `#!/usr/bin/env python3
 import json,sys
@@ -278,8 +278,9 @@ print(json.dumps(Authority().command(req['action'],req['token'],req['revision'])
   await page.click('[data-duty="220"]');
   assert.ok(!frames.includes('DUTY=220#'));
   await controls.locator('#winch-probe').evaluate(b=>b.click());
-  await controls.waitForFunction(()=>document.querySelector('#winch-owner').textContent.includes('空地控制台'));
-  assert.equal(await controls.isDisabled('#winch-send'),true);
+  await controls.waitForSelector('#winch-send:enabled');
+  assert.equal(await controls.locator('#winch-owner, #winch-take').count(),0);
+  assert.equal(await controls.textContent('#winch-last-duty'),'—');
   const send=page.locator('#winch-send');
   await send.focus(); await page.keyboard.down('Space');
   await page.waitForFunction(() => document.querySelector('#winch-last-duty').textContent === '220');
@@ -306,10 +307,10 @@ print(json.dumps(Authority().command(req['action'],req['token'],req['revision'])
   await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
   await controls.bringToFront();
   await controls.click('#winch-probe');
-  await controls.click('#winch-take');
   await controls.click('[data-duty="100"]');
   await controls.locator('#winch-send').focus(); await controls.keyboard.down('Space');
   await controls.waitForFunction(()=>document.querySelector('#winch-last-duty').textContent==='100');
+  assert.equal(await page.textContent('#winch-last-duty'),'0');
   await controls.close();
   await page.waitForFunction(()=>document.querySelector('#winch-last-duty').textContent==='0');
   await new Promise(resolve=>setTimeout(resolve,750));

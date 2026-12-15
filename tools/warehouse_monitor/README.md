@@ -256,7 +256,7 @@ python3 "$ORANGE_ROOT"/tools/warehouse_monitor/export_dll_drift.py "$bag" "${bag
 - **收放与 DUTY**。几何卡片显示两端直线距离、高度差、相对航向和距离变化率。连线的弯曲仅用于示意。板端消息新鲜时显示自动节点模式、目标 DUTY 和节点径向速度；缺少自动遥测时，从两端距离最近 0.5 s 的拟合斜率显示几何趋势。移动锚点模式下，连线与高度差取自板端 `/tether_winch_control/endpoints`，距离、径向速度和最近 TCP 写出取自同一控制节点；数据失效时清空控制几何。TCP 徽章反映桌面到设备的握手结果，最近下发值记录该桌面服务的写入。实际放出线长和电机力矩均无硬件回传。
 - **行车操作**。在「小车控制台」进行路径预览、导航、暂停、回充和重定位。切换视图或窗口失焦会释放摇杆，已下发的导航继续执行。小车紧急停止只控制 M65。
 - **配置**。主站从 `--car-ws`（可重复、可逗号分隔）、进程环境 `CAR_ROSBRIDGE_URLS` 或 `CAR_ROSBRIDGE_URL`、小车私有 `config.local.js` 读取候选地址。没有候选时使用进程环境 `CAR_HOST`、仓库私有 `.env` 的 `CAR_ROSBRIDGE_URL` 或默认 mDNS 主机。主站 `?ws=` 仅允许选择已配置地址。三条主站路由都只向浏览器开放这些 WebSocket 来源。
-- **绕线器**。三个实时 Tab 共用同一个抽屉。在一台电脑上，两个端口用相同的板端配置和绞盘地址时共用一个发送进程。另保留 `--car-web-port` 兼容转发，日常独立部署无需使用。接管、按住输出、回零及归还方式详见[小车控制台](../car_web/README.md#系留绕线器)。
+- **绕线器**。三个实时 Tab 共用原有抽屉，仍按「手动接管绞盘 → 按住输出 → 松手回零 → 归还板端」操作。独立 [小车控制台](../car_web/README.md#系留绕线器) 已改为电脑直连，与本抽屉没有互斥。请勿同时控线。`--car-web-port` 只适用于旧版接管协议，不能指向新版直连页面。
 - **验证**。执行 `python3 -B -m unittest test_board_connection test_check_desktop test_tether_console test_stack_console test_stage4_guards`。有 Node.js、Playwright 和 Chrome 时执行 `node --test --test-concurrency=1 test_*.cjs test_tether_math.mjs`。模拟设备测试不能证明实际执行结果。板端遥测测试需要已加载工作空间的 ROS Noetic 环境。
 
 ### 系流 test2 · 飞机先飞，小车跟进

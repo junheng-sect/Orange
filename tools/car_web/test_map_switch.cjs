@@ -272,11 +272,10 @@ test('桌面工作区与视区坐标：图层、滚轮锚点、拖拽目标、�
   assert.ok(Math.hypot(goal.x - world[0], goal.y - world[1]) < 0.01 && Math.abs(goal.yaw) < 0.01);
 });
 
-test('绕线器徽章、档位、输入、发送锁、强制探测和切图互不影响', async t => {
+test('绕线器直连、按住续发、松手与急停归零、强制探测和切图互不影响', async t => {
   const posts = [], gets = [];
-  let captured = false;
-  const state = { available: true, configured: true, online: true, host: 'winch.test', port: 8080,
-    rtt_ms: 8.4, last_sent_duty: null, last_send_time: null, error: '' };
+  const state = { configured: true, online: true, host: 'winch.test', port: 8080,
+    rtt_ms: 8.4, last_sent_duty: null };
   const page = await consolePage(t, { width: 1440, height: 900 }, async page => {
     await page.route('http://console.test/**', async route => {
       const url = new URL(route.request().url());
@@ -285,17 +284,11 @@ test('绕线器徽章、档位、输入、发送锁、强制探测和切图互�
         return route.fulfill({ json: state });
       }
       if (url.pathname.startsWith('/api/winch/')) {
-        const action = url.pathname.split('/').pop(), command = route.request().postDataJSON();
-        if (action === 'take') {
-          captured = true; Object.assign(state,{control:'manual',owner_page:'小车控制台'});
-          return route.fulfill({ json:{...state,session:'tab'} });
-        }
-        assert.ok(captured && command.session === 'tab');
-        if (action === 'press') return route.fulfill({json:{...state,press:'hold'}});
-        if (action === 'duty' || action === 'release') {
-          state.last_sent_duty = action === 'duty' ? command.duty : 0;
-          posts.push(state.last_sent_duty);
-        }
+        assert.equal(url.pathname, '/api/winch/duty');
+        const command = route.request().postDataJSON();
+        assert.deepEqual(Object.keys(command), ['duty']);
+        state.last_sent_duty = command.duty;
+        posts.push(command.duty);
         return route.fulfill({json:state});
       }
       const asset = url.pathname.slice(1) || 'index.html';
@@ -306,11 +299,11 @@ test('绕线器徽章、档位、输入、发送锁、强制探测和切图互�
   });
   await page.waitForFunction(() => $('winch-badge').textContent === '在线');
   assert.match(await page.textContent('#c-winch'), /在线 · 8.4 ms/);
-  assert.equal(gets[0], '?owner=1');
+  assert.equal(gets[0], '');
   await selectMap(page);
   await page.click('#map-switch');
   assert.equal(await page.isDisabled('#b-nav'), true);
-  await page.click('#winch-take');
+  assert.equal(await page.locator('#winch-take, #winch-restore').count(), 0);
   await page.click('#winch-presets button[data-duty="220"]');
   assert.deepEqual(posts, []);
   assert.equal(await page.getAttribute('[data-duty="220"]', 'aria-pressed'), 'true');
@@ -324,9 +317,21 @@ test('绕线器徽章、档位、输入、发送锁、强制探测和切图互�
   await page.locator('#winch-send').focus();
   await page.keyboard.down('Space');
   await page.waitForFunction(() => $('winch-last-duty').textContent === '321');
+  await page.waitForTimeout(480);
   await page.keyboard.up('Space');
   await page.waitForFunction(() => $('winch-last-duty').textContent === '0');
-  assert.deepEqual(posts,[321,0]);
+  assert.ok(posts.length >= 4 && posts.slice(0, -1).every(x => x === 321));
+  assert.equal(posts.at(-1), 0);
+  await page.click('[data-duty="130"]');
+  await page.hover('#winch-send');
+  await page.mouse.down();
+  await page.waitForFunction(() => $('winch-last-duty').textContent === '130');
+  await page.mouse.up();
+  await page.waitForFunction(() => $('winch-last-duty').textContent === '0');
+  const count = posts.length;
+  await page.click('#winch-zero');
+  await page.waitForTimeout(250);
+  assert.deepEqual(posts.slice(count), [0]);
   state.online=false; state.rtt_ms=null; state.error='通信失败';
   await page.click('#winch-probe');
   await page.waitForFunction(() => $('winch-badge').textContent === '离线');

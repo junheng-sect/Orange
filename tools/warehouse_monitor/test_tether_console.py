@@ -1,7 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from functools import partial
-from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
 import json
 import os
 from pathlib import Path
@@ -16,7 +15,6 @@ from urllib.request import Request, build_opener, ProxyHandler
 
 from desktop import ROOT, serve, temporary_path
 from tether_config import AlignmentStore, DEFAULTS, TetherConfig, csp_connect_sources, load_site_calibrations, resolve_car_ws_urls
-from server import Handler as CarWebHandler
 from winch import WinchClient
 from manual_control import ManualControl
 from tether_winch_control.ownership import Authority
@@ -28,7 +26,7 @@ def sample():
 
 
 class TetherConfigTests(unittest.TestCase):
-    def test_shared_car_web_winch(self):
+    def test_legacy_winch_proxy(self):
         frames = Queue()
 
         class Receiver(socketserver.StreamRequestHandler):
@@ -40,7 +38,8 @@ class TetherConfigTests(unittest.TestCase):
             winch = WinchClient(*device.server_address, timeout_sec=.5)
             control = ManualControl(winch,Authority(Path(tmp)/"board").command,Path(tmp)/"session")
             stack.callback(control.close)
-            backend = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), partial(CarWebHandler, winch=control)))
+            # 用旧协议的监控台作为代理对端。独立车页只处理直连点动。
+            backend = stack.enter_context(serve(0, Path(tmp), None, tether=SimpleNamespace(winch=control)))
             config = TetherConfig(Path(tmp), temporary_path, car_web_port=backend.server_port)
             monitor = stack.enter_context(serve(0, Path(tmp), None, tether=config))
             for server in (device, backend, monitor):

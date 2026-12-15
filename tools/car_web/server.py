@@ -6,17 +6,46 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import sys
+import threading
 from urllib.parse import parse_qs, urlsplit
 
-from winch import resolve_winch_config
-from manual_control import ACTIONS
-from winch_broker import BrokerClient
-
 DIRECTORY = Path(__file__).resolve().parent
+sys.path.insert(0, str(DIRECTORY))
+from winch import WinchClient, resolve_winch_config
+
 sys.path.insert(0, str(DIRECTORY.parent / "warehouse_monitor"))
 from tether_tracks import load_track
 
 ASSETS = {"index.html", "app.js", "config.local.js", "maps.js", "rosbridge.js", "winch.js", "style.css"}
+STATUS = ("configured", "host", "port", "online", "rtt_ms", "last_sent_duty")
+
+
+class DirectWinch(WinchClient):
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.guard = threading.Lock()
+        self.timer = None
+
+    def command(self, duty):
+        with self.guard:
+            state = self.send_duty(duty)
+            if state["online"]:
+                if self.timer:
+                    self.timer.cancel()
+                self.timer = None
+                if duty:
+                    self.timer = threading.Timer(0.6, self.stop)
+                    self.timer.daemon = True
+                    self.timer.start()
+            return state
+
+    def stop(self, closing=False):
+        with self.guard:
+            # 被取消的定时器可能已在等待本次写入完成。
+            if self.timer and (closing or self.timer is threading.current_thread()):
+                self.timer.cancel()
+                self.timer = None
+                self.send_duty(0)
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -54,15 +83,13 @@ class Handler(SimpleHTTPRequestHandler):
                 self.reply(404, {"error": "车机路线或关联车图不可用"})
         elif url.path == "/api/winch/status":
             force = "1" in parse_qs(url.query).get("probe", [])
-            owner = (parse_qs(url.query).get("owner") == ["1"]
-                     and self.headers.get("Sec-Fetch-Site") in (None, "same-origin"))
-            self.reply(200, self.winch.probe(force=force, owner=owner))
+            state = self.winch.probe(force=force)
+            self.reply(200, {key: state[key] for key in STATUS})
         else:
             super().do_GET()
 
     def do_POST(self):
-        action = urlsplit(self.path).path.rsplit("/", 1)[-1]
-        if self.path != "/api/winch/" + action or action not in ACTIONS:
+        if self.path != "/api/winch/duty":
             return self.reply(404, {"error": "未知接口"})
         origin = self.headers.get("Origin")
         host = self.headers.get("Host")
@@ -73,10 +100,13 @@ class Handler(SimpleHTTPRequestHandler):
             if self.headers.get_content_type() != "application/json" or not 0 < size <= 1024:
                 raise ValueError("请提交包含 duty 的 JSON 对象")
             data = json.loads(self.rfile.read(size))
-            status, state = self.winch.command(action, data)
+            if not isinstance(data, dict) or set(data) != {"duty"}:
+                raise ValueError("请只提交 duty 字段")
+            state = self.winch.command(data["duty"])
         except (ValueError, RecursionError) as exc:
             return self.reply(400, {"error": str(exc)})
-        self.reply(status, state)
+        status = 200 if state["online"] else 502 if state["configured"] else 503
+        self.reply(status, {key: state[key] for key in STATUS})
 
 
 def main():
@@ -88,12 +118,15 @@ def main():
     parser.add_argument("--winch-timeout", type=float, default=0.5)
     args = parser.parse_args()
     try:
-        host, port = resolve_winch_config(args.winch_host, args.winch_port, DIRECTORY)
-        winch = BrokerClient(host, port, args.winch_timeout)
+        host, port = resolve_winch_config(args.winch_host, args.winch_port, DIRECTORY, legacy_defaults=False)
+        winch = DirectWinch(host, port or 8080, args.winch_timeout)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     with ThreadingHTTPServer((args.host, args.port), partial(Handler, winch=winch)) as server:
-        server.serve_forever()
+        try:
+            server.serve_forever()
+        finally:
+            winch.stop(closing=True)
 
 
 if __name__ == "__main__":

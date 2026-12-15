@@ -17,10 +17,10 @@ import unittest
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
-from manual_control import ManualControl
-from tether_winch_control.ownership import Authority
-from server import Handler
-from winch import WinchClient, resolve_winch_config
+if __package__:
+    from .server import DirectWinch, Handler, resolve_winch_config
+else:
+    from server import DirectWinch, Handler, resolve_winch_config
 
 SCRIPT = Path(__file__).resolve().with_name('serve.sh')
 HTTP = build_opener(ProxyHandler({}))
@@ -100,11 +100,11 @@ class WinchApiTests(unittest.TestCase):
         self.receiver = socketserver.TCPServer(("127.0.0.1", 0), Receiver)
         self.receiver.allow_reuse_address = True
         self.serve(self.receiver)
-        self.winch = WinchClient(*self.receiver.server_address)
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        control = ManualControl(self.winch, Authority(Path(tmp.name)/'board').command, Path(tmp.name)/'session')
-        self.addCleanup(control.close)
+        self.winch = DirectWinch(*self.receiver.server_address)
+        self.addCleanup(self.winch.stop, closing=True)
+        self.start_http(self.winch)
+
+    def start_http(self, control):
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, winch=control))
         self.serve(httpd)
         self.base = f"http://127.0.0.1:{httpd.server_port}/api/winch/"
@@ -132,6 +132,7 @@ class WinchApiTests(unittest.TestCase):
             for code, state in workers.map(self.api, ["status"] * 3):
                 self.assertEqual(code, 200)
                 self.assertTrue(state["online"])
+                self.assertEqual(set(state), {"configured", "host", "port", "online", "rtt_ms", "last_sent_duty"})
                 self.assertGreaterEqual(state["rtt_ms"], 0)
                 self.assertIsNone(state["last_sent_duty"])
         self.assertEqual(self.frames.get(timeout=1), b"")
@@ -141,46 +142,54 @@ class WinchApiTests(unittest.TestCase):
             self.frames.get(timeout=0.08)
 
     def test_exact_command_and_last_success(self):
-        self.assertEqual(self.api('duty', {'duty':220})[0],409)
-        code, granted = self.api('take', {'page':'小车控制台'})
-        self.assertEqual(code,200)
-        session = granted['session']
-        self.assertEqual(self.frames.get(timeout=1), b'')
-        self.assertEqual(self.frames.get(timeout=1), b'DUTY=0#')
-        for index, duty in enumerate((0, 10, 220, 500)):
-            seq = 3*index+1
-            press = self.api('press',dict(session=session,seq=seq))[1]['press']
-            code, state = self.api('duty', dict(duty=duty,session=session,seq=seq+1,press=press))
+        for duty in (0, 10, 130, 220, 500, 0):
+            code, state = self.api("duty", {"duty": duty})
             self.assertEqual(code, 200)
-            self.assertEqual(state['last_sent_duty'], duty)
-            self.assertEqual(self.frames.get(timeout=1), f'DUTY={duty}#'.encode())
-            self.api('release',dict(session=session,seq=seq+2))
-            self.assertEqual(self.frames.get(timeout=1), b'DUTY=0#')
+            self.assertEqual(set(state), {"configured", "host", "port", "online", "rtt_ms", "last_sent_duty"})
+            self.assertEqual(state["last_sent_duty"], duty)
+            self.assertEqual(self.frames.get(timeout=1), f"DUTY={duty}#".encode())
         self.receiver.shutdown()
         self.receiver.server_close()
         code, state = self.api("status?probe=1")
         self.assertEqual(code, 200)
         self.assertFalse(state["online"])
-        self.assertTrue(state["error"])
         code, state = self.api("duty", {"duty": 10})
-        self.assertEqual(code, 409)
+        self.assertEqual(code, 502)
         self.assertEqual(state["last_sent_duty"], 0)
+
+    def test_deadman_refresh_and_timeout(self):
+        for _ in range(3):
+            self.assertEqual(self.api("duty", {"duty": 130})[0], 200)
+            self.assertEqual(self.frames.get(timeout=1), b"DUTY=130#")
+            last = time.monotonic()
+            with self.assertRaises(Empty):
+                self.frames.get(timeout=.22)
+        self.assertEqual(self.api("status?probe=1")[1]["last_sent_duty"], 130)
+        self.assertEqual(self.frames.get(timeout=1), b"")
+        self.assertEqual(self.frames.get(timeout=.65), b"DUTY=0#")
+        self.assertAlmostEqual(time.monotonic() - last, .6, delta=.1)
+        self.assertEqual(self.api("status")[1]["last_sent_duty"], 0)
+
+    def test_release_cancels_timer(self):
+        self.api("duty", {"duty": 220})
+        self.api("duty", {"duty": 0})
+        self.assertEqual(self.frames.get(timeout=1), b"DUTY=220#")
+        self.assertEqual(self.frames.get(timeout=1), b"DUTY=0#")
+        with self.assertRaises(Empty):
+            self.frames.get(timeout=.7)
 
     def test_invalid_input_and_unconfigured(self):
         for value in (-1, 501, 12.5, True, "abc", "10", None):
             with self.subTest(value=value):
                 self.assertEqual(self.api("duty", {"duty": value})[0], 400)
-        self.assertEqual(self.api("duty", {})[0], 400)
+        for body in ({}, [], {"duty": 100, "extra": 1}):
+            self.assertEqual(self.api("duty", body)[0], 400)
+        for old in ("take", "restore", "release", "presence", "leave", "press", "renew"):
+            self.assertEqual(self.api(old, {})[0], 404)
         with self.assertRaises(Empty):
-            self.frames.get(timeout=0.08)
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        control = ManualControl(WinchClient(None,None), None,Path(tmp.name)/'session')
-        self.addCleanup(control.close)
-        httpd = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, winch=control))
-        self.serve(httpd)
-        self.base = f"http://127.0.0.1:{httpd.server_port}/api/winch/"
-        code, state = self.api("take", {"page": "小车控制台"})
+            self.frames.get(timeout=.08)
+        self.start_http(DirectWinch(None, None))
+        code, state = self.api("duty", {"duty": 220})
         self.assertEqual(code, 503)
         self.assertFalse(state["configured"])
 
