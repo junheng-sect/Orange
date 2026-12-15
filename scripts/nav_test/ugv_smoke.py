@@ -26,6 +26,9 @@ def run(client, args):
         else:
             q = route["breaks"][route["labels"].index("Q")]
             legs = [("P → Q", points[:q+1]), ("Q → P", points[q:])]
+    if client.loc_score is not None:
+        note = "（偏低，请确认已重定位）" if client.loc_score < 0.6 else ""
+        print(f"定位匹配度 {client.loc_score:.2f}{note}", flush=True)
     print("前往", goal, flush=True)
     client.send_goal(*goal)
     for label, path in legs:

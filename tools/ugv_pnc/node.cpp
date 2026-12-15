@@ -7,6 +7,8 @@
 #include <nav_msgs/Path.h>
 #include <sensor_msgs/LaserScan.h>
 #include <std_msgs/Empty.h>
+#include <std_msgs/Float32.h>
+#include <std_msgs/Float64MultiArray.h>
 #include <std_msgs/String.h>
 
 namespace {
@@ -31,10 +33,12 @@ class Node {
     ros::Publisher pose_pub=nh.advertise<Stamped>("/ugv/pose",1);
     ros::Publisher odom_pub=nh.advertise<Odom>("/ugv/odom",1);
     ros::Publisher state_pub=nh.advertise<std_msgs::String>("/ugv/state",5);
+    ros::Publisher score_pub=nh.advertise<std_msgs::Float32>("/ugv/loc_score",1,true);
     ros::Publisher cmd_pub=nh.advertise<geometry_msgs::Twist>("/cmd_vel",1);
     ros::Subscriber pose_sub=nh.subscribe("/tracked_pose",1,&Node::pose,this);
     ros::Subscriber odom_sub=nh.subscribe("/raw_odom",1,&Node::odom,this);
     ros::Subscriber scan_sub=nh.subscribe("/scan",1,&Node::scan,this);
+    ros::Subscriber score_sub=nh.subscribe("/local_global_score",1,&Node::score,this);
     ros::Subscriber goal_sub=nh.subscribe("/ugv/goal",1,&Node::goal,this);
     ros::Subscriber path_sub=nh.subscribe("/ugv/path",1,&Node::path,this);
     ros::Subscriber stop_sub=nh.subscribe("/ugv/stop",1,&Node::stop,this);
@@ -42,7 +46,8 @@ class Node {
     Pose car;
     Twist measured;
     Path hits, pending;
-    bool have_pose=false;
+    bool have_pose=false, have_score=false, score_sent=false;
+    float loc_score=-1;
     double scan_time=-1, odom_time=-1, zero_until=0;
 
     void publishState() {
@@ -84,6 +89,11 @@ class Node {
             hits.swap(points);
             scan_time=ros::SteadyTime::now().toSec();
         }
+    }
+    void score(const std_msgs::Float64MultiArray& msg) {
+        if (msg.data.size()<2 || !std::isfinite(msg.data[1])) return;
+        loc_score=static_cast<float>(msg.data[1]);
+        have_score=true;
     }
     void accept(Path points) {
         if (points.empty() || !std::all_of(points.begin(),points.end(),finite)) return;
@@ -140,7 +150,14 @@ public:
             double now=ros::SteadyTime::now().toSec();
             if (before!=control.state) zero_until=now+control.cfg.zero_hold_s;
             if (before=="MOVING" || now<zero_until) command(u);
-            if (tick++%5==0 || before!=control.state) publishState();
+            if (tick%5==0 || before!=control.state) publishState();
+            if (have_score && (!score_sent || tick%50==0)) {
+                std_msgs::Float32 msg;
+                msg.data=loc_score;
+                score_pub.publish(msg);
+                score_sent=true;
+            }
+            ++tick;
             rate.sleep();
         }
         if (control.state=="MOVING") {

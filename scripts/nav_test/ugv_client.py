@@ -1,4 +1,4 @@
-"""M65 六话题客户端。坐标用车端 map，距离用米，yaw 用弧度。"""
+"""M65 七话题客户端。坐标用车端 map，距离用米，yaw 用弧度。"""
 import json
 import math
 import os
@@ -20,7 +20,7 @@ class UGVClient:
         url = "ws://" + host + ("" if ":" in host else ":9090")
         self._ws = websocket.create_connection(url, timeout=5, enable_multithread=True)
         self._ws.settimeout(None)
-        self.pose = self.odom = self.state = None
+        self.pose = self.odom = self.state = self.loc_score = None
         self._rest = None
         self._arrived = self._closed = False
         self._cv = threading.Condition()
@@ -28,7 +28,9 @@ class UGVClient:
                             ("/ugv/path", "nav_msgs/Path"), ("/ugv/stop", "std_msgs/Empty")]:
             self._ws.send(json.dumps(dict(op="advertise", topic=topic, type=kind)))
         for topic, kind in [("/ugv/pose", "geometry_msgs/PoseStamped"),
-                            ("/ugv/odom", "nav_msgs/Odometry"), ("/ugv/state", "std_msgs/String")]:
+                            ("/ugv/odom", "nav_msgs/Odometry"),
+                            ("/ugv/state", "std_msgs/String"),
+                            ("/ugv/loc_score", "std_msgs/Float32")]:
             self._ws.send(json.dumps(dict(op="subscribe", topic=topic, type=kind)))
         self._reader = threading.Thread(target=self._receive, daemon=True)
         self._reader.start()
@@ -62,6 +64,10 @@ class UGVClient:
                         if self.state != "ARRIVED":
                             self._rest = None
                             self._arrived = False
+                    elif topic == "/ugv/loc_score":
+                        val = msg.get("data")
+                        if isinstance(val, (int, float)) and math.isfinite(val):
+                            self.loc_score = float(val)
                     elif topic == "/ugv/odom":
                         self.odom = msg
                         twist = msg["twist"]["twist"]
