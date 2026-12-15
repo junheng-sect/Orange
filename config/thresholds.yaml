@@ -180,12 +180,13 @@ car:
   heartbeat_timeout_s: 0.50    # V4 0135、0306 · M25 任务运行租约
   loop_warn_s: 0.06            # V4 0316 · OrangePNC 控制循环
   scan_timeout_s: 0.25         # V4 0722、0723、0724 · 激光与深度扫描
+  lower_sparse_timeout_s: 0.40 # V4 0723 · M11 下深度短时稀疏宽限（仅计数不停车）
   lower_min_height_m: 0.15     # V4 0724 · 下路空帧复核，base_footprint 高度下界（含）
   lower_max_height_m: 1.10     # V4 0724 · 下路投影高度上界（含）
   lower_range_m: 1.50          # V4 0724 · 整个投影视场内此水平距离及以内有点则拒绝空帧
   lower_half_angle_deg: 20.0   # V4 0724 · 正前方左右各自需要远点覆盖的角度
-  lower_min_bin_points: 100    # V4 0724 · 覆盖区每个扫描角格至少需要的远点数
-  obstacle_hold_s: 2.00        # 清障后再允许人工恢复
+  lower_min_bin_points: 100    # V4 0723、0724 · 覆盖区每个扫描角格至少需要的远点数
+  obstacle_hold_s: 2.00        # V4 0709、0722、0723 · 清障或扫描恢复后自动续跑等待
   obstacle_gap_m: 0.11         # V4 0709 · 制动净空
   stop_wait_s: 12.0            # V4 0818 · M29 停车复核线程
   action_sync_s: 1.0           # V4 0330、0409、0874 · M27 动作完成后的状态等待

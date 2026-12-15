@@ -11,18 +11,19 @@ int main() {
     Interlock guard;
     Stamp stamp;
     double now,x,v,obs;
-    bool resume,scan,heartbeat;
+    bool scan,heartbeat;
     Twist cmd;
-    while (std::cin>>now>>x>>v>>obs>>resume>>scan>>heartbeat) {
+    while (std::cin>>now>>x>>v>>obs>>scan>>heartbeat) {
         Pose p{x,0,0};
         if (scan) stamp.update(10+now,10+now,now);
         if (heartbeat) guard.heartbeat=now;
         std::vector<Pose> cloud;
         if (obs>0) cloud.push_back({obs,0,0});
         double gap=brakeClearance(grid,cloud,p,{v,0},cmd);
-        // V3 holds on missing scans and latches a lost command stream.
+        // Hold on obstacle or missing scans, auto-resume after obstacle_hold clear; latch lost heartbeat.
         bool obstacle=!stamp.fresh(now) || blocked(ctl.path,ctl.s,p,cloud) || gap<=obstacle_gap;
-        if (guard.stop(now,gap<0,obstacle,resume)) {
+        bool stationary=std::abs(v)<=rest_speed;
+        if (guard.stop(now,gap<0,obstacle,stationary)) {
             cmd={};
             ctl.pause();
         } else {

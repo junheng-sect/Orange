@@ -505,3 +505,39 @@ class TestOrangePath(unittest.TestCase):
         self.assertIn('readlink', command(self.key, 'release'))
         with self.assertRaises(ValueError):
             command('bad', 'release')
+        self.assertIn(wire.PREVIOUS_V4_VERSION, command(self.key, 'release', wire.PREVIOUS_V4_VERSION))
+        with self.assertRaises(ValueError):
+            command(self.key, 'lower', wire.PREVIOUS_V4_VERSION, 'a'*64)
+
+    def test_count_only_warnings_and_auto_resume_state_events(self):
+        self.link.sent = True
+        self.link.track_phase = 'track_lap'
+        self.link.leg = dict(name='PQ')
+        self.link.orange.sid = self.key + '-1'
+        base = dict(id=self.link.orange.sid, thresholds_sha256=wire.DIGEST, drive=True, laser_only=False,
+                    sensor_mode='lower', ready='', floor_ok=True, map_ok=True, walls_ok=True, stopped=False,
+                    min_gap_m=0.45, max_ms=3.0, stamp=100.)
+        self.link.observe(wire.STATUS, dict(data=json.dumps(dict(
+            base, seq=10, state='TRACKING', reason='',
+            lower_depth=dict(fresh=True, sparse_count=2, sparse_min_bin_points=94, sparse_grace=True),
+            scan_warns=dict(bad_ranges=3, scan_tf=1),
+            settle_overdue=True, settle_elapsed_s=11.2,
+        ))), 10.0)
+        self.link.observe(wire.STATUS, dict(data=json.dumps(dict(
+            base, seq=11, state='HELD', reason='obstacle', hold_count=1, auto_resume_count=0,
+            trigger=dict(reason='obstacle', metric='brake_gap', actual=0.09, limit=0.11, stamp=101.),
+        ))), 10.2)
+        self.link.observe(wire.STATUS, dict(data=json.dumps(dict(
+            base, seq=12, state='TRACKING', reason='', hold_count=1, auto_resume_count=1,
+        ))), 12.5)
+        warns = {(w['code'], w.get('cause', '')): w for w in self.link.report['warnings']}
+        self.assertEqual(warns[('0723', 'sparse_cloud')]['count'], 2)
+        self.assertEqual(warns[('0723', 'sparse_cloud')]['peak'], 94)
+        self.assertEqual(warns[('0724', 'bad_ranges')]['count'], 3)
+        self.assertEqual(warns[('0725', 'scan_tf')]['count'], 1)
+        self.assertEqual(warns[('0877', '')]['count'], 1)
+        self.assertAlmostEqual(warns[('0709', 'obstacle')]['peak'], 0.09)
+        kinds = [e['kind'] for e in self.link.report.get('state_events', [])]
+        self.assertEqual(kinds, ['hold', 'resume'])
+        self.assertIn('duration_s', self.link.report['state_events'][0])
+        self.assertNotIn('pnc_fault', self.link.report)

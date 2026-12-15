@@ -56,14 +56,18 @@ inline double brakeClearance(const Grid& grid, const std::vector<Pose>& obs, Pos
     }
     return min_gap;
 }
-inline bool blocked(const Path& path, double s, Pose pose, const std::vector<Pose>& obs) {
+inline double pathClearance(const Path& path, double s, Pose pose, const std::vector<Pose>& obs) {
     Pose a=pose;
+    double gap=100.;
     for (size_t i=path.edge(s)+1;i<path.p.size();++i) {
         Pose b=path.p[i];
-        if (clearance(obs,a,b)<=obstacle_gap) return true;
+        gap=std::min(gap,clearance(obs,a,b));
         a=b;
     }
-    return false;
+    return gap;
+}
+inline bool blocked(const Path& path, double s, Pose pose, const std::vector<Pose>& obs) {
+    return pathClearance(path,s,pose,obs)<=obstacle_gap;
 }
 // Driver feedback on /navi_cmd_vel can decay by halves after a zero command.
 // Match both components to the same recent command, never just a speed range.

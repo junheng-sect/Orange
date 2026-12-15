@@ -1,6 +1,6 @@
 """Reusable M65 map-frame link and motion safety checks for the resident car_motion node."""
 from orange_gates import LIMITS, DIGEST
-from orange_gates.events import ClearanceStop, WarnTracker, fault_event, format_warning
+from orange_gates.events import ClearanceStop, WarnTracker, fault_event, format_warning, measurement, record_state
 from orange_gates.policy import PNC_FAULTS, PNC_HOLDS
 import json
 import logging
@@ -647,8 +647,21 @@ class M65Link:
                     if (m.get('id') == self.orange.sid and m.get('state') == 'FAULT'
                             and why in PNC_FAULTS and 'pnc_fault' not in self.report):
                         code, source = PNC_FAULTS[why]
-                        self.report['pnc_fault'] = fault_event(code, 'OrangePNC ' + why,
-                                                               'car_motion', source, None)
+                        sample = m.get('trigger') if isinstance(m.get('trigger'), dict) else {}
+                        if sample.get('reason') != why:
+                            sample = {}
+                        key = sample.get('metric')
+                        labels = {'path_gap': '剩余路径净距', 'brake_gap': '制动净距', 'scan_0_gap': '主激光帧龄',
+                                  'scan_1_gap': '下深度有效帧龄', 'settle_elapsed': '对准耗时'}
+                        metrics = []
+                        if key in labels:
+                            dist = key in ('path_gap', 'brake_gap')
+                            metrics.append(measurement(key, labels[key], sample.get('actual'), sample.get('limit'),
+                                                       'm' if dist else 's', minimum=dist))
+                        event = fault_event(code, 'OrangePNC ' + why, 'car_motion', source, None, metrics)
+                        if sample:
+                            event['trigger'] = sample
+                        self.report['pnc_fault'] = event
                     if m.get('id') == self.orange.sid:
                         count = m.get('loop_warn_count', 0)
                         if type(count) is int and count > self.leg.get('loop_warn_count', 0):
@@ -662,8 +675,32 @@ class M65Link:
                         if m.get('motion_overdue') is True:
                             self.warn('0817', 'OrangePNC 行车等待超时', source='M24', metric='leg_elapsed_s',
                                       actual=m.get('leg_elapsed_s'), limit=LIMITS['car']['move_timeout_s'], unit='s')
-                        if isinstance(m.get('lower_depth'), dict):
-                            self.leg['lower_depth'] = m['lower_depth']
+                        if m.get('settle_overdue') is True:
+                            self.warn('0877', '车端到站对准超时（继续对准，仅计数）', source='M24',
+                                      metric='settle_elapsed', actual=m.get('settle_elapsed_s'),
+                                      limit=LIMITS['follow']['park_timeout_s'], unit='s')
+                        lower_depth = m.get('lower_depth')
+                        if isinstance(lower_depth, dict):
+                            self.leg['lower_depth'] = lower_depth
+                            sparse = lower_depth.get('sparse_count', 0)
+                            if type(sparse) is int and sparse > self.leg.get('lower_sparse_count', 0):
+                                self.warn('0723', '下深度空扫描覆盖稀疏（宽限内仅计数）', source='M11',
+                                          metric='lower_min_bin_points',
+                                          actual=lower_depth.get('sparse_min_bin_points'),
+                                          limit=LIMITS['car']['lower_min_bin_points'], unit='点',
+                                          minimum=True, cause='sparse_cloud',
+                                          occurrences=sparse - self.leg.get('lower_sparse_count', 0))
+                                self.leg['lower_sparse_count'] = sparse
+                        scan_warns = m.get('scan_warns')
+                        if isinstance(scan_warns, dict):
+                            prev_warns = self.leg.setdefault('scan_warns', {})
+                            for sw_why, sw_count in scan_warns.items():
+                                if type(sw_count) is int and sw_count > prev_warns.get(sw_why, 0):
+                                    sw_code = PNC_HOLDS.get(sw_why, '0724')
+                                    self.warn(sw_code, '车端单帧扫描异常已丢弃（仅计数）', source='M11',
+                                              metric='scan_status', cause=sw_why,
+                                              occurrences=sw_count - prev_warns.get(sw_why, 0))
+                                    prev_warns[sw_why] = sw_count
                         scan_limit = LIMITS['car']['scan_timeout_s']
                         for i, age in enumerate(m.get('scan_gap_s') or []):
                             if type(age) in (int, float) and age > scan_limit:
@@ -675,18 +712,56 @@ class M65Link:
                             self.warn('0125', '小车定位更新间隔异常', source='L02', metric='pose_gap',
                                       actual=gap, limit=LIMITS['localization']['odom_warn_s'], unit='s')
                         if m.get('state') == 'HELD' and self.orange.state != 'HELD':
+                            sample = m.get('trigger') if isinstance(m.get('trigger'), dict) else {}
+                            if sample.get('reason') != why:
+                                sample = {}
                             code = PNC_HOLDS.get(why)
                             if code == '0877':
-                                self.warn(code, '车端到站对准超时，等待复核', source='M24',
+                                self.warn(code, '车端到站对准超时', source='M24',
                                           metric='settle_elapsed', actual=m.get('settle_elapsed_s'),
                                           limit=LIMITS['follow']['park_timeout_s'], unit='s')
                             elif code == '0709':
-                                # The minimum over the entire leg is not a trigger measurement.
-                                self.warn(code, 'OrangePNC 障碍停等', source='M10', metric='obstacle',
+                                actual_gap = sample.get('actual')
+                                metric_name = sample.get('metric') or 'obstacle'
+                                self.warn(code, 'OrangePNC 遇障自动停等', source='M10', metric=metric_name,
+                                          actual=actual_gap,
+                                          limit=LIMITS['car']['obstacle_gap_m'] if actual_gap is not None else None,
+                                          unit='m' if actual_gap is not None else '',
+                                          minimum=actual_gap is not None,
                                           cause=why, detail=dict(leg_min_gap_m=m.get('min_gap_m')))
                             elif code:
-                                self.warn(code, '车端避障数据异常，停等复核', source='M11',
-                                          metric='scan_status', cause=why, actual=why)
+                                actual_val = sample.get('actual')
+                                limit_val = sample.get('limit')
+                                self.warn(code, '车端避障数据过期，自动停等恢复', source='M11',
+                                          metric=sample.get('metric') or 'scan_status', cause=why,
+                                          actual=actual_val if actual_val is not None else why,
+                                          limit=limit_val, unit='s' if actual_val is not None else '')
+                            now_wall = time.time()
+                            self._held_since = now_wall
+                            self._held_reason = str(why or 'obstacle')
+                            extra = dict(kind='hold', cause=self._held_reason, leg=self.leg.get('name', ''))
+                            if sample:
+                                extra['trigger'] = sample
+                            record_state(self.report, 'M28', 'OrangePNC 停等：' + self._held_reason,
+                                         self.track_phase or 'motion', now_wall, **extra)
+                        elif m.get('state') == 'TRACKING' and self.orange.state == 'HELD':
+                            now_wall = time.time()
+                            elapsed = round(max(0., now_wall - self._held_since), 3) if getattr(self, '_held_since', None) else None
+                            for ev in reversed(self.report.get('state_events') or []):
+                                if ev.get('kind') == 'hold' and 'duration_s' not in ev:
+                                    ev['last_wall'] = now_wall
+                                    if elapsed is not None:
+                                        ev['duration_s'] = elapsed
+                                    break
+                            auto_resumes = m.get('auto_resume_count', 0)
+                            if type(auto_resumes) is int and auto_resumes > self.leg.get('auto_resume_count', 0):
+                                record_state(self.report, 'M28', '清障或扫描恢复满 2 s，OrangePNC 自动续跑',
+                                             self.track_phase or 'motion', now_wall, kind='resume',
+                                             cause=getattr(self, '_held_reason', ''), leg=self.leg.get('name', ''),
+                                             hold_duration_s=elapsed)
+                                self.leg['auto_resume_count'] = auto_resumes
+                            self._held_since = None
+                            self._held_reason = ''
                         if why == 'no_heartbeat':
                             self.warn('0330', 'OrangePNC 首次应答超时，禁止起步', source='M27', metric='first_ack',
                                       actual=m.get('leg_elapsed_s'), limit=LIMITS['car']['action_sync_s'], unit='s')
@@ -1152,6 +1227,10 @@ class M65Link:
             clearance(self.route_progress.remaining(p), self.get(GRID), self.get(SCAN, SCAN_GAP), p,
                       record=self.report)
             self._send(dict(op='publish', topic=orange_path.RESUME, msg=dict(data=session.sid)))
+            record_state(self.report, 'D14', '人工确认并请求恢复 OrangePNC 停等',
+                         self.track_phase or 'motion', time.time(), kind='manual',
+                         action='resume_path', cause=str(item.get('reason') or ''),
+                         leg=self.leg.get('name', '') if isinstance(self.leg, dict) else '')
 
     def _send_fixed_command(self, guard, topic, msg):
         """Start a new command without releasing the route lease or watchdog."""

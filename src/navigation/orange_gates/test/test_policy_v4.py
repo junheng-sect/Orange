@@ -87,6 +87,19 @@ class V4ContractTests(unittest.TestCase):
         self.assertEqual([e['count'] for e in summary['state_events']], [2, 1, 1])
         self.assertTrue(all('code' not in e and 'level' not in e for e in journal['state_events']))
 
+    def test_stage_hold_and_resume_state_events_surface_in_summary(self):
+        stage = {}
+        record_state(stage, 'M28', 'OrangePNC 停等：obstacle', 'track_lap', 10., kind='hold', cause='obstacle')
+        record_state(stage, 'M28', '清障满 2 s 自动续跑', 'track_lap', 12.5, kind='resume', cause='obstacle', hold_duration_s=2.5)
+        record_state(stage, 'D14', '人工确认恢复', 'track_lap', 13., kind='manual', action='resume_path')
+        journal = dict(error_policy_version=4, end='SUCCEEDED', warnings=[], stages=[stage])
+        summary = build_fault_summary(journal)
+        self.assertFalse(summary['errors'])
+        self.assertFalse(summary['clean'])
+        self.assertEqual([e['kind'] for e in summary['state_events']], ['hold', 'resume', 'manual'])
+        self.assertEqual(len(summary['manual_events']), 1)
+        self.assertEqual(summary['manual_events'][0]['action'], 'resume_path')
+
     def test_no_ambiguous_aggregation(self):
         tracker = WarnTracker()
         for cause in ('scan_geometry', 'bad_ranges', 'bad_ranges'):

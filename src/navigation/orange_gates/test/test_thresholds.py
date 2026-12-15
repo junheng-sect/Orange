@@ -37,6 +37,10 @@ class LimitsTest(unittest.TestCase):
                 path.write_text(SOURCE.read_text().replace('max_retries: 3', bad))
                 with self.assertRaises((KeyError, ValueError)):
                     load(path)
+            for bad in ['lower_sparse_timeout_s: 0.25', 'lower_sparse_timeout_s: 0.60']:
+                path.write_text(SOURCE.read_text().replace('lower_sparse_timeout_s: 0.40', bad))
+                with self.assertRaises(ValueError):
+                    load(path)
 
     def test_throttled_prints_preserve_event_counts(self):
         tracker = WarnTracker()

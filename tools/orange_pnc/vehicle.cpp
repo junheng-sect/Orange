@@ -24,6 +24,7 @@
 #include <fstream>
 #include <deque>
 #include <iomanip>
+#include <map>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -155,9 +156,27 @@ struct Vehicle {
     Interlock lock;
     LoopStats loops;
     double settle_elapsed=0;
+    bool settle_overdue=false;
+    uint64_t hold_count=0, auto_resume_count=0;
+    std::map<std::string, uint64_t> scan_warns;
+    Json::Value trigger;
     long seq=0,ack=-1,reflections=0;
     std::string conflict_node;
     bool running() const { return state=="TRACKING" || state=="HELD" || state=="PENDING"; }
+    void noteScanWarn(const char* why) {
+        if (running()) ++scan_warns[why];
+    }
+    void recordTrigger(const std::string& why, const char* metric=nullptr, double actual=0, double limit=0) {
+        trigger=Json::Value();
+        trigger["stamp"]=ros::Time::now().toSec();
+        trigger["reason"]=why;
+        if (metric) {
+            trigger["metric"]=metric;
+            trigger["actual"]=actual;
+            trigger["limit"]=limit;
+        }
+        if (why=="camera_scan") trigger["lower_state"]=lower.detail;
+    }
     template<class T,class F> void sub(const std::string& topic,F fn) {
         subs.push_back(nh.subscribe<T>(topic,3,boost::function<void(const typename T::ConstPtr&)>(
             [this,fn](const typename T::ConstPtr& m) {
@@ -166,15 +185,19 @@ struct Vehicle {
     }
     void finish(std::string result,std::string why) {
         if (running() && drive) out.zero();
+        if ((result=="FAULT" || result=="REJECTED") && trigger.isNull()) recordTrigger(why);
         state=result; reason=why; cmd={}; terminal_at=now(); last_status=-1;
     }
-    void holdForReview(const std::string& why) {
+    void holdForReview(const std::string& why, const char* metric=nullptr, double actual=0, double limit=0) {
         if (state!="TRACKING" && state!="HELD") { abort(why); return; }
         if (now()-lock.heartbeat>command_timeout) { abort("heartbeat"); return; }
         if (drive && (out.timed_out || out.publisher.getNumSubscribers()==0)) {
             abort("output_unavailable"); return;
         }
-        if (why=="settling_timeout") settle_elapsed=now()-ctl->since;
+        if (state!="HELD") {
+            ++hold_count;
+            recordTrigger(why,metric,actual,limit);
+        }
         state="HELD"; reason=why; resume=false; lock.hold(); ctl->pause(); cmd={};
         if (drive) out.zero();
     }
@@ -229,25 +252,25 @@ struct Vehicle {
     void scan(const Laser& m,int i) {
         auto source=frame(m.header.frame_id);
         if (i==0 && (source!="scan" || m.ranges.size()<360 ||
-            std::abs(m.angle_increment)*m.ranges.size()<6.1)) {holdForReview("scan_geometry"); return;}
-        auto refuse=[&](const char* why) {
-            if (i==1) lower.reject(why);
-            holdForReview(why);
+            std::abs(m.angle_increment)*m.ranges.size()<6.1)) {noteScanWarn("scan_geometry"); return;}
+        auto dropFrame=[&](const char* why) {
+            if (i==1) { ++lower.rejected; lower.last_failure=why; }
+            noteScanWarn(why);
         };
         tf2::Transform tr;
         if (i==1) {
             if (source!="base_footprint" || !LowerProjection::geometry(m.ranges.size(),m.angle_min,
-                        m.angle_max,m.angle_increment)) { refuse("scan_geometry"); return; }
+                        m.angle_max,m.angle_increment)) { dropFrame("scan_geometry"); return; }
             tr.setIdentity();
         } else {
             try { tf2::fromMsg(tf.lookupTransform("base_footprint",source,ros::Time(0)).transform,tr); }
-            catch(const tf2::TransformException&) { refuse("scan_tf"); return; }
+            catch(const tf2::TransformException&) { dropFrame("scan_tf"); return; }
         }
         if (!poses.fresh(now(),pose_timeout) || !(m.range_min>=0 && m.range_max>m.range_min)) {
-            refuse("scan_pose"); return;
+            dropFrame("scan_pose"); return;
         }
         if (i==1 && !LowerProjection::validRanges(m.ranges,m.range_min,m.range_max)) {
-            refuse("bad_ranges"); return;
+            dropFrame("bad_ranges"); return;
         }
         std::vector<Pose> hit;
         const double c=std::cos(pos.yaw),s=std::sin(pos.yaw);
@@ -263,11 +286,11 @@ struct Vehicle {
         if (i==1) {
             const auto result=lower.scan(scans[1],m.header.stamp.toNSec(),
                                          ros::Time::now().toNSec(),now(),count!=0);
-            if (result==LowerResult::invalid) holdForReview("bad_ranges");
+            if (result==LowerResult::invalid) { lower.invalid=false; noteScanWarn("bad_ranges"); }
             else if (result==LowerResult::hit) clouds[1].swap(hit);
             return;
         }
-        if (count<100) { holdForReview("bad_ranges"); return; }
+        if (count<size_t(scan_min_points)) { noteScanWarn("bad_ranges"); return; }
         if (scans[i].update(m.header.stamp.toSec(),ros::Time::now().toSec(),now())) clouds[i].swap(hit);
     }
     std::string ready() const {
@@ -281,7 +304,7 @@ struct Vehicle {
         if (!walls_ok) return "walls_unverified";
         if (!poses.fresh(t,pose_timeout) || !odoms.fresh(t,pose_timeout)) return "pose_timeout";
         if (!scans[0].fresh(t)) return "stale_sensor";
-        if (!lowerReady(laser_only,lower.required,lower.invalid,scans[1],t)) return "camera_scan";
+        if (!lower.ready(laser_only,scans[1],t,state=="TRACKING")) return "camera_scan";
         if (!valid(pos) || !std::isfinite(velocity.v+velocity.w) || std::abs(velocity.v)>.20 ||
             std::abs(velocity.w)>.55 || velocity.v<-.035) return "unexpected_velocity";
         if (drive && (out.timed_out || out.publisher.getNumSubscribers()==0)) return "output_unavailable";
@@ -294,6 +317,9 @@ struct Vehicle {
         if (sid.size()>96 || sid.find(key+"-")!=0 || used.count(sid)) return;
         id=sid; used.insert(id); ctl.reset(); state="PENDING"; reason=""; sent=now();
         lock={}; loops={}; last_tick=sent; resume=false; ack=-1; min_gap=100;
+        settle_elapsed=0; settle_overdue=false; hold_count=0; auto_resume_count=0;
+        scan_warns.clear(); trigger=Json::Value();
+        lower.sparse_count=0; lower.sparse_min=0; lower.sparse_at=-1;
         std::string why=ready();
         if (!why.empty()) {finish("REJECTED",why); return;}
         if (rest_at<0 || sent-rest_at<stopped_s || sent-terminal_at<1.1) {finish("REJECTED","not_at_rest");return;}
@@ -339,9 +365,12 @@ struct Vehicle {
         if (last_tick>0 && (running() || !drive) && loops.observe(tick-last_tick)) abort("control_overrun");
         last_tick=tick;
         camera.collect(lower);
-        const auto result=lower.poll(scans[1],ros::Time::now().toNSec(),tick);
+        const auto result=lower.poll(scans[1],ros::Time::now().toNSec(),tick,state=="TRACKING");
         if (result==LowerResult::empty) clouds[1].clear();
-        else if (result==LowerResult::invalid) holdForReview("bad_ranges");
+        else if (result==LowerResult::invalid) {
+            lower.invalid=false;
+            noteScanWarn(std::string(lower.detail)=="cloud_tf" ? "scan_tf" : "bad_ranges");
+        }
         if (std::abs(velocity.v)>rest_speed || std::abs(velocity.w)>rest_rate || !odoms.fresh(tick,pose_timeout) ||
             !poses.fresh(tick,pose_timeout) || dist(pos,rest_pose)>rest_pose_m || std::abs(wrap(pos.yaw-rest_pose.yaw))>rest_yaw_deg*pi/180.)
             rest_at=-1;
@@ -355,7 +384,15 @@ struct Vehicle {
         }
         if (running()) {
             std::string why=ready();
-            if ((why=="stale_sensor" || why=="camera_scan") && state!="PENDING") holdForReview(why);
+            if ((why=="stale_sensor" || why=="camera_scan") && state!="PENDING") {
+                if (why=="stale_sensor" && scans[0].rx>=0)
+                    holdForReview(why,"scan_0_gap",tick-scans[0].rx,scan_timeout);
+                else if (why=="camera_scan" && scans[1].rx>=0)
+                    holdForReview(why,"scan_1_gap",tick-scans[1].rx,
+                                  lower.sparse_at>=0 ? lower_sparse_timeout : scan_timeout);
+                else
+                    holdForReview(why);
+            }
             else if (!why.empty()) abort(why);
             else if (state=="PENDING" && lock.heartbeat<0) {
                 if (tick-sent>first_ack) finish("REJECTED","no_heartbeat");
@@ -367,7 +404,17 @@ struct Vehicle {
         if (tick-last_status>=.049) {
             Json::Value j;
             j["thresholds_sha256"]=thresholds_sha256;
-            if (reason=="settling_timeout") j["settle_elapsed_s"]=settle_elapsed;
+            if (!trigger.isNull()) j["trigger"]=trigger;
+            j["hold_count"]=Json::UInt64(hold_count);
+            j["auto_resume_count"]=Json::UInt64(auto_resume_count);
+            if (!scan_warns.empty()) {
+                auto& sw=j["scan_warns"];
+                for (const auto& kv : scan_warns) sw[kv.first]=Json::UInt64(kv.second);
+            }
+            if (settle_overdue) {
+                j["settle_overdue"]=true;
+                j["settle_elapsed_s"]=settle_elapsed;
+            }
             j["loop_warn_count"]=loops.count; j["loop_peak_s"]=loops.peak;
             j["loop_duration_s"]=loops.duration;
             if (poses.rx>=0) j["pose_gap_s"]=tick-poses.rx;
@@ -382,6 +429,9 @@ struct Vehicle {
             d["rejected"]=Json::UInt64(lower.rejected); d["missed"]=Json::UInt64(lower.missed);
             d["pending"]=unsigned(lower.waiting.size()); d["drops"]=camera.drops();
             d["min_bin_points"]=lower.minimum;
+            d["sparse_count"]=Json::UInt64(lower.sparse_count);
+            if (lower.sparse_count) d["sparse_min_bin_points"]=lower.sparse_min;
+            d["sparse_grace"]=state=="TRACKING" && lower.grace(scans[1],tick);
             d["cloud_ms"]=lower.cloud_ms; d["peak_ms"]=lower.peak_ms;
             d["fresh"]=!lower.invalid && scans[1].fresh(tick);
             j["id"]=id; j["state"]=state; j["reason"]=reason; j["ready"]=ready();
@@ -400,27 +450,44 @@ struct Vehicle {
         if (tick-lock.heartbeat>command_timeout) { abort("heartbeat"); return; }
         std::vector<Pose> obs;
         for (const auto& cloud:clouds) obs.insert(obs.end(),cloud.begin(),cloud.end());
-        bool obstacle=blocked(ctl->path,ctl->s,pos,obs);
+        double path_gap=pathClearance(ctl->path,ctl->s,pos,obs);
         double gap=brakeClearance(grid,obs,pos,velocity,cmd);
         min_gap=std::min(min_gap,gap);
-        if (gap<0) { abort("brake_map"); return; }
-        if (state=="TRACKING" && ctl->since>=0 && tick-ctl->since>settle_timeout) {
-            // Do not keep commanding a turn indefinitely. Leave recovery to the operator.
-            holdForReview("settling_timeout");
-            return;
+        if (gap<0) {
+            if (gap!=-1.) recordTrigger("brake_map","brake_gap",gap,0.);
+            abort("brake_map"); return;
         }
-        bool release=resume && rest_at>=0 && tick-rest_at>=stopped_s;
+        if (state=="TRACKING" && ctl->since>=0 && tick-ctl->since>settle_timeout) {
+            settle_overdue=true;
+            settle_elapsed=tick-ctl->since;
+        }
+        bool obstacle=path_gap<=obstacle_gap || gap<=obstacle_gap;
+        bool release=rest_at>=0 && tick-rest_at>=stopped_s;
         resume=false;
-        if (lock.stop(tick,false,obstacle || gap<=obstacle_gap,release)) {
+        if (lock.stop(tick,false,obstacle,release)) {
+            if (state!="HELD") {
+                ++hold_count;
+                if (gap<=path_gap) recordTrigger("obstacle","brake_gap",gap,obstacle_gap);
+                else recordTrigger("obstacle","path_gap",path_gap,obstacle_gap);
+            }
             state="HELD"; if (reason.empty()) reason="obstacle"; ctl->pause(); cmd={};
         } else {
+            if (state=="HELD") {
+                ++auto_resume_count;
+                trigger=Json::Value();
+            }
             state="TRACKING"; reason="";
             cmd=ctl->step(tick,pos,velocity);
             if (ctl->phase==Phase::fault) {abort(ctl->fault);return;}
             if (ctl->phase==Phase::arrived && rest_at>=0 && tick-rest_at>=stopped_s) {
                 finish("ARRIVED",""); return;
             }
-            if (brakeClearance(grid,obs,pos,velocity,cmd)<=obstacle_gap) {
+            double next_gap=brakeClearance(grid,obs,pos,velocity,cmd);
+            if (next_gap<=obstacle_gap) {
+                if (state!="HELD") {
+                    ++hold_count;
+                    recordTrigger("obstacle","brake_gap",next_gap,obstacle_gap);
+                }
                 lock.hold(); ctl->pause(); state="HELD"; reason="obstacle"; cmd={};
             }
         }

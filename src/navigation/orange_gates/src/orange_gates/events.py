@@ -121,16 +121,17 @@ class WarnTracker:
             return [dict(event) for event in self._events.values()]
 
 
-def record_state(flight, source, message, phase, wall, **extra):
+def record_state(flight, source, message, phase, wall, *, kind=None, **extra):
     """Record lifecycle evidence outside the fault registry."""
     if flight is None:
         return
-    kind = ('manual' if source in ('D14', 'J17') else
-            'retry' if source == 'S09' else 'waiting')
+    if kind is None:
+        kind = ('manual' if source in ('D14', 'J17') else
+                'retry' if source == 'S09' else 'waiting')
     events = flight.setdefault('state_events', [])
     if kind == 'waiting':
         for old in reversed(events):
-            if (old['source'], old['phase']) == (source, phase):
+            if old.get('kind') == 'waiting' and (old['source'], old['phase']) == (source, phase):
                 old.update(last_wall=wall, count=old['count'] + 1, last_message=str(message), **extra)
                 return
     events.append(dict(kind=kind, source=source, phase=phase, first_wall=wall,
@@ -345,13 +346,27 @@ def build_fault_summary(flight):
     warnings.sort(key=lambda e: e['code'])
     manual = [e for e in infos if e['code'] == 'I02']
     retries = sum(e['count'] for e in infos if e['code'] == 'I03')
-    states = _rows(flight.get('state_events')) if current else []
+    states = []
     if current:
+        seen_states = set()
+        sources = [_rows(flight.get('state_events'))]
+        for group in ('stages', 'm65', 'approach'):
+            for report in _rows(flight.get(group)):
+                sources.append(_rows(report.get('state_events')))
+        for items in sources:
+            for item in items:
+                key = (item.get('kind'), item.get('source'), item.get('phase'),
+                       item.get('first_wall'), item.get('first_message'))
+                if key not in seen_states:
+                    seen_states.add(key)
+                    states.append(item)
         manual = [e for e in states if e.get('kind') == 'manual']
         retries = max(len(attempts) - 1, sum(e.get('count', 1) for e in states if e.get('kind') == 'retry'))
+    holds = [e for e in states if e.get('kind') == 'hold']
     complete = isinstance(flight.get('warnings'), list) and end == 'SUCCEEDED'
-    clean = complete and not (errors or warnings or first or handover or reason)
+    clean = complete and not (errors or warnings or first or handover or reason or holds or manual)
     conclusion = ('本趟无运行期故障或告警（精度表现见离线分析）' if clean else
+                  '本趟中途曾发生停等或人工恢复，请核对 state_events 详情' if not errors and not warnings and (holds or manual) else
                   '未记录结构化故障或告警，请结合任务终态和原始记录核对' if not errors and not warnings else '')
     # A gateway or executor callback may supply the only phase in legacy runners.
     first_phase = first.get('phase') if isinstance(first, dict) else ''

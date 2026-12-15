@@ -477,4 +477,7 @@ def run_car_only(args):
             log['end_wall'] = time.time()
             log['warnings'] = warnings.summary() + [item for stage in log['stages'] for item in stage.get('warnings', [])]
             log['fault_summary'] = build_fault_summary(log)
-            (out / 'car_track.json').write_text(json.dumps(log, ensure_ascii=False, allow_nan=False))
+            try:
+                (out / 'car_track.json').write_text(json.dumps(log, ensure_ascii=False, allow_nan=False))
+            except (OSError, TypeError, ValueError) as exc:
+                warn('1005', '空车记录保存失败，' + str(exc), source='O07', metric='car_track_save')

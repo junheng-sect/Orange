@@ -57,7 +57,7 @@ struct LowerProof {
     double ms=0;
 };
 
-enum class LowerResult { pending, hit, empty, invalid };
+enum class LowerResult { pending, hit, empty, sparse, invalid };
 
 // Owned by the control thread. Only summaries cross threads. The nanosecond
 // source stamp, never completion time, decides which scan can be cleared.
@@ -68,6 +68,18 @@ struct LowerDepth {
     std::deque<LowerProof> proofs;
     uint64_t seen=0, completed=0, verified=0, rejected=0, missed=0;
     bool required=false, invalid=false;
+    // Only a timely exact pair can bridge a short sparse_cloud dip while tracking.
+    double sparse_at=-1;
+    uint64_t sparse_count=0;
+    unsigned sparse_min=0;
+    bool grace(const Stamp& valid, double tick) const {
+        return !invalid && sparse_at>=0 && tick>=sparse_at && tick-sparse_at<=scan_timeout
+               && valid.fresh(tick,lower_sparse_timeout);
+    }
+    bool ready(bool laser_only, const Stamp& valid, double tick, bool tracking) const {
+        return lowerReady(laser_only,required,invalid,valid,tick)
+            || (tracking && grace(valid,tick));
+    }
     unsigned minimum=0;
     double cloud_ms=0, peak_ms=0;
     const char* detail="absent";
@@ -77,6 +89,7 @@ struct LowerDepth {
         return ns && wall>=ns && wall-ns<=uint64_t(std::llround(scan_timeout*1e9));
     }
     LowerResult reject(const char* why) {
+        sparse_at=-1;
         ++rejected;
         required=invalid=true;
         detail=last_failure=why;
@@ -85,6 +98,7 @@ struct LowerDepth {
         return LowerResult::invalid;
     }
     void miss(const char* why) {
+        sparse_at=-1;
         ++missed;
         last_failure=why;
         waiting.pop_front();
@@ -98,6 +112,7 @@ struct LowerDepth {
     LowerResult accept(Stamp& stamp, Sample sample, LowerResult result) {
         completed=sample.ns;
         stamp={sample.ns*1e-9,sample.acquired};
+        sparse_at=-1;
         invalid=false;
         detail=result==LowerResult::empty ? "verified_empty" : "hit";
         if (result==LowerResult::empty) ++verified;
@@ -118,7 +133,7 @@ struct LowerDepth {
         detail="pairing";
         return LowerResult::pending;
     }
-    LowerResult poll(Stamp& stamp, uint64_t wall, double tick) {
+    LowerResult poll(Stamp& stamp, uint64_t wall, double tick, bool tracking=false) {
         while (!proofs.empty() && (proofs.front().ns<=completed ||
                !timely(proofs.front().ns,wall))) proofs.pop_front();
         while (!waiting.empty()) {
@@ -133,6 +148,15 @@ struct LowerDepth {
             proofs.pop_front();
             waiting.pop_front();
             minimum=p.minimum;
+            if (p.failure && tracking && std::string(p.failure)=="sparse_cloud" &&
+                    ready(false,stamp,tick,true)) {
+                completed=s.ns;
+                sparse_at=s.acquired;
+                detail=last_failure=p.failure;
+                sparse_min=sparse_count ? std::min(sparse_min,p.minimum) : p.minimum;
+                ++sparse_count;
+                return LowerResult::sparse;
+            }
             if (p.failure) return reject(p.failure);
             return accept(stamp,s,LowerResult::empty);
         }

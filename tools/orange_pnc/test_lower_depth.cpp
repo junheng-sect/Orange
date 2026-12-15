@@ -102,7 +102,32 @@ void backlog() {
     gate.proof({ns+1000000000,nullptr,160,2.});
     assert(gate.poll(stamp,ns+1000000000,2.)==R::empty && stamp.fresh(2.));
 }
+void sparse() {
+    Stamp stamp;
+    LowerDepth gate;
+    auto pair=[&](unsigned ms, const char* why, bool moving=true) {
+        auto t=ns+ms*1000000ULL;
+        double tick=ms/1000.;
+        assert(gate.scan(stamp,t,t,tick,false)==R::pending);
+        gate.proof({t,why,why ? 94u : 222u,1.});
+        return gate.poll(stamp,t,tick,moving);
+    };
+    assert(pair(0,nullptr)==R::empty);
+    assert(pair(100,"sparse_cloud")==R::sparse);
+    assert(stamp.rx==0 && gate.sparse_count==1 && gate.sparse_min==94);
+    assert(gate.ready(false,stamp,.34,true) && !gate.ready(false,stamp,.34,false));
+    assert(!gate.ready(false,stamp,.351,true)); // loss of pairs
+    assert(pair(300,"sparse_cloud")==R::sparse);
+    assert(stamp.rx==0 && gate.ready(false,stamp,.40,true));
+    assert(!gate.ready(false,stamp,.400001,true)); // no renewal
+    assert(pair(350,nullptr)==R::empty && gate.sparse_at<0);
+    assert(pair(450,"sparse_cloud")==R::sparse);
+    assert(pair(460,"near_point")==R::invalid && !gate.ready(false,stamp,.46,true));
+    assert(pair(470,nullptr)==R::empty);
+    assert(pair(480,"sparse_cloud",false)==R::invalid);
+}
 int main() {
+    sparse();
     projection(); pairing(); backlog();
     std::cout<<"Lower camera projection, exact stamp pairing and stalled producer OK\n";
 }

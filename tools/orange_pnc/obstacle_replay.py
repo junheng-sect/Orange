@@ -24,15 +24,13 @@ def run(exe, model, case, path):
             x += actual * 0.02
             v, _ = encoder.update(t, x, 0, 0) or (0, 0)
             obs = 0.95 if case == "obstacle" and 2 <= t < 5 else -1
-            # First request occurs before the clearance interval has elapsed.
-            resume = int(i in (270, 400))
             scan = int(case != "scan_loss" or not 2 <= t < 4)
             heartbeat = int(case != "heartbeat_loss" or not 2 <= t < 4)
             if scan:
                 last_scan = t
             if heartbeat:
                 last_heartbeat = t
-            p.stdin.write(f"{t} {x} {v} {obs} {resume} {scan} {heartbeat}\n")
+            p.stdin.write(f"{t} {x} {v} {obs} {scan} {heartbeat}\n")
             p.stdin.flush()
             cmd, held, latched, s, arrived = map(float, p.stdout.readline().split())
             drive.command(t, cmd, 0)
@@ -41,15 +39,16 @@ def run(exe, model, case, path):
                 stopped = t
             if obs > 0:
                 min_gap = min(min_gap, obs - x - 0.43589)
+            hold_s = LIMITS["car"]["obstacle_hold_s"]
             if case == "obstacle":
-                if 2 <= t < 8:
+                if 2 <= t < 5 + hold_s - 0.01:
                     assert held and not cmd
-                if t >= 8:
+                if t >= 5 + hold_s + 0.05:
                     assert not held
             elif case == "scan_loss":
-                if (t - last_scan > LIMITS["car"]["scan_timeout_s"] or t >= 4) and t < 8:
+                if (t - last_scan > LIMITS["car"]["scan_timeout_s"] or t >= 4) and t < 4 + hold_s - 0.01:
                     assert held and not latched and not cmd
-                if t >= 8:
+                if t >= 4 + hold_s + 0.05:
                     assert not held
             elif t >= 2:
                 expired = t >= 4 or t - last_heartbeat > LIMITS["navigation"]["command_timeout_s"]

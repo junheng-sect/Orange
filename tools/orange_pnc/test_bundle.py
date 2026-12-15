@@ -39,6 +39,9 @@ class BundleTests(unittest.TestCase):
                             ('lower_range', 'lower_range_m'),
                             ('lower_half_angle', 'lower_half_angle_deg'),
                             ('lower_min_bin_points', 'lower_min_bin_points'),
+                            ('lower_sparse_timeout', 'lower_sparse_timeout_s'),
+                            ('scan_min_points', 'scan_min_points'),
+                            ('obstacle_hold', 'obstacle_hold_s'),
                             ('scan_timeout', 'scan_timeout_s')):
             self.assertIn('constexpr double %s = %s;' % (symbol, LIMITS['car'][key]), header)
 

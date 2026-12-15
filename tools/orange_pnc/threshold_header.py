@@ -10,7 +10,9 @@ from orange_gates import DIGEST, LIMITS
 def header():
     car, loc = LIMITS['car'], LIMITS['localization']
     constants = dict(command_timeout=LIMITS['navigation']['command_timeout_s'],
+                     scan_min_points=car['scan_min_points'],
                      loop_warn=car['loop_warn_s'], scan_timeout=car['scan_timeout_s'],
+                     lower_sparse_timeout=car['lower_sparse_timeout_s'],
                      lower_min_height=car['lower_min_height_m'], lower_max_height=car['lower_max_height_m'],
                      lower_range=car['lower_range_m'], lower_half_angle=car['lower_half_angle_deg'],
                      lower_min_bin_points=car['lower_min_bin_points'],
