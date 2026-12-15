@@ -18,6 +18,14 @@ DOC = ROOT / 'doc/错误码与告警速查.md'
 
 
 class V4ContractTests(unittest.TestCase):
+    def test_codes_are_consecutive_within_each_category(self):
+        counts = (41, 9, 38, 12, 8, 16, 30, 82, 14, 15)
+        expected = [f'{category:02d}{index:02d}'
+                    for category, count in enumerate(counts, start=1)
+                    for index in range(1, count + 1)]
+        self.assertEqual(sorted(LEVELS), expected)
+        self.assertEqual((len(ERRORS), len(WARNS)), (73, 192))
+
     def test_every_registered_code_round_trips_with_no_inferred_sources(self):
         for code, level in LEVELS.items():
             with self.subTest(code=code):
@@ -51,15 +59,21 @@ class V4ContractTests(unittest.TestCase):
             node_warnings={'gateway': [dict(code='0703', level='WARN')]}))
         self.assertEqual(current['errors'] + current['warnings'], [])
         self.assertTrue(can_abort('0804'))
-        self.assertFalse(can_abort('0843'))
+        self.assertFalse(can_abort('0842'))
         self.assertEqual(build_fault_summary(dict(error_policy_version=3, warnings=[stale]))['warnings'][0]['name'],
                          '动作执行偏差')
         with self.assertRaises(ValueError):
             format_warning('0804', 'wrong level')
         with self.assertRaises(ValueError):
-            fault_event('0843', 'wrong level', 'node', 'F25', 0)
-        self.assertTrue({'0603','0704','0705','0706','0378','0423','0104','0310','0143',
-                         '0897','0898','0719','0761','0762','0763'}.isdisjoint(LEVELS))
+            fault_event('0842', 'wrong level', 'node', 'F25', 0)
+
+    def test_merged_controller_reasons_keep_their_meaning(self):
+        self.assertEqual(PNC_FAULTS['pose_timeout'], ('0102', 'L02'))
+        self.assertEqual(PNC_FAULTS['control_gap'], PNC_FAULTS['control_overrun'])
+        self.assertEqual(PNC_FAULTS['unexpected_velocity'], ('0881', 'G23'))
+        self.assertEqual(PNC_HOLDS['obstacle'], '0709')
+        self.assertEqual(PNC_HOLDS['scan_geometry'], PNC_HOLDS['bad_ranges'])
+        self.assertEqual(WARNS[PNC_HOLDS['bad_ranges']][0], '扫描数据或格式校验失败')
 
     def test_lifecycle_evidence_has_no_fault_level(self):
         journal = dict(end='INTERRUPTED')
@@ -76,7 +90,7 @@ class V4ContractTests(unittest.TestCase):
     def test_no_ambiguous_aggregation(self):
         tracker = WarnTracker()
         for cause in ('scan_geometry', 'bad_ranges', 'bad_ranges'):
-            tracker.record('0754', '停等', source='M11', metric='scan_status', cause=cause)
+            tracker.record('0724', '停等', source='M11', metric='scan_status', cause=cause)
         journal = dict(end='SUCCEEDED')
         update_journal(journal, tracker)
         rows = journal['fault_summary']['warnings']
@@ -84,15 +98,15 @@ class V4ContractTests(unittest.TestCase):
         self.assertEqual(journal['warn_count'], 3)
 
     def test_refusals_use_machine_tag_not_free_text(self):
-        allowed = ('0365', '0367', '0864')
+        allowed = ('0325', '0326', '0861')
         for code in allowed:
-            self.assertEqual(refusal_code(refusal(code, '拒绝'), allowed, '0864'), code)
-        for text in ('0365', '偏差 0365', '[V3/0365] 拒绝', '[V4/0365', '[V4/0804] 失效'):
-            self.assertEqual(refusal_code(text, allowed, '0864'), '0864')
+            self.assertEqual(refusal_code(refusal(code, '拒绝'), allowed, '0861'), code)
+        for text in ('0325', '偏差 0325', '[V3/0325] 拒绝', '[V4/0325', '[V4/0804] 失效'):
+            self.assertEqual(refusal_code(text, allowed, '0861'), '0861')
 
     def test_clearance_phase_and_evidence(self):
-        for source, stage, code in [('boundary', '', '0713'), ('live', '', '0716'), ('grid', '', '0714'),
-                                    ('grid', 'prepare', '0773'), ('brake_map', '', '0703')]:
+        for source, stage, code in [('boundary', '', '0706'), ('live', '', '0708'), ('grid', '', '0707'),
+                                    ('grid', 'prepare', '0729'), ('brake_map', '', '0703')]:
             for confirmed in (True, False):
                 stop = ClearanceStop('停车', confirmed=confirmed, report=dict(stage=stage, hit=dict(source=source)))
                 evt = clearance_event(stop, 'ROUTE')
@@ -114,6 +128,7 @@ class V4ContractTests(unittest.TestCase):
             for key in re.findall(r'`(\w+\.\w+)`', keys):
                 declared[key].add(code)
         self.assertEqual(documented, dict(LEVELS))
+        self.assertEqual(list(documented), sorted(LEVELS))
         indexed = {}
         for line in SOURCE.read_text(encoding='utf-8').splitlines():
             if re.match(r'^\w+:', line):

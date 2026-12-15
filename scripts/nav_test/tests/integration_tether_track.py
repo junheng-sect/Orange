@@ -370,10 +370,10 @@ def check_scan_stop(fake, car):
         client.navigate(lambda: None, distance=track.LENGTH)
     except ClearanceStop as stop:
         event = clearance_event(stop, 'ROUTE')
-        assert (event['code'], event['source']) == ('0714', 'M10')
+        assert (event['code'], event['source']) == ('0707', 'M10')
         assert stop.confirmed and stop.report['hit']['source'] == 'scan'
         assert len(fake.paths) == count+1 and fake.v == 0. and fake.goal_count == 1
-        print('0714/M10 on laser hit: stopped, no Q departure or vendor correction', flush=True)
+        print('0707/M10 on laser hit: stopped, no Q departure or vendor correction', flush=True)
     else:
         raise AssertionError('laser hit did not reach the action result')
 

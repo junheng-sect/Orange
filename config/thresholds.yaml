@@ -2,107 +2,107 @@
 # Orange 运行门限。修改后在地面重启使用该配置的模块。单位见键名。
 # 任务目标、平台标定、地图边界由各自的任务与地图文件提供。
 localization:
-  odom_timeout_s: 0.50          # V4 0101、0102、0105、0119、0129、0130、0188、0320、0728、0757 · 机车有效定位
-  odom_warn_s: 0.20             # V4 0153、0154 · 机车有效定位更新间隔
-  cloud_timeout_s: 0.50         # V4 0721、0726 · 避障点云
-  odom_jump_m: 0.08             # V4 0150 · P02 位移跳变固定量
-  odom_jump_speed_mps: 2.0      # V4 0150 · P02 位移跳变随时间增长量
+  odom_timeout_s: 0.50          # V4 0101、0102、0104、0108、0112、0113、0141、0310、0715、0726 · 机车有效定位
+  odom_warn_s: 0.20             # V4 0124、0125 · 机车有效定位更新间隔
+  cloud_timeout_s: 0.50         # V4 0711、0713 · 避障点云
+  odom_jump_m: 0.08             # V4 0121 · P02 位移跳变固定量
+  odom_jump_speed_mps: 2.0      # V4 0121 · P02 位移跳变随时间增长量
   pending_state_count: 5       # P01 待配状态
   pending_cloud_count: 3       # P03 待配点云
   pairing_s: 0.08               # P01/G03 飞控配对
-  alignment_position_m: 0.15   # V4 0151 · G04 离线对齐，G05 对齐残差
-  alignment_yaw_deg: 3.0       # V4 0152 · G04 离线对齐，G05 对齐残差
+  alignment_position_m: 0.15   # V4 0122 · G04 离线对齐，G05 对齐残差
+  alignment_yaw_deg: 3.0       # V4 0123 · G04 离线对齐，G05 对齐残差
   alignment_pairs: 15          # G03 初始配对数
   alignment_span_s: 2.0        # G03 初始时间跨度
   alignment_scatter_m: 0.05    # G03 初始位置离散
   alignment_scatter_deg: 2.0   # G03 初始航向离散
-  reloc_status_s: 1.5          # V4 0184 · D06 重定位状态有效期
+  reloc_status_s: 1.5          # V4 0138 · D06 重定位状态有效期
   reloc_pose_s: 0.5            # D08 重定位姿态有效期
-  map_translation_m: 0.01     # V4 0185 · D09 地图变换偏移
-  map_rotation_norm: 0.01     # V4 0185 · D09 旋转矩阵差范数
-  future_s: 0.05               # V4 0105、0119、0129、0161、0178、0188、0207、0208、0301、0320、0360、0368、0721、0904 · P05 未来时间戳容差
-  tf_wait_s: 0.04              # V4 0725 · P04 点云变换等待
+  map_translation_m: 0.01     # V4 0139 · D09 地图变换偏移
+  map_rotation_norm: 0.01     # V4 0139 · D09 旋转矩阵差范数
+  future_s: 0.05               # V4 0104、0108、0112、0128、0134、0141、0207、0208、0301、0310、0323、0327、0711、0902 · P05 未来时间戳容差
+  tf_wait_s: 0.04              # V4 0712 · P04 点云变换等待
 navigation:
-  indoor_max_map_z_m: 1.70     # V4 0503、0510、0522 · F17/S06/S07/S25/X09 室内地图限高
-  clearance_lease_s: 0.25      # V4 0740 · F28 净空有效期和制动预测
-  command_timeout_s: 0.50      # V4 0301–0303、0307、0308、0311、0368 · 运动参考、最终输出、车端控制循环及应答
-  command_warn_s: 0.10         # V4 0340、0341 · 无人机指令更新间隔
+  indoor_max_map_z_m: 1.70     # V4 0503、0506、0508 · F17/S06/S07/S25/X09 室内地图限高
+  clearance_lease_s: 0.25      # V4 0721 · F28 净空有效期和制动预测
+  command_timeout_s: 0.50      # V4 0301–0303、0307、0308、0309、0327 · 运动参考、最终输出、车端控制循环及应答
+  command_warn_s: 0.10         # V4 0314、0315 · 无人机指令更新间隔
   fcu_warn_s: 1.50             # V4 0204 · 心跳预警
   fcu_odom_s: 0.50             # V4 0205、0206 · 局部位置和速度反馈
   estimator_s: 2.00            # V4 0208 · 估计器反馈
-  boundary_warn_m: 0.30        # V4 0510 · 实测位置到活动边界
+  boundary_warn_m: 0.30        # V4 0506 · 实测位置到活动边界
   status_timeout_s: 0.30       # D06 输入和网关状态
-  clock_timeout_s: 0.30        # V4 0331、0373 · G08/G09 时钟
-  owner_timeout_s: 1.5         # V4 0373、0420 · G07 发布权复核
-  fcu_timeout_s: 2.0           # V4 0202、0373 · 飞控心跳（达到即断流）
-  permit_timeout_s: 0.50       # V4 0305、0343、0373 · G10 任务心跳
-  rpc_timeout_s: 2.0           # V4 0370 · D18 服务等待
+  clock_timeout_s: 0.30        # V4 0313、0331 · G08/G09 时钟
+  owner_timeout_s: 1.5         # V4 0331、0407 · G07 发布权复核
+  fcu_timeout_s: 2.0           # V4 0202、0331 · 飞控心跳（达到即断流）
+  permit_timeout_s: 0.50       # V4 0305、0317、0331 · G10 任务心跳
+  rpc_timeout_s: 2.0           # V4 0328 · D18 服务等待
   leg_timeout_s: 20.0          # V4 0811 · D26 单段提醒
   max_waypoints: 100           # P06 单次航点数
   max_path_goals: 50           # P11 连续路径目标数
-  spline_min_s: 0.02           # V4 0629 · P17 最短样条
-  spline_max_s: 300.0          # V4 0629 · P17 最长样条
-  candidate_timeout_s: 3.0     # V4 0612、0614 · P18 起步候选等待
+  spline_min_s: 0.02           # V4 0607 · P17 最短样条
+  spline_max_s: 300.0          # V4 0607 · P17 最长样条
+  candidate_timeout_s: 3.0     # V4 0604、0605 · P18 起步候选等待
   heading_timeout_s: 12.0      # V4 0827 · P18 起步航向等待
   waypoint_timeout_s: 120.0    # V4 0812 · P09 航点提醒
   path_timeout_s: 90.0         # V4 0811、0824 · P09 路径提醒
   guide_radius_m: 0.50         # P10 引导点
-  waypoint_xy_m: 0.15         # V4 0840 · P08 普通到点
-  waypoint_speed_mps: 0.10    # V4 0842 · P08 普通到点
+  waypoint_xy_m: 0.15         # V4 0839 · P08 普通到点
+  waypoint_speed_mps: 0.10    # V4 0841 · P08 普通到点
   short_leg_m: 0.20            # V4 0813 · P07/X18/X19 短目标
-  short_xy_m: 0.04             # V4 0840 · P08 短目标位置
-  short_speed_mps: 0.05       # V4 0813、0842 · P07/P08 短目标速度
-  roof_short_speed_mps: 0.08  # V4 0842 · P08 车顶短目标
+  short_xy_m: 0.04             # V4 0839 · P08 短目标位置
+  short_speed_mps: 0.05       # V4 0813、0841 · P07/P08 短目标速度
+  roof_short_speed_mps: 0.08  # V4 0841 · P08 车顶短目标
   settle_s: 1.0                # P08/D27 航点停稳
-  settle_yaw_deg: 5.0          # V4 0814、0828、0841 · P08/D27 航点航向
+  settle_yaw_deg: 5.0          # V4 0814、0828、0840 · P08/D27 航点航向
   start_drift_m: 0.10          # P19 起步漂移
   course_speed_mps: 0.15       # P20 判断速度
-  trajectory_jump_m: 0.04      # V4 0359 · P26 参考瞬跳
-  trajectory_speed_ratio: 1.2  # V4 0359 · P26 随时间放大系数
-  command_limit_ratio: 1.001   # V4 0355、0356 · G13/P25 指令误差系数
-  planner_heartbeat_s: 0.30    # V4 0610、0733 · P23 规划器心跳
-  trajectory_valid_s: 0.30     # V4 0631、0635 · P24 复验有效期
+  trajectory_jump_m: 0.04      # V4 0322 · P26 参考瞬跳
+  trajectory_speed_ratio: 1.2  # V4 0322 · P26 随时间放大系数
+  command_limit_ratio: 1.001   # V4 0320、0321 · G13/P25 指令误差系数
+  planner_heartbeat_s: 0.30    # V4 0603、0716 · P23 规划器心跳
+  trajectory_valid_s: 0.30     # V4 0608、0611 · P24 复验有效期
   collision_period_s: 0.05     # EGO 碰撞检测周期
   collision_step_s: 0.01       # EGO 轨迹采样
-  emergency_time_s: 1.0        # V4 0710 · P15 紧急制动窗口
+  emergency_time_s: 1.0        # V4 0704 · P15 紧急制动窗口
   entry_length_m: 0.20         # F11 走廊起点检查长度
   entry_frames: 3              # F11 本趟最少观测帧数
   planner_odom_s: 0.30         # P11/P12 规划器里程计
   max_path_points: 2000        # P13/X10 净空采样点预算
-  alignment_timeout_s: 10.0    # V4 0828、0858 · D27 到点提示
+  alignment_timeout_s: 10.0    # V4 0828、0855 · D27 到点提示
   segment_timeout_s: 125.0     # V4 0825 · D26 单目标动作提醒
 follow:
-  ground_speed_mps: 0.10       # V4 0830 · F01 地面速度超限，等待复核，不中止
-  initial_yaw_deg: 5.0         # V4 0831 · F01 初始航向差超限，等待重新采样
+  ground_speed_mps: 0.10       # V4 0829 · F01 地面速度超限，等待复核，不中止
+  initial_yaw_deg: 5.0         # V4 0830 · F01 初始航向差超限，等待重新采样
   dispatch_settle_s: 0.20      # V4 0814 · D27 发车前连续对准时长
   dispatch_timeout_s: 3.0      # V4 0814 · D27 发车前对准等待提醒，继续等待
-  carry_xy_m: 0.05             # V4 0833 · F06/F07 载机水平偏差
-  carry_z_m: 0.10              # V4 0834 · F06/F07 载机高度偏差
-  carry_yaw_deg: 5.0           # V4 0835 · F06/F07 载机航向偏差
-  bridge_timeout_s: 2.0        # V4 0155 · F20 车桥状态
-  xy_error_m: 0.20             # V4 0843 · F25 水平跟随误差
-  yaw_error_deg: 15.0          # V4 0844 · F25 机车相对航向
+  carry_xy_m: 0.05             # V4 0832 · F06/F07 载机水平偏差
+  carry_z_m: 0.10              # V4 0833 · F06/F07 载机高度偏差
+  carry_yaw_deg: 5.0           # V4 0834 · F06/F07 载机航向偏差
+  bridge_timeout_s: 2.0        # V4 0126 · F20 车桥状态
+  xy_error_m: 0.20             # V4 0842 · F25 水平跟随误差
+  yaw_error_deg: 15.0          # V4 0843 · F25 机车相对航向
   yaw_rate_dps: 30.0           # F25 航向限速
-  pose_age_s: 0.35             # V4 0161、0171 · F04/F20/F21 车机遥测
-  pose_twist_skew_s: 0.12      # V4 0172 · F22 插值配对
-  head_skew_s: 0.22            # V4 0173 · F23 最新源戳差
-  head_skew_duration_s: 0.20   # V4 0173 · F23 连续时间
+  pose_age_s: 0.35             # V4 0128、0129 · F04/F20/F21 车机遥测
+  pose_twist_skew_s: 0.12      # V4 0130 · F22 插值配对
+  head_skew_s: 0.22            # V4 0131 · F23 最新源戳差
+  head_skew_duration_s: 0.20   # V4 0131 · F23 连续时间
   check_period_s: 0.10         # F28 净空轮询
-  max_velocity_mps: 0.45       # V4 0355 · G13 随动速度
-  max_acceleration_mps2: 0.40 # V4 0356 · G13 随动加速度
-  command_age_s: 0.25          # V4 0360 · G14 随动指令
-  park_speed_mps: 0.01         # V4 0368、0883 · F29/G16 参考速度
-  park_error_m: 0.015          # V4 0883 · F29 参考位置
-  park_timeout_s: 10.0         # V4 0883、0884 · F29 等待提示
-  handoff_timeout_s: 1.5       # V4 0815、0887 · F19/F29 随动交接
-  departure_m: 0.02            # V4 0848 · F18/F19 发车起点
-  departure_deg: 2.0           # V4 0849 · F18/F19 发车航向
+  max_velocity_mps: 0.45       # V4 0320 · G13 随动速度
+  max_acceleration_mps2: 0.40 # V4 0321 · G13 随动加速度
+  command_age_s: 0.25          # V4 0323 · G14 随动指令
+  park_speed_mps: 0.01         # V4 0327、0876 · F29/G16 参考速度
+  park_error_m: 0.015          # V4 0876 · F29 参考位置
+  park_timeout_s: 10.0         # V4 0876、0877 · F29 等待提示
+  handoff_timeout_s: 1.5       # V4 0815、0880 · F19/F29 随动交接
+  departure_m: 0.02            # V4 0846 · F18/F19 发车起点
+  departure_deg: 2.0           # V4 0847 · F18/F19 发车航向
 takeoff:
   timeout_s: 20.0              # V4 0810 · D23 起飞监视
-  stable_position_m: 0.10      # V4 0837、0838 · D23 高度误差
-  stable_speed_mps: 0.10       # V4 0839 · D23 停稳速度
+  stable_position_m: 0.10      # V4 0836、0837 · D23 高度误差
+  stable_speed_mps: 0.10       # V4 0838 · D23 停稳速度
   stable_duration_s: 2.0       # D23 持续停稳
-  hover_xy_m: 0.15             # V4 0836 · S02/F15/S03/S07/S24/S25 起飞漂移
+  hover_xy_m: 0.15             # V4 0835 · S02/F15/S03/S07/S24/S25 起飞漂移
   min_height_m: 0.30           # G02/X09 起飞高度下限
   max_height_m: 2.50           # G02 起飞高度上限
   delay_s: 3.0                 # A05 解锁后倒计时
@@ -110,9 +110,9 @@ takeoff:
   max_delay_s: 4.0             # A05 最长倒计时
   prepare_attempts: 3          # D20 准备请求次数
   prepare_retry_s: 0.2         # D20 准备间隔
-  prepare_timeout_s: 1.0       # V4 0874 · D20 准备窗口
-  mode_attempts: 3             # V4 0862 · D21 切模式请求次数
-  mode_retry_s: 1.5            # V4 0862 · D21 切模式间隔
+  prepare_timeout_s: 1.0       # V4 0870 · D20 准备窗口
+  mode_attempts: 3             # V4 0859 · D21 切模式请求次数
+  mode_retry_s: 1.5            # V4 0859 · D21 切模式间隔
   liftoff_timeout_s: 3.0       # V4 0823 · G17 离地确认
   ground_drop_m: 0.30          # G17 地面预发送
 landing:
@@ -129,7 +129,7 @@ landing:
   press_timeout_s: 5.0         # V4 0805 · G24 下压超时
   disarm_interval_s: 1.0       # G24 普通上锁间隔
   disarm_timeout_s: 5.0        # V4 0820 · G24 上锁等待
-  feedback_age_s: 1.0          # V4 0207、0218 · D10 着地状态接收时效
+  feedback_age_s: 1.0          # V4 0207、0209 · D10 着地状态接收时效
   low_height_m: 0.15           # V4 0806 · G21 低慢候选高度
   low_xy_speed_mps: 0.25       # V4 0808 · G21 水平速度
   low_vz_mps: 0.20             # G21 常规垂速
@@ -144,24 +144,24 @@ landing:
   auto_mode_retry_s: 2.5       # X08 模式确认
 roof_landing:
   approach_xy_m: 0.10          # S05/S08 接近
-  alignment_xy_m: 0.05         # V4 0814、0828、0840、0851、0858 · F30/S05/S08/S25 降落许可
-  descent_xy_m: 0.08           # V4 0846、0850 · F30/S05/S08/S25 已确认下降后的偏心
-  alignment_yaw_deg: 5.0       # V4 0828、0851、0858 · 重新对准
-  alignment_speed_mps: 0.10    # V4 0814、0828、0851、0858 · 停稳速度
-  alignment_duration_s: 1.0    # V4 0828、0858 · F30/S05/S08 连续停稳
-  max_retries: 3               # V4 0865 · S09 首次之外的重试次数
-  retry_min_height_m: 0.20     # V4 0859、0899 · G20/S10 两路高度均须严格大于
-  retry_settle_speed_mps: 0.05 # V4 0856、0857 · S09 暂停后停稳
-  retry_settle_duration_s: 0.25 # V4 0857 · S09 连续停稳
-  retry_settle_timeout_s: 3.0  # V4 0857 · S10 停稳超时
-  pause_ack_s: 1.0             # V4 0855 · S10 等待暂停确认
+  alignment_xy_m: 0.05         # V4 0814、0828、0839、0849、0855 · F30/S05/S08/S25 降落许可
+  descent_xy_m: 0.08           # V4 0844、0848 · F30/S05/S08/S25 已确认下降后的偏心
+  alignment_yaw_deg: 5.0       # V4 0828、0849、0855 · 重新对准
+  alignment_speed_mps: 0.10    # V4 0814、0828、0849、0855 · 停稳速度
+  alignment_duration_s: 1.0    # V4 0828、0855 · F30/S05/S08 连续停稳
+  max_retries: 3               # V4 0862 · S09 首次之外的重试次数
+  retry_min_height_m: 0.20     # V4 0856、0882 · G20/S10 两路高度均须严格大于
+  retry_settle_speed_mps: 0.05 # V4 0853、0854 · S09 暂停后停稳
+  retry_settle_duration_s: 0.25 # V4 0854 · S09 连续停稳
+  retry_settle_timeout_s: 3.0  # V4 0854 · S10 停稳超时
+  pause_ack_s: 1.0             # V4 0852 · S10 等待暂停确认
   pause_age_s: 0.30            # G20 暂停请求有效期
-  anchor_request_m: 0.06       # V4 0365 · G19 请求修正
-  anchor_limit_m: 0.08         # V4 0363 · G19 网关最大修正
-  anchor_yaw_deg: 8.0          # V4 0367 · G19 网关最大航向修正
+  anchor_request_m: 0.06       # V4 0325 · G19 请求修正
+  anchor_limit_m: 0.08         # V4 0324 · G19 网关最大修正
+  anchor_yaw_deg: 8.0          # V4 0326 · G19 网关最大航向修正
 car:
-  feedback_gap_s: 0.50         # V4 0869 · M02/M13 反馈间隔
-  stopped_s: 2.0               # V4 0847 · M04/M20 停稳
+  feedback_gap_s: 0.50         # V4 0866 · M02/M13 反馈间隔
+  stopped_s: 2.0               # V4 0845 · M04/M20 停稳
   yaw_deg: 45.0                # M15 直线路径
   corridor_pad_m: 0.15         # M15 纵向容差
   corridor_y_m: 0.25           # M15/M16/M17 横向误差
@@ -175,63 +175,63 @@ car:
   lap_cross_m: 0.10            # M18/M19 跑道横偏，test7 运行走廊保护，独立于标称车位精度
   lap_yaw_deg: 30.0            # M18/M19 切向角
   correction_timeout_s: 12.0   # V4 0822 · M24 补位
-  status_age_s: 1.0            # V4 0176 · M26 状态有效期
+  status_age_s: 1.0            # V4 0133 · M26 状态有效期
   heartbeat_period_s: 0.20     # M25 任务心跳
-  heartbeat_timeout_s: 0.50    # V4 0179、0306 · M25 任务运行租约
-  loop_warn_s: 0.06            # V4 0342 · OrangePNC 控制循环
-  scan_timeout_s: 0.25         # V4 0750、0751、0754 · 激光与深度扫描
-  lower_min_height_m: 0.15     # V4 0754 · 下路空帧复核，base_footprint 高度下界（含）
-  lower_max_height_m: 1.10     # V4 0754 · 下路投影高度上界（含）
-  lower_range_m: 1.50          # V4 0754 · 整个投影视场内此水平距离及以内有点则拒绝空帧
-  lower_half_angle_deg: 20.0   # V4 0754 · 正前方左右各自需要远点覆盖的角度
-  lower_min_bin_points: 100    # V4 0754 · 覆盖区每个扫描角格至少需要的远点数
+  heartbeat_timeout_s: 0.50    # V4 0135、0306 · M25 任务运行租约
+  loop_warn_s: 0.06            # V4 0316 · OrangePNC 控制循环
+  scan_timeout_s: 0.25         # V4 0722、0723、0724 · 激光与深度扫描
+  lower_min_height_m: 0.15     # V4 0724 · 下路空帧复核，base_footprint 高度下界（含）
+  lower_max_height_m: 1.10     # V4 0724 · 下路投影高度上界（含）
+  lower_range_m: 1.50          # V4 0724 · 整个投影视场内此水平距离及以内有点则拒绝空帧
+  lower_half_angle_deg: 20.0   # V4 0724 · 正前方左右各自需要远点覆盖的角度
+  lower_min_bin_points: 100    # V4 0724 · 覆盖区每个扫描角格至少需要的远点数
   obstacle_hold_s: 2.00        # 清障后再允许人工恢复
-  obstacle_gap_m: 0.11         # V4 0718 · 制动净空
+  obstacle_gap_m: 0.11         # V4 0709 · 制动净空
   stop_wait_s: 12.0            # V4 0818 · M29 停车复核线程
-  action_sync_s: 1.0           # V4 0372、0424、0881 · M27 动作完成后的状态等待
+  action_sync_s: 1.0           # V4 0330、0409、0874 · M27 动作完成后的状态等待
   path_points: 512             # M07 厂家路径长度
   path_endpoint_m: 0.08        # M07 路径两端
-  arrival_distance_m: 0.18     # V4 0866、0867 · M21 距目标或剩余路径过长，丢弃该次回报，继续监护
-  arrival_target_m: 0.10       # V4 0868 · M21 单目标回报水平差过大，等待下一次回报
+  arrival_distance_m: 0.18     # V4 0863、0864 · M21 距目标或剩余路径过长，丢弃该次回报，继续监护
+  arrival_target_m: 0.10       # V4 0865 · M21 单目标回报水平差过大，等待下一次回报
   station_xy_m: 0.05          # M23 标称车位误差，test7 仅初始归位选择，报到停稳后只记录
   station_yaw_deg: 5.0        # M23 标称车位航向，test7 归位及转场完成后仅统计
   correction_limit_m: 0.08    # M22 补位半径
-  scan_status_age_s: 0.50     # V4 0178 · M26 扫码租约状态
-  rest_pose_m: 0.030          # V4 0847 · M04 静止位置，test6 回 P、test7 到 P2 复核后固定以实测停车位置为准
-  rest_yaw_deg: 3.0           # V4 0847 · M04 静止航向，与静止位置使用同一参考帧
-  rest_speed_mps: 0.01        # V4 0847 · M04 停车线速度
-  rest_yaw_rate_radps: 0.05   # V4 0847 · M04 停车角速度
+  scan_status_age_s: 0.50     # V4 0134 · M26 扫码租约状态
+  rest_pose_m: 0.030          # V4 0845 · M04 静止位置，test6 回 P、test7 到 P2 复核后固定以实测停车位置为准
+  rest_yaw_deg: 3.0           # V4 0845 · M04 静止航向，与静止位置使用同一参考帧
+  rest_speed_mps: 0.01        # V4 0845 · M04 停车线速度
+  rest_yaw_rate_radps: 0.05   # V4 0845 · M04 停车角速度
   max_grid_resolution_m: 0.10 # M09 栅格分辨率
   scan_min_points: 100        # M11 激光有效点
   move_timeout_s: 40.0        # V4 0817 · M24 普通导航提醒
   activation_timeout_s: 3.0   # V4 0816 · M24 厂家激活提醒
   stop_timeout_s: 4.0         # M29 停车回执
-  clearance_m: 0.10            # V4 0713、0714、0773 · M10 车身额外净空
+  clearance_m: 0.10            # V4 0706、0707、0729 · M10 车身额外净空
 winch:
-  prewind_fcu_s: 2.0           # V4 0947 · J02 预收飞控反馈
-  prewind_landed_s: 1.5        # V4 0947 · J02 着地确认
-  prewind_car_s: 1.0           # V4 0947 · J03 小车停稳
-  prewind_duration_s: 10.0     # V4 0942 · J04 最长预收
-  prewind_settle_s: 5.0        # V4 0942 · J04 最长等待
+  prewind_fcu_s: 2.0           # V4 0911 · J02 预收飞控反馈
+  prewind_landed_s: 1.5        # V4 0911 · J02 着地确认
+  prewind_car_s: 1.0           # V4 0911 · J03 小车停稳
+  prewind_duration_s: 10.0     # V4 0910 · J04 最长预收
+  prewind_settle_s: 5.0        # V4 0910 · J04 最长等待
   tcp_timeout_s: 0.50          # V4 0901 · J14 TCP 发送
   max_status_hz: 100           # J01 状态发布上限
-  status_s: 0.50               # V4 0904 · J15 监护状态
-  prewind_timeout_s: 15.0      # V4 0940 · J05 预收等待
+  status_s: 0.50               # V4 0902 · J15 监护状态
+  prewind_timeout_s: 15.0      # V4 0908 · J05 预收等待
 readiness:
   dispatch_ttl_s: 900          # A03 网页请求有效期
   nav_age_s: 0.60              # A14 融合和网关状态
   track_age_s: 0.65            # A14 路线任务状态
   reloc_age_s: 2.5             # A14 定位和普通车状态
   connect_s: 15.0              # D01 飞控连接
-  service_wait_s: 10.0         # V4 0425 · D01/F09 服务可用及固定路线归位预检等待
+  service_wait_s: 10.0         # V4 0410 · D01/F09 服务可用及固定路线归位预检等待
   configure_wait_s: 5.0        # D04 装参及重定位回读
   short_start_s: 2.0           # V4 0813 · D24 短航段停稳
   carry_wait_s: 3.0            # F02 归位前数据
   grid_warmup_s: 5.0           # F11 走廊净空预热
   grid_poll_s: 0.20            # F12/F18 等待解锁或发车前净空复查
-  grid_response_s: 0.50        # V4 0770、0771 · F12/F18 净空复核响应有效期
-  ground_motion_m: 0.05        # V4 0875 · F14 静止位移
-  ground_yaw_deg: 5.0          # V4 0875 · F14 静止航向
+  grid_response_s: 0.50        # V4 0727、0728 · F12/F18 净空复核响应有效期
+  ground_motion_m: 0.05        # V4 0871 · F14 静止位移
+  ground_yaw_deg: 5.0          # V4 0871 · F14 静止航向
   startup_s: 60.0              # D02 就绪等待
   stable_s: 2.0                # D02 连续就绪
   map_timeout_s: 10.0          # D20 地图检查
@@ -248,16 +248,16 @@ bridge:
 inspection:
   max_tags: 10                 # S19 每批目标数
   min_roof_height_m: 0.25      # S06 观察点最低车顶净空
-  route_timeout_s: 240.0       # V4 0885 · S27 巡检路线
-  recovery_s: 5.0              # V4 0886 · S27 停稳窗口
-  hold_speed_mps: 0.10         # V4 0886 · S26 稳定速度
-  min_frames: 3               # V4 1023 · S16 每点观测
+  route_timeout_s: 240.0       # V4 0878 · S27 巡检路线
+  recovery_s: 5.0              # V4 0879 · S27 停稳窗口
+  hold_speed_mps: 0.10         # V4 0879 · S26 稳定速度
+  min_frames: 3               # V4 1009 · S16 每点观测
   sample_variation_m: 0.10    # S17 标签位置离散
   settle_s: 0.25              # S20 取帧等待
-  decode_timeout_s: 6.0       # V4 1030 · S20 QR 服务时限
+  decode_timeout_s: 6.0       # V4 1011 · S20 QR 服务时限
   camera_ready_s: 3.0         # S12 等待相机
-  min_disk_gib: 1             # V4 1010 · S12/S13/S14 预留空间
-  min_window_s: 2.0           # V4 1023 · S16 最短观察时间
+  min_disk_gib: 1             # V4 1006 · S12/S13/S14 预留空间
+  min_window_s: 2.0           # V4 1009 · S16 最短观察时间
   frame_slack_s: 0.2          # S16 观察窗口尾部
 recording:
   switch_timeout_s: 5.0       # V4 1001 · O04 录包会话切换
@@ -272,21 +272,21 @@ winch_fixed:
   high_enter_speed_mps: -0.13        # J07 绞盘 high_enter_speed_mps
   high_exit_speed_mps: -0.1          # J07 绞盘 high_exit_speed_mps
   high_enter_hold_sec: 0.15          # J07 绞盘 high_enter_hold_sec
-  timeout_sec: 0.5                   # V4 0914 · J09 绞盘 timeout_sec
-  future_tolerance_sec: 0.05         # V4 0914 · J09 绞盘 future_tolerance_sec
+  timeout_sec: 0.5                   # V4 0906 · J09 绞盘 timeout_sec
+  future_tolerance_sec: 0.05         # V4 0906 · J09 绞盘 future_tolerance_sec
   near_anchor_m: 0.1                 # J07 绞盘 near_anchor_m
-  max_position_speed_mps: 3.0        # V4 0914 · J10 绞盘 max_position_speed_mps
-  position_jump_slack_m: 0.05        # V4 0914 · J10 绞盘 position_jump_slack_m
+  max_position_speed_mps: 3.0        # V4 0906 · J10 绞盘 max_position_speed_mps
+  position_jump_slack_m: 0.05        # V4 0906 · J10 绞盘 position_jump_slack_m
   max_samples: 1000                  # J07 绞盘 max_samples
   slack_enter_m: 0.15                # J07 绞盘 slack_enter_m
   slack_retract_sec: 1.0             # J07 绞盘 slack_retract_sec
   slack_abort_depart_speed_mps: 0.03 # J07 绞盘 slack_abort_depart_speed_mps
 winch_car:
-  car_timeout_sec: 1.0               # V4 0914 · J09 绞盘 car_timeout_sec
-  status_timeout_sec: 2.5            # V4 0914 · J09 绞盘 status_timeout_sec
-  pair_gap_sec: 0.3                  # V4 0914 · J12 绞盘 pair_gap_sec
-  car_max_position_speed_mps: 2.5    # V4 0914 · J10 绞盘 car_max_position_speed_mps
-  car_position_jump_slack_m: 0.15    # V4 0914 · J10 绞盘 car_position_jump_slack_m
+  car_timeout_sec: 1.0               # V4 0906 · J09 绞盘 car_timeout_sec
+  status_timeout_sec: 2.5            # V4 0906 · J09 绞盘 status_timeout_sec
+  pair_gap_sec: 0.3                  # V4 0906 · J12 绞盘 pair_gap_sec
+  car_max_position_speed_mps: 2.5    # V4 0906 · J10 绞盘 car_max_position_speed_mps
+  car_position_jump_slack_m: 0.15    # V4 0906 · J10 绞盘 car_position_jump_slack_m
   window_sec: 0.4                    # J07 移动锚点窗口
   min_samples: 4                     # J07 移动锚点最少样本
 relocalization:

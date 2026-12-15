@@ -157,7 +157,7 @@ class FixedRouteSupport:
         if state.fcu.armed and not (previous_ready and ready and ground_ready):
             with state.lock:
                 state.arm_at = None
-            self.ctx.warn('0770', '解锁时未通过起飞复核，等待重新上锁', source='F13', metric='entry_clearance',
+            self.ctx.warn('0727', '解锁时未通过起飞复核，等待重新上锁', source='F13', metric='entry_clearance',
                           actual=refusal or ('地面条件未确认' if not ground_ready else '净空未确认'))
             return False
         return ready and ground_ready
@@ -258,7 +258,7 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
                 # the advisory pre-dispatch wait to continue descending.
                 raise MissionAbort(reason)
             else:
-                self.ctx.warn('0880', reason, source='M27', metric='track_authorization', actual='未确认')
+                self.ctx.warn('0873', reason, source='M27', metric='track_authorization', actual='未确认')
                 self.ctx.wait_for_operator(reason)
         if phase == 'PREFLIGHT' and self.home is None:
             self.follow.check_carried(self.carry_z)
@@ -299,7 +299,7 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
                 reply = pending[0]
                 if not reply['reason'] and reply.get('elapsed_s', 0.) <= LIMITS['readiness']['grid_response_s']:
                     break
-                self.ctx.warn('0771', reply['reason'] or '整圈复核响应过期', source='F18', metric='lap_clearance',
+                self.ctx.warn('0728', reply['reason'] or '整圈复核响应过期', source='F18', metric='lap_clearance',
                               actual='拒绝' if reply['reason'] else '过期')
 
     def _prepare_once(self):
@@ -307,23 +307,23 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
         start, report = prepare_track(self.car, 'track_lap',
                                       partial(self.drone.service_call, guard=self.ctx.guard))
         if self.pnc_mode is not None and self.pnc_mode != report['pnc_mode']:
-            raise TrackNotReady('本趟 OrangePNC 传感器模式已变化', '0432')
+            raise TrackNotReady('本趟 OrangePNC 传感器模式已变化', '0412')
         self.pnc_mode = report['pnc_mode']
         self.journal.flight['pnc_mode'] = self.pnc_mode
-        self._wait(self._lease_confirmed, LIMITS['car']['action_sync_s'], '未确认本趟跑道预检租约', source='M27', code='0424')
+        self._wait(self._lease_confirmed, LIMITS['car']['action_sync_s'], '未确认本趟跑道预检租约', source='M27', code='0409')
         self.lap_lease = self.car.backend.lease_id
         distance = float(np.linalg.norm(start[:2] - self.car_start[:2]))
         angle = math.degrees(abs(wrap(start[2] - self.car_start[2])))
         for metric, actual, unit in (('departure_m', distance, 'm'), ('departure_deg', angle, 'deg')):
             if actual > LIMITS['follow'][metric]:
-                self.ctx.warn('0848' if metric == 'departure_m' else '0849', '小车偏离起飞位置，按实时测量复核', source='F18', metric=metric,
+                self.ctx.warn('0846' if metric == 'departure_m' else '0847', '小车偏离起飞位置，按实时测量复核', source='F18', metric=metric,
                               actual=actual, limit=LIMITS['follow'][metric], unit=unit)
         path = [self._roof(start)] + [self._roof(p) for p in track.POINTS]
         r, t = self.drone.reference
         for point in path:
             height = float((r @ point + t)[2])
             if height > MAX_MAP_Z:
-                self.ctx.warn('0522', '预计空中跑道超过室内地图限高', source='P14', metric='map_height',
+                self.ctx.warn('0508', '预计空中跑道超过室内地图限高', source='P14', metric='map_height',
                               actual=height, limit=MAX_MAP_Z, unit='m')
                 raise TrackNotReady('预计空中跑道超过室内地图限高')
         try:
@@ -338,7 +338,7 @@ class TetherTrackMission(FixedRouteSupport, TetherSyncMission):
             result = self.drone.service_call('check_trajectory', self.grid.path, path_of(path), guard=self.ctx.guard)
             if not result.valid:
                 reason = '起飞后整圈净空复核失败：' + result.reason
-                self.ctx.warn('0771', reason, source='F18', metric='lap_clearance', actual='拒绝')
+                self.ctx.warn('0728', reason, source='F18', metric='lap_clearance', actual='拒绝')
                 return None, path[1:]
         self.journal.flight.setdefault('routes', []).append(dict(
             phase=self.drone.s.phase, car=report, takeoff_yaw=self.home_yaw,
@@ -454,9 +454,9 @@ def run_car_only(args):
                     while not rospy.is_shutdown():
                         problem = car.problem()
                         if problem:
-                            warn(getattr(problem, 'code', '0176'), problem, source='M26', metric='car_status', actual='待复核')
+                            warn(getattr(problem, 'code', '0133'), problem, source='M26', metric='car_status', actual='待复核')
                         elif not car.stopped():
-                            warn('0882', '停车尚未确认', source='M28', metric='stop_confirmed', actual='未确认')
+                            warn('0875', '停车尚未确认', source='M28', metric='stop_confirmed', actual='未确认')
                         time.sleep(.05)
                 except KeyboardInterrupt:
                     log['end'] = 'INTERRUPTED'

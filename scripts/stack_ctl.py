@@ -1030,7 +1030,7 @@ def cmd_up(args):
             if mod != 'recorder' or not optional_recording:
                 raise
             from orange_gates.events import format_warning
-            print(format_warning('1004', '录包模块启动失败，' + str(exc), source='O03'), flush=True)
+            print(format_warning('1003', '录包模块启动失败，' + str(exc), source='O03'), flush=True)
             continue
         if not args.no_wait:
             # Stage ordering: wait for fusion odom before reloc, reloc before L2.

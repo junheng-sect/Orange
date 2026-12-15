@@ -123,7 +123,7 @@ class WinchNode:
     @staticmethod
     def _guard_rejection(message):
         error = RuntimeError(message)
-        error.fault_code = '0947'
+        error.fault_code = '0911'
         return error
 
     def _check_prewind_guards(self, check_car_stopped, epoch):
@@ -159,9 +159,9 @@ class WinchNode:
 
     def on_prewind(self, request):
         if self.passive_only:
-            return PrewindResponse(success=False, message=refusal('0942', '被动调试绞盘禁止预收'), writes_sent=0)
+            return PrewindResponse(success=False, message=refusal('0910', '被动调试绞盘禁止预收'), writes_sent=0)
         if not self._prewind_lock.acquire(blocking=False):
-            return PrewindResponse(success=False, message=refusal('0942', '已有预收正在执行'), writes_sent=0)
+            return PrewindResponse(success=False, message=refusal('0910', '已有预收正在执行'), writes_sent=0)
         writes = 0
         was_enabled = False
         authority_lost = False
@@ -236,10 +236,10 @@ class WinchNode:
             )
         except AuthorityLostError as exc:
             authority_lost = True
-            return PrewindResponse(success=False, message=refusal('0960', str(exc)), writes_sent=writes)
+            return PrewindResponse(success=False, message=refusal('0913', str(exc)), writes_sent=writes)
         except (ValueError, RuntimeError, OSError) as exc:
-            code = ('0961' if isinstance(exc, OSError) else
-                    '0942' if isinstance(exc, ValueError) else getattr(exc, 'fault_code', '0957'))
+            code = ('0914' if isinstance(exc, OSError) else
+                    '0910' if isinstance(exc, ValueError) else getattr(exc, 'fault_code', '0912'))
             return PrewindResponse(success=False, message=refusal(code, str(exc)), writes_sent=writes)
         finally:
             if paused and not authority_lost and not zero_sent:

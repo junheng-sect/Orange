@@ -23,13 +23,13 @@ SCAN = LIMITS['inspection']
 class ScanUnavailable(ValueError):
     """An observation failed independently of the motion guard."""
 
-    def __init__(self, message, code='1031'):
+    def __init__(self, message, code='1012'):
         super().__init__(message)
         self.code = code
 
 
 class CalibrationProblem(str):
-    code = '1021'
+    code = '1008'
 
 
 class ShelfScannerSkill:
@@ -154,7 +154,7 @@ class ShelfScannerSkill:
     def _require_stream(self):
         problem = self._stream_problem()
         if problem:
-            raise ScanUnavailable(problem, getattr(problem, 'code', '1020'))
+            raise ScanUnavailable(problem, getattr(problem, 'code', '1007'))
 
     def _precheck(self, goal_map, goal_odom, current, min_map_z, max_map_z, ctx):
         ctx.guard(stopped=True)
@@ -204,7 +204,7 @@ class ShelfScannerSkill:
             if problem:
                 batch.update(status='failed', reason=problem, frames=0)
                 self._event(batch, '跳过观察', reason=problem)
-                ctx.warn(getattr(problem, 'code', '1020'), problem, source='S22', metric='observation', detail=dict(observation=index+1))
+                ctx.warn(getattr(problem, 'code', '1007'), problem, source='S22', metric='observation', detail=dict(observation=index+1))
                 self._save(journal)
                 return False
         self._event(batch, '识别标签')
@@ -219,7 +219,7 @@ class ShelfScannerSkill:
         if batch['frames'] < SCAN['min_frames'] or problem:
             batch.update(status='failed', reason=problem or '观察窗口内 AprilTag 相机数据断流')
             if self.optional_after_start:
-                ctx.warn(getattr(problem, 'code', '1020') if problem else '1023', batch['reason'], source='S22', metric='observation', detail=dict(observation=index+1))
+                ctx.warn(getattr(problem, 'code', '1007') if problem else '1009', batch['reason'], source='S22', metric='observation', detail=dict(observation=index+1))
             self._save(journal)
             return False
         samples = self.tracker.observe(frames, batch['observations'], guard=lambda: ctx.guard(stopped=True))
@@ -340,25 +340,25 @@ class ShelfScannerSkill:
                 check()
                 remaining = deadline - self._clock.monotonic()
                 if remaining <= 0:
-                    raise ScanUnavailable('读码服务超时', '1030')
+                    raise ScanUnavailable('读码服务超时', '1011')
                 self._clock.sleep(min(.025, remaining))
             check()
             if self._clock.monotonic() >= deadline:
-                raise ScanUnavailable('读码服务超时', '1030')
+                raise ScanUnavailable('读码服务超时', '1011')
             if 'error' in result:
                 raise ScanUnavailable('读码服务断开：' + str(result['error']))
             response = result['response']
             if response.error in ('no_image', 'no_camera_info'):
-                raise ScanUnavailable('全分辨率读码链路断流：' + response.error, '1032')
+                raise ScanUnavailable('全分辨率读码链路断流：' + response.error, '1013')
             if response.session_dir != self.session_dir:
-                raise ScanUnavailable('读码返回的会话与本趟扫码会话不一致：' + response.error, '1034')
+                raise ScanUnavailable('读码返回的会话与本趟扫码会话不一致：' + response.error, '1014')
             import cv2
             try:
                 return self.tracker.decode_result(response, start)
             except (ValueError, ArithmeticError, IndexError, TypeError, AttributeError, cv2.error) as exc:
                 if not self.optional_after_start:
                     raise
-                raise ScanUnavailable('读码结果无效，' + str(exc), '1035') from exc
+                raise ScanUnavailable('读码结果无效，' + str(exc), '1015') from exc
         finally:
             vision.select(None)
             self.cancel_active_decode()

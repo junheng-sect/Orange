@@ -298,7 +298,7 @@ def build_fault_summary(flight):
         requested_exit = False
         for event in _rows(stop.get('error_event')):
             # Only the mode response following an explicit handover is secondary.
-            requested_codes = ({'0701', '0702', '0703', '0713', '0714', '0716', '0773', '0847', '0865', '0880'}
+            requested_codes = ({'0701', '0702', '0703', '0706', '0707', '0708', '0729', '0845', '0862', '0873'}
                                if current else {'E10', 'E11', '0701', '0702', '0802', '0805', '0703'})
             if (event.get('code') in ('E07', '0401') and event.get('mode_exit') is True
                     and isinstance(handover, dict) and handover.get('code') in requested_codes
@@ -389,9 +389,9 @@ def clearance_event(stop, phase):
         event = fault_event('0703' if kind == 'brake_map' else '0701', str(stop), node, source, None, metrics, wall=hit.get('wall'))
     else:
         if stop.report.get('stage'):
-            code = '0773'
+            code = '0729'
         else:
-            code = '0716' if carried else '0713' if kind == 'boundary' else '0714'
+            code = '0708' if carried else '0706' if kind == 'boundary' else '0707'
         event = dict(code=code, level='WARN', name=WARNS[code][0], reason=str(stop), node=node,
                      cause=kind or '', error_policy_version=ERROR_POLICY_VERSION,
                      source=source, metrics=metrics, wall=hit.get('wall') or time.time())

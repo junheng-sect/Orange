@@ -117,7 +117,7 @@ class InspectionRunner(FullRunner):
     def guard(self, **options):
         super().guard(**options)
         if self.route_deadline is not None and time.monotonic() >= self.route_deadline:
-            self.warn('0885', '航线超时，继续监视本段', source='S27', metric='route_elapsed',
+            self.warn('0878', '航线超时，继续监视本段', source='S27', metric='route_elapsed',
                       actual=time.monotonic()-self.route_deadline+ROUTE_TIMEOUT, limit=ROUTE_TIMEOUT, unit='s')
             self.route_deadline = None
 
@@ -214,7 +214,7 @@ class InspectionRunner(FullRunner):
                 leg['hold_elapsed_s'] = now - start
                 return
             if now >= deadline:
-                self.warn('0886', '%s 停留超时：%.1f s 内未连续稳定 %.1f s（速度峰值 %.3f m/s）' %
+                self.warn('0879', '%s 停留超时：%.1f s 内未连续稳定 %.1f s（速度峰值 %.3f m/s）' %
                               (leg['direction'], now - start, seconds, leg['hold_peak_speed_mps']), source='S27',
                           metric='hold_elapsed', actual=now-start, limit=deadline-start, unit='s')
                 leg['hold_elapsed_s'] = now - start

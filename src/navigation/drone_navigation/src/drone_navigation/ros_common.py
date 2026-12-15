@@ -55,14 +55,14 @@ def age_metrics(msg, receipt, key, label, timeout):
 def odom_fault_code(msg, received, age):
     if msg is None or received is None:
         return '0103'
-    return '0101' if time.monotonic() - received > age else '0105'
+    return '0101' if time.monotonic() - received > age else '0104'
 
 
 def dynamic_violations(metrics):
     # dynamics() returns both readings, even if only one exceeds its limit.
     for item in metrics:
         if item.get('excess'):
-            yield ('0355' if item['metric'] in ('speed', 'vertical_speed') else '0356'), item
+            yield ('0320' if item['metric'] in ('speed', 'vertical_speed') else '0321'), item
 
 
 def fresh(m,receipt,age=LIMITS['navigation']['status_timeout_s']):

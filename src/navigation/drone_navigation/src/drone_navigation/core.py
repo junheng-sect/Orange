@@ -112,7 +112,7 @@ class Spline:
             raise ValueError('invalid spline structure')
         if np.any(np.diff(self.knots)<0):raise ValueError('unordered knots')
         self.begin=self.knots[k];self.duration=self.knots[n]-self.begin
-        if not LIMITS['navigation']['spline_min_s']<self.duration<LIMITS['navigation']['spline_max_s']:raise SplineError('0629', 'invalid spline duration')
+        if not LIMITS['navigation']['spline_min_s']<self.duration<LIMITS['navigation']['spline_max_s']:raise SplineError('0607', 'invalid spline duration')
         if np.any(self.knots[k+1:n+1]-self.knots[1:n-k+1]<=0):raise ValueError('degenerate spline knots')
     @staticmethod
     def evaluate(points, knots, k, u):

@@ -576,7 +576,7 @@ class FullTests(unittest.TestCase):
                 h.translation[0]=.02
         h.inject=inject
         self.assertTrue(h.runner.run_once(), h.runner.flight.get('reason'))
-        self.assertIn(('0185', 'D09', 'm'), {(e['code'], e['source'], e['unit']) for e in h.runner.flight['warnings']})
+        self.assertIn(('0139', 'D09', 'm'), {(e['code'], e['source'], e['unit']) for e in h.runner.flight['warnings']})
         self.assertEqual(h.runner.reference[1][0],0.)
 
     def test_leg_deadline_does_not_wait_125_seconds(self):

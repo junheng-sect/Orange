@@ -21,10 +21,10 @@ class RoofTest(unittest.TestCase):
         with self.assertRaises(_Drift):
             self.roof._guard()
         self.state.get = lambda *a: 'PRESSING'
-        with self.assertRaisesRegex(RuntimeError, '0850'):
+        with self.assertRaisesRegex(RuntimeError, '0848'):
             self.roof._guard()
         event = self.ctx.journal.flight['roof_recovery_error']
-        self.assertEqual((event['code'], event['phase'], event['unit']), ('0850', 'LANDING', 'mm'))
+        self.assertEqual((event['code'], event['phase'], event['unit']), ('0848', 'LANDING', 'mm'))
         self.assertAlmostEqual(event['actual'] - event['limit'], 1.)
         self.ctx.guard.side_effect = RuntimeError('takeover')
         with self.assertRaisesRegex(RuntimeError, 'takeover'):

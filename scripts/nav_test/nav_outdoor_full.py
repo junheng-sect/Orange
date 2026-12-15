@@ -130,7 +130,7 @@ def odometry_problem(state, pose):
         return flight_problem(state, '0101' if at else '0103', 'P05', '/drone_nav/odom 断流或数值无效，' +
                               ('里程计过期' if at else '未收到里程计'), metrics)
     bad = [k for k, x in zip(('位置', '航向', '速度'), pose) if not np.isfinite(x).all()]
-    return flight_problem(state, '0122', 'P02', '/drone_nav/odom 断流或数值无效，' + '、'.join(bad) + '非有限')
+    return flight_problem(state, '0109', 'P02', '/drone_nav/odom 断流或数值无效，' + '、'.join(bad) + '非有限')
 
 
 def check_fcu_feedback(state, fc, fcu, fcu_at, timeout, clock):
@@ -170,7 +170,7 @@ def check_fcu_feedback(state, fc, fcu, fcu_at, timeout, clock):
         return False
     if not np.isfinite(pos).all() or not math.isfinite(descent):
         invalid = '局部位置' if not np.isfinite(pos).all() else '垂直速度'
-        raise Stopped(flight_problem(state, '0122', 'G11', '飞控位置/速度数值无效，' + invalid + '含非有限值'))
+        raise Stopped(flight_problem(state, '0109', 'G11', '飞控位置/速度数值无效，' + invalid + '含非有限值'))
     why = state.estimator_fault()
     if why:
         raise Stopped(why)
@@ -213,9 +213,9 @@ class FullState(SquareState):
                 if getattr(self, 'record_warning', None):
                     self.record_warning('0208' if source == 'D12' else '0207', why, source=source, detail=dict(metrics=metrics), metric='estimate_feedback')
                 return ''
-            code = '0138' if self.est is not None and self.est.const_pos_mode_status_flag and self.resting_only() else '0133'
+            code = '0117' if self.est is not None and self.est.const_pos_mode_status_flag and self.resting_only() else '0116'
             if self.phase == 'TAKEOFF' and self.fc and self.fc.takeoff_transition and self.fc.takeoff_transition.expired:
-                code = '0138'
+                code = '0117'
             return flight_problem(self, code, source, why, metrics)
 
     def on_fcu(self, m):
@@ -354,7 +354,7 @@ def check_frozen_transform(reference, current, airborne, warn):
         if actual > limit:
             if not airborne:
                 raise Stopped('地图变换已重置，保持本趟冻结参考')
-            warn('0185', '地图变换已重置，保持本趟冻结参考', source='D09', metric=metric,
+            warn('0139', '地图变换已重置，保持本趟冻结参考', source='D09', metric=metric,
                  actual=actual, limit=limit, unit=unit)
 
 
@@ -531,7 +531,7 @@ class FullRunner(GlobalRunner):
             except (Stopped, tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException) as exc:
                 if not self.s.in_flight():
                     raise
-                self.warn('0187', str(exc), source='D09', metric='transform_status', actual=str(exc))
+                self.warn('0140', str(exc), source='D09', metric='transform_status', actual=str(exc))
             else:
                 check_frozen_transform(self.reference, (r, t), self.s.in_flight(), self.warn)
         if self.real:

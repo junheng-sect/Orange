@@ -144,12 +144,12 @@ class InspectionShuttleMission:
             finished = done.wait(0.01)
             self.ctx.guard(stopped=True)
             if self._clock.monotonic() >= deadline:
-                self.ctx.warn('1024', '巡检点 #%d 采样超时' % idx, source='S22', metric='sample_elapsed',
+                self.ctx.warn('1010', '巡检点 #%d 采样超时' % idx, source='S22', metric='sample_elapsed',
                                   actual=self._clock.monotonic()-started, limit=WAYPOINT_SAMPLE_TIMEOUT_S, unit='s')
                 return dict(status='failed', reason='sampling_timeout')
             if finished:
                 if 'error' in result:
-                    self.ctx.warn('1024', '巡检点 #%d 采样失败 %s' % (idx, result['error']), source='S22', metric='sample_elapsed',
+                    self.ctx.warn('1010', '巡检点 #%d 采样失败 %s' % (idx, result['error']), source='S22', metric='sample_elapsed',
                                   actual=self._clock.monotonic()-started, limit=WAYPOINT_SAMPLE_TIMEOUT_S, unit='s')
                     return dict(status='failed', reason=str(result['error']))
                 return result['value']

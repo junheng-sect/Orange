@@ -24,7 +24,7 @@ def trigger_winch_prewind(duty=220, duration_sec=2.5, settle_sec=0.5,
     try:
         rospy.wait_for_service('/tether_winch_control/prewind', timeout=timeout_s)
     except rospy.ROSException as exc:
-        raise PrewindError('0940', str(exc)) from exc
+        raise PrewindError('0908', str(exc)) from exc
     srv = rospy.ServiceProxy('/tether_winch_control/prewind', Prewind)
     resp = srv(
         duty=int(duty),
@@ -33,7 +33,7 @@ def trigger_winch_prewind(duty=220, duration_sec=2.5, settle_sec=0.5,
         check_car_stopped=bool(check_car_stopped),
     )
     if not resp.success:
-        code = refusal_code(resp.message, ('0942', '0947', '0957', '0960', '0961'), '0941')
+        code = refusal_code(resp.message, ('0910', '0911', '0912', '0913', '0914'), '0909')
         raise PrewindError(code, '绞盘串行预收失败：%s' % resp.message)
     return dict(message=resp.message, writes_sent=int(resp.writes_sent))
 
@@ -86,7 +86,7 @@ class WinchSkill:
         except (RuntimeError, rospy.ROSException, rospy.ServiceException) as exc:
             callback = getattr(self._state, 'record_warning', None)
             if callback:
-                callback(getattr(exc, 'code', '0941'), str(exc), source='J05', metric='prewind', actual='未确认')
+                callback(getattr(exc, 'code', '0909'), str(exc), source='J05', metric='prewind', actual='未确认')
             raise  # Do not assume prewind succeeded or repeat an uncertain request.
 
     def publish_permit(self, allow):
@@ -114,22 +114,22 @@ class WinchSkill:
             if gap is None and self.status_at is not None:
                 gap = max(self._clock.monotonic() - self.status_at,
                           rospy.Time.now().to_sec() - self.status.header.stamp.to_sec())
-            callback('0904', reason, source='J15', metric='winch_status_gap', actual=gap, limit=LIMITS['winch']['status_s'], unit='s')
+            callback('0902', reason, source='J15', metric='winch_status_gap', actual=gap, limit=LIMITS['winch']['status_s'], unit='s')
         else:
             msg = self.status
             fault = getattr(msg, 'fault_reason', '') or msg.communication_error or msg.reason or msg.mode
             if msg.communication_error:
                 code = '0901'
             elif msg._connection_header.get('anchor_mode') != self.anchor_mode or msg.transport != 'tcp':
-                code = '0910'
+                code = '0903'
             elif msg.mode == 'FAULT':
-                code = '0915'
+                code = '0907'
             elif not msg.input_valid:
-                code = '0914'
+                code = '0906'
             elif not msg.enabled or msg.mode not in ('LOW', 'MID', 'HIGH'):
-                code = '0912'
+                code = '0904'
             else:
-                code = '0913'
+                code = '0905'
             callback(code, reason, source='J14' if msg.communication_error else 'J16',
                      metric='winch_controller', actual=fault,
                      detail=dict(fault_reason=fault, mode=msg.mode))

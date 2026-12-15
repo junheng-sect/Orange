@@ -122,7 +122,7 @@ class TestOrangePath(unittest.TestCase):
             command(self.key, 'lower', wire.VERSION)
 
     def test_transfer_fault_is_not_arrival_or_vendor_fallback(self):
-        for fault, code in [('brake_map', '0703'), ('other_command', '0412'), ('heartbeat', '0307')]:
+        for fault, code in [('brake_map', '0703'), ('other_command', '0405'), ('heartbeat', '0307')]:
             with self.subTest(fault=fault):
                 self.link.reset_trip()
                 self.h.published.clear()
@@ -308,10 +308,10 @@ class TestOrangePath(unittest.TestCase):
 
     def test_existing_wire_reasons_do_not_invent_measurements(self):
         self.start()
-        for reason, code in [('pose_timeout', '0102'), ('unexpected_velocity', '0896'),
+        for reason, code in [('pose_timeout', '0102'), ('unexpected_velocity', '0881'),
                              ('control_gap', '0308'), ('control_overrun', '0308'),
-                             ('output_unavailable', '0311'), ('second_path', '0412'),
-                             ('map_change', '0132'), ('lost', '0140'), ('localization', '0140')]:
+                             ('output_unavailable', '0309'), ('second_path', '0405'),
+                             ('map_change', '0115'), ('lost', '0118'), ('localization', '0118')]:
             with self.subTest(reason=reason):
                 self.link.report.pop('pnc_fault', None)
                 self.status('FAULT', reason=reason, v=.05, w=0.)
@@ -326,12 +326,12 @@ class TestOrangePath(unittest.TestCase):
         self.status('HELD', reason='obstacle', min_gap_m=.01,
                     lower_depth=dict(fresh=True, last_failure='near_point'))
         row, = self.link.report['warnings']
-        self.assertEqual((row['code'], row['level'], row['cause']), ('0718', 'WARN', 'obstacle'))
+        self.assertEqual((row['code'], row['level'], row['cause']), ('0709', 'WARN', 'obstacle'))
         self.assertIsNone(row['actual'])
         self.assertNotIn('pnc_fault', self.link.report)
         self.status('TRACKING')
         self.status('HELD', reason='bad_ranges', lower_depth=dict(fresh=False, last_failure='sparse_cloud'))
-        self.assertEqual([r['code'] for r in self.link.report['warnings']], ['0718', '0754'])
+        self.assertEqual([r['code'] for r in self.link.report['warnings']], ['0709', '0724'])
 
     def test_fresh_challenge_wakes_guard_and_duplicate_cannot_feed(self):
         self.start()

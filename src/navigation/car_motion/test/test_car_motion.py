@@ -671,11 +671,11 @@ class TrackMotionTests(unittest.TestCase):
         self.run_route('track_lap', path, samples())
         self.assertTrue(self.link.snapshot()['lap_complete'])
         self.assertEqual(len(self.published), 2)
-        self.assertIn('0154', {w['code'] for w in self.link.report['warnings']})
+        self.assertIn('0125', {w['code'] for w in self.link.report['warnings']})
         warnings = [w for w in self.link.report['warnings'] if w['source']=='M21']
         self.assertEqual({item['metric'] for item in warnings}, {'arrival_distance', 'arrival_remaining'})
         for item in warnings:
-            self.assertEqual((item['code'], item['source'], item['unit']), ('0866' if item['metric'] == 'arrival_distance' else '0867', 'M21', 'm'))
+            self.assertEqual((item['code'], item['source'], item['unit']), ('0863' if item['metric'] == 'arrival_distance' else '0864', 'M21', 'm'))
             self.assertEqual(item['limit'], LIMITS['car']['arrival_distance_m'])
             self.assertGreater(item['peak'], item['limit'])
 
@@ -701,7 +701,7 @@ class TrackMotionTests(unittest.TestCase):
             self.assertFalse(link.error)
         row, = link.snapshot()['warnings']
         self.assertEqual((row['code'], row['source'], row['metric'], row['unit'], row['count']),
-                         ('0868', 'M21', 'arrival_target', 'm', 2))
+                         ('0865', 'M21', 'arrival_target', 'm', 2))
         self.assertAlmostEqual(row['peak'], .21)
         self.assertAlmostEqual(row['actual'], .12)
         self.assertEqual(row['limit'], LIMITS['car']['arrival_target_m'])

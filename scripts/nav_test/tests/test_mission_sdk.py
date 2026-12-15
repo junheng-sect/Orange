@@ -328,7 +328,7 @@ class MissionSdkUnitTests(unittest.TestCase):
 
         h, holder, ok = self._run_composed_mission(factory, winch_fault_at=2)
         self.assertTrue(ok, holder['mission'].journal.flight.get('reason'))
-        self.assertIn(('0915', 'J16'), {(e['code'], e['source']) for e in holder['mission'].journal.flight['warnings']})
+        self.assertIn(('0907', 'J16'), {(e['code'], e['source']) for e in holder['mission'].journal.flight['warnings']})
         self.assertEqual(h.land_calls, 1)
         self.assertEqual(holder['car_backend'].stop_calls, 0)
 
@@ -508,7 +508,7 @@ class MissionSafetyTests(unittest.TestCase):
                     with self.assertRaises(MissionAbort):
                         nav.check_fcu_feedback(s, h.fc, s.fcu, s.fcu_at, 2., h.clock)
                     event = s.error_event
-                    expected = ('0122' if case in ('position','velocity') else '0138' if case=='const_pos' else '0133', 'G11')
+                    expected = ('0109' if case in ('position','velocity') else '0117' if case=='const_pos' else '0116', 'G11')
                     self.assertEqual((event['code'], event['source']), expected)
                     self.assertEqual(event['metrics'], [])
                     if case == 'flag':
@@ -659,7 +659,7 @@ class MissionSafetyTests(unittest.TestCase):
                 with patch.object(inspection_shuttle, 'WAYPOINT_SAMPLE_TIMEOUT_S', timeout):
                     if timeout < .7:
                         self.assertEqual(mission._sample_waypoint(1, (), ())['status'], 'failed')
-                        self.assertEqual(mission.ctx.warn.call_args[0][0], '1024')
+                        self.assertEqual(mission.ctx.warn.call_args[0][0], '1010')
                     else:
                         self.assertEqual(mission._sample_waypoint(1, (), ()), 'sample')
                         self.assertGreaterEqual(clock.t, .7)

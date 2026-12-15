@@ -131,7 +131,7 @@ class TrackWorkerTests(unittest.TestCase):
         self.follow.shelf_map_z = .7
         self.observations(car_yaw=.2)
         self.run_ticks(yaw=math.pi / 2.)
-        self.assertEqual(self.follow.drone.warn.call_args[0][0], '0844')
+        self.assertEqual(self.follow.drone.warn.call_args[0][0], '0843')
         self.assertTrue(self.follow.samples)
         self.follow.command.publish.assert_called_once()
         self.follow.cancel.publish.assert_not_called()
@@ -197,7 +197,7 @@ class TrackWorkerTests(unittest.TestCase):
     def test_yaw_excursion_kept_in_samples(self):
         self.observations(car_yaw=3.13, error=math.radians(-15.1))
         self.run_ticks()
-        self.assertEqual(self.follow.drone.warn.call_args[0][0], '0844')
+        self.assertEqual(self.follow.drone.warn.call_args[0][0], '0843')
         self.assertTrue(self.follow.samples)
         self.follow.command.publish.assert_called_once()
         self.follow.cancel.publish.assert_not_called()
@@ -207,7 +207,7 @@ class TrackWorkerTests(unittest.TestCase):
         self.observations()
         self.odom.pose.pose.position.x = self.odom.pose.pose.position.y = .142
         self.run_ticks()
-        self.assertEqual(self.follow.drone.warn.call_args[0][0], '0843')
+        self.assertEqual(self.follow.drone.warn.call_args[0][0], '0842')
         self.assertTrue(self.follow.samples)
         self.follow.command.publish.assert_called_once()
         self.follow.cancel.publish.assert_not_called()
@@ -216,7 +216,7 @@ class TrackWorkerTests(unittest.TestCase):
         self.observations(speed=.15)
         self.follow.poses.clear()
         self.run_ticks()
-        self.assertEqual(self.follow.drone.warn.call_args[0][0], '0161')
+        self.assertEqual(self.follow.drone.warn.call_args[0][0], '0128')
         self.assertIsNone(self.follow.drone.warn.call_args.kwargs['actual'])
         self.follow.cancel.publish.assert_not_called()
         self.assertEqual(self.follow.command.publish.call_args[0][0].velocity.x, 0)
@@ -228,7 +228,7 @@ class TrackWorkerTests(unittest.TestCase):
         self.observations()
         self.follow.poses.clear()
         self.assertFalse(self.follow.check_carried(.7))
-        self.assertEqual(self.follow.drone.warn.call_args.args[0], '0161')
+        self.assertEqual(self.follow.drone.warn.call_args.args[0], '0128')
         self.assertFalse(self.follow.carry_samples)
         self.observations()
         self.assertTrue(self.follow.check_carried(.7))
@@ -241,7 +241,7 @@ class TrackWorkerTests(unittest.TestCase):
         self.follow.twists[-1][0].header.stamp = rospy.Time.from_sec(self.now - .16)
         self.run_ticks()
         warning = self.follow.drone.warn.call_args
-        self.assertEqual(warning.args[0], '0172')
+        self.assertEqual(warning.args[0], '0130')
         self.assertEqual(warning.kwargs['metric'], 'pose_twist_skew')
         self.assertAlmostEqual(warning.kwargs['actual'], .16)
         self.assertEqual(warning.kwargs['limit'], LIMITS['follow']['pose_twist_skew_s'])

@@ -443,7 +443,7 @@ class RcBagRecorder(object):
             settings = self._test6_settings()
         except rospy.ROSException as exc:
             from orange_gates.events import format_warning
-            rospy.logwarn('%s', format_warning('1005', 'test6 导航点云订阅失败', source='O07', actual=str(exc)))
+            rospy.logwarn('%s', format_warning('1004', 'test6 导航点云订阅失败', source='O07', actual=str(exc)))
             settings = self._settings
         self._health.begin(self._bag_path, self._bag_prefix, settings)
         self._write_latched()

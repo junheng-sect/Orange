@@ -428,7 +428,7 @@ echo resumed
                     self.assertNotIn('J17', {w['source'] for w in h.runner.flight['warnings']})
                     self.assertEqual([e['source'] for e in h.runner.flight['fault_summary']['manual_events']], ['J17'])
                 elif scenario == 'winch_fault':
-                    self.assertIn(('0915', 'J16'), {(w['code'], w['source']) for w in h.runner.flight['warnings']})
+                    self.assertIn(('0907', 'J16'), {(w['code'], w['source']) for w in h.runner.flight['warnings']})
 
     def test_rejects_bad_landing_or_interruption(self):
         for scenario, stop_x in [('ok', 1.12), ('disconnect', 1.), ('old_only', 1.),

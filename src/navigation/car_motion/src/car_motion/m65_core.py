@@ -543,7 +543,7 @@ class M65Link:
                 gap = now-receipt
                 warn_at = LIMITS['localization']['odom_warn_s']
                 if gap > warn_at:
-                    self.warn('0154', '小车定位间隔异常', source='L02', metric='pose_gap', actual=gap, limit=warn_at,
+                    self.warn('0125', '小车定位间隔异常', source='L02', metric='pose_gap', actual=gap, limit=warn_at,
                               unit='s', episode=receipt, duration_s=gap-warn_at)
             offset = now - stamp
             self.offsets[topic] = min(offset, self.offsets.get(topic, offset))
@@ -653,7 +653,7 @@ class M65Link:
                         count = m.get('loop_warn_count', 0)
                         if type(count) is int and count > self.leg.get('loop_warn_count', 0):
                             elapsed = m.get('loop_duration_s', 0.)
-                            self.warn('0342', 'OrangePNC 控制循环延迟', source='G14',
+                            self.warn('0316', 'OrangePNC 控制循环延迟', source='G14',
                                       metric='control_gap', actual=m.get('loop_peak_s'),
                                       limit=LIMITS['car']['loop_warn_s'], unit='s',
                                       duration_s=elapsed-self.leg.get('loop_duration_s', 0.),
@@ -667,20 +667,20 @@ class M65Link:
                         scan_limit = LIMITS['car']['scan_timeout_s']
                         for i, age in enumerate(m.get('scan_gap_s') or []):
                             if type(age) in (int, float) and age > scan_limit:
-                                self.warn('0750' if i == 0 else '0751', 'OrangePNC 扫描间隔超限', source='M11', metric='scan_%d_gap' % i,
+                                self.warn('0722' if i == 0 else '0723', 'OrangePNC 扫描间隔超限', source='M11', metric='scan_%d_gap' % i,
                                           actual=age, limit=scan_limit, unit='s',
                                           episode=round(m.get('stamp', now)-age, 3), duration_s=age-scan_limit)
                         gap = m.get('pose_gap_s')
                         if type(gap) in (int, float) and gap > LIMITS['localization']['odom_warn_s']:
-                            self.warn('0154', '小车定位更新间隔异常', source='L02', metric='pose_gap',
+                            self.warn('0125', '小车定位更新间隔异常', source='L02', metric='pose_gap',
                                       actual=gap, limit=LIMITS['localization']['odom_warn_s'], unit='s')
                         if m.get('state') == 'HELD' and self.orange.state != 'HELD':
                             code = PNC_HOLDS.get(why)
-                            if code == '0884':
+                            if code == '0877':
                                 self.warn(code, '车端到站对准超时，等待复核', source='M24',
                                           metric='settle_elapsed', actual=m.get('settle_elapsed_s'),
                                           limit=LIMITS['follow']['park_timeout_s'], unit='s')
-                            elif code == '0718':
+                            elif code == '0709':
                                 # The minimum over the entire leg is not a trigger measurement.
                                 self.warn(code, 'OrangePNC 障碍停等', source='M10', metric='obstacle',
                                           cause=why, detail=dict(leg_min_gap_m=m.get('min_gap_m')))
@@ -688,7 +688,7 @@ class M65Link:
                                 self.warn(code, '车端避障数据异常，停等复核', source='M11',
                                           metric='scan_status', cause=why, actual=why)
                         if why == 'no_heartbeat':
-                            self.warn('0372', 'OrangePNC 首次应答超时，禁止起步', source='M27', metric='first_ack',
+                            self.warn('0330', 'OrangePNC 首次应答超时，禁止起步', source='M27', metric='first_ack',
                                       actual=m.get('leg_elapsed_s'), limit=LIMITS['car']['action_sync_s'], unit='s')
                     self.orange.observe(m, now)
                     self.active |= self.orange.state == 'TRACKING'
@@ -761,11 +761,11 @@ class M65Link:
         if not self.active or self.motion_at is None or not pose or now - pose[0] > MAX_GAP:
             if self.track_phase:
                 if pose and now - pose[0] > MAX_GAP:
-                    self.warn('0869', '报到时车姿过期', source='M21', metric='arrival_pose_age',
+                    self.warn('0866', '报到时车姿过期', source='M21', metric='arrival_pose_age',
                               actual=now - pose[0], limit=MAX_GAP, unit='s')
                 else:
                     why = '未确认导航激活' if not self.active else ('未确认实际运动' if self.motion_at is None else '缺少车姿')
-                    self.warn('0872' if self.active and self.motion_at is not None else '0870', '厂家报到未通过复核，' + why, source='M21', metric='arrival_state',
+                    self.warn('0868' if self.active and self.motion_at is not None else '0867', '厂家报到未通过复核，' + why, source='M21', metric='arrival_state',
                               cause='inactive' if not self.active else 'no_motion' if self.motion_at is None else 'no_pose')
             return
         distance = float(np.linalg.norm(pose[1][:2] - self.goal[:2]))
@@ -775,7 +775,7 @@ class M65Link:
                 for name, label, value in (('arrival_distance', '距目标', distance),
                                            ('arrival_remaining', '剩余路径', remaining)):
                     if value > limit:
-                        self.warn('0866' if name == 'arrival_distance' else '0867', '厂家提前报到，' + label, source='M21', metric=name, actual=value, limit=limit, unit='m')
+                        self.warn('0863' if name == 'arrival_distance' else '0864', '厂家提前报到，' + label, source='M21', metric=name, actual=value, limit=limit, unit='m')
                 return
         if not distance <= limit:
             return
@@ -784,7 +784,7 @@ class M65Link:
             deviation = math.hypot(message['x'] - target[0], message['y'] - target[1])
             if not deviation <= LIMITS['car']['arrival_target_m']:
                 if self.track_phase:
-                    self.warn('0868', '到达回报与下发目标不符', source='M21', metric='arrival_target', actual=deviation,
+                    self.warn('0865', '到达回报与下发目标不符', source='M21', metric='arrival_target', actual=deviation,
                               limit=LIMITS['car']['arrival_target_m'], unit='m')
                 return
         self.arrived = True
@@ -1234,7 +1234,7 @@ class M65Link:
             if self.orange.received - self.orange.arrival < REST_S:
                 return False
             if status.get('ready') == 'other_activity':
-                self.warn('0425', 'Q 点已停稳，等待 OrangePNC 确认控制权，尚未发送返程', source='M27',
+                self.warn('0410', 'Q 点已停稳，等待 OrangePNC 确认控制权，尚未发送返程', source='M27',
                           metric='pnc_return_ready', actual='other_activity')
                 return False
             require(self.orange.mode == self.report['pnc_mode'], 'OrangePNC 本趟传感器模式已变化')
@@ -1328,7 +1328,7 @@ class M65Link:
                 held = orange_fixed and self.orange and self.orange.state == 'HELD'
                 if scan and time.monotonic()-scan[0] > SCAN_GAP:
                     age = time.monotonic()-scan[0]
-                    self.warn('0750', '小车激光扫描断流', source='M11', metric='scan_age', actual=age, limit=SCAN_GAP,
+                    self.warn('0722', '小车激光扫描断流', source='M11', metric='scan_age', actual=age, limit=SCAN_GAP,
                               unit='s', duration_s=age-SCAN_GAP, episode=scan[0])
                 if not held or (scan and time.monotonic()-scan[0] <= SCAN_GAP):
                     clearance(remaining, self.get(GRID), self.get(SCAN, SCAN_GAP), p, record=self.report)

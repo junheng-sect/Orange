@@ -735,7 +735,7 @@ class CarMotionNode:
                                                        actual=event.get('actual'), limit=event.get('limit'),
                                                        unit=event.get('unit', '')))
             if not confirmed:
-                rospy.logwarn('%s', format_warning('0882', stop_msg, source='M28', actual='停车未确认'))
+                rospy.logwarn('%s', format_warning('0875', stop_msg, source='M28', actual='停车未确认'))
             else:
                 rospy.loginfo('car_motion 已复核停车，动作结果 %s', err_msg)
             final_state = 'STOPPED' if confirmed else 'STOP_UNCONFIRMED'

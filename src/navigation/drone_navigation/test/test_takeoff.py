@@ -173,7 +173,7 @@ class GatewayTakeoffTests(unittest.TestCase):
                 expected = ('airborne before takeoff request' if reason == 'before_request'
                             else 'PX4 local estimate unavailable')
                 self.assertEqual(g.fault, expected)
-                expected_event = ('0403', 'D15') if reason=='before_request' else ('0138' if reason=='timeout' else '0133', 'G11')
+                expected_event = ('0403', 'D15') if reason=='before_request' else ('0117' if reason=='timeout' else '0116', 'G11')
                 self.assertEqual((g.error_code, g.error_event['source']), expected_event)
                 self.assertIsNone(g.climb)
 

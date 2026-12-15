@@ -58,16 +58,16 @@ class Mission:
         try:
             check_goal_bounds(points, self.c, labels)
         except BoundaryError as exc:
-            self._warn('0520', str(exc), source='P14', metric=exc.face, actual=exc.gap, limit=exc.margin,
+            self._warn('0507', str(exc), source='P14', metric=exc.face, actual=exc.gap, limit=exc.margin,
                        minimum=True, unit='m')
             raise
 
     def _reloc_code(self):
         if self.map_result.get('map') != self.c['map_id']:
-            return '0183'
+            return '0137'
         if self.reloc_at and time.monotonic() - self.reloc_at >= LIMITS['localization']['reloc_status_s']:
-            return '0184'
-        return '0180'
+            return '0138'
+        return '0136'
 
     def _warn_reloc(self):
         self._warn(self._reloc_code(), '重定位状态异常，保持已验证的里程计参考', source='D07', metric='relocation_age',
@@ -258,7 +258,7 @@ class Mission:
                             ('heading', abs(math.degrees(wrap(yaw(quat(o.pose.pose.orientation))-yaw(quat(goal.pose.orientation))))),
                              NAV['settle_yaw_deg'], '°')):
                         if value > limit:
-                            self._warn({'waypoint_xy': '0840', 'speed': '0842', 'heading': '0841'}[key], '到点偏差', source='P08', metric=key, actual=value, limit=limit, unit=unit)
+                            self._warn({'waypoint_xy': '0839', 'speed': '0841', 'heading': '0840'}[key], '到点偏差', source='P08', metric=key, actual=value, limit=limit, unit=unit)
                 settled=(settled or time.monotonic()) if ok else None
                 self.server.publish_feedback(ExecuteRouteFeedback(waypoint_index=i,state='SETTLING' if ok else 'NAVIGATING'))
                 if settled and time.monotonic()-settled>=NAV['settle_s']:break

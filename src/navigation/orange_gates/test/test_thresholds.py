@@ -17,7 +17,7 @@ class LimitsTest(unittest.TestCase):
         for reason, (code, source) in PNC_FAULTS.items():
             self.assertTrue(can_abort(code))
             self.assertIn(source, ERRORS[code][1].split(), reason)
-        for reason, expected in (('brake_map', '0703'), ('other_command', '0412'), ('heartbeat', '0307')):
+        for reason, expected in (('brake_map', '0703'), ('other_command', '0405'), ('heartbeat', '0307')):
             self.assertEqual(PNC_FAULTS[reason][0], expected)
         for advisory in ('HELD', 'REJECTED', 'leg_timeout', 'not_at_rest', 'other_activity'):
             self.assertNotIn(advisory, PNC_FAULTS)
@@ -40,8 +40,8 @@ class LimitsTest(unittest.TestCase):
 
     def test_throttled_prints_preserve_event_counts(self):
         tracker = WarnTracker()
-        self.assertTrue(tracker.record('0740', 'drift', 'ROUTE', .3))
-        self.assertFalse(tracker.record('0740', 'drift', 'ROUTE', .1))
+        self.assertTrue(tracker.record('0721', 'drift', 'ROUTE', .3))
+        self.assertFalse(tracker.record('0721', 'drift', 'ROUTE', .1))
         self.assertEqual(tracker.summary()[0]['count'], 2)
         self.assertEqual(tracker.summary()[0]['peak'], .3)
 
@@ -65,13 +65,13 @@ class LimitsTest(unittest.TestCase):
     def test_outage_count_duration_and_minimum_peak(self):
         tracker = WarnTracker()
         for stamp, age in ((1., .3), (1., .45), (3., .26)):
-            tracker.record('0153', '定位延迟', actual=age, limit=.2, unit='s',
+            tracker.record('0124', '定位延迟', actual=age, limit=.2, unit='s',
                            episode=stamp, duration_s=age-.2)
         row, = tracker.summary()
         self.assertEqual((row['count'], row['peak']), (2, .45))
         self.assertAlmostEqual(row['duration_s'], .31)
         for gap in (.15, -.04, .22):
-            tracker.record('0510', '边界', actual=gap, limit=.3, minimum=True)
+            tracker.record('0506', '边界', actual=gap, limit=.3, minimum=True)
         self.assertAlmostEqual(tracker.summary()[1]['excess'], .34)
 
     def test_all_v4_events_and_legacy_version_isolation(self):
@@ -111,8 +111,8 @@ class LimitsTest(unittest.TestCase):
         self.assertNotIn('hold_warning_mps', LIMITS['inspection'])
 
     def test_track_warnings_and_config(self):
-        for code, source in [('0830', 'F01'), ('0866', 'M21'), ('0814', 'D27'),
-                             ('0771', 'F18'), ('0711', 'F27'), ('0880', 'M27')]:
+        for code, source in [('0829', 'F01'), ('0863', 'M21'), ('0814', 'D27'),
+                             ('0728', 'F18'), ('0705', 'F27'), ('0873', 'M27')]:
             self.assertIn(source, WARNS[code][1].split())
         values = snapshot()['values']
         follow, car = values['follow'], values['car']
@@ -134,7 +134,7 @@ class LimitsTest(unittest.TestCase):
                     load(path)
 
     def test_scan_quality_is_not_a_stop_request(self):
-        for code in ('1030', '1020', '1001', '1006', '0866', '0880'):
+        for code in ('1011', '1007', '1001', '1005', '0863', '0873'):
             self.assertIn(code, WARNS)
             self.assertFalse(can_abort(code))
         self.assertFalse(any('M23' in src.split() for _, src in [*ERRORS.values(), *WARNS.values()]))
@@ -145,13 +145,13 @@ class LimitsTest(unittest.TestCase):
         for invalid in ('F26', 'P19', '0804'):
             with self.assertRaises(ValueError):
                 t.record(invalid, '非告警编号')
-        t.record('0848', 'first', source='F19', metric='offset', actual=-.15, limit=.1, unit='m')
-        t.record('0848', 'last', source='F19', metric='offset', actual=.13, limit=.1, unit='m')
-        t.record('0848', 'heading', source='F19', metric='offset', actual=12, limit=5, unit='deg')
-        t.record('0848', 'other', source='F19', metric='y', actual=.2, limit=.1, unit='m')
+        t.record('0846', 'first', source='F19', metric='offset', actual=-.15, limit=.1, unit='m')
+        t.record('0846', 'last', source='F19', metric='offset', actual=.13, limit=.1, unit='m')
+        t.record('0846', 'heading', source='F19', metric='offset', actual=12, limit=5, unit='deg')
+        t.record('0846', 'other', source='F19', metric='y', actual=.2, limit=.1, unit='m')
         a, b, c = t.summary()
         self.assertEqual((a['first_message'], a['last_message'], a['count']), ('first', 'last', 2))
-        self.assertEqual((a['code'], a['source'], a['actual'], a['peak']), ('0848', 'F19', .13, .15))
+        self.assertEqual((a['code'], a['source'], a['actual'], a['peak']), ('0846', 'F19', .13, .15))
         self.assertAlmostEqual(a['excess'], .05)
         self.assertEqual((b['excess'], c['peak']), (7, .2))
 
@@ -170,13 +170,13 @@ class LimitsTest(unittest.TestCase):
         self.assertNotIn('excess', yaw)
 
     def test_same_class_preserves_sources_and_state_only_triggers(self):
-        first = fault_event('0122', '定位过期', 'inputs', 'P05', 5., wall=100.)
-        flag = fault_event('0122', '速度无效', 'gateway', 'G11', 5., wall=100.)
+        first = fault_event('0109', '定位过期', 'inputs', 'P05', 5., wall=100.)
+        flag = fault_event('0109', '速度无效', 'gateway', 'G11', 5., wall=100.)
         later = dict(flag, ros=6., wall=101., reason='姿态无效')
-        jump = fault_event('0122', '定位跳变', 'inputs', 'P02', 7.,
+        jump = fault_event('0109', '定位跳变', 'inputs', 'P02', 7.,
                            [measurement('jump', '位移', .30, .28, 'm')], wall=102.)
         flight = dict(error_policy_version=4, first_fault=dict(phase='ROUTE', error_event=first),
-                      errors=[first, flag, later, jump], stop_state=dict(error_event=jump, error_code='0122'),
+                      errors=[first, flag, later, jump], stop_state=dict(error_event=jump, error_code='0109'),
                       reason='E01 任务终止', end_wall=110.)
         summary = build_fault_summary(flight)
         self.assertEqual(summary['first_reason'], '定位过期')

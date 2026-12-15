@@ -76,7 +76,7 @@ class FollowSupport:
                      'pose_age_s', 'twist_age_s'] + self.extra_columns,
             samples=samples, metrics=summarize(samples))
 
-    def _wait(self, condition, limit, reason, *, source='F29', code='0883'):
+    def _wait(self, condition, limit, reason, *, source='F29', code='0876'):
         started = time.monotonic()
         deadline = started + limit
         while time.monotonic() < deadline:
@@ -119,13 +119,13 @@ class FollowSupport:
                 if self.drone.s.phase in ('PREFLIGHT', 'WAIT_ARM'):
                     self.ctx.record_state('F08', '等待重新确认' + label, **extra)
                 else:
-                    self.ctx.warn('0875', label + '超限，等待人工处置', source='D20', **extra)
+                    self.ctx.warn('0871', label + '超限，等待人工处置', source='D20', **extra)
         return p if valid and speed_ready else None
 
     def _ground_speed_ready(self, speed):
         if speed > FOLLOW['ground_speed_mps']:
             reason = '归位前飞机未停稳' if self.home is None else '地面预检后飞机未停稳'
-            self.ctx.warn('0830', reason, source='F01', metric='ground_speed', actual=speed,
+            self.ctx.warn('0829', reason, source='F01', metric='ground_speed', actual=speed,
                           limit=FOLLOW['ground_speed_mps'], unit='m/s')
             return False
         return True
@@ -140,7 +140,7 @@ class FollowSupport:
             if offset is not None and before_approach:
                 for axis, value, limit in zip('xy', offset, (.325, .275)):
                     if abs(value) > limit:
-                        self.ctx.warn('0832', '飞机实测位置超出 M65 车顶投影，等待复核', source='F01',
+                        self.ctx.warn('0831', '飞机实测位置超出 M65 车顶投影，等待复核', source='F01',
                                       metric='roof_offset_' + axis, actual=abs(value), limit=limit, unit='m')
                         ready = False
             if ready and self.car.stopped():
@@ -195,7 +195,7 @@ class TetherSyncMission(FollowSupport):
         check_map_height(actual_z, MAX_MAP_Z)
         gap = MAX_MAP_Z-actual_z
         if gap < LIMITS['navigation']['boundary_warn_m']:
-            self.ctx.warn('0510', '接近室内地图限高', source='F17', metric='map_height_gap', actual=gap,
+            self.ctx.warn('0506', '接近室内地图限高', source='F17', metric='map_height_gap', actual=gap,
                           limit=LIMITS['navigation']['boundary_warn_m'], minimum=True, unit='m')
         self.car.check()
         self.winch.guard()
