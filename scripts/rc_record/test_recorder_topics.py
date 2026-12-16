@@ -59,6 +59,15 @@ class TopicTests(unittest.TestCase):
             node = RcBagRecorder()
         return node, [c.args[0] for c in subscriber.call_args_list if 'callback_args' in c.kwargs]
 
+    def test_simple_config_resolves_all_generated_message_types(self):
+        path = Path(__file__).resolve().parents[2] / 'tools/uav_simple/rc_record_simple.yaml'
+        cfg = yaml.safe_load(path.read_text())['rc_bag_recorder']
+        with patch.dict(os.environ, {'RC_RECORD_CONFIG': str(path), 'NAV_TEST_DLL_TASK': ''}):
+            node, subscribed = self.recorder(topics=cfg['topics'], latched=cfg['latched_topics'])
+        self.assertEqual(node._settings['skipped_topics'], [])
+        self.assertCountEqual(subscribed, cfg['topics'])
+        self.assertCountEqual(node._latched, cfg['latched_topics'])
+
     def test_registry_default_union_and_lambda_subset_survive_session_switch(self):
         cfg = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']
         env = {'RC_RECORD_CONFIG': '', 'RC_RECORD_SECTIONS': '', 'NAV_TEST_DLL_TASK': ''}

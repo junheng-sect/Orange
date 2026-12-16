@@ -13,10 +13,15 @@ rc_bag_recorder:
     - /mavros/rc/in
     - /mavros/state
     - /mavros/extended_state
+    - /mavros/timesync_status
     - /mavros/local_position/odom
     - /mavros/local_position/pose
+    - /mavros/local_position/velocity_local
     - /mavros/estimator_status
     - /mavros/setpoint_raw/local
+    - /livox/imu
+    - /Odometry
+    - /fastlio/degeneracy
     - /fastlio/odom_world
     - /fastlio/velocity
     - /uav/pose

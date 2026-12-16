@@ -63,3 +63,25 @@ topics:
   /tether_test6/status: {type: std_msgs/String, record: true, label: 跑道任务阶段, hz: 2.0}
   /tether_test7/status: {type: std_msgs/String, record: true, label: 双站扫码与转场, hz: 2.0}
   /tracked_pose: {type: geometry_msgs/PoseStamped, record: false, source: car}
+  # 由 uav_simple/rc_record_simple.yaml 显式选取，不扩展普通任务的默认订阅。
+  /mavros/rc/in: {type: mavros_msgs/RCIn}
+  /winch/mode: {type: std_msgs/String}
+  /winch/manual_duty: {type: std_msgs/Int32}
+  /winch/state: {type: std_msgs/String}
+  /winch/duty: {type: std_msgs/Int32}
+  /winch/distance: {type: std_msgs/Float32}
+  /winch/endpoints: {type: geometry_msgs/PoseArray}
+  /car/odom: {type: nav_msgs/Odometry}
+  /car/loc_score: {type: std_msgs/Float32, latched: true}
+  /uav/pose: {type: geometry_msgs/PoseStamped}
+  /uav/odom: {type: nav_msgs/Odometry}
+  /uav/state: {type: std_msgs/String}
+  /uav/ready: {type: std_msgs/Bool}
+  /uav/takeoff: {type: std_msgs/Float32}
+  /uav/goal: {type: geometry_msgs/PoseStamped}
+  /uav/follow_target: {type: geometry_msgs/PoseStamped}
+  /uav/land: {type: std_msgs/Float32}
+  /uav/stop: {type: std_msgs/Empty}
+  /uav/setpoint_preview: {type: mavros_msgs/PositionTarget}
+  /uav/_ego/bspline: {type: traj_utils/Bspline}
+  /uav/_ego/status: {type: std_msgs/String}

@@ -42,6 +42,23 @@ sections:
         self.assertLessEqual({'/tether_test6/status', '/tether_test7/status'}, defaults)
         self.assertFalse(set(registry.recording_topics()) & registry.CLOUDS)
 
+    def test_simple_manual_topics_cover_recording_and_archive(self):
+        path = Path(__file__).resolve().parents[2] / 'tools/uav_simple/rc_record_simple.yaml'
+        cfg = yaml.safe_load(path.read_text())['rc_bag_recorder']
+        topics = set(cfg['topics'])
+        self.assertEqual(len(topics), len(cfg['topics']))
+        self.assertLessEqual(topics, {t for t, s in registry.TOPICS.items() if s['source'] == 'bag'})
+        self.assertLessEqual(set(cfg['latched_topics']), topics)
+        rules = registry.quality_rules('manual', requested=topics)
+        self.assertLessEqual({t for t, rule in rules.items() if rule['required']}, topics)
+        self.assertFalse(topics & registry.CLOUDS)
+        signals = {cfg['rc_topic']: 'mavros_msgs/RCIn', '/winch/state': 'std_msgs/String',
+                   '/winch/duty': 'std_msgs/Int32', '/winch/distance': 'std_msgs/Float32'}
+        for name, kind in signals.items():
+            self.assertIn(name, topics)
+            self.assertEqual(registry.TOPICS[name]['type'], kind)
+            self.assertNotIn(name, registry.recording_topics())
+
     def test_duplicate_key_or_duplicate_id(self):
         other = self.folder/'other.yaml'
         for text in (self.spec.read_text(), 'schema_version: 1\ntopics: {}\ntopics: {}'):
