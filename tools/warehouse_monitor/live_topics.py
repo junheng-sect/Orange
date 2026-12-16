@@ -4,7 +4,7 @@ import time
 import numpy as np
 
 from orange_gates import LIMITS
-from drone_navigation.core import rotation
+from tools.uav.math_util import rotation
 
 POSE_AGE = LIMITS['localization']['odom_timeout_s']
 WINCH_AGE = LIMITS['winch']['status_s']
@@ -84,8 +84,10 @@ class LiveTopics:
     def live_snapshot(self, result, now):
         health = result['stackHealth']
         winch, ends = self.live_winch(now, result['aligned'])
-        if winch:
-            result.update(winch=winch, tetherEndpoints=ends)
+        result.update(winch=winch, tetherEndpoints=ends)
+        if winch is None:
+            health['winch'] = dict(ok=False, mode='', detail='等待绞盘')
+        else:
             health['winch'] = dict(winch, ok=not winch['communicationError'] and
                                    (winch['inputValid'] or winch['mode'] == 'OFF'), detail=winch['mode'])
         car = self.sample_live('/car/pose', now)

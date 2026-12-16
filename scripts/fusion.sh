@@ -2,17 +2,14 @@
 # ==============================================================================
 # 融合快速启动（fusion）：在常驻 roscore / MAVROS 上，用几个单独的 roslaunch 拉起整条链路
 #   定位核心（required，整组进退）：MID-360S 驱动 + FAST-LIO2 + 重力对齐桥接(位姿送飞控)
-#   + 附属（RC 通道 6 触发录包自动重启、系留绕线器不重启）；MAVROS 开机常驻，不归本脚本起停
-#   + 系留绕线器默认关闭（系留时使用 --winch 开启）
+#   + 附属（RC 通道 6 触发录包，退出自动重启）。MAVROS 开机常驻
+#   + 系留由独立底座管理，fusion 不启动绕线器
 #   + OV13855 由监看面板或视觉任务按需启动
 #
 # 路径: ./scripts/fusion.sh
 # launch: scripts/launch/ 下 fusion_core / fusion_aux（fusion.launch 是手动合集）
 # 用法: ./fusion.sh [选项]
 #   --no-record         不启动 RC 触发录包节点（本次不会有 bag）
-#   --winch             启动绕线器控制（系留时显式开启）
-#   --winch-car         启动移动锚点绞盘（使用 winch_car.yaml）
-#   --winch-high-duty N  本次固定锚点收线档位，配合 --winch 使用
 #   --no-winch          不启动绕线器控制（默认，保留兼容）
 #   --no-camera         保留兼容；相机由任务或网页按需启动
 #   --bag-prefix NAME   包名前缀（默认 noprop，产出 NAME_000001.bag）
@@ -32,8 +29,8 @@
 #   3. 进程：roscore 和 MAVROS 是开机常驻的 systemd 服务（scripts/resident/，mid360s-roscore / mid360s-mavros），
 #      本脚本只用不起不停，fusion 没跑时也连着飞控（网页状态页靠它）。定位核心（fusion_core.launch）带 required，
 #      任一节点退出整组停下、本脚本以失败退出、不自动重启（重启会重置 drone_odom 原点）；附属（fusion_aux.launch）
-#      里的录包节点 respawn，退出只重启自己、不连带核心；绕线器不 respawn（auto_enable: true，重启会丢人工禁用 /
-#      FAULT 锁存而重新自动使能），退出后只告警。MAVROS 退出由 systemd 重启；本脚本盯着 mavros_node 的 PID，
+#      里的录包节点 respawn，退出只重启自己，不连带核心。
+#      MAVROS 退出由 systemd 重启；本脚本盯着 mavros_node 的 PID，
 #      运行中变了就告警：重启后与飞控的时间同步要重新收敛，期间外部定位时间戳可能不准，看到告警应降落。
 #      收尾时按环境变量标记（clock_guard.sh 的 clock_env）收拢 roslaunch 被强杀后留下的孤儿节点，全退了才恢复 chronyd。
 #
@@ -74,13 +71,6 @@ ARCHIVE_LOG_DIR="$WS/logs/fusion"
 # 与 start_handheld_test.sh 共用同一把锁文件：新旧入口互斥
 LOCK_FILE="/tmp/mid360s_fusion.lock"
 
-# ROS 核心用板内固定地址（ros0，master 走 127.0.0.1），Wi-Fi 断开 / 换网不影响核心
-source "$DIR/ros_net.sh" || exit 1
-# 核心运行期间冻结板端时钟（停 chronyd，收尾再启动），见该文件头注释
-source "$DIR/clock_guard.sh"
-# 常驻 roscore / MAVROS 的服务名、MAVROS 本地口（FC_LOCAL_URL）和 mavros_pid / resident_proc
-source "$DIR/resident/resident.sh"
-
 NODES_TIMEOUT=90      # 等全部节点注册（秒）
 READY_TIMEOUT=180     # 等首帧 /fastlio/odom_world（秒）
 READY_POLL=3          # 等首帧时每轮阻塞上限（秒）：短轮询，好让信号能及时被处理
@@ -93,9 +83,14 @@ FC_TIME_TIMEOUT=20    # 飞控校时脚本的总时限（秒），正常 5~10 s
 DO_RECORD=1
 ALLOW_UNSYNCED_CLOCK=0
 SEND_TO_MAVROS=true
-DO_WINCH=0
-WINCH_HIGH_DUTY=""
-WINCH_ANCHOR=fixed
+# 独立运行时只启用录包。保留旧 CLI 在同一进程内追加附属节点的能力，
+# 复用定位锁、启动检查、心跳和同一组 roslaunch 的信号收尾。
+AUX_NODE=""
+AUX_PROCESS=""
+AUX_ARGS=()
+if [[ ${BASH_SOURCE[0]} != "$0" ]] && declare -F configure_fusion_aux >/dev/null; then
+  configure_fusion_aux || exit 2
+fi
 BAG_PREFIX="noprop"
 TIMING_DIR=""
 TIMING_TMP=""
@@ -108,12 +103,10 @@ VOXEL_SIZE=0.2
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-record) DO_RECORD=0 ;;
-    --winch) DO_WINCH=1 ;;
-    --winch-car) DO_WINCH=1; WINCH_ANCHOR=car ;;
-    --winch-high-duty)
-      [[ ${2:-} =~ ^[0-9]{1,3}$ ]] || { echo "--winch-high-duty 需要整数" >&2; exit 2; }
-      WINCH_HIGH_DUTY=$((10#$2)); shift ;;
-    --no-winch) DO_WINCH=0 ;;
+    --winch|--winch-car|--winch-high-duty)
+      echo "fusion 已移除 $1，请通过系留底座启动绕线器" >&2
+      exit 2 ;;
+    --no-winch) [[ -z "$AUX_NODE" ]] || { echo "旧系留入口不接受 --no-winch" >&2; exit 2; } ;;
     --no-camera) : ;;
     --bag-prefix) BAG_PREFIX="${2:-}"; shift ;;
     --bag-dir) BAG_DIR="${2:-}"; shift ;;
@@ -131,15 +124,14 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-if [[ -n $WINCH_HIGH_DUTY && $WINCH_ANCHOR == car ]]; then
-  echo '--winch-high-duty 仅适用于固定锚点' >&2; exit 2
-fi
-if [[ -n $WINCH_HIGH_DUTY && $DO_WINCH -eq 0 ]]; then
-  echo "--winch-high-duty 需要同时启用 --winch" >&2; exit 2
-fi
 [ -n "$BAG_PREFIX" ] || { echo "包名前缀不能为空" >&2; exit 2; }
 [ -n "$BAG_DIR" ] || { echo "包目录不能为空" >&2; exit 2; }
 case "$EV_MODE" in pose|odom) ;; *) echo "--ev-mode 只能是 pose 或 odom（收到：$EV_MODE）" >&2; exit 2 ;; esac
+
+# 先解析参数，帮助和已退出的旧选项不需要板端网络或访问设备。
+source "$DIR/ros_net.sh" || exit 1
+source "$DIR/clock_guard.sh" || exit 1
+source "$DIR/resident/resident.sh" || exit 1
 
 mkdir -p "$BAG_DIR" || exit 1
 STAMP="$(date +%Y%m%d_%H%M%S)"
@@ -212,7 +204,7 @@ if [ "$SEND_TO_MAVROS" = "true" ]; then
 else
   EXPECT_NODES="/livox_lidar_publisher2 /laserMapping /gravity_bridge"
 fi
-[ "$DO_WINCH" -eq 1 ] && EXPECT_NODES="$EXPECT_NODES /tether_winch_control"
+[[ -z "$AUX_NODE" ]] || EXPECT_NODES="$EXPECT_NODES $AUX_NODE"
 
 # pgrep -f 会匹配到「命令行里恰好含关键词」的祖先进程（例如通过 ssh/bash -c 调用本
 # 脚本时），先算出自身进程树并排除，避免把父 shell 误判成残留节点。
@@ -238,7 +230,7 @@ alive() {
 # ------------------------------------------------------------------- 启动锁 ----
 # 用 >> 打开（不截断），抢锁失败时还能读到占用者留下的那行；锁随进程退出释放。
 if [[ ${ORANGE_FUSION_INHERITED_LOCK:-} == 1 ]]; then
-  [[ /proc/self/fd/200 -ef "$LOCK_FILE" ]] || { err "绞盘预收未传递定位锁"; exit 1; }
+  [[ /proc/self/fd/200 -ef "$LOCK_FILE" ]] || { err "上游入口未传递定位锁"; exit 1; }
   unset ORANGE_FUSION_INHERITED_LOCK
 else
   exec 200>>"$LOCK_FILE"
@@ -399,12 +391,12 @@ verify_clean() {
   alive "gravity_bridge_nod[e]"  && _left="$_left gravity_bridge_node"
   alive "bag_recorder_node.p[y]" && _left="$_left bag_recorder_node.py"
   alive "core_watch.p[y]"        && _left="$_left core_watch.py"
-  if [ "$DO_WINCH" -eq 1 ] && alive "tether_winch_nod[e]"; then
-    _left="$_left tether_winch_node"
+  if [[ -n "$AUX_PROCESS" ]] && alive "$AUX_PROCESS"; then
+    _left="$_left $AUX_NODE"
   fi
   if [ -n "$_left" ]; then
     warn "仍有节点进程残留：$_left"
-    warn "核对：ps -eo pid,args | grep -E 'livox_ros_driver2_node|fastlio_mapping|gravity_bridge_node|bag_recorder_node|tether_winch_node'"
+    warn "核对：ps -eo pid,args | grep -E 'livox_ros_driver2_node|fastlio_mapping|gravity_bridge_node|bag_recorder_node${AUX_PROCESS:+|$AUX_PROCESS}'"
   else
     ok "链路节点已全部退出"
   fi
@@ -501,8 +493,6 @@ probe_args=(--ev-mode "$EV_MODE" --roscore-unit "$RESIDENT_ROSCORE_UNIT" --mavro
 if [ "$SEND_TO_MAVROS" != "true" ]; then probe_args+=(--no-mavros); fi
 if [[ -n ${NT_FUSION_RECEIPT:-} ]]; then probe_args+=(--receipt "$NT_FUSION_RECEIPT"); fi
 if unit_active "$RESIDENT_ROSCORE_UNIT"; then probe_args+=(--roscore-active); fi
-if (( DO_WINCH )); then probe_args+=(--winch); fi
-if [[ -n $WINCH_HIGH_DUTY ]]; then probe_args+=(--winch-high-duty "$WINCH_HIGH_DUTY"); fi
 read -ra check_nodes <<< "$EXPECT_NODES"
 if [ "$DO_RECORD" -eq 1 ]; then
   check_nodes+=(/rc_bag_recorder)
@@ -514,14 +504,14 @@ for pat in '(^|[ /])fusion(_core)?\.launc[h]([[:space:]]|$)' "livox_ros_driver2_
            "fastlio_mappin[g]" "gravity_bridge_nod[e]" "core_watch.p[y]"; do
   alive "$pat" && stale="$stale ${pat//[\[\]]/}"
 done
-if [ "$DO_RECORD" -eq 1 ] || [ "$DO_WINCH" -eq 1 ]; then
+if [[ "$DO_RECORD" == 1 || -n "$AUX_NODE" ]]; then
   alive '(^|[ /])fusion_aux\.launc[h]([[:space:]]|$)' && stale="$stale fusion_aux.launch"
 fi
 if [ "$DO_RECORD" -eq 1 ] && alive "bag_recorder_node.p[y]"; then
   stale="$stale bag_recorder_node.py"
 fi
-if [ "$DO_WINCH" -eq 1 ] && alive "tether_winch_nod[e]"; then
-  stale="$stale tether_winch_node"
+if [[ -n "$AUX_PROCESS" ]] && alive "$AUX_PROCESS"; then
+  stale="$stale $AUX_NODE"
 fi
 if [ -n "$stale" ]; then
   err "检测到残留进程：$stale"
@@ -651,15 +641,6 @@ else
   REC_ARG=false
 fi
 
-if [ "$DO_WINCH" -eq 1 ]; then
-  WINCH_ARG=true
-  log "绕线器：开启，锚点模式 $WINCH_ANCHOR"
-  if [[ -n $WINCH_HIGH_DUTY ]]; then log "本次收线 DUTY=$WINCH_HIGH_DUTY"; fi
-  warn "绕线器启动即发送备用 DUTY；定位通信就绪后按 YAML 自动启用；退出会尝试发送备用 DUTY"
-else
-  WINCH_ARG=false
-  log "绕线器：关闭（默认，--winch 可开启），不由 fusion 发送 DUTY"
-fi
 if [ "$SEND_TO_MAVROS" != "true" ]; then
   warn "已指定 --no-mavros：无飞控调试模式，重力桥仅输出 /fastlio/odom_world，不向飞控发送外部定位"
 elif [ "$EV_MODE" = "odom" ]; then
@@ -724,13 +705,13 @@ log "核心 roslaunch pid=$(proc_pid_now "$CORE_PIDFILE")（雷达驱动 / FAST-
 MAVROS_PID0="$(mavros_pid)"
 MAVROS_SEEN="$MAVROS_PID0"
 log "常驻 MAVROS：mavros_node pid=${MAVROS_PID0:-不在运行}（运行中重启会告警）"
-if [ "$DO_RECORD" -eq 1 ] || [ "$DO_WINCH" -eq 1 ]; then
+if [[ "$DO_RECORD" == 1 || -n "$AUX_NODE" ]]; then
   if spawn "$AUX_PIDFILE" tee roslaunch --screen "$AUX_LAUNCH" \
-       "record:=$REC_ARG" "winch:=$WINCH_ARG" "winch_anchor:=$WINCH_ANCHOR" "winch_high_duty:=$WINCH_HIGH_DUTY" \
+       "record:=$REC_ARG" "${AUX_ARGS[@]}" \
        bag_prefix:="$BAG_PREFIX" bag_dir:="$BAG_DIR"; then
-    log "附属 roslaunch pid=$(proc_pid_now "$AUX_PIDFILE")（录包节点退出自动重启；绕线器退出不重启、只告警）"
+    log "附属 roslaunch pid=$(proc_pid_now "$AUX_PIDFILE")（录包节点退出自动重启）"
   else
-    warn "附属 roslaunch 没能在 12 s 内起来：录包 / 绕线器不可用（核心照常运行）"
+    warn "附属 roslaunch 没能在 12 s 内起来：附属节点不可用（核心照常运行）"
   fi
 fi
 log "节点日志同时进终端和 $LOGFILE"
@@ -830,16 +811,15 @@ TIP
   fi
   HB=0
   _utc="utc=ok"; [ "$CLOCK_SYNCED" -eq 1 ] || _utc="utc=未同步"
-  WINCH_GONE=0
+  AUX_GONE=0
   while core_alive; do
     reap_fc_time
     sleep 2
     HB=$((HB + 2))
     if [ "$SEND_TO_MAVROS" = "true" ]; then check_mavros; fi
-    # 绕线器不 respawn（见 fusion_aux.launch）：退出后立即告警一次
-    if [ "$DO_WINCH" -eq 1 ] && [ "$WINCH_GONE" -eq 0 ] && ! alive "tether_winch_nod[e]"; then
-      WINCH_GONE=1
-      warn "绕线器节点已退出且不会自动重启（重启会丢人工禁用 / FAULT 锁存、重新自动使能）：人工检查后再重启 fusion"
+    if [[ -n "$AUX_PROCESS" && "$AUX_GONE" == 0 ]] && ! alive "$AUX_PROCESS"; then
+      AUX_GONE=1
+      warn "附属节点 $AUX_NODE 已退出且不会自动重启，请人工检查"
     fi
     if [ "$HB" -ge 30 ]; then
       HB=0
@@ -859,11 +839,10 @@ TIP
       if [ -e "$AUX_PIDFILE.tried" ]; then
         if proc_alive "$AUX_PIDFILE"; then _aux=" · aux=up"; else _aux=" · aux=down"; fi
       fi
-      _winch=""
-      if [ "$DO_WINCH" -eq 1 ]; then
-        if [ "$WINCH_GONE" -eq 0 ]; then _winch=" · winch=up"; else _winch=" · winch=已退出"; fi
+      if [[ -n "$AUX_NODE" ]]; then
+        if (( AUX_GONE )); then _aux+=" · $AUX_NODE=已退出"; else _aux+=" · $AUX_NODE=up"; fi
       fi
-      log "运行中 · armed=${_armed:-?} · ${_mav}${_aux}${_winch} · ${_rec:-rec=n/a} · ${_utc}"
+      log "运行中 · armed=${_armed:-?} · ${_mav}${_aux} · ${_rec:-rec=n/a} · ${_utc}"
     fi
   done
 fi

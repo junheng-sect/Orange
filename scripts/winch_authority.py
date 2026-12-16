@@ -16,7 +16,7 @@ def main():
     req = json.load(sys.stdin)
     if not re.fullmatch('[a-f0-9]{64}', req['token']):
         raise ValueError('控制会话无效')
-    host, port = resolve_winch_config(None, None, ROOT/'tools/car_web', legacy_defaults=False)
+    host, port = resolve_winch_config(None, None, ROOT/'tools/car_web')
     if [host, port or 8080] != req['endpoint']:
         raise ValueError('电脑与板端的绞盘地址不同')
     device = WinchClient(host, port or 8080)

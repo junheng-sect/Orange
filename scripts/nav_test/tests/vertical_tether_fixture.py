@@ -121,14 +121,14 @@ def launch_aux(directory, scenario):
     execve = os.execve
 
     def auxiliary(fusion, argv, env):
-        assert Path(fusion) == ROOT/'scripts/fusion.sh'
+        assert Path(fusion) == ROOT/'scripts/legacy/fusion.sh'
         assert argv == [fusion, '--winch', '--bag-dir', str(directory), '--bag-prefix', 'test_indoor_takeoff_land']
         assert env['ORANGE_FUSION_INHERITED_LOCK'] == '1'
         assert os.path.samefile('/proc/self/fd/200', directory/'fusion.lock')
         assert env['ORANGE_FIXED_WINCH_HOST'] == '127.0.0.1'
         assert env['ORANGE_FIXED_WINCH_PORT'] == os.environ['WINCH_PORT']
         roslaunch = shutil.which('roslaunch')
-        execve(roslaunch, [roslaunch, str(ROOT/'scripts/launch/fusion_aux.launch'),
+        execve(roslaunch, [roslaunch, str(ROOT/'scripts/legacy/fusion_aux.launch'), 'anchor_mode:=fixed',
                            'bag_dir:=' + str(directory), 'bag_prefix:=' + argv[-1]], env)
 
     # Exercise the shared prewind and exec handoff, substituting the isolated

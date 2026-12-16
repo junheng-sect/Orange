@@ -14,6 +14,14 @@
 
 更新桌面发布包时，按仓库原有相对路径同步 `config/`、`scripts/`、`tools/uav/` 和 `tools/ugv/`。航线预览、任务参数和旧入口共用这些文件。切换前运行 `python3 -B tools/warehouse_monitor/check_desktop.py`，并核对两条路线与板端一致。
 
+## 新版与旧版的依赖边界
+
+新版板端遥测和任务底座从 [tools/uav](../uav/) 加载轨迹数学工具与扫码相机检查。六个网页入口可以在没有 `drone_navigation`、`tether_winch_control` 和 `scripts/nav_test/` 的工作空间运行。实验目录 `~/test_data/nav_test` 和旧 bag 话题仍供归档与回放使用。
+
+- [fusion.sh](../../scripts/fusion.sh) 只管理定位和可选的 CH6 录包。`--no-winch` 保留兼容，旧的 `--winch`、`--winch-car` 和 `--winch-high-duty` 会在启动前报错退出。新版底座单独管理绞盘。
+- 8765 实时绞盘状态与端点只读 `/winch/*`，状态过期即清空。8080 保留独立 TCP 点动，地址按 [car_web 配置](../car_web/README.md) 解析。
+- 旧固定系留 CLI 和旧 test2 仍需要旧绞盘包。它们完成预检后调用 `scripts/legacy/` 中的兼容脚本，复用定位锁和统一收尾。请使用对应 CLI，避免跳过预检直接运行内部脚本。
+
 ## 查看录包质量
 
 在底座页点击 `recorder` 模块查看实时接收情况。任务页或底座任务区点「录包配对」查看本趟录制、必录话题、剩余空间和回传结果。异常项排在前面。录包器心跳过期时页面显示待确认，旧版录包器只能检查索引头和已有车包回传记录。封包后检查写入与读回的计数是否相符，M65 配对结果与 ULog 配对独立。检查结果只供观察，不参与任务放行。

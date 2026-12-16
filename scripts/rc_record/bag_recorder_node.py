@@ -65,11 +65,11 @@ CLOUD_FLAGS = {'record_raw_cloud': '/livox/lidar', 'record_registered_cloud': '/
                'record_nav_cloud': '/drone_nav/cloud'}
 
 
-def topic_type_registry():
+def topic_type_registry(wanted=None):
     """Resolve local generated classes only from the trusted recording registry."""
     registry = {}
     for topic, spec in TOPICS.items():
-        if spec['source'] != 'bag':
+        if spec['source'] != 'bag' or (wanted is not None and topic not in wanted):
             continue
         package, name = spec['type'].split('/')
         try:
@@ -157,7 +157,6 @@ class RcBagRecorder(object):
         # Subscribe to the full static union once. Prefix changes alter the
         # validation profile at a bag boundary without disconnecting publishers.
         wanted, latched, selection, sections = _selection()
-        registry = topic_type_registry()
         self._dll_task = os.environ.get('NAV_TEST_DLL_TASK', '')
         self._dll_publisher = None
         if self._dll_task:
@@ -170,6 +169,8 @@ class RcBagRecorder(object):
             cloud_flags[flag] = bool(cloud_flags[flag])
             if cloud_flags[flag] and topic not in wanted:
                 wanted.append(topic)
+        # 自定义录包清单只加载本次订阅的消息包。旧消息类型留给旧任务。
+        registry = topic_type_registry(set(wanted))
         self._topics = []
         for topic in wanted:
             if topic == '/fastlio/degeneracy' and topic not in registry:

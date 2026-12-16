@@ -1,0 +1,17 @@
+<launch>
+  <!-- 旧系留 CLI 专用。与录包器一起收尾，绞盘禁止 respawn。 -->
+  <arg name="record" default="true"/>
+  <arg name="bag_prefix"/>
+  <arg name="bag_dir"/>
+  <arg name="anchor_mode"/>
+  <arg name="high_duty" default=""/>
+  <include file="$(dirname)/../launch/fusion_aux.launch">
+    <arg name="record" value="$(arg record)"/>
+    <arg name="bag_prefix" value="$(arg bag_prefix)"/>
+    <arg name="bag_dir" value="$(arg bag_dir)"/>
+  </include>
+  <include file="$(find tether_winch_control)/launch/tether_winch.launch">
+    <arg name="anchor_mode" value="$(arg anchor_mode)"/>
+    <arg name="high_duty" value="$(arg high_duty)"/>
+  </include>
+</launch>

@@ -401,7 +401,7 @@ def run(args, session):
     winch_host = None
     winch_port = None
     if not args.mock:
-        host, port = resolve_winch_config(None, None, WEB_DIR, legacy_defaults=False)
+        host, port = resolve_winch_config(None, None, WEB_DIR)
         if not host:
             raise ValueError('请设置板端 WINCH_HOST 或 tools/car_web/winch.local.json')
         winch_host = str(ipaddress.IPv4Address(host))

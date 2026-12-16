@@ -2,7 +2,10 @@
 # Only run in the isolated Noetic test container. Never launch a vehicle session.
 set -eo pipefail
 cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../.."
-python3 -B - <<'PY'
+ROS_PACKAGE_PATH="$PWD/scripts:$ROS_PACKAGE_PATH" python3 -B - <<'PY'
+import sys
+from pathlib import Path
+from unittest.mock import patch
 from roslaunch.config import load_config_default
 
 def camera(path, args):
@@ -15,7 +18,36 @@ for args in ([], ['save_dir:=/tmp/scan', 'save_frames:=failed', 'pose_topic:=/ua
     assert new == camera('scripts/nav_test/tether_scan_camera.launch', args)
     assert new[1]['/barcode_reader_camera/pose_topic'] == (
         '/uav/_scan/pose' if args else '/tether_test4/target_tag_pose')
+
+# A full devel overlay can conceal stale imports, including optional message imports.
+class RejectLegacy:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split('.')[0] in {'drone_navigation', 'tether_winch_control', 'nav_test'} or fullname == 'scripts.nav_test':
+            raise AssertionError(fullname)
+
+sys.meta_path.insert(0, RejectLegacy())
+sys.path.insert(0, 'tools/warehouse_monitor')
+import monitor
+import console_session
+import console_hardware
+assert monitor.CameraScanTelemetry is console_hardware.CameraScanTelemetry
+with patch('rospy.Subscriber') as subscribe, patch('rospy.Timer'):
+    monitor.Monitor(Path('/tmp/maps')).subscribe()
+    topics = {call.args[0] for call in subscribe.call_args_list}
+    assert {'/winch/duty', '/winch/state', '/winch/endpoints', '/uav/_ego/bspline'} <= topics
+    assert not any(t.startswith('/tether_winch_control/') for t in topics)
+aux = load_config_default(['scripts/launch/fusion_aux.launch'], 11311, verbose=False)
+assert [node.name for node in aux.nodes] == ['rc_bag_recorder']
 PY
+
+bash scripts/fusion.sh --no-winch --help >/dev/null
+for option in --winch --winch-car --winch-high-duty; do
+    # --help guarantees that even a regression cannot start the fusion stack.
+    code=0
+    bash scripts/fusion.sh "$option" --help 2>/dev/null || code=$?
+    test "$code" = 2
+done
+python3 -B -m unittest discover -s tools/warehouse_monitor -p test_board_uav_adapter.py
 
 # Exclude the complete checkout and its catkin devel overlay, including stale modules.
 work=$(mktemp -d)

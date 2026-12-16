@@ -200,10 +200,10 @@ class WinchConfigTests(unittest.TestCase):
             root = Path(tmp)
             directory = root / "tools/car_web"
             directory.mkdir(parents=True)
-            config = root / "src/drivers/tether_winch_control/config/winch.yaml"
-            config.parent.mkdir(parents=True)
+            config = root / "winch.yaml"
             config.write_text("tcp:\n  host: yaml.local\n  port: 8888\nother:\n  port: 1000\n")
-            self.assertEqual(resolve_winch_config(None, None, directory), ("yaml.local", 8888))
+            self.assertEqual(resolve_winch_config(None, None, directory), (None, None))
+            self.assertEqual(resolve_winch_config(None, None, directory, defaults_file=config), ("yaml.local", 8888))
             (root / ".env").write_text("WINCH_HOST='envfile.local' # comment\nWINCH_PORT=9000\n")
             (directory / "winch.local.json").write_text('{"port":9001}')
             self.assertEqual(resolve_winch_config(None, None, directory), ("envfile.local", 9001))

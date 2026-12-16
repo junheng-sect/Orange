@@ -28,6 +28,7 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger, TriggerResponse
 from traj_utils.srv import CheckTrajectory, CheckTrajectoryResponse
 from drone_navigation.msg import ExecuteRouteAction, ExecuteRouteResult
+from orange_gates.policy import ERROR_POLICY_VERSION
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import nav_outdoor_full as nav
@@ -270,6 +271,8 @@ class Fixture:
                                               **getattr(self, 'vertical_status', {}))),
             ('/drone_reloc/status', dict(state='LOCALIZED', valid=True)),
             ('/drone_reloc/result', dict(confirmed=True, map=self.map_id))):
+            if topic.startswith('/drone_nav/'):
+                d['error_policy_version'] = ERROR_POLICY_VERSION
             self.publishers[topic].publish(String(json.dumps(d)))
         tr = TransformStamped()
         tr.header.stamp, tr.header.frame_id, tr.child_frame_id = stamp, 'drone_map', 'drone_odom'

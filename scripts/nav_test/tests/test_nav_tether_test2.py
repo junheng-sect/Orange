@@ -413,7 +413,8 @@ echo resumed
             car.check.assert_called_once()
             check_fcu.assert_called_once()
             car.close.assert_called_once()
-            _, argv, env = launch.call_args[0]
+            fusion, argv, env = launch.call_args[0]
+            self.assertEqual(Path(fusion), entry.ROOT/'scripts/legacy/fusion.sh')
             self.assertEqual(argv[1:], ['--winch-car', '--bag-prefix', 'tether_test2'])
             self.assertEqual(env['WINCH_PORT'], '18081')
             self.assertEqual(env['ORANGE_FUSION_INHERITED_LOCK'], '1')

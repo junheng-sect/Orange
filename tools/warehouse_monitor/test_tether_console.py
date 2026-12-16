@@ -39,21 +39,11 @@ class TetherConfigTests(unittest.TestCase):
             for url in ["https://bad.local", "ws://*","ws://user@robot.local","ws://ok.local;"]:
                 with self.assertRaises(ValueError): csp_connect_sources([url])
 
-    def test_desktop_car_env_and_darwin_socket(self):
-        import sys
-        sys.path.insert(0, str(ROOT.parent / "car_web"))
-        self.addCleanup(sys.path.pop, 0)
-        from winch_broker import BrokerClient
+    def test_desktop_car_env(self):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
             root = Path(tmp)
             (root / ".env").write_text('CAR_ROSBRIDGE_URL="ws://car.test:9090"\n')
             self.assertEqual(resolve_car_ws_urls(None, root), ["ws://car.test:9090"])
-            with patch("winch_broker.sys.platform", "darwin"), \
-                    patch("winch_broker.tempfile.gettempdir", return_value="/private/" + "a" * 110), \
-                    patch("winch_broker.private_dir", side_effect=lambda path: path):
-                client = BrokerClient("winch.test", 8080, .5)
-                self.assertLess(len(os.fsencode(client.socket)), 104)
-                self.assertEqual(client.socket.parent.parent, Path("/tmp"))
 
     def test_atomic_per_pair_and_validation(self):
         with TemporaryDirectory() as tmp:

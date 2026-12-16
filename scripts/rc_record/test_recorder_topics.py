@@ -62,7 +62,14 @@ class TopicTests(unittest.TestCase):
     def test_simple_config_resolves_all_generated_message_types(self):
         path = Path(__file__).resolve().parents[2] / 'tools/uav/rc_record_simple.yaml'
         cfg = yaml.safe_load(path.read_text())['rc_bag_recorder']
-        with patch.dict(os.environ, {'RC_RECORD_CONFIG': str(path), 'NAV_TEST_DLL_TASK': ''}):
+        original = builtins.__import__
+
+        def new_only(name, *args, **kwargs):
+            self.assertNotIn(name, ('drone_navigation.msg', 'tether_winch_control.msg'))
+            return original(name, *args, **kwargs)
+
+        with patch.dict(os.environ, {'RC_RECORD_CONFIG': str(path), 'NAV_TEST_DLL_TASK': ''}), \
+                patch('builtins.__import__', new_only):
             node, subscribed = self.recorder(topics=cfg['topics'], latched=cfg['latched_topics'])
         self.assertEqual(node._settings['skipped_topics'], [])
         self.assertCountEqual(subscribed, cfg['topics'])

@@ -18,7 +18,7 @@ import numpy as np
 import rospy
 import rosservice
 from diagnostic_msgs.msg import DiagnosticArray
-from geometry_msgs.msg import PoseArray, PoseStamped, TransformStamped
+from geometry_msgs.msg import PoseStamped, TransformStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import Bool, String
@@ -28,22 +28,18 @@ try:
     from traj_utils.msg import PathTrajectory
 except ImportError:
     PathTrajectory = None
-try:
-    from tether_winch_control.msg import WinchStatus
-except ImportError:
-    WinchStatus = None
 
-from drone_navigation.core import Spline, rotation
 from orange_gates import LIMITS
 from orange_gates.policy import policy_matches
 
 from map_cloud import display_map, sample
 from recording_status import module_quality
+# serve.sh 以脚本路径运行，从当前检出加载与任务一致的 UAV 工具。
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.uav.camera_scan_health import CameraScanTelemetry, SERVICES as SCAN_SERVICES
+from tools.uav.math_util import Spline, rotation
 from live_topics import LiveTopics
 import dll_drift
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from nav_test.camera_scan_health import CameraScanTelemetry, SERVICES as SCAN_SERVICES
 
 
 MAP_FRESH = 1.25
@@ -65,7 +61,9 @@ def xyzw(q):
 
 def quaternion(value):
     q = np.asarray(value, dtype=float)
-    rotation(q)
+    # 保留原始 TF / 定位消息的单位四元数校验，不能先归一化再检查。
+    if q.shape != (4,) or not np.isfinite(q).all() or abs(q @ q - 1.) > .002:
+        raise ValueError("invalid unit quaternion")
     return q / np.linalg.norm(q)
 
 
@@ -132,10 +130,8 @@ class Monitor(LiveTopics):
         self.plans = OrderedDict()
         self.aligned = False
         self.subs = []
-        self.winch = self.car_status = None
-        self.winch_at = self.car_status_at = 0
-        self.tether_points = None
-        self.tether_points_at = 0.
+        self.car_status = None
+        self.car_status_at = 0.
         self.car_source = None
         self.bridge_tf = {}
         self.gateway_status = None
@@ -183,7 +179,6 @@ class Monitor(LiveTopics):
         topics.extend([("/uav/odom", Odometry, self.on_pose, {"callback_args":"uav"}),
                        ("/uav/_ego/cloud", PointCloud2, self.on_cloud, {"buff_size": 4 * 1024 * 1024}),
                        ("/uav/_ego/bspline", Bspline, self.on_uav_plan, {})])
-        topics.append(("/tether_winch_control/endpoints", PoseArray, self.on_endpoints, {}))
         topics.append(("/car/status", String, self.on_car_status, {}))
         topics.append(("/drone_nav/gateway_status", String, self.on_gateway_status, {}))
         topics.append(("/drone_nav/input_status", String, self.on_input_status, {}))
@@ -193,8 +188,6 @@ class Monitor(LiveTopics):
         topics.append(("/rc_record/health", String, self.on_rc_health, {}))
         topics.append(("/rc_record/bag_path", String, self.on_rc_bag_path, {}))
         topics.append(("/rc_record/session", String, self.on_rc_session, {}))
-        if WinchStatus is not None:
-            topics.append(("/tether_winch_control/status", WinchStatus, self.on_winch, {}))
         if PathTrajectory is not None:
             topics.append(("/drone_nav/path_trajectory", PathTrajectory, self.on_path_plan, {}))
         for topic, kind, callback, options in topics:
@@ -342,26 +335,6 @@ class Monitor(LiveTopics):
             return manifest["sha256"]["map_world.pcd"], manifest["sha256"]["meta.json"]
         except (KeyError, ValueError, TypeError, OSError):
             return None
-
-    def on_winch(self, msg):
-        def number(value):
-            return value if math.isfinite(value) else None
-
-        header = getattr(msg, "_connection_header", None) or {}
-        value = dict(anchorMode=header.get("anchor_mode", "fixed"), frame=msg.header.frame_id, mode=msg.mode, enabled=msg.enabled, inputValid=msg.input_valid, reason=msg.reason,
-                     distanceM=number(msg.distance_m), radialVelocityMps=number(msg.radial_velocity_mps),
-                     commandValid=msg.command_valid, targetDuty=number(msg.target_duty),
-                     lastSentDuty=number(msg.last_sent_duty), lastSendTime=number(msg.last_send_time.to_sec()),
-                     communicationError=msg.communication_error)
-        with self.lock:
-            self.winch_at, self.winch = time.monotonic(), value
-
-    def on_endpoints(self, msg):
-        points = [list(xyz(p.position)) for p in msg.poses]
-        with self.lock:
-            self.tether_points = (points if msg.header.frame_id == "map" and len(points) == 2
-                                  and np.isfinite(points).all() else None)
-            self.tether_points_at = time.monotonic()
 
     def on_car_status(self, msg):
         try:
@@ -640,10 +613,6 @@ class Monitor(LiveTopics):
             rc_bags = int(rc_st.get("bags", "0")) if rc_st else 0
         except ValueError:
             rc_bags = 0
-        winch = self.winch if now - self.winch_at <= 1.5 else None
-        winch_ok = bool(winch and winch.get("enabled") and winch.get("inputValid")
-                        and winch.get("mode") in ("LOW", "MID", "HIGH")
-                        and not winch.get("communicationError"))
         cm = self.car_motion if now - self.car_motion_at <= 2.5 else None
         cm_state = str(cm.get("state") or "") if cm else ""
         cm_ok = bool(policy_matches(cm) and cm.get("online") and cm.get("map_ok") and cm.get("localized")
@@ -680,15 +649,6 @@ class Monitor(LiveTopics):
                           activeBagPath=active_path,
                           recordingQuality=quality,
                           detail=(f"{rc_state} · {rc_bags} 包" if rc_st else "等待录包器")),
-            winch=dict(ok=winch_ok,
-                       mode=winch.get("mode", "") if winch else "",
-                       lastSentDuty=winch.get("lastSentDuty") if winch else None,
-                       anchorMode=winch.get("anchorMode", "") if winch else "",
-                       enabled=bool(winch and winch.get("enabled")),
-                       inputValid=bool(winch and winch.get("inputValid")),
-                       communicationError=(winch.get("communicationError", "") if winch else ""),
-                       detail=((winch.get("communicationError") or winch.get("reason") or winch.get("mode") or "")
-                               if winch else "等待绞盘")),
             car_motion=dict(ok=cm_ok,
                             error_policy_version=cm.get('error_policy_version') if cm else None,
                             thresholds_sha256=cm.get('thresholds_sha256') if cm else None,
@@ -754,10 +714,14 @@ class Monitor(LiveTopics):
                 return
             solution = self.solution
         try:
-            spline = Spline(msg.order, msg.knots, [xyz(p) for p in msg.pos_pts],
-                            msg.start_time.to_sec(), msg.traj_id)
+            if msg.order != 3 or not math.isfinite(msg.start_time.to_sec()):
+                raise ValueError("invalid cubic B-spline header")
+            spline = Spline([xyz(p) for p in msg.pos_pts], msg.knots)
+            limits = LIMITS["navigation"]
+            if not limits["spline_min_s"] < spline.duration < limits["spline_max_s"]:
+                raise ValueError("invalid spline duration")
             count = max(2, min(1200, math.ceil(spline.duration * 25) + 1))
-            positions = np.array([spline.position(t) for t in np.linspace(0, spline.duration, count)])
+            positions = np.array([spline(t)[0] for t in np.linspace(0, spline.duration, count)])
             q, offset = solution
             encoded = floats(positions @ rotation(q).T + offset)
         except (ValueError, TypeError) as exc:
@@ -821,8 +785,7 @@ class Monitor(LiveTopics):
                 edges = next(iter(self.bridge_tf.values()))
             bridge = dict(status=status, mapFromDroneMap=edges.get("drone_map"), mapFromCarMap=edges.get("car_map")) if self.car_status or self.bridge_tf else None
             result = dict(
-                tetherEndpoints=self.tether_points if now-self.tether_points_at <= .5 else None,
-                winch=self.winch if now - self.winch_at <= 1.5 else None, carBridge=bridge,
+                carBridge=bridge,
                 epoch=self.epoch, localMap=local_map, mapKey=self.map_key, mapId=self.map_path.parent.name if self.map_path else None,
                 mapError=self.map_error, relocation=self.relocation[2] if now - self.relocation[0] <= 2.5 else "WAITING",
                 aligned=aligned, pose=observed or (self.pose if aligned and fresh_pose else None),

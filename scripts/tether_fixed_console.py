@@ -16,6 +16,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB_DIR = ROOT / 'tools' / 'car_web'
+FIXED_CONFIG = ROOT / 'src/drivers/tether_winch_control/config/winch.yaml'
+LEGACY_FUSION = ROOT / 'scripts/legacy/fusion.sh'
 sys.path.insert(0, str(WEB_DIR))
 sys.path.append(str(ROOT / "src/navigation/orange_gates/src"))
 sys.path.append(str(ROOT / 'src/drivers/tether_winch_control/src'))  # Offline --describe.
@@ -200,7 +202,7 @@ def probe_fixed_winch(host, port, timeout):
 
 def prepare_winch(settings, env, prewind_duty, no_prewind):
     if settings['transport'] == 'tcp':
-        host, port = resolve_winch_config(None, None, WEB_DIR)
+        host, port = resolve_winch_config(None, None, WEB_DIR, defaults_file=FIXED_CONFIG)
         socket.inet_pton(socket.AF_INET, host)
         probe_fixed_winch(host, port, LIMITS['winch']['tcp_timeout_s'])
         env.update(ORANGE_FIXED_WINCH_HOST=host, ORANGE_FIXED_WINCH_PORT=str(port))
@@ -215,7 +217,7 @@ def prepare_winch(settings, env, prewind_duty, no_prewind):
 
 
 def fixed_settings(high_duty=None):
-    settings = yaml.safe_load((ROOT / 'src/drivers/tether_winch_control/config/winch.yaml').read_text())
+    settings = yaml.safe_load(FIXED_CONFIG.read_text())
     controller = settings['controller']
     high = controller['high_duty'] if high_duty is None else high_duty
     mid = controller['mid_duty'] if high_duty is None else high_duty
@@ -230,7 +232,23 @@ def describe(cfg, duty, no_prewind):
         cfg.low_duty, cfg.mid_duty, cfg.high_duty, cfg.fallback_duty, pulse)
 
 
+def legacy_fusion():
+    """预收前核对旧 ROS 安装和独立入口，避免交接时才发现缺包。"""
+    import rospkg
+    try:
+        package = Path(rospkg.RosPack().get_path('tether_winch_control'))
+        from tether_winch_control.msg import WinchStatus
+    except (ImportError, rospkg.ResourceNotFound) as exc:
+        raise ValueError('旧系留入口需要已构建的 tether_winch_control') from exc
+    entry = LEGACY_FUSION
+    if not (os.access(entry, os.X_OK) and entry.with_name('fusion_aux.launch').is_file()
+            and (package / 'launch/tether_winch.launch').is_file()):
+        raise ValueError('缺少旧系留启动文件')
+    return str(entry)
+
+
 def prepare_fixed(high_duty, no_prewind, nav_fusion=None):
+    fusion = legacy_fusion()
     settings, cfg, duty = fixed_settings(high_duty)
     if nav_fusion is not None and (settings['transport'] != 'tcp' or cfg.fallback_duty != 0):
         raise ValueError('平台系留要求 TCP 绞盘、故障回落 DUTY=0')
@@ -245,16 +263,16 @@ def prepare_fixed(high_duty, no_prewind, nav_fusion=None):
             # Keep the same supervised PID and exclusive lock from prewind through fusion.
             os.dup2(lock.fileno(), 200, inheritable=True)
             env['ORANGE_FUSION_INHERITED_LOCK'] = '1'
-            fusion = str(ROOT / 'scripts/fusion.sh')
             os.execve(fusion, [fusion, '--winch', *nav_fusion], env)
     return env
 
 
 def run(high_duty, no_prewind=False):
     env = prepare_fixed(high_duty, no_prewind)
-    cmd = [str(ROOT / 'scripts/fusion.sh'), '--winch', '--ev-mode', 'odom', '--bag-prefix', 'tether_fixed']
+    cmd = [str(LEGACY_FUSION), '--winch']
     if high_duty is not None:
         cmd.extend(['--winch-high-duty', str(high_duty)])
+    cmd.extend(['--ev-mode', 'odom', '--bag-prefix', 'tether_fixed'])
     show('步骤 2/3  检查飞控并启动 FAST-LIO、绞盘和通道 6 录包。')
     progress = Progress()
     # fusion 统一收尾本次节点。单独会话确保终端 Ctrl+C 只转发一次。

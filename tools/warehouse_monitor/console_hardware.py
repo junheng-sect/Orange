@@ -22,7 +22,7 @@ from orange_gates import LIMITS
 from tools.ugv.robot_ssh import parse_car_endpoint
 from tools.uav.missions import base_session as base
 from mission_test5 import Inputs, preflight
-from scripts.nav_test.camera_scan_health import CameraScanTelemetry, SERVICES
+from tools.uav.camera_scan_health import CameraScanTelemetry, SERVICES
 from board_connection import fingerprint
 from console_protocol import ROOT, SCAN
 from recording_status import recorder_snapshot, inspect_trip_bags

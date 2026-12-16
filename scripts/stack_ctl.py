@@ -334,8 +334,8 @@ def _resolve_winch_host_port(explicit_host=None, explicit_port=None, anchor='car
         if os.environ.get('ORANGE_FIXED_WINCH_HOST'):
             return os.environ['ORANGE_FIXED_WINCH_HOST'], int(os.environ.get('ORANGE_FIXED_WINCH_PORT', '8080'))
         sys.path.insert(0, str(SCRIPTS))
-        from tether_fixed_console import WEB_DIR, resolve_winch_config
-        host, port = resolve_winch_config(None, None, WEB_DIR, legacy_defaults=True)
+        from tether_fixed_console import FIXED_CONFIG, WEB_DIR, resolve_winch_config
+        host, port = resolve_winch_config(None, None, WEB_DIR, defaults_file=FIXED_CONFIG)
         if not host:
             raise ValueError('缺少固定锚点绞盘地址（可传 --winch-host 或设置 ORANGE_FIXED_WINCH_HOST）')
         return host, int(port or 8080)
@@ -343,7 +343,7 @@ def _resolve_winch_host_port(explicit_host=None, explicit_port=None, anchor='car
         return os.environ['WINCH_HOST'], int(os.environ.get('WINCH_PORT', '8080'))
     sys.path.insert(0, str(SCRIPTS))
     from tether_fixed_console import WEB_DIR, resolve_winch_config
-    host, port = resolve_winch_config(None, None, WEB_DIR, legacy_defaults=False)
+    host, port = resolve_winch_config(None, None, WEB_DIR)
     if not host:
         raise ValueError('缺少移动锚点绞盘地址（可传 --winch-host 或设置 WINCH_HOST）')
     return host, int(port or 8080)
@@ -741,7 +741,9 @@ def wait_module_ready(module, timeout_s=30.0):
 
     if module == 'camera_scan':
         import rosservice
-        from nav_test.camera_scan_health import CameraScanTelemetry, SERVICES
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from tools.uav.camera_scan_health import CameraScanTelemetry, SERVICES
 
         telemetry = CameraScanTelemetry()
         missing = set(SERVICES)

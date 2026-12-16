@@ -118,7 +118,7 @@ def main():
     parser.add_argument("--winch-timeout", type=float, default=0.5)
     args = parser.parse_args()
     try:
-        host, port = resolve_winch_config(args.winch_host, args.winch_port, DIRECTORY, legacy_defaults=False)
+        host, port = resolve_winch_config(args.winch_host, args.winch_port, DIRECTORY)
         winch = DirectWinch(host, port or 8080, args.winch_timeout)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))

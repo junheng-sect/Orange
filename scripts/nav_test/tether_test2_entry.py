@@ -10,7 +10,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 from tether_car_session import resolve_car_endpoint
-from tether_fixed_console import (ROOT, WEB_DIR, WinchClient, prewind, prewind_guard,
+from tether_fixed_console import (ROOT, WEB_DIR, WinchClient, legacy_fusion, prewind, prewind_guard,
                                   probe_fixed_winch, resolve_winch_config, startup_lock)
 from vertical_profile import LIMITS, FOLLOW_PARAMETERS, MAP, TETHER_FOLLOW, arguments, validate_web
 
@@ -88,11 +88,12 @@ def car_only(frames, out, distance, car_bag=False):
 def start_fusion(frames, args):
     import yaml
     from tether_winch_control.car_controller import CarConfig
+    fusion = legacy_fusion()
     settings = yaml.safe_load((ROOT / 'src/drivers/tether_winch_control/config/winch_car.yaml').read_text())
     cfg = CarConfig(**settings['controller'])
     if settings['transport'] != 'tcp' or cfg.fallback_duty != 0:
         raise ValueError('移动锚点要求 TCP 绞盘和 DUTY=0 回落')
-    host, port = resolve_winch_config(None, None, WEB_DIR, legacy_defaults=False)
+    host, port = resolve_winch_config(None, None, WEB_DIR)
     if not host:
         raise ValueError('缺少移动锚点绞盘地址')
     with startup_lock('/tmp/mid360s_fusion.lock') as lock:
@@ -110,7 +111,6 @@ def start_fusion(frames, args):
             car.close()
         os.dup2(lock.fileno(), 200, inheritable=True)
         env = dict(os.environ, ORANGE_FUSION_INHERITED_LOCK='1', WINCH_HOST=host, WINCH_PORT=str(port or 8080))
-        fusion = str(SCRIPTS / 'fusion.sh')
         os.execve(fusion, [fusion, '--winch-car', *args], env)
 
 
