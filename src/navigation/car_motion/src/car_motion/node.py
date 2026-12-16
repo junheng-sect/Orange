@@ -125,14 +125,16 @@ class CarMotionNode:
     def _register_pnc(self):
         import sys
         from pathlib import Path
-        import rospkg
         from .orange_owner import Owner
-        scripts = Path(rospkg.RosPack().get_path('car_motion')).resolve().parents[2] / 'scripts/nav_test'
-        sys.path.insert(0, str(scripts))
-        try:
-            from car_bag_recorder import RobotSshClient
-        finally:
-            sys.path.pop(0)
+        package = Path(__file__).resolve().parents[2]
+        if (package / 'package.xml').is_file():
+            sys.path.insert(0, str(package.parents[2]))
+            try:
+                from tools.ugv.robot_ssh import RobotSshClient
+            finally:
+                sys.path.pop(0)
+        else:
+            from .robot_ssh import RobotSshClient
         self.owner = Owner(self.url, RobotSshClient)
         self.link.pnc_owner = self.owner.path.exists()
         for action in (*orange_path.MODES, 'release', 'vendor'):

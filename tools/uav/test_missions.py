@@ -13,8 +13,7 @@ import yaml
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE/'missions')]
-sys.path[:0] = [str(HERE.parents[1]/'src/navigation'/pkg/'src')
-                for pkg in ('drone_inspection', 'drone_navigation', 'orange_gates')]
+sys.path.insert(0, str(HERE.parents[1]/'src/navigation/orange_gates/src'))
 import node
 from math_util import FollowFeed, follow_step, wrap
 from node import Control, Z, ZERO
@@ -577,9 +576,9 @@ class RoofTest(unittest.TestCase):
             events.attach_mock(self.uav.takeoff, 'takeoff')
             events.attach_mock(ros.sleep, 'sleep')
             events.attach_mock(winch.mode, 'mode')
-            modules = dict(rospy=ros, ugv_client=Mock(UGVClient=Mock(return_value=car)),
-                           uav_client=Mock(UAVClient=Mock(return_value=self.uav)),
+            modules = dict(rospy=ros, uav_client=Mock(UAVClient=Mock(return_value=self.uav)),
                            winch_client=Mock(WinchClient=Mock(return_value=winch)))
+            modules['tools.ugv.ugv_client'] = Mock(UGVClient=Mock(return_value=car))
             with patch.dict(sys.modules, modules), patch('shelf_scan.ShelfScan'):
                 run([[(0., 0., 0.)]], events.mission, scan)
             self.assertEqual(events.mock_calls[0][0], 'ground')
@@ -597,7 +596,7 @@ class RoofTest(unittest.TestCase):
         ros.Publisher.side_effect = [mode, duty]
         ros.is_shutdown.return_value = False
         self.uav.fcu.armed = False
-        modules = {'rospy': ros, 'std_msgs.msg': Mock(), 'ugv_client': Mock(UGVClient=car),
+        modules = {'rospy': ros, 'std_msgs.msg': Mock(), 'tools.ugv.ugv_client': Mock(UGVClient=car),
                    'uav_client': Mock(UAVClient=Mock(return_value=self.uav))}
         # 使用真实 WinchClient，只替换 ROS 发布器和时钟，在第一次收线后中断。
         cfg = yaml.safe_load((HERE.parent/'winch/winch.yaml').read_text())['prewind']
@@ -626,9 +625,9 @@ class RoofTest(unittest.TestCase):
             self.uav.fcu.connected, self.uav.ext.landed_state = True, 1
             self.uav.fcu.armed = False
             winch.prewind.side_effect = lambda: setattr(self.uav.fcu, 'armed', not shutdown)
-            modules = dict(rospy=ros, ugv_client=Mock(UGVClient=car),
-                           uav_client=Mock(UAVClient=Mock(return_value=self.uav)),
+            modules = dict(rospy=ros, uav_client=Mock(UAVClient=Mock(return_value=self.uav)),
                            winch_client=Mock(WinchClient=Mock(return_value=winch)))
+            modules['tools.ugv.ugv_client'] = Mock(UGVClient=car)
             with patch.dict(sys.modules, modules), self.assertRaises(InterruptedError):
                 run([[(0., 0., 0.)]], Mock())
             winch.prewind.assert_called_once_with()

@@ -14,7 +14,7 @@ from geometry_msgs.msg import Point, Pose, PoseStamped, Quaternion
 from nav_msgs.msg import Odometry
 from tf.transformations import quaternion_from_matrix
 from drone_navigation.core import finite, check_goal_bounds, rotation
-from front_marker_control.localization import LocalPoseBuffer
+from drone_inspection.localization import LocalPoseBuffer
 from nav_forward import path_of, say
 from nav_square import Stopped
 from .geometry import STANDOFF, scan_target, shortest_order, paper_axes, fit_observation

@@ -9,11 +9,11 @@ import numpy as np
 from mission_shelf_scan import ROOT, show_score
 from math_util import rz, wrap
 
-sys.path.insert(0, str(ROOT/'scripts/nav_test'))
+sys.path.insert(0, str(ROOT))
 
 
 def legs(number):
-    path, = (ROOT/'src/navigation').glob(f'*/config/tether_test{number}.json')
+    path = ROOT / 'config' / f'tether_test{number}.json'
     data = json.loads(path.read_text())
     points = data['points']
     if number == 7:
@@ -72,7 +72,7 @@ class Roof:
 
 def run(paths, mission, scan=False):
     import rospy
-    from ugv_client import UGVClient
+    from tools.ugv.ugv_client import UGVClient
     from uav_client import UAVClient
     from winch_client import WinchClient
     rospy.init_node('mission_test7' if scan else 'mission_test6', disable_signals=True)

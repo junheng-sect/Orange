@@ -16,7 +16,7 @@ import numpy as np
 import yaml
 
 NAV = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(NAV))
+sys.path.insert(0, str(NAV.parent))
 import preflight_probe as probe
 
 
@@ -143,7 +143,7 @@ class RosTests(unittest.TestCase):
             pub.publish(msg)
 
     def call_probe(self, *args):
-        return subprocess.run([sys.executable, '-B', str(NAV/'preflight_probe.py'), *map(str, args)],
+        return subprocess.run([sys.executable, '-B', str(NAV.parent/'preflight_probe.py'), *map(str, args)],
                               capture_output=True, text=True, timeout=12)
 
     def test_ev_service_and_deadline(self):

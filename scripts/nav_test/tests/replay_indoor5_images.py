@@ -26,7 +26,7 @@ from std_msgs.msg import Header
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nav_indoor4 import CAMERA_INFO, CAMERA_IMAGE, FRAME
 from nav_indoor5 import Indoor5Runner, load_indoor5_route
-from front_marker_control.localization import LocalPoseBuffer
+from drone_inspection.localization import LocalPoseBuffer
 
 
 def camera_info(path):

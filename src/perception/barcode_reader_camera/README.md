@@ -131,7 +131,7 @@ rosrun barcode_reader_camera decode_image 图片.jpg --annotate /tmp/out.jpg
 ## 注意
 
 - 标签上没有的码制要在版式的 `formats` 里关掉：启用但要求 0 个的码制永远不算读齐，每次都会重试满 2 s 并返回 `partial`。
-- 分开启动 `ov13855_marker_tracking.launch` 和 `barcode_reader_camera.launch` 时，确保两边的 `layout` 一致。
+- 分开启动 `ov13855_apriltag_vision.launch` 和 `barcode_reader_camera.launch` 时，确保两边的 `layout_file` 一致。
   tag 边长不一致时读码节点每 10 s 警告一次，位置也不准。
 - `trigger_decode` 在链路没就绪（`no_image` / `no_camera_info` / `no_tag`）时每 0.5 s 重试，直到 `--timeout`（默认 5 s）。
 

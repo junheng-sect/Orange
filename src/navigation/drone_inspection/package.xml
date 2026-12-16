@@ -14,7 +14,6 @@
   <exec_depend>drone_mapping</exec_depend>
   <exec_depend>drone_relocalization</exec_depend>
   <exec_depend>car_bridge</exec_depend>
-  <exec_depend>front_marker_control</exec_depend>
   <exec_depend>barcode_reader_camera</exec_depend>
   <exec_depend>ov13855_cam</exec_depend>
   <exec_depend>ov13855_apriltag_vision</exec_depend>

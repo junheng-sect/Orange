@@ -483,10 +483,10 @@ class BoardStackTests(unittest.TestCase):
         self.assertIn("停车未确认", progress.vertical_error)
 
     def test_two_station_grid_validated_before_exposing_route(self):
-        config = self.root / "src/navigation/car_motion/config"
+        config = self.root / "config"
         config.mkdir(parents=True)
         for task_id in ("tether_test6", "tether_test7"):
-            src = board_tasks.ROOT.parents[1] / "src/navigation/car_motion/config" / (task_id + ".json")
+            src = board_tasks.ROOT.parents[1] / "config" / (task_id + ".json")
             (config / src.name).write_bytes(src.read_bytes())
         self.assertEqual(load_track(self.root, "tether_test7")["grid"], load_track(self.root, "tether_test6")["grid"])
         lap = config / "tether_test6.json"

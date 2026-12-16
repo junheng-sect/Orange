@@ -548,7 +548,7 @@ def build_module_specs(module, opts):
         )
 
     if module == 'camera_scan':
-        cmd = ['roslaunch', str(NT_DIR / 'tether_scan_camera.launch')]
+        cmd = ['roslaunch', str(ROOT / 'tools/uav/tether_scan_camera.launch')]
         return [dict(name='camera_scan', cmd=cmd, env=env, stop_sig=signal.SIGINT, stop_timeout=25.0)], dict(
             layout='qr_top_tag_bottom', pose_topic='/tether_test4/target_tag_pose', opts=opts,
         )

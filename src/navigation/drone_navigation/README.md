@@ -59,7 +59,7 @@ RViz 单点发到 `/drone_nav/goal`，PoseStamped 的 frame_id 必须为 drone_m
 
 真实输出只在另行完成地面与仿真验收、核验飞控 OFFBOARD 丢失策略后启用：
 `navigation.launch enable_output:=true config:=...`。先 prepare 并保持至少 1 秒设定值预发送，再人工进入 OFFBOARD，最后明确发送路线。等待 OFFBOARD 时每拍跟随当前 PX4 位置和航向、速度置零；收到 OFFBOARD 切换状态时冻结保持点。
-检测到其他 MAVROS 设定值输入话题发布者（target_*、trajectory/desired 等 MAVROS 自身反馈不计入）会拒绝准备或停止导航；不要同时启动 front_marker_control、vz_step/chirp 等运动节点。
+检测到其他 MAVROS 设定值输入话题发布者（target_*、trajectory/desired 等 MAVROS 自身反馈不计入）会拒绝准备或停止导航；不要同时启动其他向飞控发送设定值的运动节点。
 
 ## 行为与接口
 

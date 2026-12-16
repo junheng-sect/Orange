@@ -12,15 +12,15 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-sys.path[:0] = [str(HERE), str(HERE.parent), str(ROOT/'scripts/nav_test')]
-from vertical_profile import MAP, TETHER_SYNC_VALUES as PLAN
+sys.path[:0] = [str(HERE), str(HERE.parent), str(ROOT)]
+from scripts.flight_profile import MAP, TETHER_SYNC_VALUES as PLAN
 from orange_gates import LIMITS
 from orange_gates.events import WarnTracker, fault_event, format_error, format_warning, measurement, record_state
 from math_util import rotation, wrap, xyz
 from roof_feed import OFFSET_TOPIC
 from mission_test6 import Roof
 from test5_grid import Corridor
-from ugv_client import UGVClient
+from tools.ugv.ugv_client import UGVClient
 
 CAR, FOLLOW, ROOF = (LIMITS[k] for k in ('car', 'follow', 'roof_landing'))
 NAV, READY = LIMITS['navigation'], LIMITS['readiness']
@@ -139,12 +139,12 @@ class StraightFollow:
                 require(close_to(pose, anchor, CAR['rest_pose_m'], CAR['rest_yaw_deg']),
                         '车位相对驻车参考发生偏移', '0405')
         else:
-            from tether_m65 import check_corridor
+            from tools.ugv.clearance import check_corridor
             check_corridor(self.home, pose, PLAN['distance'])
         return pose, still
 
     def drive_clear(self):
-        from tether_m65 import map_obstacles, scan_points, clearance
+        from tools.ugv.clearance import map_obstacles, scan_points, clearance
         p, _ = self.telemetry()
         require(close_to(p, self.home, FOLLOW['departure_m'], FOLLOW['departure_deg']),
                 '小车已离开预检起点', '0405')
@@ -491,7 +491,7 @@ def run_test5(mapping, site, launch, check, banner, mode):
     import tempfile
     from car_bridge.node import Bridge
     from geometry_msgs.msg import Vector3Stamped
-    from car_bag_recorder import parse_car_endpoint
+    from tools.ugv.robot_ssh import parse_car_endpoint
     from uav_client import UAVClient
 
     class MonitoredUAV(UAVClient):

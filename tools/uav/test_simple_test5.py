@@ -112,6 +112,24 @@ class TestStraightLine(unittest.TestCase):
         s.speed = 0.
         return s
 
+    def test_drive_clear_uses_both_map_and_scan(self):
+        s = self.task()
+        s.home = (0., 0., 0.)
+        origin = dict(position=dict(x=-2., y=-2., z=0.), orientation=dict(x=0., y=0., z=0., w=1.))
+        grid = dict(header=dict(frame_id='map'), data=[0]*1600,
+                    info=dict(origin=origin, width=40, height=40, resolution=.1))
+        scan = dict(header=dict(frame_id='scan'), ranges=[5.]*360,
+                    angle_min=0., angle_increment=math.pi/180, range_min=.05, range_max=10.)
+        s.bridge.get.side_effect = lambda topic, *args: {'/map': grid, '/scan': scan}[topic]
+        s.drive_clear()
+        grid['data'][20*40+25] = -1
+        with self.assertRaisesRegex(RuntimeError, '未知栅格'):
+            s.drive_clear()
+        grid['data'][20*40+25] = 0
+        scan['ranges'][0] = .8
+        with self.assertRaisesRegex(RuntimeError, '实时激光障碍'):
+            s.drive_clear()
+
     def test_guard_on_landing(self):
         s = self.task()
         s.phase = 'LANDING'

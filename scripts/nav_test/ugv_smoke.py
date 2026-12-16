@@ -2,11 +2,13 @@
 """M65 空车测试，单次执行。目标使用小车 map 坐标，yaw 为弧度。"""
 import argparse
 import json
+import sys
 from pathlib import Path
 
-from ugv_client import UGVClient
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.ugv.ugv_client import UGVClient
 
-ROUTES = Path(__file__).resolve().parents[2] / "src/navigation/car_motion/config"
+ROUTES = Path(__file__).resolve().parents[2] / "config"
 
 
 def run(client, args):

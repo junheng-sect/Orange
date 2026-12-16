@@ -13,7 +13,7 @@ import rospy
 from nav_msgs.msg import Odometry
 from ov13855_apriltag_vision.msg import TagSurveyFrame
 from tf.transformations import quaternion_from_matrix, quaternion_multiply
-from front_marker_control.localization import LocalPoseBuffer
+from drone_inspection.localization import LocalPoseBuffer
 
 from indoor3_runner import Frame, Indoor3Runner, probe_photo, save_photo, serve_route, wait_for_frame
 from nav_forward import say

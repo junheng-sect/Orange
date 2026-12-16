@@ -507,7 +507,7 @@ read -ra check_nodes <<< "$EXPECT_NODES"
 if [ "$DO_RECORD" -eq 1 ]; then
   check_nodes+=(/rc_bag_recorder)
 fi
-if ! python3 -B "$DIR/nav_test/preflight_probe.py" fusion "${probe_args[@]}" "${check_nodes[@]}" 2>&1 | tee -a "$LOGFILE"; then exit 1; fi
+if ! python3 -B "$DIR/preflight_probe.py" fusion "${probe_args[@]}" "${check_nodes[@]}" 2>&1 | tee -a "$LOGFILE"; then exit 1; fi
 
 stale=""
 for pat in '(^|[ /])fusion(_core)?\.launc[h]([[:space:]]|$)' "livox_ros_driver2_nod[e]" \

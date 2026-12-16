@@ -32,7 +32,7 @@ CameraInfo 必须有效，图像尺寸和 frame 必须与其匹配；无目标�
 
 参数入口：`config/ov13855_apriltag_vision.yaml`，可通过 `config_file:=/absolute/path/vision.yaml` 覆盖。
 `layout_file:=` 非空时在其后再加载标签版式文件（`barcode_reader_camera/config/layouts/*.yaml`），覆盖
-`target_marker_size_m`；`bringup.launch` 和 `ov13855_marker_tracking.launch` 用 `layout:=<名字>` 传入。
+`target_marker_size_m`；`barcode_reader_camera/launch/bringup.launch` 用 `layout:=<名字>` 传入。
 
 - 原生 AprilTag `tag36h11`，配置的有效黑框边长为 **0.0437 m**（2026-10-08 现场标签实物测量），不含外侧白边/标签纸；
   这是不带版式启动时的默认值，带版式时以版式文件为准；节点代码中的兜底默认值仍为 0.012 m。
@@ -51,15 +51,15 @@ CameraInfo 必须有效，图像尺寸和 frame 必须与其匹配；无目标�
 旧的 pose_solver、ippe_*、pose_continuity_*、max_reprojection_error_px、enable_contour_gate 和轮廓参数已删除；
 外部自定义配置也应移除这些无效项，本包不提供旧解算模式回退。
 
-## 综合入口
+## 相机、AprilTag 位姿与读码服务
 
 ```bash
 source /opt/ros/noetic/setup.bash
 source "$ORANGE_ROOT"/devel/setup.bash
-roslaunch front_marker_control ov13855_marker_tracking.launch
+roslaunch barcode_reader_camera bringup.launch
 ```
 
-外参使用控制包 `config/ov13855_camera_tf.yaml`，子帧为 `ov13855_optical_frame`；控制算法和参数保持现状。
+新版巡检单独使用 `roslaunch "$ORANGE_ROOT"/tools/uav/tether_scan_camera.launch`，启用角点模式。巡检程序从[仓库共享外参](../../../config/ov13855_camera_tf.yaml)读取 `drone_base` 到 `ov13855_optical_frame` 的变换。两个入口都使用同一台相机。
 
 ## 构建和验证
 
@@ -69,13 +69,12 @@ cd "$ORANGE_ROOT"
 catkin build ov13855_apriltag_vision
 catkin run_tests ov13855_apriltag_vision --no-deps
 source "$ORANGE_ROOT"/devel/setup.bash
-rostest front_marker_control test_ov13855_input.test
 # 相机空闲时运行；独立 master、仅运行相机与视觉，22 秒后退出。
 python3 "$ORANGE_ROOT"/src/perception/ov13855_apriltag_vision/test/live_camera_check.py
 ```
 
 测试涵盖与 Drone-Vision 原始 solvePnP 调用的数值对照、标签四方向姿态、缩放还原、
-固定/最大面积选择、首帧及 ID 切换立即发布、基本无效输入停发、Pose/TF/矩阵一致和控制输入外参。
+固定/最大面积选择、首帧及 ID 切换立即发布、基本无效输入停发、Pose/TF/矩阵一致性。
 合成测试还确认：只要解算结果符合基本有效性条件，不会因为重投影 RMS 大于 1 px 而拒绝。
 
 内参来自相机包的 CameraInfo：当前 1280×960 由 2026-10-15 主通路 4224×3136 棋盘格标定按比例换算，见 `ov13855_cam` README。

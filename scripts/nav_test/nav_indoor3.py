@@ -8,7 +8,7 @@ from pathlib import Path
 import yaml
 
 
-ROUTE_FILE = Path(__file__).with_name('indoor3_route.yaml')
+ROUTE_FILE = Path(__file__).resolve().parents[2] / 'config/indoor3_route.yaml'
 
 
 def load_route():

@@ -8,7 +8,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import yaml
-from drone_inspection.geometry import shortest_order
+from scan_order import shortest_order
 from math_util import rotation, rz, xyz
 from orange_gates import LIMITS
 
@@ -80,7 +80,7 @@ class ShelfScan:
         from barcode_reader_camera.srv import DecodeBarcodes, SetSession
         from std_srvs.srv import Trigger
         self.ros, self.uav = rospy, uav
-        tf = yaml.safe_load((ROOT/'src/navigation/front_marker_control/config/ov13855_camera_tf.yaml').read_text())
+        tf = yaml.safe_load((ROOT/'config/ov13855_camera_tf.yaml').read_text())
         self.layout = yaml.safe_load((ROOT/'src/perception/barcode_reader_camera/config/layouts/qr_top_tag_bottom.yaml').read_text())
         self.lever = np.subtract(tf['translation'], uav.c.lever_body)
         self.cam = rotation(tf['rotation_quaternion'])

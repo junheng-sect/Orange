@@ -1,8 +1,16 @@
 """Fixed upright shelf geometry and shortest in-batch visit order."""
-from orange_gates import LIMITS
+from pathlib import Path
+import sys
 import cv2
 import numpy as np
 from drone_navigation.core import heading, rotation, rz
+
+# Catkin installs the same helper alongside this module.
+if (Path(__file__).resolve().parents[2] / 'package.xml').is_file():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
+    from tools.uav.scan_order import shortest_order
+else:
+    from .scan_order import shortest_order
 
 STANDOFF = .8
 
@@ -18,31 +26,6 @@ def scan_target(tag_position, tag_rotation, label, reference, camera_lever, yaw_
     point_odom = r.T @ (camera - t) - rz(yaw_odom) @ camera_lever
     return r @ point_odom + t, point_odom, yaw_map, camera, paper
 
-
-def shortest_order(start, points, finish):
-    """Return the ID order and total 3D Euclidean distance, including the fixed finish."""
-    keys = sorted(points)
-    n = len(keys)
-    if n > LIMITS['inspection']['max_tags']:
-        raise ValueError('more than 10 distinct tags at one observation point')
-    if not n:
-        return (), float(np.linalg.norm(start - finish))
-    p = np.asarray([points[key] for key in keys])
-    distances = np.linalg.norm(p[:, None] - p[None, :], axis=2)
-    initial = np.linalg.norm(p - start, axis=1)
-    final = np.linalg.norm(p - finish, axis=1)
-    dp = {(1 << i, i): (initial[i], (keys[i],)) for i in range(n)}
-    for mask in range(1, 1 << n):
-        for i in range(n):
-            if not mask & (1 << i) or mask == 1 << i:
-                continue
-            previous = mask ^ (1 << i)
-            dp[mask, i] = min((dp[previous, j][0] + distances[j, i],
-                               dp[previous, j][1] + (keys[i],))
-                              for j in range(n) if previous & (1 << j))
-    distance, order = min((dp[(1 << n) - 1, i][0] + final[i], dp[(1 << n) - 1, i][1])
-                          for i in range(n))
-    return order, float(distance)
 
 def paper_axes(yaw):
     normal = np.array([-np.cos(yaw), -np.sin(yaw), 0.])

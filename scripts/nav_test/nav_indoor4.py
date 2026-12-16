@@ -19,7 +19,7 @@ import rospy
 import yaml
 from barcode_reader_camera.srv import DecodeBarcodes
 from drone_navigation.core import check_goal_bounds, finite, rotation
-from front_marker_control.localization import LocalPoseBuffer
+from drone_inspection.localization import LocalPoseBuffer
 from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Odometry
 from ov13855_apriltag_vision.msg import TagObservationArray
@@ -150,7 +150,7 @@ class Vision:
 
 def load_calibration():
     packages = rospkg.RosPack()
-    tf_path = Path(packages.get_path('front_marker_control')) / 'config/ov13855_camera_tf.yaml'
+    tf_path = Path(__file__).resolve().parents[2] / 'config/ov13855_camera_tf.yaml'
     reader = Path(packages.get_path('barcode_reader_camera')) / 'config'
     layout_path = reader / 'layouts/qr_top_tag_bottom.yaml'
     tf = yaml.safe_load(tf_path.read_text())

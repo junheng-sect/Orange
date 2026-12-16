@@ -301,7 +301,7 @@ class StackCtlTests(unittest.TestCase):
         self.assertEqual(stack_ctl.resolve_profile_opts(['tether_scan_base'], {}), base_opts)
         self.assertTrue(stack_ctl.check_stop_guard('camera_scan')[0])
         procs, meta = stack_ctl.build_module_specs('camera_scan', base_opts)
-        self.assertEqual(Path(procs[0]['cmd'][-1]).name, 'tether_scan_camera.launch')
+        self.assertEqual(Path(procs[0]['cmd'][-1]), SCRIPTS.parent / 'tools/uav/tether_scan_camera.launch')
         self.assertEqual(meta['pose_topic'], '/tether_test4/target_tag_pose')
 
     def test_profiles_and_status_cli(self):

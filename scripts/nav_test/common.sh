@@ -32,6 +32,7 @@ NT_PIPELINE=0
 NT_DIR="$(cd "$(dirname -- "$(realpath -e -- "${BASH_SOURCE[0]}")")" && pwd)"
 DIR="$(cd "$NT_DIR/.." && pwd)"
 WS="$(cd "$DIR/.." && pwd)"
+NT_PROBE="$DIR/preflight_probe.py"
 NT_FUSION_COMMAND=("$DIR/fusion.sh" --no-winch)
 ROS_SETUP="/opt/ros/noetic/setup.bash"
 WS_SETUP="$WS/devel/setup.bash"
@@ -203,9 +204,9 @@ finish() { # finish <退出码> [force]：信号触发时飞机还解锁着就�
 }
 
 # Read the EGO launch limits; task overrides may only tighten the navigation hard limits.
-nt_ego_limits() { python3 -B "$NT_DIR/preflight_probe.py" ego-limits "$@"; }
+nt_ego_limits() { python3 -B "$NT_PROBE" ego-limits "$@"; }
 
-nt_write_nav_config() { python3 -B "$NT_DIR/preflight_probe.py" write-config "$@"; }
+nt_write_nav_config() { python3 -B "$NT_PROBE" write-config "$@"; }
 
 # wait can be interrupted by a signal whose ground-cleanup guard declines to stop.
 nt_wait_job() {
@@ -437,7 +438,7 @@ nt_bringup() {
   source "$ROS_SETUP" && source "$WS_SETUP" || { err "无法加载 $WS_SETUP"; finish 1 force; }
   local _prior_file="" _prior_map_sha="" runtime_config="$OUT/navigation.resolved.yaml"
   local _max_vel _max_acc _max_vel_z _max_acc_z
-  local probe="$NT_DIR/preflight_probe.py"
+  local probe="$NT_PROBE"
   local _pf_args=(--map "$MAP" --config "$NAV_CONFIG" --reloc-config "$RELOC_CONFIG"
                   --output "$runtime_config" --error-file "$RUN_DIR/preflight.error" --task "$TEST_NAME" --height "${HEIGHT:-}" --ev-mode "$EV_MODE")
   if (( LIVE_GRID_ONLY )); then _pf_args+=(--live-grid-only); else _prior_file="$MAP/prior_grid.bin"; fi

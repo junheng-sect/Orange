@@ -12,13 +12,12 @@ from contextlib import closing
 from types import SimpleNamespace
 
 import numpy as np
-import rospkg
 import rospy
 import yaml
 from nav_msgs.msg import Odometry
 from ov13855_apriltag_vision.msg import TagSurveyFrame
 from drone_navigation.core import finite, heading, rotation
-from front_marker_control.localization import LocalPoseBuffer
+from drone_inspection.localization import LocalPoseBuffer
 
 from indoor3_runner import probe_photo
 from indoor3_3_geometry import STANDOFF_M, consolidate, fixed_scan_goal, map_tag
@@ -40,7 +39,7 @@ def settings():
     cfg = yaml.safe_load(CONFIG.read_text())
     if not isinstance(cfg['expected_text'], str) or not cfg['expected_text'] or type(cfg['text_confirmed']) is not bool:
         raise ValueError('检查 indoor3_3.yaml 的 expected_text 和 text_confirmed')
-    tf_path = Path(rospkg.RosPack().get_path('front_marker_control')) / 'config/ov13855_camera_tf.yaml'
+    tf_path = Path(__file__).resolve().parents[2] / 'config/ov13855_camera_tf.yaml'
     tf = yaml.safe_load(tf_path.read_text())
     if (tf['base_frame'], tf['camera_frame']) != ('drone_base', FRAME):
         raise ValueError('OV13855 mounting frame mismatch')

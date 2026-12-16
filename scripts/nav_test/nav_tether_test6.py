@@ -26,7 +26,7 @@ def main(argv=None):
     if args.dry_run:
         import json
         import math
-        data = json.loads((root / 'src/navigation/car_motion/config/tether_test6.json').read_text())
+        data = json.loads((root / 'config/tether_test6.json').read_text())
         print(TETHER_TRACK, 'DRY RUN', data['track_id'], 'M65', data['map_id'],
               '固定起点 P，逆时针一圈 %.3f m，%d 点' % (data['length_m'], len(data['points'])))
         for name, index in zip(data['labels'], data['breaks']):

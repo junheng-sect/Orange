@@ -44,7 +44,7 @@ class Corridor:
         threading.Thread(target=self.worker, daemon=True).start()
 
     def worker(self):
-        from nav_forward import path_of
+        from ros_path import path_of
         while not self.done.is_set():
             req = self.request
             if req:

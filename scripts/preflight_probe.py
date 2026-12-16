@@ -13,7 +13,6 @@ import threading
 import time
 
 import yaml
-from vertical_profile import PARAMETERS, TASK, TETHER_FOLLOW, validate_value
 
 
 class Deadline(BaseException):
@@ -82,6 +81,10 @@ def ego_limits(cfg, task):
 
 
 def write_config(document, folder, preview, destination, task, height, land_vel=None):
+    if __package__:
+        from .flight_profile import PARAMETERS, TASK, TETHER_FOLLOW, validate_value
+    else:
+        from flight_profile import PARAMETERS, TASK, TETHER_FOLLOW, validate_value
     cfg = document['config']
     if os.path.expanduser(cfg.get('map_id', '')) != str(folder):
         raise ValueError('导航配置 map_id %s 和地图 %s 不一致' % (cfg.get('map_id'), folder))
@@ -211,7 +214,7 @@ def fusion(a):
         master, nodes, _ = system_state()
     except ValueError:
         raise ValueError('常驻 roscore 不可达：systemctl status %s（没装过就跑 %s/resident/install.sh）' %
-                         (a.roscore_unit, Path(__file__).resolve().parents[1]))
+                         (a.roscore_unit, Path(__file__).resolve().parent))
     report('[ OK ] 常驻 roscore 可达（master 走 127.0.0.1:11311）')
     if param(master, '/use_sim_time') in (True, 'true'):
         raise ValueError('常驻 master 上 /use_sim_time=true（多半是回放留下的）：rosparam set /use_sim_time false 后再启动')

@@ -150,7 +150,9 @@ class ShelfVision:
 
 def load_calibration():
     packages = rospkg.RosPack()
-    tf_path = Path(packages.get_path('front_marker_control')) / 'config/ov13855_camera_tf.yaml'
+    package = Path(__file__).resolve().parents[2]
+    root = package.parents[2] if (package / 'package.xml').is_file() else Path(packages.get_path('drone_inspection'))
+    tf_path = root / 'config/ov13855_camera_tf.yaml'
     reader = Path(packages.get_path('barcode_reader_camera')) / 'config'
     layout_path = reader / 'layouts/qr_top_tag_bottom.yaml'
     tf = yaml.safe_load(tf_path.read_text())

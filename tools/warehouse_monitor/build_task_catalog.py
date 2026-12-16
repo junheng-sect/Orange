@@ -61,7 +61,7 @@ def build(scripts, maps):
         (1, "室内前进 1 m", "沿当前机头前进 1 m，稳定到点后停 5 s", HOLD, [origin, (1, 0, 0)]),
         (2, "室内 0.5 m 方形", "前、右、后、左各 0.5 m，每个点停 2 s", HOLD, [origin, (.5, 0, 0), (.5, -.5, 0), (0, -.5, 0), origin]),
     ]
-    indoor_photo = yaml.safe_load((nav / 'indoor3_route.yaml').read_text())
+    indoor_photo = yaml.safe_load((scripts.parent / 'config/indoor3_route.yaml').read_text())
     indoor_map = MAPS['indoor']
     if indoor_photo['map_id'] != indoor_map:
         raise ValueError('室内 test3 航线地图不匹配')

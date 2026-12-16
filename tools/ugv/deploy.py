@@ -10,8 +10,8 @@ import sys
 import tarfile
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parents[1] / "scripts/nav_test"))
-from car_bag_recorder import RobotSshClient
+sys.path.insert(0, str(HERE.parents[1]))
+from tools.ugv.robot_ssh import RobotSshClient
 
 BIN = "build/devel/lib/ugv/ugv"
 SETUP = f"""set -e

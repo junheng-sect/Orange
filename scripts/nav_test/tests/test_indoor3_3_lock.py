@@ -13,7 +13,7 @@ import rospy
 from geometry_msgs.msg import Point, Pose, Quaternion
 from ov13855_apriltag_vision.msg import TagObservation, TagSurveyFrame
 from std_msgs.msg import Header
-from front_marker_control.localization import LocalPoseBuffer
+from drone_inspection.localization import LocalPoseBuffer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import nav_indoor3_3 as mission

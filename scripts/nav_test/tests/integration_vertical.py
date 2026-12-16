@@ -16,6 +16,8 @@ from std_msgs.msg import Bool
 from traj_utils.srv import CheckTrajectoryResponse
 from integration_outdoor_full import Fixture, nav
 from nav_indoor_takeoff_land import VerticalFlight
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from preflight_probe import write_config
 from vertical_profile import MAP, TASK
 

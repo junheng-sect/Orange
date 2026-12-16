@@ -1,16 +1,14 @@
 """Parameters shared by the indoor vertical test, its CLI and the web dispatcher."""
-# CLI dry runs and the desktop monitor intentionally do not source catkin.
+import argparse
 from pathlib import Path
 import sys
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src/navigation/orange_gates/src'))
-from orange_gates import LIMITS, DIGEST
-from orange_gates.policy import policy_matches
-LAND, TK = LIMITS['landing'], LIMITS['takeoff']
-import argparse
 
-TASK = 'test_indoor_takeoff_land'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from flight_profile import LAND, LIMITS, MAP, PARAMETERS, TASK, TETHER_FOLLOW, TETHER_SYNC_VALUES, TK, validate_value
+from orange_gates import DIGEST
+from orange_gates.policy import policy_matches
+
 TETHER_TASK = 'tether_test1'
-TETHER_FOLLOW = 'tether_test2'
 TETHER_FOUR_POINT = 'tether_test3'
 TETHER_SCAN = 'tether_test4'
 TETHER_SYNC = 'tether_test5'
@@ -19,19 +17,11 @@ TETHER_SCAN_SYNC = 'tether_test7'
 TETHER_SYNC_MODES = ('path', 'goal')
 TETHER_FOLLOW_PROFILES = ('legacy-pva', 'legacy-pv', 'shaped-pva')
 DEFAULT_FOLLOW_PROFILE = 'shaped-pva'
-TETHER_SYNC_VALUES = dict(height=.70, hover=3., delay=TK['delay_s'], land_vel=LAND['default_velocity_mps'], distance=1.)
 TETHER_TRACK_VALUES = dict(height=.70, hover=3., delay=TK['delay_s'], land_vel=LAND['default_velocity_mps'])
 TETHER_SCAN_SYNC_VALUES = dict(TETHER_TRACK_VALUES, low_z=.95, hold=3.)
 VERTICAL_TASKS = (TASK, TETHER_TASK, TETHER_FOLLOW, TETHER_FOUR_POINT, TETHER_SCAN, TETHER_SYNC, TETHER_TRACK,
                   TETHER_SCAN_SYNC)
-MAP = '20261114_101654_indoor_fly_raw_000001'
 MAX_MAP_Z = LIMITS['navigation']['indoor_max_map_z_m']
-PARAMETERS = {
-    'height': dict(default=.50, min=TK['min_height_m'], max=TK['max_height_m'], label='起飞高度', unit='m'),
-    'hover': dict(default=3., min=0., max=30., label='额外悬停', unit='s'),
-    'delay': dict(default=TK['delay_s'], min=TK['min_delay_s'], max=TK['max_delay_s'], label='解锁倒计时', unit='s'),
-    'land_vel': dict(default=LAND['default_velocity_mps'], min=LAND['min_velocity_mps'], max=LAND['max_velocity_mps'], label='降落速度', unit='m/s'),
-}
 TETHER_PARAMETERS = {'height': dict(PARAMETERS['height'], default=.70), 'land_vel': PARAMETERS['land_vel']}
 FOLLOW_PARAMETERS = {
     'height': dict(TETHER_PARAMETERS['height'], label='相对车顶起飞高度'),
@@ -111,16 +101,6 @@ def validate_web(task, values):
             raise ValueError(label + ' 需要' + '、'.join(spec['label'] for spec in specs.values()))
         return {key: validate_value(key, values[key], specs) for key in specs}
     return validate(values)
-
-
-def validate_value(key, value, specs=PARAMETERS):
-    spec = specs[key]
-    if type(value) not in (float, int) or not spec['min'] <= value <= spec.get('max', sys.float_info.max):
-        if 'max' not in spec:
-            raise ValueError('%s 须为不小于 %g %s 的有限数值' % (spec['label'], spec['min'], spec['unit']))
-        raise ValueError('%s 应在 %g–%g %s 范围内' %
-                         (spec['label'], spec['min'], spec['max'], spec['unit']))
-    return value
 
 
 def validate(values):

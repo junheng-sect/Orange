@@ -10,7 +10,9 @@ import numpy as np
 
 def read_route(filename):
     root = Path(__file__).resolve().parents[2]
-    if not (root / 'package.xml').is_file():  # catkin install space
+    if (root / 'package.xml').is_file():
+        root = root.parents[2]
+    else:  # catkin install space
         import rospkg
         root = Path(rospkg.RosPack().get_path('car_motion'))
     return json.loads((root / 'config' / filename).read_text())

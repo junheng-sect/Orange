@@ -159,8 +159,7 @@ python3 scripts/rc_record/recording_registry.py --sections lambda --json
 
 ## 控制话题记录
 
-默认话题列表包含 `front_marker_control` 的 4 个话题，用来分析自动移到码前、到位读码的过程
-（进场用了多久、到位时还在不在动、有没有反复进出 `POS_HOLD`）：
+旧版标记控制包已退役。默认列表保留三个历史控制话题，便于与飞控设定值对照复盘进场及到位读码过程。
 
 | 话题 | 类型 | 内容 |
 |---|---|---|

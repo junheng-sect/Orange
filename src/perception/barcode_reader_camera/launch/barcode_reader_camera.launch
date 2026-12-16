@@ -1,5 +1,5 @@
 <launch>
-  <!-- 只启动相机读码节点，不开相机。相机和 AprilTag 已经在跑（fusion / ov13855_marker_tracking.launch）时用它；
+  <!-- 只启动相机读码节点，不开相机。相机和 AprilTag 已经在跑时用它；
        地面单独测试用 bringup.launch。可选值见下面的 doc。 -->
   <arg name="pose_topic" default="/front_marker/pose" />
   <arg name="layout" default="qr_top_tag_bottom"

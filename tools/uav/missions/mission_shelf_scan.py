@@ -11,7 +11,7 @@ sys.path.insert(0, str(BASE))
 
 
 def route():
-    cfg = yaml.safe_load((ROOT/'scripts/nav_test/indoor3_route.yaml').read_text())
+    cfg = yaml.safe_load((ROOT/'config/indoor3_route.yaml').read_text())
     return [(p['name'], (*p['xyz'][:2], h, cfg['yaw_deg']))
             for p, h in zip(cfg['points'], (.95, 1.35, 1.35, .95))]
 

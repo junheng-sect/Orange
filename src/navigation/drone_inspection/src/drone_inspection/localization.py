@@ -9,11 +9,30 @@ import bisect
 import math
 from collections import deque, namedtuple
 
-from front_marker_control.geometry import (
-    finite_vector3,
-    normalize_quaternion_values,
-    yaw_from_quaternion,
-)
+
+def finite_vector3(values, name='vector'):
+    values = tuple(float(value) for value in values)
+    if len(values) != 3 or not all(math.isfinite(value) for value in values):
+        raise ValueError('%s must contain three finite values' % name)
+    return values
+
+
+def normalize_quaternion_values(values):
+    """Normalize a four-value quaternion sequence; raise on invalid input."""
+    values = tuple(float(value) for value in values)
+    if len(values) != 4 or not all(math.isfinite(value) for value in values):
+        raise ValueError('quaternion contains a non-finite value')
+    norm = math.sqrt(sum(value * value for value in values))
+    if norm <= 1e-12:
+        raise ValueError('quaternion has zero length')
+    return tuple(value / norm for value in values)
+
+
+def yaw_from_quaternion(values):
+    """Return the rotation about z of a quaternion sequence, in [-pi, pi)."""
+    x, y, z, w = normalize_quaternion_values(values)
+    return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+
 
 LocalPose = namedtuple('LocalPose', ('stamp', 'position', 'quaternion'))
 

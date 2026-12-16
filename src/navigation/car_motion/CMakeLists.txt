@@ -38,7 +38,17 @@ catkin_install_python(PROGRAMS
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )
 
-install(DIRECTORY launch config
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../../../tools/ugv/robot_ssh.py
+  DESTINATION ${CATKIN_PACKAGE_PYTHON_DESTINATION}
+)
+
+install(FILES
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../../config/tether_test6.json
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../../config/tether_test7.json
+  DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}/config
+)
+
+install(DIRECTORY launch
   DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}
 )
 

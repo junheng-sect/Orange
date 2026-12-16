@@ -25,7 +25,7 @@ from nav_msgs.msg import Odometry
 from std_msgs.msg import Float32, Int32, String
 from car_bridge.node import Bridge, car_state
 from car_bridge.calib import load
-from scripts.nav_test.car_bag_recorder import parse_car_endpoint
+from tools.ugv.robot_ssh import parse_car_endpoint
 
 session = sys.argv[1]
 test5 = session == 'test5'

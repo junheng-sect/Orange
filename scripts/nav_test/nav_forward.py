@@ -18,17 +18,21 @@ Ctrl+C：取消正在飞的任务（网关减速后原地保持，仍在 OFFBOAR
 用法: nav_forward.py [--dist 1.0] [--left 0] [--up 0] [--auto-offboard 3] [--yes] [--out DIR]
 """
 import argparse, json, math, os, sys, time
+from pathlib import Path
 import numpy as np
 from orange_gates import LIMITS
 from orange_gates.policy import policy_matches
 import rospy, actionlib, tf2_ros
-from nav_msgs.msg import Odometry, Path
+from nav_msgs.msg import Odometry
 from geometry_msgs.msg import PoseStamped
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from mavros_msgs.msg import State as FcuState, EstimatorStatus
 from traj_utils.srv import CheckTrajectory
 from drone_navigation.msg import ExecuteRouteAction, ExecuteRouteGoal
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.uav.ros_path import path_of
 
 ACTION_STATE = {2: 'PREEMPTED', 3: 'SUCCEEDED', 4: 'ABORTED', 5: 'REJECTED', 8: 'RECALLED'}
 # 网关 / 执行器（drone_navigation）的英文原因（按前缀匹配）→ 现场看得懂的说明
@@ -64,19 +68,6 @@ def rot(q):
     return np.array([[1 - 2 * (q.y * q.y + q.z * q.z), 2 * (q.x * q.y - q.z * q.w), 2 * (q.x * q.z + q.y * q.w)],
                      [2 * (q.x * q.y + q.z * q.w), 1 - 2 * (q.x * q.x + q.z * q.z), 2 * (q.y * q.z - q.x * q.w)],
                      [2 * (q.x * q.z - q.y * q.w), 2 * (q.y * q.z + q.x * q.w), 1 - 2 * (q.x * q.x + q.y * q.y)]])
-
-
-def path_of(points):
-    p = Path()
-    p.header.stamp = rospy.Time.now()
-    p.header.frame_id = 'drone_odom'
-    for x in points:
-        q = PoseStamped()
-        q.header = p.header
-        q.pose.position.x, q.pose.position.y, q.pose.position.z = map(float, x)
-        q.pose.orientation.w = 1.0
-        p.poses.append(q)
-    return p
 
 
 def say(msg):
