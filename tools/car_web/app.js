@@ -3,6 +3,8 @@
 // 独立页面和联合控制台共用同一套连接与控车逻辑。只在独立入口自动启动。
 window.mountCar = function (host, urls, onState = () => {}) {
 const embedded = host !== document;
+let locked = embedded, ugv = null, ugvAt = -Infinity, ugvPoseAt = -Infinity;
+const ugvFresh = () => performance.now() - ugvAt < POSE_STALE_MS;
 const root = embedded ? host.attachShadow({ mode: 'open' }) : document;
 if (embedded) {
   const css = document.createElement('link');
@@ -20,6 +22,15 @@ if (embedded) {
     }
   });
   $('bar').prepend($('c-map'));
+  $('b-pause').parentElement.hidden = true;
+  $('b-pause').parentElement.style.display = 'none';
+  root.addEventListener('click', e => {
+    if (locked && e.target.closest('button:not(#b-stop)') &&
+        e.target.closest('#ctl,#map-switch,#cf-go,#rl-raw,#rl-go,#points')) {
+      e.stopImmediatePropagation();
+      toast('车机占用或状态待确认，仅可停车');
+    }
+  }, true);
   root.querySelector('.col-control').append($('pose-panel'));
 } else {
   $('bar').append($('c-winch'));
@@ -107,11 +118,40 @@ const car = {
     && (car.loc === null || [3, 13].includes(car.loc)) && (car.androidLoc === null || car.androidLoc === 10),
 };
 
-ros.subscribe('/tracked_pose', 'geometry_msgs/PoseStamped', onPose, embedded ? 100 : 0);
+if (embedded) {
+  ros.subscribe('/ugv/pose', 'geometry_msgs/PoseStamped', m => {
+    if (m.header.frame_id.replace(/^\//,'') !== 'map') return;
+    ugvPoseAt = performance.now();
+    onPose(m);
+  }, 100);
+  ros.subscribe('/ugv/odom', 'nav_msgs/Odometry', onOdom, 100);
+  ros.subscribe('/ugv/loc_score', 'std_msgs/Float32', m => {
+    if (Number.isFinite(m.data)) onScore({data:[0,m.data]});
+  });
+  ros.subscribe('/ugv/state', 'std_msgs/String', m => {
+    ugv = m.data;
+    ugvAt = performance.now();
+    if (ugv === 'MOVING') {
+      if (st.active) st.active.moving = true;
+      st.stopped = false;
+    } else if (st.active?.moving && (ugv === 'IDLE' || ugv === 'ARRIVED')) {
+      st.active = null;
+      st.path = [];
+    }
+    updateNavChip();
+  });
+  ros.advertise('/ugv/path', 'nav_msgs/Path');
+  ros.advertise('/ugv/stop', 'std_msgs/Empty');
+}
+ros.subscribe('/tracked_pose', 'geometry_msgs/PoseStamped', m => {
+  if (!embedded || !ugvFresh()) onPose(m);
+}, embedded ? 100 : 0);
 ros.subscribe('/navigation_status', 'map_msgs/NavigationStatusResult', onNav);
 ros.subscribe('/power_report', 'std_msgs/Int16', onPower);
 ros.subscribe('/location_status', 'std_msgs/Int16', onLoc);
-ros.subscribe('/raw_odom', 'nav_msgs/Odometry', onOdom, 200);
+ros.subscribe('/raw_odom', 'nav_msgs/Odometry', m => {
+  if (!embedded || !ugvFresh()) onOdom(m);
+}, 200);
 ros.subscribe('/androidmsg_locationstatus', 'std_msgs/Int16', m => {
   if (maps.changing) return;
   car.androidLoc = m.data;
@@ -128,8 +168,8 @@ ros.subscribe('/map_status', 'std_msgs/Int16', (m) => { st.mapMode = m.data; });
 ros.subscribe('/androidmsg_chargestatus', 'std_msgs/Int16', onCharge);
 ros.subscribe('/androidmsg_navigationstatus', 'std_msgs/Int16', onTaskStatus);
 ros.advertise('/navi_stop', 'std_msgs/Int16');
-ros.advertise('/task_op', 'std_msgs/Int16');
-ros.advertise('/move_base_simple/goal', 'geometry_msgs/PoseStamped');
+if (!embedded) ros.advertise('/task_op', 'std_msgs/Int16');
+if (!embedded) ros.advertise('/move_base_simple/goal', 'geometry_msgs/PoseStamped');
 ros.advertise('/cmd_vel', 'geometry_msgs/Twist');
 ros.advertise('/autocharge', 'std_msgs/Int16');
 
@@ -146,10 +186,10 @@ function applyLayerSubs() {
   // 切图中必须继续等待 /map、加载状态和车图 ID。切回车控页只恢复订阅，不重发指令。
   toggleSub(showing || maps.changing, '/map', 'nav_msgs/OccupancyGrid', maps.onMap, 1000);
   toggleSub(showing, '/clean_pnc/cost_map/global_costmap', 'nav_msgs/OccupancyGrid', onGlobalCostmap, 2000);
-  toggleSub(showing && layers.path, '/clean_pnc/global_planner/plan', 'nav_msgs/Path', onPath, 500);
+  toggleSub(!embedded && showing && layers.path, '/clean_pnc/global_planner/plan', 'nav_msgs/Path', onPath, 500);
   toggleSub(scan, '/scan', 'sensor_msgs/LaserScan', onScan, 200);
   toggleSub(showing && layers.costmap, '/clean_pnc/cost_map/local_costmap', 'nav_msgs/OccupancyGrid', onCostmap, 500);
-  toggleSub(showing && layers.score, '/local_global_score', 'std_msgs/Float64MultiArray', onScore, 500);
+  toggleSub(!embedded && showing && layers.score, '/local_global_score', 'std_msgs/Float64MultiArray', onScore, 500);
   if (!scan) st.scan = null;
   if (!showing || !layers.costmap) st.costmap = null;
   if (!showing || !layers.path) st.path = [];
@@ -178,6 +218,8 @@ function onConnState(s, host) {
   $('b-stop').disabled = !car.online;
   for (const btn of $('ctl').querySelectorAll('button:not(#b-stop)')) btn.disabled = !car.online || maps.changing;
   if (s === 'closed') {
+    ugvAt = ugvPoseAt = -Infinity;
+    ugv = null;
     car.session++;
     car.battery = car.charge = car.floor = car.speed = st.charge = null;
     setChip('c-batt', '—');
@@ -242,7 +284,7 @@ function onPath(m) {
 function onNav(m) {
   if (maps.changing) return;
   st.nav = { ...m, t: performance.now() };
-  if (m.status === 2) {
+  if (m.status === 2 && (!embedded || st.charging)) {
     st.stopped = false;
     st.active = null;
   }
@@ -256,6 +298,7 @@ function updateNavChip() {
     return setChip('c-nav', '回充·' + (v === null ? '已下发' : TASK_TEXT[v] || '状态 ' + v), v === 87 ? 'bad' : 'warn');
   }
   if (st.stopped) return setChip('c-nav', '已叫停', 'bad');
+  if (embedded && ugvFresh()) return setChip('c-nav', 'UGV · ' + ugv, ugv === 'MOVING' ? 'warn' : 'ok');
   if (!st.nav) return setChip('c-nav', '—');
   const s = st.nav.status;
   setChip('c-nav', { 1: '进行中', 2: '已到达' }[s] || '状态 ' + s, s === 1 ? 'warn' : s === 2 ? 'ok' : '');
@@ -975,7 +1018,8 @@ function sendOrWarn(topic, msg) {
 
 function stopAll() {
   joyRelease();
-  if (!sendOrWarn('/navi_stop', { data: 5 })) return false;
+  const sent = embedded && ros.publish('/ugv/stop', {});
+  if (!sendOrWarn('/navi_stop', { data: 5 }) && !sent) return false;
   // 仅向当前连接补发两次，不向重连后的设备补发旧指令。
   const ws = ros.ws;
   const repeat = () => { if (ros.ws === ws) ros.publish('/navi_stop', { data: 5 }); };
@@ -994,6 +1038,7 @@ function stopAll() {
 }
 
 function navBusy() {
+  if (embedded && (locked || ugv === 'MOVING')) return true;
   if (st.charging) return true;
   if (st.stopped) return false;
   if (st.active) return true;
@@ -1054,6 +1099,8 @@ function finishPick() {
 
 // ----- 规划预览和碰撞检查 -----
 async function preview(t) {
+  if (embedded && navBusy()) return toast('控制被占用，请先核对当前导航状态');
+  t.session = car.session;
   const p = st.pose;
   if (!p) return toast('还没有车的位姿');
   pending = t;
@@ -1233,7 +1280,19 @@ function go() {
     setGoButton(false, '再点一次确认', true);
     return;
   }
-  if (t.kind === 'goal') {
+  if (embedded && (locked || navBusy() || car.session !== t.session)) return closeConfirm();
+  if (embedded && t.kind !== 'charge') {
+    if (!ugvFresh() || !['IDLE','ARRIVED'].includes(ugv) ||
+        performance.now() - ugvPoseAt >= POSE_STALE_MS || !car.localized()) {
+      return toast('等待 UGV 空闲及车图定位，请检查车载底座');
+    }
+    const poses = t.pts.map(([x,y],i) => {
+      const next = t.pts[i+1];
+      return poseMsg(x, y, next ? Math.atan2(next[1]-y,next[0]-x) : t.yaw);
+    });
+    if (!sendOrWarn('/ugv/path', {header:{frame_id:'map'}, poses})) return;
+    st.path = t.pts;
+  } else if (t.kind === 'goal') {
     if (!sendOrWarn('/move_base_simple/goal', poseMsg(t.x, t.y, t.yaw))) return;
   } else if (t.kind === 'charge') {
     // manager 收到后清空任务队列，把充电桩点排进去：导航到充电桩点，再让驱动自己对桩。
@@ -1655,7 +1714,18 @@ function setVisible(value) {
   }
   applyLayerSubs();
 }
-return { setVisible, stop: stopAll, release: joyRelease };
+function setLocked(value) {
+  if (!embedded) return;
+  if (value && !locked) {
+    joyRelease();
+    closeConfirm();
+    closeReloc();
+    setPickMode(null);
+  }
+  locked = value;
+  for (const b of $('ctl').querySelectorAll('button:not(#b-stop)')) b.disabled = locked || !car.online || maps.changing;
+}
+return { setVisible, stop: stopAll, release: joyRelease, setLocked };
 };
 
 if (!document.getElementById('car-view')) {

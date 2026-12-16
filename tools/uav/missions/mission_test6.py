@@ -8,6 +8,7 @@ from math import radians, degrees
 import numpy as np
 from mission_shelf_scan import ROOT, show_score
 from math_util import rz, wrap
+from trip_progress import report
 
 sys.path.insert(0, str(ROOT))
 
@@ -48,6 +49,7 @@ class Roof:
             uav.guard('FOLLOWING')
             uav.confirm_roof('FOLLOWING')
             track()
+            report('FOLLOWING', '车顶随动')
             car.send_path(path)
             # 每段重新确认发车，忽略 rosbridge 中尚未送达的上一段 IDLE。
             seen_moving = car.state == 'MOVING'
@@ -87,12 +89,14 @@ def run(paths, mission, scan=False):
     if not scan:
         # 预紧在建立车端连接之前完成，中断时由 prewind 自行发零。
         print('test6 | 系留线预紧，归零静置后归位 P', flush=True)
+        report('PREWIND', '系留线预紧')
         winch.prewind()
         if rospy.is_shutdown() or not uav.fcu.connected or uav.fcu.armed or uav.ext.landed_state != 1:
             raise InterruptedError('预紧后取消载机归位')
     winch.mode('OFF')
     with UGVClient() as car:
         try:
+            report('HOME', '载机归位 P1' if scan else '载机归位 P')
             car.send_goal(*paths[0][0])
             deadline = time.monotonic()+90
             while not car.wait_arrived(.1):
@@ -137,4 +141,8 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    import sys
+    from contextlib import nullcontext
+    from trip_progress import standalone_lease
+    with (nullcontext() if '--dry-run' in sys.argv or '--help' in sys.argv else standalone_lease()):
+        main()

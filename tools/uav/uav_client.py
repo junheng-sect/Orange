@@ -2,6 +2,7 @@
 from math import radians, degrees, cos, sin
 from pathlib import Path
 import time
+from trip_progress import report
 from types import SimpleNamespace
 import numpy as np
 import rospy
@@ -90,9 +91,11 @@ class UAVClient:
         self.wait_ready()
         if self.fcu.armed:
             raise RuntimeError('任务开始前请保持上锁')
+        report('WAIT_ARM', '请拨高 CH6 录包，在 POSCTL 人工解锁')
         print('等待地面 POSCTL 人工解锁', flush=True)
         self.wait(lambda: self.fcu.armed, during='IDLE')
         end = time.monotonic()+self.c.takeoff_delay_s
+        report('COUNTDOWN', '人工解锁，起飞倒计时')
         print(f'解锁，{self.c.takeoff_delay_s:g} 秒后请求 OFFBOARD，切模式或上锁可取消', flush=True)
         while not rospy.is_shutdown():
             self.guard('IDLE')
@@ -114,6 +117,7 @@ class UAVClient:
     def takeoff(self, h):
         self.guard('IDLE')
         z = self.pose('drone_odom')[2]
+        report('TAKEOFF', '起飞')
         self.pub['takeoff'].publish(h)
         self.wait(lambda: self.state == 'MOVING', 2)
         self.wait(lambda: self.state == 'HOVER', 20, 'MOVING')
@@ -122,6 +126,7 @@ class UAVClient:
 
     def goto(self, x, y, z, yaw_deg, frame='drone_map'):
         self.guard('HOVER')
+        report('ROUTE', '飞往目标点')
         self.pub['goal'].publish(target(x, y, z, yaw_deg, frame))
         def arrived():
             *p, a = self.pose(frame)
@@ -137,6 +142,7 @@ class UAVClient:
 
     def land(self, vel=.10):
         self.guard('HOVER')
+        report('LANDING', '返顶慢降')
         self.pub['land'].publish(vel)
         self.wait(lambda: self.state == 'LANDING', 2)
         self.wait(lambda: self.state == 'IDLE', 60, 'LANDING')

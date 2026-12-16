@@ -1,0 +1,143 @@
+"""Display-only projection of the small ROS interfaces. All cache reads hold Monitor.lock."""
+import math
+import time
+import numpy as np
+
+from orange_gates import LIMITS
+from drone_navigation.core import rotation
+
+POSE_AGE = LIMITS['localization']['odom_timeout_s']
+WINCH_AGE = LIMITS['winch']['status_s']
+
+
+def point(p):
+    return [p.x, p.y, p.z]
+
+
+def inverse_site(p, edge):
+    x, y, z = [v-edge[k] for v, k in zip(p, 'xyz')]
+    a = math.radians(edge['yawDeg'])
+    return [x*math.cos(a)+y*math.sin(a), y*math.cos(a)-x*math.sin(a), z]
+
+
+def now_expired(sample):
+    return sample and time.monotonic() - sample[0] > POSE_AGE
+
+
+class LiveTopics:
+    def live_subscriptions(self):
+        from mavros_msgs.msg import PositionTarget
+        from geometry_msgs.msg import PoseStamped, PoseArray
+        from nav_msgs.msg import Odometry
+        from std_msgs.msg import Bool, String, Int32, Float32
+        types = {'/uav/pose': PoseStamped, '/uav/state': String, '/uav/ready': Bool,
+                 '/uav/goal': PoseStamped, '/uav/follow_target': PoseStamped,
+                 '/uav/setpoint_preview': PositionTarget, '/uav/_ego/status': String,
+                 '/car/pose': PoseStamped, '/car/odom': Odometry, '/car/loc_score': Float32,
+                 '/winch/state': String, '/winch/duty': Int32, '/winch/distance': Float32,
+                 '/winch/endpoints': PoseArray, '/winch/mode': String, '/winch/manual_duty': Int32}
+        return [(name, kind, self.receive_live, {'callback_args':name}) for name,kind in types.items()]
+
+    def receive_live(self, msg, key):
+        with self.lock:
+            caller = (getattr(msg, '_connection_header', None) or {}).get('callerid')
+            value = getattr(msg, 'data', msg)
+            if isinstance(value, float) and not math.isfinite(value):
+                value = None
+            if key == '/uav/state' and value in ('IDLE', 'LANDING', 'FOLLOWING'):
+                self.live.pop('/uav/goal', None)
+                self.live.pop('spline', None)
+            if key == '/uav/state' and now_expired(self.live.get(key)):
+                self.live.pop('/uav/goal', None)
+                self.live.pop('spline', None)
+            if key == '/uav/goal':
+                self.live.pop('spline', None)
+            self.live[key] = time.monotonic(), value, caller
+
+    def sample_live(self, key, now, age=POSE_AGE, source=None):
+        at, msg, caller = self.live.get(key, (-math.inf, None, None))
+        return msg if now-at <= age and (not source or source == caller) else None
+
+    def live_winch(self, now, aligned):
+        source = self.live.get('/winch/state', (None,None,None))[2]
+        def get(key, age=WINCH_AGE):
+            return self.sample_live('/winch/'+key, now, age, source)
+        state = get('state')
+        if not state:
+            return None, None
+        duty, distance, pair = get('duty'), get('distance'), get('endpoints')
+        anchor = self.anchor_mode
+        if pair and pair.header.frame_id == 'map' and len(pair.poses) == 2:
+            anchor = 'car'
+        automatic = state in ('LOW', 'MID', 'HIGH')
+        ends = None
+        if anchor == 'car' and pair and aligned and distance is not None and len(pair.poses) == 2 and pair.header.frame_id == 'map':
+            pts = [point(p.position) for p in pair.poses]
+            if np.isfinite(pts).all():
+                ends = pts
+        valid = distance is not None and (anchor != 'car' or ends is not None)
+        problem = '写出失败' if duty == -1 else '等待写出反馈' if duty is None else ''
+        return dict(mode=state, anchorMode=anchor, frame='map' if anchor == 'car' else None,
+                    lastSentDuty=duty, distanceM=distance, enabled=automatic, inputValid=valid,
+                    communicationError=problem, commandValid=False, reason='' if valid else '距离或端点失效'), ends
+
+    def live_snapshot(self, result, now):
+        health = result['stackHealth']
+        winch, ends = self.live_winch(now, result['aligned'])
+        if winch:
+            result.update(winch=winch, tetherEndpoints=ends)
+            health['winch'] = dict(winch, ok=not winch['communicationError'] and
+                                   (winch['inputValid'] or winch['mode'] == 'OFF'), detail=winch['mode'])
+        car = self.sample_live('/car/pose', now)
+        odom = self.sample_live('/car/odom', now)
+        score = self.sample_live('/car/loc_score', now, LIMITS['bridge']['stale_s'])
+        speed = math.hypot(odom.twist.twist.linear.x, odom.twist.twist.linear.y) if odom else None
+        if speed is not None and not math.isfinite(speed):
+            speed = None
+        bridge = result['carBridge'] or {}
+        status = bridge.get('status') or {}
+        ok = bool(result['aligned'] and status.get('valid') and status.get('map_ok') and
+                  status.get('drone_map') == result['mapId'] and bridge.get('mapFromDroneMap'))
+        result['car'] = dict(score=score, speed=speed, pose=None)
+        lio = self.poses.get('fastlio')
+        if lio and len(lio) == 4 and now-lio[0] <= POSE_AGE:
+            result['localPosition'] = lio[2].tolist()
+        if ok and car and car.header.frame_id == 'map':
+            p = point(car.pose.position)
+            q = car.pose.orientation
+            if np.isfinite(p+[q.x,q.y,q.z,q.w]).all():
+                x,y,z = inverse_site(p, bridge['mapFromDroneMap'])
+                yaw = math.degrees(math.atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z)))
+                result['car']['pose'] = dict(x=x,y=y,z=z,yawDeg=yaw - bridge['mapFromDroneMap']['yawDeg'])
+        result['ugvState'] = status.get('ugv_state')
+        state = self.sample_live('/uav/state', now)
+        ready = self.sample_live('/uav/ready', now)
+        ego = self.sample_live('/uav/_ego/status', now)
+        preview = self.sample_live('/uav/setpoint_preview', now)
+        pose = self.sample_live('/uav/pose', now)
+        result['uav'] = dict(state=state, ready=ready, ego=ego,
+                             frame=pose.header.frame_id if pose else None,
+                             previewFrame=preview.header.frame_id if preview else None)
+        if preview and np.isfinite(point(preview.position)).all():
+            result['uav']['preview'] = point(preview.position)
+        if state or ready is not None:
+            health['uav'] = dict(ok=ready is True, state=state, detail=state or '等待 UAV')
+            health['ego_planner'] = dict(ok=ego in ('0','1','2','3','4','6'), detail=ego or '等待 EGO')
+        if not result['aligned'] or not state:
+            return
+        follow = state == 'FOLLOWING'
+        target = self.sample_live('/uav/follow_target' if follow else '/uav/goal', now,
+                                  POSE_AGE if follow else math.inf)
+        if not target or state not in ('MOVING', 'FOLLOWING', 'HOVER'):
+            return
+        p, frame = point(target.pose.position), target.header.frame_id
+        if not np.isfinite(p).all():
+            return
+        if frame == 'drone_odom':
+            q, offset = self.solution
+            p = (rotation(q) @ p + offset).tolist()
+        elif frame == 'map' and ok:
+            p = inverse_site(p, bridge['mapFromDroneMap'])
+        elif frame != 'drone_map':
+            return
+        result['target'] = dict(xyz=p, follow=follow, sourceFrame=frame)

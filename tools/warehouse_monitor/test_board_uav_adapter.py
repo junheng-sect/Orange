@@ -1,0 +1,106 @@
+"""Noetic only, synthetic messages & processes. No Master or device connection."""
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import tempfile
+import time
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import Mock, patch
+
+try:
+    import rospy
+except ImportError:
+    rospy = None
+
+
+@unittest.skipIf(rospy is None, '仅隔离 Noetic')
+class BoardAdapter(unittest.TestCase):
+    def test_real_prepare_and_release(self):
+        import console_session as cs
+        import console_hardware as h
+        from console_protocol import PROTOCOL, SCAN
+        import uuid
+
+        with ExitStack() as ctx:
+            root = Path(ctx.enter_context(tempfile.TemporaryDirectory()))
+            ctx.enter_context(patch.multiple(cs, TRIPS=root/'nav_test', STATE=root))
+            ctx.enter_context(patch.object(rospy,'Subscriber'))
+            ctx.enter_context(patch.object(rospy,'Publisher'))
+            ctx.enter_context(patch.object(h.rosnode,'get_node_names',return_value=[]))
+            ctx.enter_context(patch.object(h.rosservice,'get_service_list',return_value=list(h.SERVICES)))
+            ctx.enter_context(patch.object(h,'preflight'))
+            ctx.enter_context(patch.object(h,'verify'))
+            cam = ctx.enter_context(patch.object(h,'CameraScanTelemetry'))
+            cam.return_value.snapshot.return_value = {'ok':True}
+            master = ctx.enter_context(patch.object(h.rosgraph,'Master'))
+            proc = ctx.enter_context(patch.object(h.subprocess,'Popen'))
+            hw = h.Hardware('car')
+            hw.mode = Mock()
+            hw.car = Mock()
+            ctx.enter_context(patch.object(h,'car_state',return_value=({'pose':1},'')))
+            bridge = {'/ugv/state':dict(data='IDLE'),
+                      '/ugv/odom':{'twist':{'twist':dict(linear=dict(x=0.,y=0.),angular=dict(z=0.))}},
+                      '/ugv/pose':dict(pose=dict(position=dict(x=0.,y=0.,z=0.),orientation=dict(x=0.,y=0.,z=0.,w=1.)))}
+            hw.car.get.side_effect = lambda key,*args: bridge.get(key)
+            app = cs.Session(hw,'car',uuid.uuid4().hex)
+            launched = []
+            def launch(cmd, **kwargs):
+                launched.append(cmd)
+                p = Mock()
+                p.poll.return_value = None
+                return p
+            proc.side_effect = launch
+            def recorder(folder,prefix):
+                hw.recording(NS(data=json.dumps(dict(bag_dir=folder,bag_prefix=prefix))), 'rc_session')
+                return NS(success=True, deferred=False, active_bag_dir=folder, active_bag_prefix=prefix)
+            ctx.enter_context(patch.object(rospy,'ServiceProxy',return_value=recorder))
+            def signals():
+                for key in hw.inputs.ttl:
+                    hw.receive(NS(data='LOW',child_frame_id='uav_base'),key)
+                hw.receive(NS(connected=True,armed=False,mode='POSCTL'),'/mavros/state')
+                hw.receive(NS(landed_state=1),'/mavros/extended_state')
+                hw.receive(NS(data='IDLE'),'/uav/state')
+                hw.receive(NS(data=True),'/uav/ready')
+                hw.receive(NS(data='1'),'/uav/_ego/status')
+                hw.receive(NS(data=0),'/winch/duty')
+                hw.receive(NS(data=1.),'/winch/distance')
+                hw.receive(NS(data='OFF' if hw.mode.publish.called and hw.mode.publish.call_args.args[0] == 'OFF' else 'LOW'),'/winch/state')
+                hw.receive(NS(data='state=IDLE bags=0 last=- rc_valid=True healthy=True'),'/rc_record/status')
+                hw.receive(NS(data=json.dumps(dict(valid=True,state='LOCALIZED',map=h.base.mapping.name))),'/drone_reloc/status')
+                hw.rest_since = time.monotonic()-h.CAR['stopped_s']
+            for t in app.data['tasks'][:4]:
+                signals()
+                launched.clear()
+                track = t.get('carTrack')
+                if track:
+                    bridge['/current_floormap']=dict(mapId=track['map_id'],floorId=track['floor_id'])
+                master.return_value.getSystemState.return_value = [[],[],[]]
+                b = dict(taskId=t['id'],revision=t['revision'],id=uuid.uuid4().hex,session=app.session,
+                         mapKey=t['mapKey'],protocol=PROTOCOL,confirmed=True)
+                app.command('prepare',b)
+                self.assertEqual(app.active['state'],'preparing',app.active)
+                self.assertEqual(len(launched),2 if t['id'] in SCAN else 1)
+                self.assertIn('roof_follow:='+('true' if t['id']=='uav_test5' else 'false'),launched[-1])
+                self.assertEqual(hw.record['rc_session'][1]['bag_prefix'],t['id'])
+                master.return_value.getSystemState.return_value = [[('/mavros/setpoint_raw/local',['/uav'])],[],[]]
+                app.tick()
+                self.assertEqual(app.active['state'],'prepared',app.active)
+                app.command('submit',b)
+                signals()
+                app.tick()
+                self.assertEqual(launched[-1][-1],t['id'],app.active)
+                app.child.poll.return_value = 0
+                modules = list(hw.aux.values())
+                app.tick()
+                signals()
+                app.tick()
+                signals()
+                app.tick()
+                self.assertIsNone(app.active)
+                self.assertFalse(hw.aux)
+                self.assertEqual(hw.record['rc_session'][1]['bag_prefix'],'manual_car')
+                for process in modules:
+                    process.send_signal.assert_called_once()
+                    process.wait.assert_called_once()
+            self.assertEqual(cam.call_count,2)

@@ -43,7 +43,7 @@ class Job:
 
 class Replay:
     """Keep parsing off the request thread. Only compact, versioned tracks persist."""
-    VERSION = 2
+    VERSION = 3
 
     def __init__(self, cache, root):
         self.root = root

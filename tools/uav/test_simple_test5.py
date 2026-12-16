@@ -216,7 +216,7 @@ class TestShutdown(unittest.TestCase):
             self.assertEqual(inputs.get.call_count, 1 if interrupt else 2)
 
     def test_exit_notifies_all_before_wait_and_only_stops_owned_car(self):
-        code = Path(m.HERE/'manual_car.sh').read_text().split("$(cat <<'PY'\n")[1].split('\nPY\n')[0]
+        code = Path(m.HERE/'base_session.py').read_text()
         fn = next(f for f in ast.parse(code).body if getattr(f, 'name', '') == 'cleanup')
         for own, stuck in ((True, False), (False, True)):
             children = {name: Mock(pid=i) for i, name in enumerate(

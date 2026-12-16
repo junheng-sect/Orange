@@ -42,15 +42,15 @@
     <div id="trip-strip">
       <strong id="current-trip" role="status">当前任务 · 待命</strong>
       <div id="trip-lamps" aria-label="本趟闭环状态">
-        <span data-check="configureRun">装参</span><span data-check="prewind">预收</span>
-        <span data-check="carStop">停车</span><span data-check="recording">录包</span>
+        <span data-check="uav">UAV</span><span data-check="winch">绞盘</span>
+        <span data-check="ugv">UGV</span><span data-check="recording">录包</span>
       </div>
       <button id="trip-cancel" hidden>取消任务</button>
       <button id="trip-stop" hidden>结束本趟</button>
       <a href="/stack" data-route>查看任务 →</a>
     </div>
     <span id="car-message" role="status"></span>
-    <button id="connect-devices" hidden>连接小车和绕线器</button>
+    <button id="connect-devices" hidden>连接小车</button>
     <button id="car-stop" class="stop-car" disabled>小车紧急停止</button>
   </div>
   <p id="track-notice" role="status" hidden></p>
@@ -286,10 +286,6 @@
         <div class="pose-title">
           <h2>底座控制区</h2>
           <span id="stack-job-badge" class="pill" data-level="">底座空闲</span>
-          <div class="quick-restarts" role="group" aria-label="高频单模块重启">
-            <button id="btn-restart-ego" type="button" disabled class="quick-btn" data-restart-module="ego_planner">重启 ego_planner</button>
-            <button id="btn-restart-reloc" type="button" disabled class="quick-btn" data-restart-module="reloc">重启 reloc</button>
-          </div>
         </div>
 
         <div class="profile-box">
@@ -297,35 +293,11 @@
             <label for="profile-select" class="sr-only">底座类型</label>
             <select id="profile-select" aria-label="选择底座类型"></select>
             <span id="profile-state-badge" class="pill" data-level="">未启动</span>
-            <button type="button" data-sheet="profile-options" id="advanced-open">高级设置</button>
           </div>
           <p id="profile-desc" class="dim"></p>
-          <div id="pnc-panel" hidden>
-            <div class="pnc-controls">
-              <div class="pnc-backends" role="group" aria-label="小车控制器">
-                <button type="button" id="pnc-orange" aria-pressed="true">OrangePNC</button>
-                <button type="button" id="pnc-vendor" aria-pressed="false">厂商 PNC</button>
-              </div>
-              <select id="pnc-role" aria-label="运行方式">
-                <option value="flight">载机</option>
-                <option value="car">空车</option>
-              </select>
-              <select id="pnc-mode" aria-label="避障传感器">
-                <option value="lower">激光＋下深度</option>
-                <option value="laser">监护纯激光</option>
-              </select>
-            </div>
-            <div class="pnc-feedback">
-              <span id="pnc-status" role="status">控制器未启动</span>
-              <button type="button" id="pnc-prepare" class="quick-btn" hidden disabled>切换控制器</button>
-              <button type="button" id="pnc-release" class="quick-btn" hidden disabled>释放</button>
-            </div>
-          </div>
           <div class="profile-actions">
             <button id="btn-profile-up" type="button" disabled class="primary">启动底座</button>
             <button id="btn-profile-down" type="button" disabled class="warn-btn">停止所选底座</button>
-            <button id="btn-stack-down-all" type="button" disabled class="danger-btn">停止全部底座</button>
-            <span id="advanced-state" class="dim"></span>
           </div>
           <p id="stack-alert" class="alert-banner" role="alert" hidden></p>
         </div>
@@ -356,7 +328,6 @@
         <div class="pose-title">
           <h2>任务派发区</h2>
           <button type="button" id="history-open" data-sheet="trip-history">趟次记录 <span id="history-count">0 趟</span></button>
-          <label id="mission-history-toggle"><input type="checkbox" id="show-history"> 显示历史测试</label>
           <span id="mission-phase" class="pill" data-level="">待命</span>
         </div>
 
@@ -368,15 +339,10 @@
         <div class="mission-form-box">
           <div class="profile-row">
             <select id="mission-choice" aria-label="选择任务"></select>
-            <select id="mission-execution" aria-label="运行方式" hidden>
-              <option value="attached">附着底座</option>
-              <option value="standalone">独立运行</option>
-            </select>
             <button type="button" data-sheet="mission-details" id="mission-details-open">任务详情</button>
           </div>
           <p class="mission-brief dim" id="mission-brief"></p>
           <p class="mission-brief dim" id="mission-outcome"></p>
-          <p id="mission-pnc" class="dim" hidden></p>
           <div id="track-inline">
             <div id="track-map" hidden>
               <canvas id="track-canvas" width="960" height="556" aria-label="M65 车图与任务路线"></canvas>
@@ -388,29 +354,9 @@
               </div>
             </div>
           </div>
-          <div id="mission-params" class="param-grid" aria-label="本趟任务参数"></div>
-          <div id="mission-car-opts" class="opt-grid" hidden>
-            <label for="opt-car-mode">M65 导航方式
-              <select id="opt-car-mode">
-                <option value="path">直线路径 · 0.15 m/s</option>
-                <option value="goal">单点导航 · 厂家自动速度</option>
-              </select>
-            </label>
-          </div>
-          <div id="mission-scan-opts" class="opt-grid" hidden>
-            <label for="opt-scan-save-frames">扫码存图
-              <select id="opt-scan-save-frames">
-                <option value="off">不存图</option>
-                <option value="failed">仅存失败</option>
-                <option value="all">全部存图</option>
-              </select>
-            </label>
-          </div>
-          <div id="mission-handfly-opts" class="opt-grid" hidden>
-            <label><input type="checkbox" id="opt-skip-prewind"> 跳过上锁预收（--no-prewind）</label>
-          </div>
           <div class="mission-actions">
-            <button id="btn-mission-dispatch" type="button" class="primary" disabled>派发本趟任务（附着底座）</button>
+            <button id="btn-mission-prepare" type="button" disabled>准备本趟</button>
+            <button id="btn-mission-dispatch" type="button" class="primary" disabled>确认派发</button>
             <button id="mission-preview" type="button" hidden>查看 3D 航线</button>
             <span id="mission-next-seq" class="dim"></span>
             <button id="btn-mission-stop" type="button" hidden>结束本趟（保留底座）</button>
@@ -426,19 +372,19 @@
         </div>
         <div id="trip-checks" class="checks-grid" aria-label="每趟四项闭环状态">
           <article class="check-card" id="check-configure" data-state="pending">
-            <div class="check-head"><strong>装参回读</strong><span class="check-badge">待命</span></div>
-            <p class="check-detail">等待网关地面装参回读</p>
+            <div class="check-head"><strong>UAV 状态</strong><span class="check-badge">待命</span></div>
+            <p class="check-detail">等待 UAV</p>
           </article>
           <article class="check-card" id="check-prewind" data-state="pending">
-            <div class="check-head"><strong>绞盘预收</strong><span class="check-badge">待命</span></div>
-            <p class="check-detail">等待绞盘串行预收</p>
+            <div class="check-head"><strong>绕线器</strong><span class="check-badge">待命</span></div>
+            <p class="check-detail">等待绞盘</p>
           </article>
           <article class="check-card" id="check-carstop" data-state="pending">
-            <div class="check-head"><strong>小车停车复核</strong><span class="check-badge">待命</span></div>
+            <div class="check-head"><strong>UGV 状态</strong><span class="check-badge">待命</span></div>
             <p class="check-detail">等待 M65 停车复核状态</p>
           </article>
           <article class="check-card" id="check-recording" data-state="pending">
-            <div class="check-head"><strong>录包配对</strong><span class="check-badge">待命</span></div>
+            <div class="check-head"><strong>CH6 录包</strong><span class="check-badge">待命</span></div>
             <p class="check-detail">等待录包会话切换</p>
           </article>
         </div>
@@ -459,15 +405,6 @@
     </section>
   </div>
 
-  <dialog id="profile-options" class="stack-sheet" aria-label="底座模块与启动选项">
-    <div class="pose-title"><h2 id="profile-options-title">底座模块与启动选项</h2><button type="button" data-close>关闭 ×</button></div>
-    <p id="advanced-description"></p>
-    <p id="profile-modules-list" class="dim mono-line"></p>
-    <div class="opt-grid">
-      <label><input type="checkbox" id="opt-live-grid"> 仅实时栅格（--live-grid-only）</label>
-      <label><input type="checkbox" id="opt-no-car-bag"> 关闭小车同步录包（--no-car-bag）</label>
-    </div>
-  </dialog>
   <dialog id="mission-details" class="stack-sheet" aria-label="任务详情">
     <div class="pose-title"><h2>任务详情</h2><button type="button" data-close>关闭 ×</button></div>
     <dl class="mission-summary">
@@ -487,7 +424,7 @@
         <tr>
           <th>趟次</th>
           <th>任务与参数</th>
-          <th>装参 / 预收 / 停车 / 录包</th>
+          <th>录包及扫码</th>
           <th>结果</th>
         </tr>
       </thead>
@@ -507,7 +444,7 @@
   </dialog>
   <dialog id="mission-auto-dialog">
     <form method="dialog">
-      <h2>确认派发自动起飞任务</h2>
+      <h2>确认派发本趟任务</h2>
       <p id="mission-confirm-mode"></p>
       <p id="mission-confirm-summary"></p>
       <p id="mission-confirm-safety" class="dim"></p>
@@ -595,20 +532,19 @@
 </main>
 <aside id="winch-drawer" hidden aria-label="绕线器手动控制">
   <div class="drawer-head"><span>手动控制</span><button id="winch-close" aria-label="关闭绕线器">关闭 ×</button></div>
-  <div id="auto-warning" hidden>板端自动收放中，手动接管将中止自动飞行。</div>
+  <div id="auto-warning" hidden>板端自动收放中。点动前先确认 OFF 和写零。</div>
   <section class="card control" id="winch-panel">
       <div class="card-head"><h2>系留绕线器</h2><span id="winch-badge" class="badge lamp" data-level="muted">待探测</span></div>
       <div class="winch-ownership"><span id="winch-owner" aria-live="polite">控制方待核对</span>
-        <button type="button" id="winch-take" disabled>手动接管绞盘</button><button type="button" id="winch-restore" hidden disabled>归还板端</button></div>
-      <dl class="winch-values"><div><dt>请求 DUTY</dt><dd id="winch-request">—</dd></div><div><dt>电脑写出</dt><dd id="winch-last-duty">—</dd></div><div><dt>写出时间</dt><dd id="winch-last-time">—</dd></div></dl>
+        <button type="button" id="winch-take" disabled>切至 OFF</button><button type="button" id="winch-restore" disabled>恢复 AUTO</button></div>
+      <dl class="winch-values"><div><dt>请求 DUTY</dt><dd id="winch-request">—</dd></div><div><dt>板端写出</dt><dd id="winch-last-duty">—</dd></div><div><dt>距离</dt><dd id="winch-last-time">—</dd></div></dl>
       <div id="winch-presets" role="group" aria-label="选择 DUTY 档位"></div>
       <form id="winch-form">
         <input id="winch-slider" type="range" min="0" max="500" step="1" value="100" aria-label="调节 DUTY，0 到 500" disabled>
         <input id="winch-input" type="number" min="0" max="500" step="1" value="100" required aria-label="精确 DUTY，0 到 500" disabled>
         <button id="winch-send" class="primary" type="button" disabled>按住输出</button><button type="button" id="winch-zero" disabled>回零</button>
       </form>
-      <div class="endpoint"><span id="winch-endpoint">—</span><small><span id="winch-rtt">—</span> ms</small><button id="winch-probe" type="button" disabled>探测</button></div>
-      <p class="hint">接管会中止自动飞行。松手回零，设备无执行回执。</p>
+      <p class="hint">仅空闲、着地上锁时可点动。松手后保持 OFF。板端写出无设备执行回执，请勿同时使用独立车页。</p>
       <p id="winch-msg" role="status"></p>
     </section>
   <button id="drawer-car-stop" class="stop-car" disabled>小车紧急停止</button>

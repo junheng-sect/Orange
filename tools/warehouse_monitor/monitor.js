@@ -51,6 +51,7 @@ async function connectDevices() {
     const urls = override ? [override] : config.carWsUrls;
     carUI = window.mountCar(el("car-view"), urls, updateCar);
     carUI.setVisible(path === "/car");
+    updateWinch();
     el("car-startup").hidden = true;
   } catch (error) {
     devices = false;
@@ -85,12 +86,13 @@ function updateDevices({stack: status, task, catalog, summary, checks, canCancel
 }
 
 function updateWinch() {
-  const current = lastTelemetry?.winch;
-  const summary = snapshot?.stack?.online && snapshot.stack.stackHealth?.winch;
-  const automatic = current || summary;
-  const enabled = !!automatic?.enabled && automatic?.inputValid && !automatic?.communicationError;
-  el("auto-warning").hidden = !enabled;
-  window.consoleWinch?.telemetry(enabled, current?.lastSentDuty ?? summary?.lastSentDuty);
+  const status = snapshot?.stack;
+  const current = path === "/" ? lastTelemetry?.winch : status?.stackHealth?.winch;
+  el("auto-warning").hidden = !current?.enabled;
+  window.consoleWinch?.telemetry(current, status);
+  carUI?.setLocked?.(!status?.online || !!status.active || !!snapshot?.task?.board?.active ||
+    status.state === "starting" || status.state === "stopping" ||
+    (!status.profile && !!status.stackHealth?.uav) || (status.profile && !status.driveAllowed));
 }
 
 function openCamera() {
@@ -199,7 +201,7 @@ if (desktop && location.protocol !== "file:") {
   } else {
     el("flight-lamp").textContent = "离线";
     chip("car-chip", "M65 未连接");
-    el("car-startup").textContent = "离线预览中。点击上方按钮连接小车和绕线器。";
+    el("car-startup").textContent = "离线预览中。点击上方按钮连接小车。";
     el("connect-devices").hidden = false;
   }
   el("connect-devices").onclick = connectDevices;

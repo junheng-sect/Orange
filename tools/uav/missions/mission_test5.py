@@ -19,6 +19,7 @@ from orange_gates.events import WarnTracker, fault_event, format_error, format_w
 from math_util import rotation, wrap, xyz
 from roof_feed import OFFSET_TOPIC
 from mission_test6 import Roof
+from trip_progress import report
 from test5_grid import Corridor
 from tools.ugv.ugv_client import UGVClient
 
@@ -97,6 +98,7 @@ class StraightFollow:
 
     def phase_change(self, phase, text):
         self.phase = phase
+        report(phase, text)
         record_state(self.journal, 'test5', text, phase, time.time(), kind='phase')
         self.banner('test5 | ' + text)
         print('[test5]', text, flush=True)
@@ -484,7 +486,7 @@ class Shutdown:
             time.sleep(.2)
 
 
-def run_test5(mapping, site, launch, check, banner, mode):
+def run_test5(mapping, site, launch, check, banner, mode, *, attached=False):
     import json
     import rospy
     import rosgraph
@@ -503,7 +505,7 @@ def run_test5(mapping, site, launch, check, banner, mode):
                 return predicate()
             super().wait(guarded, timeout, during)
 
-    logdir = Path(tempfile.mkdtemp(prefix=time.strftime('%Y%m%d_%H%M%S_test5_'),
+    logdir = Path(os.environ['ORANGE_TRIP_FOLDER']) if attached else Path(tempfile.mkdtemp(prefix=time.strftime('%Y%m%d_%H%M%S_test5_'),
                                    dir=str(Path.home()/'test_data')))
     print('test5 日志', logdir, flush=True)
     banner('test5 | 等待地面检查，保持上锁')
@@ -518,8 +520,9 @@ def run_test5(mapping, site, launch, check, banner, mode):
     mission = car = None
     try:
         os.environ['ROS_PACKAGE_PATH'] = str(HERE.parent)+':'+os.environ['ROS_PACKAGE_PATH']
-        launch('无人机控制', 'roslaunch', '--wait', str(HERE.parent/'uav.launch'),
-               'map_dir:='+str(mapping), 'roof_follow:=true', 'enable_output:=true')
+        if not attached:
+            launch('无人机控制', 'roslaunch', '--wait', str(HERE.parent/'uav.launch'),
+                   'map_dir:='+str(mapping), 'roof_follow:=true', 'enable_output:=true')
         end = time.monotonic()+READY['startup_s']
         while ('/uav/odom' not in inputs.latest or not rospy.has_param('/uav_ego/grid_map/prior_grid_file')
                or not inputs.grounded(0)):

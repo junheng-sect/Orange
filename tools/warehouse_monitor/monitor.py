@@ -39,6 +39,7 @@ from orange_gates.policy import policy_matches
 
 from map_cloud import display_map, sample
 from recording_status import module_quality
+from live_topics import LiveTopics
 import dll_drift
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
@@ -97,8 +98,10 @@ def cloud_xyz(msg):
     return points[np.isfinite(points).all(axis=1)]
 
 
-class Monitor:
+class Monitor(LiveTopics):
     def __init__(self, maps):
+        self.live = {}
+        self.anchor_mode = None
         self.maps = maps.resolve()
         self.lock = threading.RLock()
         self.map_lock = threading.Lock()
@@ -176,6 +179,10 @@ class Monitor:
             ("/drone_nav/bspline", Bspline, self.on_legacy_plan, {}),
             ("/drone_nav/executor_status", String, self.on_executor, {}),
         ]
+        topics.extend(self.live_subscriptions())
+        topics.extend([("/uav/odom", Odometry, self.on_pose, {"callback_args":"uav"}),
+                       ("/uav/_ego/cloud", PointCloud2, self.on_cloud, {"buff_size": 4 * 1024 * 1024}),
+                       ("/uav/_ego/bspline", Bspline, self.on_uav_plan, {})])
         topics.append(("/tether_winch_control/endpoints", PoseArray, self.on_endpoints, {}))
         topics.append(("/car/status", String, self.on_car_status, {}))
         topics.append(("/drone_nav/gateway_status", String, self.on_gateway_status, {}))
@@ -200,6 +207,7 @@ class Monitor:
             self.subs.append(rospy.Subscriber(topic, kind, callback, queue_size=depth, **options))
 
     def poll_camera_scan_services(self, _event):
+        self.anchor_mode = rospy.get_param("/warehouse_base/anchor_mode", None)
         try:
             online = set(SCAN_SERVICES).intersection(rosservice.get_service_list())
         except rosservice.ROSServiceIOException:
@@ -247,6 +255,8 @@ class Monitor:
         self.ywl_samples.clear()
         self.viewing_observer = None
         self.plans.clear()
+        for key in ('spline', '/uav/goal', '/uav/follow_target'):
+            self.live.pop(key, None)
         self.source = None
         self.aligned = False
         self.cloud_at = 0
@@ -360,7 +370,7 @@ class Monitor:
                 return
             # The bridge can include NaN in an optional score. Only forward fields used here.
             status = {k: data[k] for k in ("online", "map_id", "map_name", "map_ok", "valid", "why",
-                      "drone_map", "drone_map_ok", "car_base_height") if k in data}
+                      "drone_map", "drone_map_ok", "car_base_height", "ugv_state") if k in data}
             json.dumps(status, allow_nan=False)
         except (ValueError, TypeError):
             return
@@ -458,7 +468,7 @@ class Monitor:
         return None, "等待同刻 YWL 位姿与状态"
 
     def on_pose(self, msg, source):
-        expected = "drone_nav_base" if source == "navigation" else "drone_base"
+        expected = {"navigation":"drone_nav_base", "uav":"uav_base"}.get(source, "drone_base")
         if (msg.header.frame_id, msg.child_frame_id) != ("drone_odom", expected):
             return
         point = np.asarray(xyz(msg.pose.pose.position))
@@ -478,6 +488,9 @@ class Monitor:
             if previous and stamp < previous[1] and source == self.source:
                 self.clear_motion()
             self.poses[source] = (now, stamp, point, q)
+            uav = self.poses.get("uav")
+            if source != "uav" and uav and now - uav[0] <= POSE_FRESH:
+                return
             nav = self.poses.get("navigation")
             prefer_fastlio = self.drift.mode_topic == dll_drift.MODE and self.dll_mode()
             if prefer_fastlio and source != "fastlio":
@@ -724,6 +737,9 @@ class Monitor:
             camera_scan=self.camera_scan_health(now),
         )
 
+    def on_uav_plan(self, msg):
+        self.on_plan(msg, "uav", 0, False)
+
     def on_legacy_plan(self, msg):
         self.on_plan(msg, False, 0, False)
 
@@ -752,6 +768,8 @@ class Monitor:
                 return
             key = (path, sequence, msg.traj_id, pending)
             self.plans[key] = dict(id=self.next_id(), points=encoded, pending=pending)
+            if path == "uav":
+                self.live["spline"] = (now, self.plans[key], None)
             self.plans.move_to_end(key)
             while len(self.plans) > 20:
                 self.plans.popitem(last=False)
@@ -792,6 +810,10 @@ class Monitor:
                     path = generation >= PATH_GENERATION
                     seq = generation - PATH_GENERATION if path else 0
                     plan = self.plans.get((path, seq, trajectory, state == "ALIGNING_HEADING"))
+            uav_state = self.sample_live("/uav/state", now)
+            if uav_state:
+                state = uav_state
+                plan = self.sample_live("spline", now, math.inf) if aligned and state == "MOVING" else None
             trail_reset = bool(trail_id and self.trail and trail_id < self.trail[0][0])
             status = self.car_status if now - self.car_status_at <= 3 else None
             edges = self.bridge_tf.get(self.car_source, {})
@@ -813,6 +835,7 @@ class Monitor:
                 trail=[item[2] for item in self.trail if item[0] > trail_id],
                 stackHealth=self._stack_health(now, aligned, state),
             )
+            self.live_snapshot(result, now)
             if cloud and cloud[0] != cloud_id:
                 result["cloud"] = cloud[2]
             if plan and plan["id"] != plan_id:

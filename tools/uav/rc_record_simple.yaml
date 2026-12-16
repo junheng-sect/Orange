@@ -8,7 +8,7 @@ rc_bag_recorder:
   bag_prefix: uav
   record_raw_cloud: false
   record_registered_cloud: false
-  latched_topics: [/tf_static, /car/loc_score]
+  latched_topics: [/tf_static, /car/loc_score, /drone_reloc/result]
   topics:
     - /mavros/rc/in
     - /mavros/state
@@ -36,6 +36,7 @@ rc_bag_recorder:
     - /uav/setpoint_preview
     - /uav/_ego/bspline
     - /uav/_ego/status
+    - /car/status
     - /car/pose
     - /car/odom
     - /car/loc_score
@@ -46,5 +47,7 @@ rc_bag_recorder:
     - /winch/distance
     - /winch/endpoints
     - /drone_reloc/pose
+    - /drone_reloc/status
+    - /drone_reloc/result
     - /tf
     - /tf_static

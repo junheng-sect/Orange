@@ -1,0 +1,352 @@
+"""One board-owned base per session. A browser never owns ROS processes."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import signal
+import socketserver
+import sys
+import time
+import traceback
+import yaml
+
+from console_protocol import ROOT, PROTOCOL, ID, HOME, catalog, validate
+from console_rpc import SOCKET, STATE, read, write
+
+sys.path[:0] = [str(ROOT), str(ROOT/'tools/uav'), str(ROOT/'tools/uav/missions')]
+from scripts.flight_profile import LIMITS
+from orange_gates.events import record_state
+
+MANUAL_TIMEOUT = yaml.safe_load((ROOT/'tools/winch/winch.yaml').read_text())['manual_timeout_s']
+TRIPS = Path.home()/'test_data/nav_test'
+
+
+def tail(path):
+    try:
+        with path.open('rb') as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 8192))
+            return stream.read().decode(errors='replace').splitlines()[-60:]
+    except OSError:
+        return []
+
+
+class Session:
+    def __init__(self, hw, profile, session):
+        self.hw, self.profile, self.session = hw, profile, session
+        self.data = catalog()
+        self.state = 'ready'
+        self.message = '等待底座反馈'
+        self.active = self.child = self.manual = None
+        self.last_seq = -1
+        self.retired = set()
+        self.recent = read(STATE/'recent', [])
+        self.stop = False
+        self.safe = self.available = self.holding = False
+        self.window = 0.
+        self.finishing = None
+        self.seen = set()
+        self.release_requested = False
+
+    def status(self):
+        arm = bool(self.active and self.active.get('phase') == 'WAIT_ARM' and self.safe
+                   and self.child and self.child.poll() is None and self.hw.arm_ready())
+        return dict(protocol=PROTOCOL, state=self.state, session=self.session, profile=self.profile,
+                    available=self.available and not self.manual, armPrompt=arm,
+                    armFreshMs=int(LIMITS['readiness']['track_age_s']*1000) if arm else 0,
+                    message=self.message, recent=self.recent, active=self.active, logs=tail(STATE/'base.log'),
+                    manualAllowed=self.safe and not self.active and self.state == 'ready',
+                    driveAllowed=self.hw.ground() and not self.active and self.state == 'ready' and not self.manual,
+                    ugv=dict(state=self.hw.car_state, pose=self.hw.car_pose, mapId=getattr(self.hw,'car_map',None)))
+
+    def phase(self, phase, message):
+        self.active.update(phase=phase, message=message)
+        now = time.time()
+        record_state(self.flight, 'warehouse_monitor', message, phase, now, kind='phase')
+        self.flight['phases'].append(dict(phase=phase, wall=now))
+        self.save()
+
+    def save(self):
+        write(self.folder/('flight_'+self.task['id']+'.json'), self.flight)
+        write(STATE/(self.active['id']+'.json'), self.active)
+
+    def prepare(self, task, key):
+        if self.active and key == self.active['id'] and self.task == task:
+            return
+        if (key in self.seen or (STATE/(key+'.json')).exists() or self.active or self.manual or self.release_requested
+                or self.state != 'ready' or task['attachProfile'] != self.profile):
+            raise ValueError('底座不匹配、请求已用或设备正在使用')
+        self.hw.ready()
+        self.seen.add(key)
+        self.folder = TRIPS/(time.strftime('%Y%m%d_%H%M%S_')+task['id']+'_'+key[:8])
+        self.folder.mkdir(parents=True)
+        self.task = task
+        self.progress = 0
+        self.active = dict(id=key, taskId=task['id'], mapKey=task['mapKey'], outDir=str(self.folder),
+                           bagPrefix=task['id'], expectCarBag=False, state='preparing', canCancel=True,
+                           canStop=False, logs=[], checks={})
+        self.flight = dict(test=task['id'], request_id=key, start_wall=time.time(), phases=[], end='RUNNING',
+                           map_id=task['mapId'], map_sha256=self.data['maps'].get(task['mapId'], {}).get('sha256'),
+                           parameters={k: task[k] for k in ('height','hover','landVel','delay') if k in task})
+        if task.get('carTrack'):
+            track = task['carTrack']
+            self.flight['track'] = dict(track_id=track['track_id'], car_map_id=track['map_id'],
+                                        grid_sha256=track['grid']['sha256'])
+        self.phase('PREPARE', '准备本趟资源，保持上锁')
+        try:
+            self.hw.prepare(task, self.folder)
+            self.deadline = time.monotonic()+LIMITS['readiness']['startup_s']
+        except Exception as exc:
+            self.finish('failed', str(exc))
+
+    def command(self, verb, body):
+        if verb == 'status':
+            return self.status()
+        if body.get('session') != self.session:
+            raise ValueError('底座会话已变化')
+        if verb == 'winch':
+            return self.winch(body)
+        task = validate(self.data, verb, body)
+        key = body['id']
+        if verb == 'down':
+            if self.active or body['profile'] != self.profile or self.manual or self.release_requested:
+                raise ValueError('须先结束当前任务或手动控线')
+            if not self.safe or not self.hw.ground() or not self.hw.parked() or not self.hw.idle_recorder():
+                raise ValueError('等待着地上锁、停车与关包确认')
+            self.state = 'stopping'
+            self.window = self.hw.switch('OFF')
+        elif verb == 'prepare':
+            self.prepare(task, key)
+        elif not self.active or self.active['id'] != key:
+            raise ValueError('趟次不匹配')
+        elif verb == 'submit':
+            if task != self.task or self.active['state'] != 'prepared':
+                raise ValueError('本趟未经准备或已经派发')
+            self.hw.ready(task)
+            self.active.update(state='starting')
+            self.phase('STARTING', '复核本趟设备状态')
+            self.window = self.hw.switch('AUTO' if task['id'] not in HOME else 'OFF')
+            self.deadline = self.window + LIMITS['readiness']['connect_s']
+        elif verb in ('cancel','stop'):
+            if verb == 'stop' and not self.active['canStop']:
+                raise ValueError('当前无法结束本趟')
+            if self.finishing is None:
+                if self.child and self.child.poll() is None:
+                    self.child.send_signal(signal.SIGINT)
+                self.finish('done' if verb == 'stop' else 'cancelled',
+                            '手飞结束' if verb == 'stop' else '已请求取消，请核对停车并接管')
+        else:
+            raise ValueError('操作不可用')
+        return self.status()
+
+    def winch(self, body):
+        key, seq, action = body.get('id'), body.get('seq'), body.get('action')
+        if (not isinstance(key, str) or not ID.fullmatch(key) or type(seq) is not int
+                or action not in ('off','auto','hold','zero') or self.active or self.state != 'ready'):
+            raise ValueError('手动控线不可用')
+        if key in self.retired or (self.manual and (self.manual != key or seq <= self.last_seq)):
+            raise ValueError('旧请求或其他页面占用')
+        if action != 'zero' and not (self.safe and self.hw.ground() and self.hw.parked()):
+            raise ValueError('请先确认着地上锁和停车')
+        if self.release_requested and action != 'zero':
+            raise ValueError('等待上次点动回零确认')
+        if action == 'off':
+            self.manual, self.last_seq = key, seq
+            self.window = self.hw.switch('OFF')
+        elif action == 'hold':
+            duty = body.get('duty')
+            if (self.manual != key or type(duty) is not int or not 0 <= duty <= 500
+                    or (not self.holding and not self.hw.confirmed('OFF', self.window))):
+                raise ValueError('请等待 OFF 和写零确认')
+            self.last_seq = seq
+            self.hw.hold(duty)
+        elif action == 'auto':
+            if self.manual:
+                raise ValueError('请先释放手动控制')
+            self.hw.ready()
+            self.hw.switch('AUTO')
+            self.retired.add(key)
+        else:
+            self.retired.add(key)
+            if self.manual:
+                self.release_manual()
+        self.holding = action == 'hold'
+        self.expires = time.monotonic() + (MANUAL_TIMEOUT if self.holding else LIMITS['readiness']['connect_s'])
+        return dict(accepted=True)
+
+    def release_manual(self):
+        self.retired.add(self.manual)
+        self.window = self.hw.switch('OFF')
+        self.release_requested = True
+        self.manual = None
+
+    def finish(self, outcome, reason):
+        if self.finishing:
+            return
+        self.finishing = (outcome, reason)
+        self.after = time.monotonic()
+        self.off_at = None
+        self.active.update(state='finishing', canStop=False, canCancel=False)
+        self.phase('FINISH', reason)
+
+    def events(self):
+        path = self.folder/'progress.jsonl'
+        if path.is_file():
+            with path.open('rb') as stream:
+                stream.seek(self.progress)
+                for raw in stream:
+                    if not raw.endswith(b'\n'):
+                        break
+                    self.progress += len(raw)
+                    event = json.loads(raw)
+                    if 'scanId' in event:
+                        self.flight['scanId'] = self.active['scanId'] = event['scanId']
+                    self.phase(event['phase'], event['message'])
+
+    def complete(self):
+        outcome, reason = self.finishing
+        self.hw.release()
+        self.available = False
+        self.active.update(state=outcome, endedAt=time.time(), message=reason)
+        self.flight.update(end='SUCCEEDED' if outcome == 'done' else 'ABORTED',
+                           end_wall=time.time(), reason=reason)
+        if self.flight.get('scanId'):
+            scan = Path.home()/'test_data/uav_scan'/self.flight['scanId']/'scan_result.json'
+            try:
+                self.flight['scan_results'] = read(scan, [])
+            except (OSError, ValueError):
+                self.flight['scan_results'] = None
+        self.phase('DONE' if outcome == 'done' else 'ABORTED', reason)
+        self.recent = [self.active, *self.recent][:12]
+        write(STATE/'recent', self.recent)
+        self.active = self.child = self.finishing = None
+        self.message = '等待新一趟底座反馈'
+
+    def tick(self):
+        self.safe = self.hw.parked() and self.hw.ground()
+        if self.manual and (not self.safe or time.monotonic() >= self.expires):
+            self.release_manual()
+        if self.release_requested:
+            if not self.hw.confirmed('OFF', self.window):
+                self.available = False
+                self.message = '等待手动控线 OFF 和写零确认'
+                return
+            self.release_requested = False
+        if self.state == 'stopping':
+            self.message = '等待 OFF、写零和地面确认'
+            self.stop = self.safe and self.hw.idle_recorder() and self.hw.confirmed('OFF', self.window)
+            return
+        a = self.active
+        if not a:
+            try:
+                self.hw.ready()
+                self.available = True
+                self.message = '底座就绪'
+            except (ValueError, RuntimeError) as exc:
+                self.available = False
+                self.message = str(exc)
+            return
+        a['checks']['recording'] = self.hw.evidence(self.folder, self.task)
+        a['logs'] = tail(self.folder/'nav_test.log')
+        state = a['state']
+        if state in ('preparing','prepared','starting'):
+            try:
+                self.hw.ready(self.task)
+                if state == 'starting':
+                    mode = 'OFF' if self.task['id'] in HOME else 'AUTO'
+                    if not self.hw.confirmed(mode, self.window):
+                        raise ValueError('等待收线模式确认')
+            except (ValueError, RuntimeError) as exc:
+                a['message'] = str(exc)
+                if state == 'prepared' or time.monotonic() >= self.deadline:
+                    self.finish('failed', str(exc))
+                return
+            if state == 'preparing':
+                a.update(state='prepared')
+                self.phase('PREPARED', '准备完成，等待人工确认派发')
+            elif state == 'starting':
+                self.child = self.hw.execute(self.task, self.folder)
+                a.update(state='running', canStop=self.child is None)
+                self.phase('RUNNING', '执行本趟任务' if self.child else '手飞中，CH6 拨高录包')
+        elif state == 'running' and self.child:
+            self.events()
+            rc = self.child.poll()
+            if rc is not None:
+                self.events()
+                self.finish('failed' if rc else 'done', '任务异常，请核对停车和飞手接管' if rc else '任务完成')
+        if self.finishing:
+            if self.child and self.child.poll() is None:
+                a['message'] = '等待任务退出，请核对停车、着地上锁和 CH6 关包'
+            elif not self.hw.ground(self.after) or not self.hw.parked():
+                a['message'] = '着地上锁或停车未确认，保持定位，请现场核查'
+            elif self.off_at is None:
+                self.off_at = self.hw.switch('OFF')
+            elif not self.hw.confirmed('OFF', self.off_at):
+                a['message'] = '等待绕线器 OFF 和写零确认'
+            elif not self.hw.idle_recorder():
+                a['message'] = '等待 CH6 拨低关包'
+            else:
+                self.complete()
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.request.settimeout(2)
+        try:
+            verb, body = json.loads(self.rfile.readline(8192))
+            reply = self.server.session.command(verb, body)
+        except Exception as exc:
+            reply = dict(error=str(exc))
+        self.wfile.write(json.dumps(reply, allow_nan=False).encode()+b'\n')
+
+
+def run(profile, session):
+    import rospy
+    from console_hardware import Hardware
+    rospy.init_node('warehouse_base', disable_signals=True)
+    # A terminal closing must not tear down localization or a flying controller.
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda *_: print("请通过控制台在着地上锁后收尾", flush=True))
+    hw = Hardware(profile)
+    app = Session(hw, profile, session)
+    rospy.set_param('~anchor_mode', profile)
+    try:
+        hw.start(app.data)
+    except BaseException:
+        from tools.uav.missions import base_session
+        if '手飞定位' in base_session.children:
+            while not hw.ground():
+                time.sleep(.2)
+        hw.close()
+        rospy.delete_param('~anchor_mode')
+        raise
+    Path(SOCKET).unlink(missing_ok=True)
+    with socketserver.UnixStreamServer(SOCKET, Handler) as server:
+        server.session = app
+        server.timeout = .05
+        while not app.stop:
+            server.handle_request()
+            try:
+                app.tick()
+            except Exception as exc:
+                traceback.print_exc()
+                if app.active:
+                    app.active['message'] = str(exc)
+                    if not app.child or app.child.poll() is not None:
+                        app.finish('failed', str(exc))
+                else:
+                    app.message = str(exc)
+                time.sleep(.2)
+    rospy.delete_param('~anchor_mode')
+    write(STATE/'last', '已关闭底座' if hw.close() else '收尾未确认，请核对进程')
+
+
+if __name__ == '__main__':
+    with Path('/tmp/mid360s-nav-test-%d.lock' % os.getuid()).open('a') as lease:
+        try:
+            base_lease = Path('/tmp/orange-uav-base-%d.lock' % os.getuid()).open('a')
+            fcntl.flock(base_lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            run(*sys.argv[1:])
+        except Exception as error:
+            write(STATE/'last', '启动失败 · '+str(error))
+            raise

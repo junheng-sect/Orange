@@ -21,7 +21,7 @@ flowchart LR
 ```
 
 - **监护测试 V3**　[统一门限](config/thresholds.yaml) · [共用起降接口](src/navigation/drone_flight_skills/README.md) · [错误码与告警速查](doc/错误码与告警速查.md) · [控制事件表](src/navigation/orange_gates/src/orange_gates/policy.py)。修改门限后需在地面重载对应进程，配置不会热切换。
-- **通用巡检**　`drone_inspection` 从任务 YAML 加载巡检点、机头朝向和扫码动作，支持命令行和网页预设。[任务配置与验收](src/navigation/drone_inspection/README.md)
+- **通用巡检**　`drone_inspection` 从任务 YAML 加载巡检点、机头朝向和扫码动作，保留命令行入口，网页只派发新版系留任务。[任务配置与验收](src/navigation/drone_inspection/README.md)
 - **定位与导航**　`livox_ros_driver2` 提供点云和 IMU。FAST-LIO2 输出 `/Odometry` 和配准点云，重力桥输出 `/fastlio/odom_world`。重定位用先验地图确认一次 `drone_map → drone_odom` 变换，导航据此把地图航点转换到局部规划坐标系。导航默认发布到 `/drone_nav/setpoint_preview`。[建图说明](src/localization/drone_mapping/README.md) · [重定位说明](src/localization/drone_relocalization/README.md) · [导航接口](src/navigation/drone_navigation/README.md)
 - **视觉巡检**　OV13855 的一路图像用于估计 AprilTag 位姿，另一路全分辨率图像用于读码。新版静车四点和双车位巡检共用[扫码相机入口](tools/uav/tether_scan_camera.launch)与[相机外参](config/ov13855_camera_tf.yaml)。[相机驱动](src/drivers/ov13855_cam/README.md) · [相机读码](src/perception/barcode_reader_camera/README.md)
 - **板端与地面端**　板端的 roscore 和 MAVROS 由常驻服务提供，定位、采集和巡检入口位于 `scripts/`。Ubuntu 和 macOS 通过 SSH 遥测隧道在网页查看地图、点云、轨迹和飞控状态。板端的网络与设备参数按本机配置填写。[板端配置](AGENTS.md#入口与本机配置) · [仓库监控](tools/warehouse_monitor/README.md)
@@ -67,7 +67,7 @@ rosrun drone_inspection run_mission --mission missions/<任务>.yaml --preview
 
 ### 4. 下发任务、实机巡检与归档（板端 + 电脑端）
 
-现场确认场地安全、设备静止完成一次重定位（建立 `drone_map → drone_odom` 变换）后，可在电脑端网页「预设任务」下发任务，或在板端直接启动：
+现场确认场地安全、设备静止完成一次重定位（建立 `drone_map → drone_odom` 变换）后，可在板端直接启动通用巡检。网页「底座与任务」提供两种手飞和系留 test4～7，详见[控制台说明](tools/warehouse_monitor/README.md#底座与任务双栏控制台)。通用巡检命令如下：
 
 ```bash
 rosrun drone_inspection run_mission --mission missions/<任务>.yaml

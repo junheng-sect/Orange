@@ -1559,20 +1559,10 @@ def supervise(request_id):
 
 def main():
     verb, data = sys.argv[1:]
-    if verb != "run":
-        print(json.dumps(rpc(verb, json.loads(data)), ensure_ascii=False))
+    if verb not in ("status", "stack_status"):
+        print(json.dumps({"error": "旧派发入口已停用，请刷新新版控制台"}))
         return
-    try:
-        supervise(data)
-    except Exception as error:
-        with locked():
-            value = get_record(data)
-            if value and value["state"] not in TERMINAL:
-                append_log(value.setdefault("logs", []), str(error), "error")
-                value.update(state="failed", message=str(error), safeGround=False, endedAt=time.time())
-                save(value)
-                update_recent(value)
-        raise
+    print(json.dumps(rpc(verb, json.loads(data)), ensure_ascii=False))
 
 
 if __name__ == "__main__":

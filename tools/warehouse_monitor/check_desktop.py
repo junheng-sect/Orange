@@ -55,10 +55,7 @@ def check_config():
     ssh_host = board["ORANGE_SSH_HOST"].strip()
     if not ssh_host or ssh_host.startswith("-") or not board["ORANGE_REMOTE_ROOT"].strip():
         return False
-    # TetherConfig 会初始化本机 broker 目录，自检仅调用其纯配置读取函数。
-    urls = tether_config.resolve_car_ws_urls(None, repo)
-    host, port = tether_config.resolve_winch_config(None, None, car)
-    return bool(urls and host and host.strip() and port)
+    return bool(tether_config.resolve_car_ws_urls(None, repo))
 
 
 def check_opencv():
@@ -102,7 +99,7 @@ def main():
     if check("桌面入口及依赖", check_entry):
         check("已构建的网页与小车资源", check_assets)
         check("任务目录、墙面与地图标定", check_catalog)
-        check("板端、小车与绕线器配置解析（允许使用默认值）", check_config)
+        check("板端 SSH 与小车端点配置解析（允许使用默认值）", check_config)
     check("OpenCV 的 ArUco、QR 与 JPEG", check_opencv)
     gst = check("PyGObject 与 GStreamer 1.0", gstreamer)
     if gst:

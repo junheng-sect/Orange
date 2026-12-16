@@ -513,3 +513,12 @@
 }
 .archive-links .archive-start:hover { color:white; background:#24535f; }
 #mission-panel .pose-title:has(.archive-links) { flex-wrap:wrap; }
+#stack-console:not([hidden]) { display:flex; flex-direction:column; gap:8px; min-height:0; }
+#stack-console .stack-workspace { flex:1; }
+#stack-console .panel-controls { overflow:auto; min-height:0; }
+#stack-console .term-box { min-height:92px; }
+#mission-auto-dialog { max-height:90dvh; overflow:auto; }
+#mission-auto-dialog #track-map { margin:10px 0; }
+#mission-auto-dialog #track-canvas { max-width:100%; }
+#mission-confirm-safety { color:var(--amber); line-height:1.65; }
+#stack-console .mission-actions { flex-wrap:wrap; }

@@ -1,0 +1,259 @@
+"""ROS adapter for the board session. This module is only loaded on explicit startup."""
+import json
+import math
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+import rosgraph
+import rosnode
+import rospy
+import rosservice
+from std_msgs.msg import Bool, Int32, String
+from nav_msgs.msg import Odometry
+from recorder_msgs.srv import SetRecorderSession
+from car_bridge.node import Bridge, car_state, TOPICS
+from car_bridge.calib import pose_xyyaw
+from drone_mapping.prior_grid import verify
+from orange_gates import LIMITS
+from tools.ugv.robot_ssh import parse_car_endpoint
+from tools.uav.missions import base_session as base
+from mission_test5 import Inputs, preflight
+from scripts.nav_test.camera_scan_health import CameraScanTelemetry, SERVICES
+from board_connection import fingerprint
+from console_protocol import ROOT, SCAN
+from recording_status import recorder_snapshot, inspect_trip_bags
+
+CAR = LIMITS['car']
+FRESH = LIMITS['localization']['odom_timeout_s']
+AUTOMATIC = ('LOW', 'MID', 'HIGH')
+
+
+class Hardware:
+    def __init__(self, profile):
+        self.fixed = profile == 'fixed'
+        self.inputs = Inputs(base.mapping)
+        self.camera = self.car = None
+        self.rest_since = None
+        self.mode = None
+        self.manual = rospy.Publisher('/winch/manual_duty', Int32, queue_size=1)
+        self.aux = {}
+        self.record = {}
+        self.trip_directory = None
+        self.out = None
+        self.car_pose = self.car_state = self.car_map = None
+        for key, typ in (('/uav/state', String), ('/uav/ready', Bool), ('/uav/_ego/status', String), ('/fastlio/odom_world', Odometry)):
+            self.inputs.ttl[key] = FRESH
+            self.inputs.subs.append(rospy.Subscriber(key, typ, self.receive, key, queue_size=1))
+        for key, topic in [('rc_session', 'session'), ('rc_health', 'health'), ('rc_path', 'bag_path'),
+                           ('rc_status', 'status')]:
+            self.inputs.subs.append(rospy.Subscriber('/rc_record/'+topic, String, self.recording, key, queue_size=1))
+
+    def receive(self, msg, name):
+        self.inputs.latest[name] = time.monotonic(), msg
+
+    def recording(self, msg, key):
+        try:
+            value = json.loads(msg.data) if key in ('rc_session', 'rc_health') else msg.data
+            self.record[key] = time.monotonic(), value
+        except ValueError:
+            self.record.pop(key, None)
+
+    def start(self, data):
+        if not self.fixed:
+            info = data['maps'][base.mapping.name]
+            if fingerprint(base.mapping/'map_world.pcd') != info['sha256']:
+                raise ValueError('室内地图指纹不一致')
+            url = 'ws://%s:%d' % parse_car_endpoint(os.environ['CAR_HOST'])
+            self.car = Bridge(url, topics=TOPICS+(('/ugv/state', 0), ('/ugv/odom', 0), ('/ugv/pose', 0)))
+            self.car.start()
+        self.mode = base.start(self.fixed)
+
+    def ground(self, after=0):
+        return self.inputs.grounded(after)
+
+    def parked(self):
+        if self.fixed:
+            return True
+        self.car_map = str((self.car.get('/current_floormap') or {}).get('mapId', ''))
+        msg = self.car.get('/ugv/state', FRESH) or {}
+        od = self.car.get('/ugv/odom', FRESH)
+        pose = self.car.get('/ugv/pose', FRESH)
+        self.car_state = msg.get('data')
+        try:
+            self.car_pose = pose_xyyaw(pose) if pose else None
+            v = od['twist']['twist']
+            still = (self.car_state in ('IDLE', 'ARRIVED') and self.car_pose is not None
+                     and math.hypot(v['linear']['x'], v['linear']['y']) <= CAR['rest_speed_mps']
+                     and abs(v['angular']['z']) <= CAR['rest_yaw_rate_radps'])
+        except (KeyError, ValueError, TypeError):
+            still = False
+        now = time.monotonic()
+        self.rest_since = (self.rest_since or now) if still else None
+        return still and now - self.rest_since >= CAR['stopped_s']
+
+    def idle_recorder(self):
+        try:
+            return 'state=IDLE ' in self.inputs.get('/rc_record/status').data
+        except RuntimeError:
+            return False
+
+    def winch(self):
+        return tuple(self.inputs.get('/winch/'+k).data for k in ('state', 'duty', 'distance'))
+
+    def switch(self, value):
+        at = time.monotonic()
+        if not self.mode.get_num_connections():
+            raise ValueError('绕线器未连接')
+        self.mode.publish(value)
+        return at
+
+    def confirmed(self, value, after):
+        try:
+            state, duty, distance = self.winch()
+            return (all(self.inputs.latest['/winch/'+k][0] > after for k in ('state','duty'))
+                    and (state == 'OFF' and duty == 0 if value == 'OFF'
+                         else state in AUTOMATIC and duty >= 0 and math.isfinite(distance)))
+        except RuntimeError:
+            return False
+
+    def hold(self, duty):
+        if not self.manual.get_num_connections():
+            raise ValueError('绕线器未连接')
+        state, sent, _ = self.winch()
+        if state not in ('OFF', 'MANUAL') or sent < 0:
+            raise ValueError('手动控线状态或写出反馈失效')
+        self.manual.publish(duty)
+
+    def arm_ready(self):
+        try:
+            base.check_children()
+            return (self.ground() and self.parked() and self.inputs.localized()
+                    and self.inputs.get('/mavros/state').mode == 'POSCTL'
+                    and self.inputs.get('/uav/state').data == 'IDLE'
+                    and self.inputs.get('/uav/ready').data and self.winch()[1] >= 0
+                    and all(p.poll() is None for p in self.aux.values()))
+        except (RuntimeError, ValueError, KeyError):
+            return False
+
+    def ready(self, task=None):
+        base.check_children()
+        if not self.ground() or not self.parked():
+            raise ValueError('等待飞控着地上锁和停车复核')
+        if not self.idle_recorder():
+            raise ValueError('请先拨低 CH6，等待封包')
+        rc = self.inputs.get('/rc_record/status').data
+        if 'healthy=True' not in rc or 'rc_valid=True' not in rc:
+            raise ValueError('等待录包器和遥控器')
+        self.inputs.get('/fastlio/odom_world')
+        state, duty, distance = self.winch()
+        if state not in (*AUTOMATIC, 'OFF') or duty < 0 or not math.isfinite(distance):
+            raise ValueError('请核对绕线器及端点')
+        if not self.fixed:
+            pose, why = car_state(self.car, base.site)
+            if not pose or not self.inputs.localized():
+                raise ValueError(why or '等待机端重定位')
+            self.inputs.get('/car/odom')
+            self.inputs.get('/car/pose')
+            if task and task.get('carTrack'):
+                self.check_track(task)
+        if task:
+            session = self.record.get('rc_session', (None, {}))[1]
+            if (session.get('bag_prefix') != task['id'] or session.get('bag_dir') != str(self.trip_directory)
+                    or session.get('pending_bag_dir')):
+                raise ValueError('等待本趟录包会话回读')
+        if task and task['automatic']:
+            if self.inputs.get('/mavros/state').mode != 'POSCTL':
+                raise ValueError('等待 POSCTL 模式')
+            if (not self.inputs.get('/uav/ready').data or self.inputs.get('/uav/state').data != 'IDLE'
+                    or self.inputs.get('/uav/odom').child_frame_id != 'uav_base'):
+                raise ValueError('等待 UAV 就绪')
+            if self.inputs.get('/uav/_ego/status').data not in ('0', '1', '2', '3', '4', '6'):
+                raise ValueError('EGO 处于紧急状态')
+            if any(p.poll() is not None for p in self.aux.values()):
+                raise ValueError('本趟进程已退出')
+            pubs = dict(rosgraph.Master('/warehouse_base').getSystemState()[0])
+            if pubs.get('/mavros/setpoint_raw/local') != ['/uav']:
+                raise ValueError('飞控输出未独占')
+            if self.camera and (not self.camera.snapshot()['ok'] or not set(SERVICES) <= set(rosservice.get_service_list())):
+                raise ValueError('等待相机标定、角点流和读码服务')
+
+    def check_track(self, task):
+        track = task['carTrack']
+        floor = self.car.get('/current_floormap') or {}
+        if any(str(floor.get(k)) != str(track[t]) for k, t in [('mapId','map_id'), ('floorId','floor_id')]):
+            raise ValueError('车图或楼层与路线不一致')
+
+    def recorder(self, directory, prefix):
+        response = rospy.ServiceProxy('/recorder/set_session', SetRecorderSession)(str(directory), prefix)
+        if (not response.success or response.deferred or response.active_bag_prefix != prefix or
+                response.active_bag_dir != str(directory)):
+            raise ValueError('录包会话尚未切换')
+
+    def prepare(self, task, folder):
+        self.ready()
+        names = set(rosnode.get_node_names())
+        busy = names & {'/uav', '/uav_simple', '/uav_ego', '/offboard_gateway', '/mission_shelf_scan',
+                        '/test5_session', '/mission_test6', '/mission_test7', '/ov13855_cam',
+                        '/ov13855_full_cam', '/barcode_reader_camera', '/ov13855_apriltag_vision_node'}
+        if busy or dict(rosgraph.Master('/warehouse_base').getSystemState()[0]).get('/mavros/setpoint_raw/local'):
+            raise ValueError('外部节点占用，请先结束外部会话')
+        self.recorder(folder, task['id'])
+        self.trip_directory = folder
+        if not task['automatic']:
+            return
+        if task['id'] == 'uav_test5':
+            preflight(base.mapping)
+        else:
+            verify(base.mapping)
+        if task.get('carTrack'):
+            self.check_track(task)
+        self.out = (folder/'modules.log').open('ab')
+        def launch(name, *args):
+            self.aux[name] = subprocess.Popen(['roslaunch', '--wait', 'tools/uav/'+name+'.launch', *args],
+                stdout=self.out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+        if task['id'] in SCAN:
+            self.camera = CameraScanTelemetry()
+            launch('tether_scan_camera', 'pose_topic:=/uav/_scan/pose')
+        launch('uav', 'map_dir:='+str(base.mapping), 'enable_output:=true',
+               'roof_follow:='+('true' if task['id'] == 'uav_test5' else 'false'))
+
+    def execute(self, task, folder):
+        if not task['automatic']:
+            return None
+        with (folder/'nav_test.log').open('ab') as log:
+            return subprocess.Popen([sys.executable, '-uB', str(ROOT/'tools/warehouse_monitor/trip_entry.py'), task['id']],
+                env=dict(os.environ, ORANGE_TRIP_FOLDER=str(folder)), stdin=subprocess.DEVNULL,
+                stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+
+    def evidence(self, folder, task):
+        evidence = inspect_trip_bags(folder, task['id'], False, health=recorder_snapshot(self.record.copy(), time.monotonic()))
+        evidence.update(paired=False, carDetail='未提供独立车包')
+        return evidence
+
+    def release(self):
+        if self.camera:
+            self.camera.close()
+            self.camera = None
+        for p in self.aux.values():
+            if p.poll() is None:
+                p.send_signal(signal.SIGINT)
+        for p in self.aux.values():
+            p.wait(timeout=30)
+        self.aux.clear()
+        if self.out:
+            self.out.close()
+            self.out = None
+        if self.trip_directory:
+            self.recorder(Path.home()/'test_data/bags', 'manual' if self.fixed else 'manual_car')
+            self.trip_directory = None
+
+    def close(self):
+        if self.car:
+            self.car.stop.set()
+            if self.car.ws:
+                self.car.ws.close()
+        return base.cleanup()

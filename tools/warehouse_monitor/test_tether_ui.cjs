@@ -63,23 +63,7 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   const port = await listen(temp);
   await new Promise(resolve => temp.close(resolve));
   const base = 'http://127.0.0.1:' + port;
-  // Only the monitor still uses the old ownership RPC. Simulate its board locally.
-  const driver = path.resolve(__dirname, '../../src/drivers/tether_winch_control/src');
-  await fs.writeFile(path.join(cache,'ssh'), `#!/usr/bin/env python3
-import json,sys
-sys.path.insert(0, ${JSON.stringify(driver)})
-from tether_winch_control.ownership import Authority
-req=json.load(sys.stdin)
-assert req['endpoint']==['127.0.0.1',${winchPort}]
-print(json.dumps(Authority().command(req['action'],req['token'],req['revision'])))
-`, {mode:0o700});
-  const env = {...process.env, PATH:cache+':'+process.env.PATH, HOME:cache, TMPDIR:cache,
-    ORANGE_WINCH_STATE_DIR:path.join(cache,'board')};
-  const extra=net.createServer(), carPort=await listen(extra);
-  await new Promise(resolve=>extra.close(resolve));
-  const carServer=spawn('python3',['-B',path.resolve(__dirname,'../car_web/server.py'),String(carPort),
-    '--host','127.0.0.1','--winch-host','127.0.0.1','--winch-port',String(winchPort)],{env});
-  t.after(()=>carServer.kill());
+  const env = {...process.env, HOME:cache, TMPDIR:cache};
   const child = spawn('python3', ['-B', path.join(__dirname, 'desktop.py'), '--offline', '--port', String(port), '--cache', cache, '--car-ws', 'ws://127.0.0.1:19090', '--winch-host', '127.0.0.1', '--winch-port', String(winchPort)], {
     stdio: ['ignore', 'pipe', 'pipe'],env
   });
@@ -110,7 +94,7 @@ print(json.dumps(Authority().command(req['action'],req['token'],req['revision'])
   page.setDefaultTimeout(7000);
   let boardPoints = null;
   let bridge = null,
-    automatic = true,
+    automatic = false,
     carMap = 88,
     activeMap = indoor,
     valid = true,
@@ -134,9 +118,10 @@ print(json.dumps(Authority().command(req['action'],req['token'],req['revision'])
     topic,
     msg
   }));
-  const carPose = () => publish('/tracked_pose', {
-    pose
-  });
+  const carPose = () => {
+    publish('/ugv/state', {data:'IDLE'});
+    publish('/ugv/pose', {header:{frame_id:'map'},pose});
+  };
   await page.routeWebSocket('ws://127.0.0.1:19090/**', socket => {
     ws = socket;
     socket.onMessage(raw => {
@@ -245,6 +230,8 @@ print(json.dumps(Authority().command(req['action'],req['token'],req['revision'])
   page.on('request', req => {
     if (new URL(req.url()).pathname === '/viewer-map') loads.push(req.url());
   });
+  await page.route('**/api/stack', r=>r.fulfill({json:{online:true, profiles:{car:'车载系留'},readyProfiles:[],state:'stopped'}}));
+  await page.route('**/task', r=>r.fulfill({json:{online:true,board:{}}}));
   await page.goto(base + '/tether');
   assert.equal(new URL(page.url()).pathname, '/');
   assert.equal(await page.locator('#tabs a').count(), 4);
@@ -269,59 +256,9 @@ print(json.dumps(Authority().command(req['action'],req['token'],req['revision'])
   assert.equal(stored[indoor + '::88'].source, 'colocated');
   assert.equal(commands.filter(c => c.op === 'publish').length, 0);
   await page.click('#c-winch');
-  assert.equal(await page.isVisible('#auto-warning'), true);
-  const controls = await browser.newPage();
-  await controls.routeWebSocket('**', () => {});
-  await controls.goto('http://127.0.0.1:'+carPort+'/');
-  await page.bringToFront();
-  await page.click('#winch-take');
-  await page.click('[data-duty="220"]');
-  assert.ok(!frames.includes('DUTY=220#'));
-  await controls.locator('#winch-probe').evaluate(b=>b.click());
-  await controls.waitForSelector('#winch-send:enabled');
-  assert.equal(await controls.locator('#winch-owner, #winch-take').count(),0);
-  assert.equal(await controls.textContent('#winch-last-duty'),'—');
-  const send=page.locator('#winch-send');
-  await send.focus(); await page.keyboard.down('Space');
-  await page.waitForFunction(() => document.querySelector('#winch-last-duty').textContent === '220');
-  await new Promise(resolve=>setTimeout(resolve,850));
-  assert.equal(frames.filter(Boolean).at(-1),'DUTY=220#');
-  await page.keyboard.up('Space');
-  await page.waitForFunction(() => document.querySelector('#winch-last-duty').textContent === '0');
-  assert.ok(frames.includes('DUTY=220#'));
-  await send.focus(); await page.keyboard.down('Space');
-  await page.waitForFunction(() => document.querySelector('#winch-last-duty').textContent === '220');
-  await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
-  await page.waitForFunction(() => document.querySelector('#winch-last-duty').textContent === '0');
-  await page.keyboard.up('Space');
-  // A route change must release the hold without surrendering the desktop session.
-  await send.focus(); await page.keyboard.down('Space');
-  await page.waitForFunction(() => document.querySelector('#winch-last-duty').textContent === '220');
-  await page.locator('#tabs [href="/stack"]').evaluate(link => link.click());
-  await page.keyboard.up('Space');
-  await page.waitForFunction(() => document.querySelector('#winch-last-duty').textContent === '0');
-  assert.equal(await page.isHidden('#winch-drawer'), true);
-  await page.goBack();
-  await page.click('#c-winch');
-  assert.equal(await page.isEnabled('#winch-restore'), true);
-  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
-  await controls.bringToFront();
-  await controls.click('#winch-probe');
-  await controls.click('[data-duty="100"]');
-  await controls.locator('#winch-send').focus(); await controls.keyboard.down('Space');
-  await controls.waitForFunction(()=>document.querySelector('#winch-last-duty').textContent==='100');
-  assert.equal(await page.textContent('#winch-last-duty'),'0');
-  await controls.close();
-  await page.waitForFunction(()=>document.querySelector('#winch-last-duty').textContent==='0');
-  await new Promise(resolve=>setTimeout(resolve,750));
-  assert.equal(frames.filter(Boolean).at(-1),'DUTY=0#');
-  await page.click('#winch-take');
-  await page.getByRole('button', {name:'归还板端', exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector('#winch-msg').textContent.includes('控制权已归还板端'));
+  assert.equal(await page.isVisible('#auto-warning'), false);
   assert.equal(await page.isDisabled('#winch-send'),true);
-  assert.equal(JSON.parse(await fs.readFile(path.join(cache,'board/authority.json'))).mode,'auto');
-  assert.equal(frames.filter(Boolean).at(-1),'DUTY=0#');
-  assert.ok(frames.includes(''));
+  assert.deepEqual(frames,[]);
   await page.click('#winch-close');
   await page.click('#tabs [href="/car"]');
   await page.click('#b-nav');
@@ -336,9 +273,9 @@ print(json.dumps(Authority().command(req['action'],req['token'],req['revision'])
   await page.click('#car-stop');
   await new Promise(resolve => setTimeout(resolve, 260));
   assert.equal(commands.filter(m => m.topic === '/navi_stop' && m.msg.data === 5).length, 3);
-  assert.deepEqual(commands.find(m => m.service === '/navi_targegoalplan').args, {
-    type: 0, floor_id: 12, map_id: 88, point_id: 7
-  });
+  assert.ok(commands.some(m=>m.topic==='/ugv/stop'));
+  assert.deepEqual(commands.find(m=>m.topic==='/ugv/path').msg.poses.map(p=>p.pose.position.x),[1,2]);
+  assert.ok(!commands.some(m=>m.service==='/navi_targegoalplan'));
   await page.click('#tabs [href="/car"]');
   await page.click('#b-joy');
   const stick = await page.locator('#joy').boundingBox();
@@ -367,8 +304,8 @@ print(json.dumps(Authority().command(req['action'],req['token'],req['revision'])
   }
   await page.setViewportSize({width: 1024, height: 460});
   await page.click('#c-winch');
-  await page.locator('#winch-probe').scrollIntoViewIfNeeded();
-  const probe = await page.locator('#winch-probe').boundingBox();
+  await page.locator('#winch-zero').scrollIntoViewIfNeeded();
+  const probe = await page.locator('#winch-zero').boundingBox();
   assert.ok(probe.y >= 0 && probe.y + probe.height <= 461);
   await page.keyboard.press('Escape');
   await page.setViewportSize({width: 1440, height: 900});

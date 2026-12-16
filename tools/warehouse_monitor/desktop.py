@@ -27,9 +27,9 @@ from scan_connection import ScanConnection
 from viewer_walls import pack_display, viewer_payload
 from inspection import Conflict, Inspection
 from tether_config import TetherConfig, csp_connect_sources
-from manual_control import ACTIONS as WINCH_ACTIONS
-from stack_dispatch import StackManager, offline_snapshot
-from task_dispatch import Dispatch, TaskConflict, TRACK_POLL_S, catalog
+from console_dispatch import Dispatch, TaskConflict, TRACK_POLL_S, offline_snapshot
+from console_protocol import catalog
+WINCH_ACTIONS = {"off", "auto", "hold", "zero"}
 import archive_service
 
 
@@ -280,7 +280,7 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
                         replay.get(self, request)
                 elif request.path in ("/api/tether-test6", "/api/tether-test7"):
                     task_id = request.path.split("/")[-1].replace("-", "_")
-                    track = next((t.get("carTrack") for t in tasks["tasks"] if t["id"] == task_id), None)
+                    track = next((t.get("carTrack") for t in tasks["tasks"] if t["id"] == task_id.replace("tether_", "uav_")), None)
                     self.json_reply(track, 200 if track else 404)
                 elif request.path in CAR_ASSETS:
                     name = CAR_ASSETS[request.path]
@@ -292,9 +292,9 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
                     if request.path == "/api/tether/config":
                         self.json_reply(tether.snapshot())
                     else:
-                        query = parse_qs(request.query)
-                        self.json_reply(tether.winch.probe(force=query.get("probe") == ["1"],
-                                                          owner=query.get("owner") == ["1"]))
+                        health = latest_stack_health() if dispatch else None
+                        self.json_reply(dict(online=bool((health or {}).get("winch", {}).get("mode")),
+                                             winch=(health or {}).get("winch")))
                 elif request.path == "/camera/stream":
                     client = parse_qs(request.query).get("client", [""])[0]
                     if not camera or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin") or not re.fullmatch(r"[a-f0-9-]{36}", client):
@@ -438,6 +438,10 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
                 except OSError:
                     self.json_reply({"error": "无法读取录包或写入本机缓存"}, 500)
                 return
+            if (archive and archive.snapshot().get("state") == "running" and
+                    self.path in ("/api/stack/up", "/task/prepare", "/task/submit")):
+                self.json_reply({"error":"请等待归档结束"}, 409)
+                return
             winch_action = self.path.rsplit("/", 1)[-1]
             if self.path == "/api/tether/alignment" or (self.path == "/api/winch/" + winch_action and winch_action in WINCH_ACTIONS):
                 if not self.tether_origin(require=True):
@@ -450,8 +454,11 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
                     if self.path.endswith("/alignment"):
                         self.json_reply(tether.store.write(body["droneMapId"], body["carMapId"], body))
                     else:
-                        code, state = tether.winch.command(winch_action, body)
-                        self.json_reply(state, code)
+                        if not dispatch:
+                            raise TaskConflict("离线模式不可控线")
+                        self.json_reply(dispatch.winch(winch_action, body))
+                except TaskConflict as error:
+                    self.json_reply({"error": str(error)}, 409)
                 except (KeyError, TypeError, ValueError, RecursionError) as error:
                     self.json_reply({"error": str(error)}, 400)
                 except OSError as error:
@@ -495,10 +502,8 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
                         snap = stack.up(body)
                     elif action == "down":
                         snap = stack.down(body)
-                    elif action == "pnc":
-                        snap = stack.pnc(body)
                     else:
-                        snap = stack.restart(body)
+                        raise ValueError("旧控制器和单模块重启入口已停用")
                     self.json_reply(snap, 202)
                 except TaskConflict as error:
                     self.json_reply({"error": str(error)}, 409)
@@ -507,7 +512,7 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
                 except (OSError, subprocess.SubprocessError) as error:
                     self.json_reply({"error": str(error)}, 503)
                 return
-            is_task = self.path in {"/task/submit", "/task/cancel", "/task/stop"}
+            is_task = self.path in {"/task/prepare", "/task/submit", "/task/cancel", "/task/stop"}
             if is_task and origin != "http://" + host:
                 self.send_error(403)
                 return
@@ -634,7 +639,7 @@ def main():
     upstream = None if args.offline else f"http://127.0.0.1:{args.tunnel_port}"
     telemetry = None if args.offline else Telemetry(args.host, args.tunnel_port, args.board_port, stopped, remote_root)
     dispatch = None if args.offline else Dispatch(catalog(ROOT, args.cache), args.cache, args.host, SSH, stopped, remote_root)
-    stack = None if args.offline else StackManager(args.host, SSH, stopped, remote_root)
+    stack = dispatch.stack if dispatch else None
     camera = None if args.offline else Camera(SSH, args.host, stopped, remote_root)
     scans = None if args.offline else ScanConnection(SSH, args.host)
     try:
@@ -647,7 +652,7 @@ def main():
     ) as http:
         with (telemetry.running(dispatch) if telemetry else nullcontext()), (
             dispatch.running() if dispatch else nullcontext()
-        ), (stack.running() if stack else nullcontext()):
+        ):
             http.timeout = .35
             print(f"仓库无人机监看 http://127.0.0.1:{args.port}/", flush=True)
             while not stopped.is_set():

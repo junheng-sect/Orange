@@ -54,4 +54,8 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    import sys
+    from contextlib import nullcontext
+    from trip_progress import standalone_lease
+    with (nullcontext() if '--dry-run' in sys.argv or '--help' in sys.argv else standalone_lease()):
+        main()

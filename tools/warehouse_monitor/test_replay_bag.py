@@ -87,6 +87,31 @@ class ReplayBagTests(unittest.TestCase):
         json.dumps(data, allow_nan=False)
         return data
 
+    def test_uav_mixed_frames_and_winch_repeated_pair(self):
+        self.tf()
+        self.tf(.01, (2.,1.,.5), static=False)
+        for i, frame in enumerate(("drone_map", "map", "drone_odom")):
+            t = .1 + .1*i
+            msg = self.cls["geometry_msgs/msg/PoseStamped"](self.header(t, frame), self.pose((1.,0.,1.)))
+            self.emit(t, replay.GOAL, msg)
+            if not i:
+                self.emit(t, replay.POSE, msg)
+            if i == 1:
+                self.emit(t, replay.FOLLOW, msg)
+        for t in (.2, .21):
+            self.emit(t, replay.CABLE, self.cls["geometry_msgs/msg/PoseArray"](
+                self.header(.2, "map"), [self.pose((5.,1.,.2)), self.pose((5.,1.,1.2))]))
+        self.emit(.22, "/winch/duty", self.cls["std_msgs/msg/Int32"](-1))
+        self.emit(.23, "/winch/distance", self.cls["std_msgs/msg/Float32"](float("nan")))
+        result = self.parse()
+        self.assertEqual(result["mapId"], "")
+        self.assertEqual(result["sources"]["drone"], replay.POSE)
+        np.testing.assert_allclose(result["goals"], [[1.,0.,1.],[-1.,4.,.8],[2.,2.,1.5]])
+        self.assertEqual(len(result["ends"]),1)
+        np.testing.assert_allclose(result["target"][0][1:4],result["goals"][1])
+        self.assertEqual(result["channels"]["/winch/duty"][0][1],-1)
+        self.assertIsNone(result["channels"]["/winch/distance"][0][1])
+
     def test_projection_targets_and_real_events(self):
         self.solution()
         self.tf()

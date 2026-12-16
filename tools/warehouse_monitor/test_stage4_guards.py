@@ -246,8 +246,8 @@ def no_proc(path, *a, **kw):
 with patch.object(Path, 'read_text', no_proc):
     from desktop import offline_snapshot
     assert 'board_stack' not in sys.modules
-    assert len(offline_snapshot()['profiles']) == 6
-    assert len(offline_snapshot()['modules']) == 9
+    assert set(offline_snapshot()['profiles']) == {'car', 'fixed'}
+    assert not offline_snapshot()['canOperate']
 '''
         subprocess.run([sys.executable, '-B', '-c', code], cwd=tasks.ROOT, check=True)
 

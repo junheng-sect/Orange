@@ -36,12 +36,18 @@ class Bridge:
         self.odom = rospy.Publisher('/car/odom', Odometry, queue_size=2)
         self.score = rospy.Publisher('/car/loc_score', Float32, queue_size=1, latch=True)
         self.latest = None
+        self.cfg, self.aux = cfg, {}
+        self.status = rospy.Publisher('/car/status', String, queue_size=1)
+        self.reported = 0.
 
     def receive(self, packet):
         if packet.get('op') != 'publish':
             return
         msg, topic, now = packet['msg'], packet['topic'], rospy.Time.now()
         header = Header(stamp=now, frame_id='map')
+        if topic in ('/current_floormap', '/location_status', '/androidmsg_locationstatus', '/ugv/state'):
+            self.aux[topic] = (time.monotonic(), msg)
+            return
         if topic == '/ugv/pose':
             p, q = msg['pose']['position'], msg['pose']['orientation']
             local = finite([p['x'], p['y'], self.height])
@@ -50,6 +56,18 @@ class Bridge:
             pos = self.offset + rz(self.delta) @ local
             self.latest = Pose(Point(*pos), quaternion(a+self.delta))
             self.pose.publish(PoseStamped(header, self.latest))
+            at = time.monotonic()
+            if at - self.reported >= .5:
+                self.reported = at
+                def aux(key, fresh=False):
+                    t, value = self.aux.get(key, (0, {}))
+                    return value if not fresh or at-t <= CAR_STALE_S else {}
+                floor = aux('/current_floormap')
+                matches = str(floor.get('mapId')) == str(self.cfg['car_map_id'])
+                valid = matches and location_ok(aux('/location_status'), aux('/androidmsg_locationstatus'))
+                self.status.publish(json.dumps(dict(online=True, valid=valid, map_ok=matches,
+                    map_id=floor.get('mapId'), drone_map=self.cfg['drone_map'], drone_map_ok=matches,
+                    car_base_height=self.height, ugv_state=aux('/ugv/state', True).get('data'))))
         elif topic == '/ugv/odom' and self.latest is not None:
             raw = msg['twist']['twist']
             r = rotation(self.latest.orientation)
@@ -69,10 +87,13 @@ class Bridge:
             try:
                 sock = websocket.create_connection(url, timeout=5)
                 self.latest = None
+                self.aux.clear()
                 try:
                     for name, typ in (('pose', 'geometry_msgs/PoseStamped'), ('odom', 'nav_msgs/Odometry'),
                                       ('loc_score', 'std_msgs/Float32')):
                         sock.send(json.dumps(dict(op='subscribe', topic='/ugv/'+name, type=typ, queue_length=1)))
+                    for topic in ('/current_floormap', '/location_status', '/androidmsg_locationstatus', '/ugv/state'):
+                        sock.send(json.dumps(dict(op='subscribe', topic=topic, queue_length=1)))
                     while not rospy.is_shutdown():
                         frame = sock.recv()
                         if not frame:
@@ -92,7 +113,9 @@ if __name__ == '__main__':
     import rospy, tf2_ros, websocket
     from geometry_msgs.msg import PoseStamped, Pose, Point, Quaternion, Vector3, Transform, TransformStamped
     from nav_msgs.msg import Odometry
-    from std_msgs.msg import Header, Float32
+    import time
+    from car_bridge.node import location_ok, CAR_STALE_S
+    from std_msgs.msg import Header, Float32, String
     parser = argparse.ArgumentParser()
     parser.add_argument('--frames', type=Path, default=FRAMES)
     parser.add_argument('--host', default=os.getenv('CAR_HOST') or os.getenv('CAR_ROSBRIDGE_URL') or 'spirit.local')

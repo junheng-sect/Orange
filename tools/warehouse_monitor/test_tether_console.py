@@ -1,6 +1,4 @@
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
-from types import SimpleNamespace
 import json
 import os
 from pathlib import Path
@@ -15,9 +13,6 @@ from urllib.request import Request, build_opener, ProxyHandler
 
 from desktop import ROOT, serve, temporary_path
 from tether_config import AlignmentStore, DEFAULTS, TetherConfig, csp_connect_sources, load_site_calibrations, resolve_car_ws_urls
-from winch import WinchClient
-from manual_control import ManualControl
-from tether_winch_control.ownership import Authority
 
 
 def sample():
@@ -26,53 +21,6 @@ def sample():
 
 
 class TetherConfigTests(unittest.TestCase):
-    def test_legacy_winch_proxy(self):
-        frames = Queue()
-
-        class Receiver(socketserver.StreamRequestHandler):
-            def handle(self):
-                frames.put(self.rfile.read())
-
-        with TemporaryDirectory() as tmp, ExitStack() as stack:
-            device = stack.enter_context(socketserver.TCPServer(("127.0.0.1", 0), Receiver))
-            winch = WinchClient(*device.server_address, timeout_sec=.5)
-            control = ManualControl(winch,Authority(Path(tmp)/"board").command,Path(tmp)/"session")
-            stack.callback(control.close)
-            # 用旧协议的监控台作为代理对端。独立车页只处理直连点动。
-            backend = stack.enter_context(serve(0, Path(tmp), None, tether=SimpleNamespace(winch=control)))
-            config = TetherConfig(Path(tmp), temporary_path, car_web_port=backend.server_port)
-            monitor = stack.enter_context(serve(0, Path(tmp), None, tether=config))
-            for server in (device, backend, monitor):
-                Thread(target=server.serve_forever, daemon=True).start()
-                stack.callback(server.shutdown)
-
-            base = f"http://127.0.0.1:{monitor.server_port}"
-            opener = build_opener(ProxyHandler({}))
-            with opener.open(base + "/api/winch/status?probe=1", timeout=3) as response:
-                self.assertTrue(json.load(response)["online"])
-            self.assertEqual(frames.get(timeout=1), b"")
-            def post(url, action, body):
-                request = Request(url+'/api/winch/'+action, data=json.dumps(body).encode(),
-                                  headers={'Origin':url, 'Content-Type':'application/json'})
-                try: response = opener.open(request,timeout=3)
-                except HTTPError as error: response = error
-                with response: return response.code,json.load(response)
-            self.assertEqual(post(base,'duty',{'duty':10})[0],409)
-            session=post(base,'take',{'page':'系留联合页'})[1]['session']
-            self.assertEqual(post(f'http://127.0.0.1:{backend.server_port}','take',{'page':'小车控制台'})[0],409)
-            press=post(base,'press',dict(session=session,seq=1))[1]['press']
-            self.assertEqual(post(base,'duty',dict(session=session,seq=2,press=press,duty=10))[0],200)
-            for expected in (b'',b'DUTY=0#',b'DUTY=10#'):
-                self.assertEqual(frames.get(timeout=1),expected)
-            post(base,'leave',dict(session=session,seq=3))
-            self.assertEqual(frames.get(timeout=1),b'DUTY=0#')
-            backend.shutdown()
-            backend.server_close()
-            with opener.open(base + "/api/winch/status?probe=1", timeout=3) as response:
-                self.assertFalse(json.load(response)["configured"])
-            with self.assertRaises(Empty):
-                frames.get(timeout=.03)
-
     def test_calibration_and_ws_sources(self):
         sites = load_site_calibrations(ROOT.parents[1])
         tf = sites["20261021_110311_indoor::1792549441088"]["droneFromCar"]
@@ -92,6 +40,9 @@ class TetherConfigTests(unittest.TestCase):
                 with self.assertRaises(ValueError): csp_connect_sources([url])
 
     def test_desktop_car_env_and_darwin_socket(self):
+        import sys
+        sys.path.insert(0, str(ROOT.parent / "car_web"))
+        self.addCleanup(sys.path.pop, 0)
         from winch_broker import BrokerClient
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
             root = Path(tmp)
@@ -152,10 +103,9 @@ class TetherConfigTests(unittest.TestCase):
                     self.assertEqual(req(url,"POST",data,origin="http://wrong.local")[0],403)
                     self.assertIn(key,json.loads(req(url,"POST",data)[2]))
                     self.assertNotIn(key,json.loads(req(url+"?droneMap=indoor&carMap=1792549441088","DELETE")[2]))
-                    self.assertTrue(json.loads(req("/api/winch/status?probe=1")[2])["online"])
-                    self.assertEqual(frames.get(timeout=1),b"")
-                    self.assertEqual(req("/api/winch/duty","POST",{"duty":100},origin=None)[0],403)
-                    self.assertEqual(req("/api/winch/duty","POST",{"duty":True})[0],400)
-                    self.assertEqual(req("/api/winch/duty","POST",{"duty":220})[0],409)
+                    self.assertFalse(json.loads(req("/api/winch/status?probe=1")[2])["online"])
+                    self.assertEqual(req("/api/winch/hold","POST",{"duty":100},origin=None)[0],403)
+                    self.assertEqual(req("/api/winch/hold","POST",{"duty":220})[0],409)
+                    self.assertEqual(req("/api/winch/duty","POST",{"duty":220})[0],404)
                     with self.assertRaises(Empty):frames.get(timeout=.03)
                 finally:http.shutdown();device.shutdown()

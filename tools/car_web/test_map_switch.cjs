@@ -390,6 +390,8 @@ async function embeddedPage(t, track) {
     const ui = window.mountCar(host, ['ws://mock.invalid'], state => { window.carStatus = state; });
     window.showCar = value => { host.hidden = !value; ui.setVisible(value); };
     window.stopCar = ui.stop;
+    window.setLocked = ui.setLocked;
+    ui.setLocked(false);
   });
   await page.waitForFunction(() => window.carStatus?.points.length === 1);
   return page;
@@ -485,7 +487,9 @@ test('切换页签撤销待确认的点位预览，已发的导航既不取消�
   const page = await embeddedPage(t);
   await page.evaluate(() => {
     showCar(true);
-    car.emit('/tracked_pose', {pose: {position: {x: 0, y: 0}, orientation: {x: 0, y: 0, z: 0, w: 1}}});
+    car.emit('/ugv/state',{data:'IDLE'});
+    car.emit('/location_status',{data:3});
+    car.emit('/ugv/pose', {header:{frame_id:'map'},pose: {position: {x: 0, y: 0}, orientation: {x: 0, y: 0, z: 0, w: 1}}});
   });
   await page.waitForFunction(() => car.gridColor === 245);
   const previewPoint = async () => {
@@ -501,9 +505,11 @@ test('切换页签撤销待确认的点位预览，已发的导航既不取消�
   await previewPoint();
   await page.click('#cf-go');
   await page.evaluate(() => { showCar(false); showCar(true); });
-  assert.deepEqual(await page.evaluate(() => car.log.filter(m => m.service === '/navi_targegoalplan').map(m => m.args)),
-    [{type: 0, floor_id: 100, map_id: 10001, point_id: 10001}]);
-  assert.equal(await page.evaluate(() => car.log.some(m => m.op === 'publish')), false);
+  assert.deepEqual(await page.evaluate(() => car.log.filter(m => m.op==='publish').map(m => m.topic)), ['/ugv/path']);
+  assert.equal(await page.evaluate(() => car.log.some(m=>m.service==='/navi_targegoalplan')),false);
+  await page.evaluate(() => setLocked(true));
+  assert.ok(await page.isDisabled('#b-joy'));
+  assert.ok(await page.isEnabled('#b-stop'));
 });
 
 test('统一版 M65 匹配地图时只读显示 test6、test7，同尺寸错误栅格不显示', async t => {

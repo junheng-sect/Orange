@@ -71,15 +71,17 @@ export function createTether(rig, redraw, refresh) {
     const drone = dronePose(),
       calibration = alignment(),
       native = car?.fresh() ? car.pose : null;
-    const vehicle = selected && calibration && native && !car.locLost() ? carPoseToDroneMap(calibration.droneFromCar, native, calibration.carBaseHeight) : null;
+    let vehicle = selected && calibration && native && !car.locLost() ? carPoseToDroneMap(calibration.droneFromCar, native, calibration.carBaseHeight) : null;
     const auto = result?.winch;
     const moving = auto?.anchorMode === 'car';
     const bridge = result?.carBridge;
+    if (current() && result?.car?.pose && bridge?.status?.valid &&
+        (!car?.floor || String(bridge.status.map_id) === String(car.floor.mapId))) vehicle = result.car.pose;
     const boardReady = current() && auto?.frame === 'map' && bridge?.status?.valid && bridge.status.drone_map_ok &&
       bridge.status.map_ok && bridge.status.drone_map === selected?.id && auto?.inputValid &&
       validTransform(bridge.mapFromDroneMap) &&
       (!car?.floor || String(bridge.status.map_id) === String(car.floor.mapId));
-    const geometry = moving
+    const geometry = auto && !moving ? null : moving
       ? (boardReady ? boardTetherGeometry(result.tetherEndpoints, bridge.mapFromDroneMap,
           vehicle?.yawDeg, drone?.yawDeg) : null)
       : vehicle && drone ? computeRelativeTether(drone, vehicle, calibration.droneAttachOffset, calibration.carAnchorOffset) : null;
@@ -107,7 +109,7 @@ export function createTether(rig, redraw, refresh) {
     $('align-open').disabled = !config || !pair();
     put('align-open', '坐标对齐 · ' + (calibration?.source || '未标定') + ' ▾');
     const autoValues = [];
-    if (Number.isFinite(auto?.lastSentDuty)) autoValues.push('最近 TCP 写出 ' + num(auto.lastSentDuty, 0));
+    if (Number.isFinite(auto?.lastSentDuty) && auto.lastSentDuty >= 0) autoValues.push('最近 TCP 写出 ' + num(auto.lastSentDuty, 0));
     if (auto?.commandValid) autoValues.push('目标 DUTY ' + num(auto.targetDuty, 0));
     if (Number.isFinite(auto?.radialVelocityMps)) autoValues.push('节点径向速度 ' + num(auto.radialVelocityMps) + ' m/s');
     put('auto-state', autoValues.join(' · '));
@@ -121,15 +123,16 @@ export function createTether(rig, redraw, refresh) {
       cx: vehicle?.x,
       cy: vehicle?.y,
       cyaw: vehicle?.yawDeg,
-      cspeed: car?.speed,
-      dist: moving ? (boardReady ? auto.distanceM : null) : geometry?.dist3dM,
+      cspeed: result?.car?.speed ?? car?.speed,
+      dist: auto ? auto.distanceM : geometry?.dist3dM,
       horiz: geometry?.horizM,
       height: geometry?.dz,
       vr: moving ? (boardReady ? auto.radialVelocityMps : null) : geometry ? estimator.vr : null
     })) put(id, num(value, id.endsWith('yaw') ? 1 : 2));
     put('deltas', geometry ? 'ΔX ' + num(geometry.dx) + ' m　ΔY ' + num(geometry.dy) + ' m　ΔYaw ' + num(geometry.relYawDeg, 1) + '°' : '');
     put('car-frame', geometry ? '车体前向 ' + num(geometry.carForward) + ' m　左向 ' + num(geometry.carLeft) + ' m' : '');
-    put('car-native', '车图 ' + (car?.floor?.mapName || '—') + ' · 原生 X ' + num(native?.x) + ' / Y ' + num(native?.y) + ' m · ' + num(native?.yawDeg, 1) + '°');
+    const score = Number.isFinite(result?.car?.score) ? ' · 匹配度 ' + num(result.car.score) : '';
+    put('car-native', '车图 ' + (car?.floor?.mapName || '—') + ' · 原生 X ' + num(native?.x) + ' / Y ' + num(native?.y) + ' m · ' + num(native?.yawDeg, 1) + '°' + score);
     if ($('align').open) {
       $('solve').disabled = !drone || !car?.localized() || pair() !== formPair;
       $('save').disabled = !formPair || pair() !== formPair;

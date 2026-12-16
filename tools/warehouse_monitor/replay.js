@@ -43,6 +43,20 @@ function paint(t) {
     const state = frame[key] ? data.frame : data[key].length ? "当前无采样" : "本包无位姿";
     if (el(id).textContent !== state) el(id).textContent = state;
   }
+  const latest = name => {
+    const rows = data.channels?.[name] || [];
+    let l = 0, r = rows.length;
+    while (l < r) {
+      const m = (l + r) >> 1;
+      if (rows[m][0] <= time) l = m + 1;
+      else r = m;
+    }
+    return l && time - rows[l - 1][0] <= 1.5 ? rows[l - 1][1] : null;
+  };
+  const duty = latest("/winch/duty"), distance = latest("/winch/distance");
+  const winch = latest("/winch/state");
+  el("winch-replay").textContent = winch ? [winch, duty === -1 ? "写出失败" :
+    duty == null ? "写出未知" : "DUTY " + duty, Number.isFinite(distance) ? distance.toFixed(2) + " m" : ""].join(" · ") : "";
   const phase = phases.find(e => e.t <= time);
   const text = phase ? phase.label.split(" · ").at(-1) : "无阶段记录";
   if (el("phase").textContent !== text) el("phase").textContent = el("phase-mini").textContent = text;

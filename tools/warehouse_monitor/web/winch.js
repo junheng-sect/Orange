@@ -1,195 +1,78 @@
-'use strict';
-
+"use strict";
 (() => {
-  const el = id => document.getElementById('winch-' + id);
-  const panel = el('panel');
-  const http = ['http:', 'https:'].includes(location.protocol);
-  const integrated = !!document.getElementById('winch-drawer');
-  const page = integrated ? '空地控制台' : '小车控制台';
-  let started = false, automatic = false, boardDuty;
-  const presets = [[0,'零力矩'],[10,'放线'],[100,'默认'],[220,'收线'],[300,'强收']];
-  const slider = el('slider'), input = el('input'), send = el('send');
-  let state = {}, session = '', held = null, seq = 0, change = false, feedback = '';
-  let serial = 0, painted = 0, timer, hb;
-  const duty = () => /^\d+$/.test(input.value) && input.valueAsNumber <= 500 ? input.valueAsNumber : null;
-
-  function render() {
-    const manual = state.control === 'manual';
-    const mine = manual && Boolean(session);
-    el('owner').textContent = state.remote_manual ? '手动 · 其他电脑已接管' : ({board:'板端 · 本机未接管', unknown:'接管未确认',
-      manual:state.owner_page ? '手动 · ' + state.owner_page : '手动 · 等待页面接管'})[state.control] || '待核对';
-    el('request').textContent = manual ? String(state.requested_duty ?? 0) : '—';
-    el('last-duty').textContent = state.last_sent_duty ?? '—';
-    el('last-time').textContent = state.last_send_time ? new Date(state.last_send_time * 1000).toLocaleTimeString() : '—';
-    el('rtt').textContent = state.rtt_ms ?? '—';
-    el('endpoint').textContent = state.configured ? state.host + ':' + state.port : '—';
-    const badge = !http ? '未启用' : state.online === true ? '在线' : state.online === false ? '离线' : '待探测';
-    el('badge').textContent = badge;
-    const chip = document.getElementById('c-winch');
-    el('badge').dataset.level = chip.dataset.level = state.online ? 'ok' : state.online === false ? 'bad' : 'muted';
-    chip.lastElementChild.textContent = badge + (state.online && state.rtt_ms != null ? ' · ' + state.rtt_ms + ' ms' : '');
-    if (integrated) {
-      const mode = state.remote_manual ? '其他端手动' : state.control === 'unknown' ? '待核对' :
-        manual ? (mine ? '本页手动' : '本机手动') : automatic ? '自动' : badge;
-      const last = manual ? state.last_sent_duty : automatic && !state.remote_manual ? boardDuty : null;
-      const pending = state.zero_pending ? ' · 回零未确认' : state.online === false && mode !== badge ? ' · 离线' : '';
-      chip.lastElementChild.textContent = mode + (last == null ? '' : ' · ' + last) + pending;
-      chip.title = '最近写出 DUTY，无设备执行回执';
-      if (state.zero_pending) chip.dataset.level = 'bad';
-    }
-    el('take').hidden = mine;
-    el('restore').hidden = !mine;
-    el('take').disabled = !http || !state.configured || change || Boolean(state.remote_manual || (state.owner_page && manual));
-    el('restore').disabled = !mine || change || Boolean(held);
-    const locked = !mine || change || state.zero_pending;
-    slider.disabled = input.disabled = locked || Boolean(held);
-    send.disabled = locked || duty() === null;
-    el('zero').disabled = !mine || change;
-    el('probe').disabled = !http || change;
-    for (const b of el('presets').children) {
-      b.disabled = slider.disabled;
-      b.setAttribute('aria-pressed', String(Number(b.dataset.duty) === duty()));
-    }
-    el('msg').textContent = !http ? '请通过 car-web 或 serve.sh 打开控制台。' :
-      [state.zero_pending ? '回零未确认，正在重试' : '', feedback || state.control_error || state.error].filter(Boolean).join(' · ');
+  const el = name => document.getElementById("winch-" + name);
+  const token = () => crypto.randomUUID().replaceAll("-", "");
+  const tell = text => { el("msg").textContent = text; };
+  const send = el("send");
+  let status, press, hold = false, timer, seq = 0, busy = false, activeSession;
+  async function post(action, id, session, duty = 0) {
+    const reply = await fetch("/api/winch/" + action, {
+      method:"POST", headers:{"Content-Type":"application/json"}, keepalive: action === "zero",
+      body:JSON.stringify({id, session, seq:++seq, duty})
+    });
+    const data = await reply.json();
+    if (!reply.ok || !data.accepted) throw Error(data.error || "未确认");
   }
-
-  async function request(action, body, options = {}) {
-    const stamp = ++serial;
-    const response = await fetch('/api/winch/' + action, body === null ? {cache:'no-store'} :
-      {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body), ...options});
-    const data = await response.json();
-    if (stamp >= painted && typeof data.configured === 'boolean') {
-      state = data;
-      painted = stamp;
-    }
-    if (!response.ok) throw Error(data.control_error || data.error || '绞盘请求失败');
-    return data;
-  }
-
-  async function poll(force=false) {
+  function release() {
+    const id = press;
+    hold = false;
+    press = null;
     clearTimeout(timer);
-    if (!started || !http || document.hidden) return;
-    try {
-      if (session && !force) {
-        const current = session;
-        const data = await request('presence', {session:current});
-        if (session === current && data.control !== 'manual') session = '';
-      } else await request('status' + (force ? '?probe=1' : '?owner=1'), null);
-    } catch (e) {
-      feedback = e.message;
-      if (session && (!state.owner_page || state.control !== 'manual' || e.message.includes('没有手动控制权'))) session = '';
-    } finally {
-      render();
-      clearTimeout(timer);
-      if (!document.hidden) timer = setTimeout(() => poll(), 2000);
-    }
+    send.disabled = true;
+    if (id) post("zero",id,activeSession).catch(e => tell(e.message));
   }
-
-  function stopHold(leaving=false) {
-    const was = held;
-    held = null;
-    clearInterval(hb);
-    if (!session || (!was && !leaving)) return;
-    const body = {session, seq:++seq};
-    if (leaving) session = '';
-    render();
-    request(leaving ? 'leave' : 'release', body, {keepalive:true})
-      .catch(e => { feedback = e.message; }).finally(render);
-  }
-
-  async function begin() {
-    if (send.disabled || held || !session) return;
-    if (duty() === 0) { held = {}; stopHold(); return; }
-    const press = held = {value:duty()};
-    const current = session;
-    feedback = '';
-    render();
+  async function mode(action) {
+    if (busy || !status?.manualAllowed) return;
+    if (action === "auto" && !confirm("确认恢复板端自动收线？")) return;
+    if (press) release();
+    busy = true;
+    const id = token();
+    activeSession = status.session;
+    if (action === "off") press = id;
     try {
-      const reply = await request('press', {session:current, seq:++seq});
-      if (held !== press || session !== current) return;
-      const packet = () => ({session:current, seq:++seq, press:reply.press});
-      await request('duty', {...packet(), duty:press.value});
-      if (held !== press || session !== current) return;
-      let pending = false;
-      hb = setInterval(async () => {
-        if (pending || held !== press) return;
-        try {
-          pending = true;
-          await request('renew', packet());
-        } catch (e) {
-          if (held === press) { feedback = e.message; stopHold(); }
-        } finally { pending = false; render(); }
-      }, 200);
-    } catch (e) {
-      if (held === press) { feedback = e.message; stopHold(); }
-    } finally { render(); }
+      await post(action,id,activeSession);
+      tell("已请求 " + action.toUpperCase() + "，请核对板端反馈");
+    } catch(e) { release(); tell(e.message); }
+    finally { busy = false; }
   }
-
-  for (const [val, desc] of presets) {
-    const b = document.createElement('button'), label = document.createElement('small');
-    b.type = 'button'; b.dataset.duty = val; label.textContent = desc; b.append(val, label);
-    b.onclick = () => { slider.value = input.value = String(val); render(); };
-    el('presets').append(b);
+  async function repeat(id) {
+    if (!hold || id !== press) return;
+    try {
+      if (!el("input").checkValidity()) throw Error("DUTY 需为 0～500 的整数");
+      await post("hold",id,activeSession,el("input").valueAsNumber);
+      if (hold && press === id) timer = setTimeout(() => repeat(id), 120);
+    } catch(e) { if (id === press) { release(); tell(e.message); } }
   }
-  el('take').onclick = async () => {
-    change = true; feedback = '正在确认板端让权'; render();
-    try {
-      const reply = await request('take', {page});
-      session = reply.session; seq = 0; feedback = '';
-      if (document.hidden) stopHold(true);
-    } catch (e) { feedback = e.message; }
-    finally { change = false; render(); }
-  };
-  el('restore').onclick = async () => {
-    change = true; feedback = '正在回零并归还板端控制权'; render();
-    try {
-      await request('restore', {session, seq:++seq});
-      session = ''; feedback = '控制权已归还板端';
-    } catch (e) {
-      feedback = e.message;
-      if (state.control !== 'manual') session = '';
-    } finally { change = false; render(); }
-  };
-  el('zero').onclick = () => {
-    if (!held) held = {};
-    stopHold();
-  };
-  el('form').onsubmit = e => e.preventDefault();
-  slider.oninput = () => { input.value = slider.value; render(); };
-  input.oninput = () => { if (duty() !== null) slider.value = input.value; render(); };
   send.onpointerdown = e => {
-    if (e.button !== 0 || !e.isPrimary || held) return;
-    e.preventDefault(); send.setPointerCapture(e.pointerId); void begin();
+    if (!e.isPrimary || e.button || !press || hold || send.disabled) return;
+    send.setPointerCapture(e.pointerId);
+    hold = true;
+    repeat(press);
   };
-  for (const evt of ['pointerup','pointercancel','lostpointercapture']) send.addEventListener(evt, () => stopHold());
-  send.onkeydown = e => {
-    if ([' ', 'Enter'].includes(e.key)) { e.preventDefault(); if (!e.repeat) void begin(); }
+  for (const name of ["pointerup","pointercancel","lostpointercapture"]) send.addEventListener(name,release);
+  for (const name of ["blur","pagehide"]) addEventListener(name,release);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) release(); });
+  el("take").onclick = () => mode("off");
+  el("restore").onclick = () => mode("auto");
+  el("zero").onclick = () => press ? release() : mode("off");
+  el("form").onsubmit = e => e.preventDefault();
+  for (const name of ["input","slider"]) el(name).oninput = () => {
+    const value = el(name).value;
+    el(name === "input" ? "slider" : "input").value = value;
+    el("request").textContent = value;
   };
-  send.onkeyup = e => { if ([' ', 'Enter'].includes(e.key)) { e.preventDefault(); stopHold(); } };
-  send.onblur = () => stopHold();
-  window.addEventListener('blur', () => stopHold());
-  window.addEventListener('pagehide', () => stopHold(true));
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { clearTimeout(timer); stopHold(true); }
-    else void poll();
-  });
-  el('probe').onclick = () => { feedback = ''; void poll(true); };
-  render();
-  function start() {
-    if (started || !http || !panel) return;
-    started = true;
-    void poll();
-  }
-  if (integrated) {
-    window.consoleWinch = {
-      start, release: () => stopHold(),
-      telemetry(enabled, duty) {
-        if (automatic === enabled && boardDuty === duty) return;
-        automatic = enabled;
-        boardDuty = duty;
-        render();
-      },
-    };
-  } else start();
+  el("input").oninput();
+  window.consoleWinch = {start(){}, release, telemetry(value, stack) {
+    status = stack;
+    const v = stack?.online && value?.mode ? value : null;
+    const can = !!(v && stack?.manualAllowed && !stack.active);
+    if (press && (!can || activeSession !== stack?.session)) release();
+    const title = v ? (v.enabled ? "AUTO · " : "") + v.mode : "无反馈";
+    el("badge").textContent = document.querySelector("#c-winch span").textContent = title;
+    el("owner").textContent = can ? "板端 · 地面空闲" : "只读监看";
+    el("last-duty").textContent = v?.lastSentDuty === -1 ? "写出失败" : v?.lastSentDuty ?? "—";
+    el("last-time").textContent = Number.isFinite(v?.distanceM) ? v.distanceM.toFixed(3)+" m" : "—";
+    for (const k of ["take","zero","restore","slider","input"]) el(k).disabled = !can;
+    send.disabled = !can || !press || (!hold && (v.mode !== "OFF" || v.lastSentDuty !== 0));
+  }};
 })();

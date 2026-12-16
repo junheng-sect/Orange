@@ -35,8 +35,9 @@ test('录包详情区分连接、写入、状态中断和封包检查，不发�
   const recording = {state:'warn', detail:'录包中 · 几何退化 λ 接收异常', recording:true, expectCarBag:true,
     droneBag:'tether_test7_000001.bag', quality:{duration_s:10, size_bytes:3*2**20, free_bytes:26*2**30,
       state:'warn', audit:'writing', topics}};
-  const active = {id:'trip', taskId:'tether_test7', seq:3, state:'running', checks:{recording}, attachBase:true};
+  const active = {id:'trip', taskId:'uav_test7', seq:3, state:'running', checks:{recording}, attachBase:true};
   modules.recorder.ros = {state:'REC',recordingQuality:{...recording.quality, live:true, path:recording.droneBag}};
+  stack.stackHealth = {recorder:modules.recorder.ros};
   const status = {enabled:true, online:true, board:{active,recent:[]}, logs:[]};
   const task = data.tasks.find(x => x.id === active.taskId);
   const endpoints = {'/tasks': data, '/task':status, '/api/stack':stack, '/telemetry':{offline:true},

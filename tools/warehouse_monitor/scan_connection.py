@@ -8,7 +8,7 @@ import subprocess
 from threading import Lock
 import time
 
-from scan_records import RUN_ID
+from scan_records import RUN_ID, UAV_ID
 
 
 class ScanConnection:
@@ -34,7 +34,7 @@ class ScanConnection:
             self.process = None
 
     def read(self, key=""):
-        if key and not RUN_ID.fullmatch(key):
+        if key and not (RUN_ID.fullmatch(key) or UAV_ID.fullmatch(key)):
             raise ValueError("无效实验")
         with self.lock:
             prior, checked = self.cache.get(key, ({}, 0))

@@ -21,6 +21,7 @@ else:
 ROOT = Path(__file__).resolve().parents[2]
 # Never archive the whole parameter server, .env, command lines, or device endpoints.
 PARAM_KEYS = (
+    '/uav/_ego/config', '/uav_ego/grid_map/prior_map_sha256',
     '/drone_nav/config', '/offboard_gateway', '/tether_winch_control/controller',
     '/tether_winch_control/anchor_mode', '/tether_winch_control/auto_enable',
     '/mapping', '/preprocess', '/degeneracy', '/common/time_sync_en',
@@ -99,10 +100,11 @@ def capture(start):
     params = config['parameters']
     if not params.get('/mavros/param'):
         notes.append('未读到 MAVROS 飞控参数缓存，请以配对 ULog 为准')
-    nav = params.get('/drone_nav/config') or {}
+    nav = params.get('/uav/_ego/config') or params.get('/drone_nav/config') or {}
     if isinstance(nav, dict):
-        config['map_id'] = nav.get('map_id')
-    prior = params.get('/drone_0_ego_planner_node/grid_map/prior_map_sha256')
+        config['map_id'] = Path(str(nav['map_id'])).name if nav.get('map_id') else None
+    prior = (params.get('/uav_ego/grid_map/prior_map_sha256') or
+             params.get('/drone_0_ego_planner_node/grid_map/prior_map_sha256'))
     if isinstance(prior, str) and re.fullmatch(r'[0-9a-fA-F]{64}', prior):
         config['prior_map_sha256'] = prior
     return config

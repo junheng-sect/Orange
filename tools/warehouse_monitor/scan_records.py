@@ -13,6 +13,7 @@ RUN_ID = re.compile(
     r"[0-9]{8}_[0-9]{6}_(?P<task>test_indoor[456]|mission_[a-z][a-z0-9_]{0,47}|(?P<tether>tether_test[47]))"
     r"(?(tether)_[A-Za-z0-9_]{6,8}|(?:-[A-Za-z0-9_-]+)?)"
 )
+UAV_ID = re.compile(r"([0-9]{8}_[0-9]{6})_uav_scan")
 TERMINAL = {"SUCCEEDED", "ABORTED", "INTERRUPTED"}
 
 
@@ -42,10 +43,12 @@ def parse_file(path, inode, size, mtime):
 
 
 def run_ids(root):
-    if not root.exists():
-        return []
-    return sorted((p.name for p in root.iterdir() if RUN_ID.fullmatch(p.name)
-                   and not p.is_symlink() and p.is_dir()), reverse=True)
+    legacy = [p.name for p in root.glob('*') if RUN_ID.fullmatch(p.name)
+              and not p.is_symlink() and p.is_dir()]
+    scans = root.parent/'uav_scan'
+    current = [p.name+'_uav_scan' for p in scans.glob('*') if UAV_ID.fullmatch(p.name+'_uav_scan')
+               and not p.is_symlink() and p.is_dir()] if not scans.is_symlink() else []
+    return sorted(legacy + current, reverse=True)
 
 
 def frame_number(folder, scan):
@@ -147,7 +150,42 @@ def mission_detail(folder):
                 failed=sum(row["status"] == "failed" for row in rows))
 
 
+def uav_detail(folder, run_id):
+    if folder.is_symlink() or folder.parent.is_symlink() or not folder.is_dir():
+        raise FileNotFoundError(run_id)
+    path = folder/'scan_result.json'
+    if path.is_symlink():
+        raise ValueError('无效的读码记录')
+    scans = load_file(path) if path.exists() else []
+    diagnostics = []
+    for csv_path in folder.glob('*/attempts.csv'):
+        if not csv_path.is_symlink() and not csv_path.parent.is_symlink():
+            diagnostics.extend(load_file(csv_path))
+    rows, missing = [], []
+    for scan in scans:
+        if 'tag' not in scan:
+            missing.append(dict(name=scan.get('point'), reason=scan.get('error')))
+            continue
+        code, frame = scan.get('code'), None
+        matched = [r for r in diagnostics if r.get('result') == 'ok' and r.get('codes') == 'QRCode:'+str(code)]
+        if code and len(matched) == 1:
+            try:
+                i = int(matched[0]['result_frame'])
+                if 0 <= i < int(matched[0]['frames']):
+                    frame = i+1
+            except (KeyError, ValueError, TypeError):
+                pass
+        rows.append(dict(observation=scan['point'], tag=scan['tag'], qr=code, frame=frame,
+                         status='success' if code else 'failed', reason=scan.get('error')))
+    ok = sum(r['status']=='success' for r in rows)
+    return dict(id=run_id, state='扫码记录' if scans else 'WAITING', rows=rows, discovered=len(rows),
+                success=ok, failed=len(rows)-ok, missingObservations=missing)
+
+
 def run_detail(root, run_id):
+    uav = UAV_ID.fullmatch(run_id)
+    if uav:
+        return uav_detail(root.parent/'uav_scan'/uav[1], run_id)
     match = RUN_ID.fullmatch(run_id)
     if match is None:
         raise ValueError("无效实验")

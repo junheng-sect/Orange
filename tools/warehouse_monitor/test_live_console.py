@@ -1,0 +1,125 @@
+"""Run only on a private Noetic Master with a loopback TCP sink."""
+import json
+import os
+from pathlib import Path
+import socketserver
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+
+@unittest.skipUnless(os.getenv("ORANGE_CONSOLE_LOOPBACK") == "1", "仅断网 Noetic")
+class Loopback(unittest.TestCase):
+    def test_private_topics(self):
+        self.assertEqual(os.environ.get("ROS_MASTER_URI"), "http://127.0.0.1:11431")
+        import rospy
+        from geometry_msgs.msg import PoseStamped, TransformStamped
+        from nav_msgs.msg import Odometry
+        from std_msgs.msg import String, Bool, Int32
+        from tf2_msgs.msg import TFMessage
+        from monitor import Monitor
+        from console_protocol import ROOT
+
+        frames = []
+
+        class Sink(socketserver.StreamRequestHandler):
+            def handle(self):
+                frames.append(self.rfile.read().decode())
+
+        sink = socketserver.TCPServer(("127.0.0.1", 0), Sink)
+        threading.Thread(target=sink.serve_forever,daemon=True).start()
+        self.addCleanup(sink.server_close)
+        self.addCleanup(sink.shutdown)
+        rospy.init_node("console_test")
+        self.assertNotIn("/mavros/setpoint_raw/local", dict(rospy.get_published_topics()))
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        folder = Path(work.name)/"indoor"
+        folder.mkdir()
+        (folder/"map_world.pcd").touch()
+        monitor = Monitor(folder.parent)
+        monitor.subscribe()
+        rospy.set_param('/warehouse_base/anchor_mode','car')
+        proc = subprocess.Popen([sys.executable, str(ROOT/'tools/winch/node.py'), '--host', '127.0.0.1',
+                                 '--port',str(sink.server_address[1]),'--mode','car'])
+        def finish():
+            proc.terminate()
+            proc.wait(timeout=5)
+        self.addCleanup(finish)
+
+        def pose(frame, z):
+            m = PoseStamped()
+            m.header.frame_id, m.pose.orientation.w, m.pose.position.z = frame,1.,z
+            return m
+
+        def edge(parent, child):
+            m = TransformStamped()
+            m.header.frame_id, m.child_frame_id = parent,child
+            m.transform.rotation.w = 1.
+            return m
+
+        def odom(child):
+            m = Odometry()
+            m.header.frame_id, m.child_frame_id = 'drone_odom',child
+            m.pose.pose.orientation.w = 1.
+            return m
+
+        src = {'/car/pose':pose('map',.2), '/drone_reloc/pose':pose('drone_map',1.4),
+               '/car/status':String(json.dumps(dict(valid=True,map_ok=True,drone_map_ok=True,
+                    drone_map='indoor',map_id=1,ugv_state='IDLE'))),
+               '/uav/state':String('FOLLOWING'), '/uav/ready':Bool(True),
+               '/uav/odom':odom('uav_base'), '/fastlio/odom_world':odom('drone_base'),
+               '/drone_reloc/status':String(json.dumps(dict(valid=True,state='LOCALIZED',map='indoor',stamp=rospy.get_time()))),
+               '/uav/follow_target':pose('map',1.4),
+               '/tf':TFMessage([edge('drone_map','drone_odom')])}
+        static = TFMessage([edge('map','drone_map'),edge('map','car_map')])
+        solution = String(json.dumps(dict(ok=True,confirmed=True,stamp=rospy.get_time(),map=str(folder),
+                         transform=dict(q_xyzw=[0.,0.,0.,1.],translation=[0.,0.,0.]))))
+        pubs = {name:rospy.Publisher(name,type(m),queue_size=1) for name,m in src.items()}
+        tf = rospy.Publisher('/tf_static',TFMessage,queue_size=1,latch=True)
+        result = rospy.Publisher('/drone_reloc/result', String,queue_size=1,latch=True)
+        mode = rospy.Publisher('/winch/mode', String,queue_size=1)
+        hold = rospy.Publisher('/winch/manual_duty', Int32,queue_size=1)
+        tf.publish(static)
+        result.publish(solution)
+        def until(fn):
+            end = time.monotonic()+8
+            while time.monotonic() < end:
+                self.assertIsNone(proc.poll())
+                for name,msg in src.items():
+                    if hasattr(msg,'header'):
+                        msg.header.stamp = rospy.Time.now()
+                    pubs[name].publish(msg)
+                time.sleep(.05)
+                view = monitor.snapshot({})
+                json.dumps(view,allow_nan=False)
+                if fn(view):
+                    return view
+            self.fail(str((view.get('poseSource'),view.get('winch'),view.get('target'),frames[-4:])))
+
+        view = until(lambda v: v.get('target') and v['tetherEndpoints'] and v['winch']
+                     and v['poseSource']=='uav' and mode.get_num_connections() and hold.get_num_connections())
+        self.assertEqual(view['target']['xyz'],[0.,0.,1.4])
+        self.assertAlmostEqual(view['winch']['distanceM'],1.)
+        self.assertTrue(view['uav']['ready'])
+        self.assertEqual(view['ugvState'],'IDLE')
+        mode.publish('OFF')
+        until(lambda v: v['winch'] and v['winch']['mode']=='OFF' and v['winch']['lastSentDuty']==0)
+        hold.publish(120)
+        until(lambda v: v['winch'] and v['winch']['lastSentDuty']==120)
+        until(lambda v: v['winch'] and v['winch']['mode']=='OFF' and v['winch']['lastSentDuty']==0)
+        self.assertIn('DUTY=120#',frames)
+        self.assertEqual(frames[-1],'DUTY=0#')
+        for name in list(src):
+            if name.startswith('/uav/') or name == '/car/pose':
+                del src[name]
+        view = until(lambda v: v['poseSource']=='fastlio' and not v['tetherEndpoints'])
+        self.assertIsNone(view['uav']['state'])
+        self.assertNotIn('target',view)
+
+
+if __name__ == '__main__':
+    unittest.main()

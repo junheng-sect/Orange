@@ -1,4 +1,4 @@
-import { BufferGeometry, Float32BufferAttribute, Quaternion, Vector3 } from "three";
+import { Mesh, MeshBasicMaterial, SphereGeometry, BufferGeometry, Float32BufferAttribute, Quaternion, Vector3 } from "three";
 import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import { createMapScene } from "./map_scene.js";
 import { decodeMap, asFloats, getMapCatalog, indoorMap, previousIndoorMap, mapNames } from "./map_layers.js";
@@ -18,7 +18,7 @@ export function createScene({onCamera, onTelemetry, onMap}) {
   const colors = {trail: "#4fdfec", plan: "#ffd182"};
   const pos = new Vector3(), orient = new Quaternion();
   let active = false, rig, car, config, frame, refreshTimer;
-  let panel = "monitor";
+  let panel = "monitor", targetMarker;
   let boardOnly = document.documentElement.dataset.mode === "board";
   let catalog, requestedMap = new URLSearchParams(location.search).get("map");
   let loadedMap = null, wantedMap = null, mapError = "", loading, retry;
@@ -314,6 +314,12 @@ export function createScene({onCamera, onTelemetry, onMap}) {
     const result = online ? lastResult : null;
     const dynamic = visible();
     if (rig) {
+      if (!targetMarker) {
+        targetMarker = new Mesh(new SphereGeometry(.065, 16, 12), new MeshBasicMaterial({color: "#ffd182"}));
+        rig.world.add(targetMarker);
+      }
+      targetMarker.visible = dynamic && !!result?.target;
+      if (targetMarker.visible) targetMarker.position.fromArray(result.target.xyz);
       rig.drone.visible = dynamic && !!pose;
       rig.trail.visible = dynamic && trail.length > 1;
       rig.plan.visible = dynamic && plan.length >= 6;
@@ -342,7 +348,10 @@ export function createScene({onCamera, onTelemetry, onMap}) {
       : !pose ? "等待位姿" : "");
     notice.hidden = !notice.textContent;
     const showPose = dynamic && pose;
-    byId("phase").textContent = !showPose ? "等待地图与定位对齐"
+    byId("phase").textContent = !showPose ? (result?.localPosition ?
+      "FAST-LIO · drone_odom · " + result.localPosition.map(v=>v.toFixed(2)).join(" / ") + " m" : "等待地图与定位对齐")
+      : result.poseSource === "uav" ? "/uav/odom · " + (result.uav?.state || "等待") +
+        (result.target ? (result.target.follow ? " · 随动目标" : " · 固定目标") : "")
       : result.poseSource === "navigation" ? "/drone_nav/odom"
           : result.poseSource === "ywl" ? "YWL 地图位姿"
             : result.ywlReason ? `FAST-LIO2 · ${result.ywlReason}` : "/fastlio/odom_world";

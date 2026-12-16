@@ -8,6 +8,12 @@ from pathlib import Path
 import re
 from statistics import median
 
+UAV = "/uav/odom"
+POSE = "/uav/pose"
+GOAL = "/uav/goal"
+FOLLOW = "/uav/follow_target"
+CABLE = "/winch/endpoints"
+CHANNELS = {"/uav/state", "/winch/state", "/winch/duty", "/winch/distance"}
 NAV = "/drone_nav/odom"
 ODOM = "/fastlio/odom_world"
 RELOC_POSE = "/drone_reloc/pose"
@@ -19,7 +25,7 @@ CAR_STATUS = "/car/status"
 ENDS = "/tether_winch_control/endpoints"
 EXTENDED = "/mavros/extended_state"
 STATE = "/mavros/state"
-TOPICS = {NAV, ODOM, RELOC_POSE, RESULT, STATUS, TARGET, CAR, CAR_STATUS, ENDS,
+TOPICS = CHANNELS | {UAV, POSE, GOAL, FOLLOW, CABLE, NAV, ODOM, RELOC_POSE, RESULT, STATUS, TARGET, CAR, CAR_STATUS, ENDS,
           EXTENDED, STATE, "/tf_static", "/tf"}
 NS = 1_000_000_000
 BAD_DATA = (ValueError, TypeError, AttributeError, IndexError, KeyError, OverflowError)
@@ -98,12 +104,16 @@ def _map_name(raw):
 
 
 def _decode(topic, msg):
-    if topic in (NAV, ODOM, CAR, RELOC_POSE):
-        pose = msg.pose.pose if topic in (NAV, ODOM) else msg.pose
+    if topic in CHANNELS:
+        if topic.endswith("state"):
+            return str(msg.data)
+        return msg.data if math.isfinite(msg.data) else None
+    if topic in (UAV, POSE, GOAL, FOLLOW, NAV, ODOM, CAR, RELOC_POSE):
+        pose = msg.pose.pose if topic in (NAV, ODOM, UAV) else msg.pose
         return _frame(msg.header), (_point(pose.position), _quat(pose.orientation))
     if topic == TARGET:
         return _frame(msg.header), (_point(msg.position), _unit((0, 0, math.sin(msg.yaw/2), math.cos(msg.yaw/2))))
-    if topic == ENDS:
+    if topic in (ENDS, CABLE):
         if len(msg.poses) != 2:
             raise ValueError("系留端点数量无效")
         return _frame(msg.header), (_point(msg.poses[0].position), _point(msg.poses[1].position))
@@ -271,6 +281,11 @@ def _events(rows, start, duration, flight, goal):
             if state[1] and state[1] != previous[1]:
                 add(t, "飞控模式 · " + state[1])
         previous = state
+    previous = None
+    for t, value in rows.get("/uav/state", []):
+        if value and value != previous:
+            add(t, "UAV · " + value, "phase")
+        previous = value
     initial = None
     for p in flight.get("phases") or []:
         if not isinstance(p, dict) or not p.get("phase"):
@@ -346,7 +361,9 @@ def _coordinates(rows, consistent, warn):
     drone, source = [], ""
     frame = "drone_map"
     if consistent:
-        for topic, origin, transform in ((NAV, "drone_odom", localized),
+        for topic, origin, transform in ((POSE, "drone_map", direct),
+                                         (UAV, "drone_odom", localized),
+                                         (NAV, "drone_odom", localized),
                                          (RELOC_POSE, "drone_map", direct),
                                          (ODOM, "drone_odom", localized)):
             drone = _track(rows, topic, origin, transform)
@@ -354,7 +371,7 @@ def _coordinates(rows, consistent, warn):
                 source = topic
                 break
     if not drone:
-        for topic in (NAV, ODOM):
+        for topic in (UAV, POSE, NAV, ODOM):
             drone = _track(rows, topic, "drone_odom", raw)
             if drone:
                 frame, source = "drone_odom", topic
@@ -366,22 +383,51 @@ def _coordinates(rows, consistent, warn):
     def project_world(_):
         return world_to_map, 0
 
+    cable = CABLE if rows.get(CABLE) else ENDS
     car = ends = []
     if frame != "drone_odom":
         convert = raw if frame == "map" else project_world
         car_health = _Timeline(rows[CAR_STATUS], 2.5) if rows.get(CAR_STATUS) else None
         car = _track(rows, CAR, "map", convert, guard=car_health)
-        ends = _track(rows, ENDS, "map", convert, endpoints=True)
+        ends = _track(rows, cable, "map", convert, endpoints=True)
     if rows.get(CAR) and not car:
         warn("小车位姿无效或缺少同图变换，未叠加小车轨迹")
-    if rows.get(ENDS) and not ends:
+    if rows.get(cable) and not ends:
         warn("缺少有效的同坐标系系留端点，未绘制连线")
-    target = []
+    # A single test7 can send goals in all three frames. Use the TF at
+    # command time. Older lightweight bags have pose + TF but no result.
+    def odom_to_map(t):
+        if result.times:
+            return localized(t)
+        valid, revision = direct(t)
+        tf, epoch = dynamic.at(t)
+        return (tf if valid else None), (epoch, revision)
+
+    goals, target = [], []
     if drone:
+        transforms = ({"drone_map": direct, "map": project_world, "drone_odom": odom_to_map}
+                      if frame == "drone_map" else {"drone_odom": raw})
+        for t, value in rows.get(GOAL, []):
+            if not value or value[0] not in transforms:
+                warn("目标坐标系无法转换，已跳过对应航点")
+                continue
+            tf, _ = transforms[value[0]](t)
+            if tf:
+                goals.append(list(tf.apply(value[1][0])))
+            else:
+                warn("目标时刻缺少有效变换，已跳过对应航点")
+        if rows.get(FOLLOW):
+            for origin, project in transforms.items():
+                target.extend(_track(rows, FOLLOW, origin, project))
+            target.sort(key=lambda p: p[0])
+            if not target:
+                warn("随动目标缺少有效变换")
+    if drone and not rows.get(FOLLOW):
         target = _track(rows, TARGET, "drone_odom", localized if frame == "drone_map" else raw)
     if not drone and not car:
         raise ValueError("未找到可回放的无人机或小车位姿，请检查话题和坐标系")
-    return dict(frame=frame, drone=drone, car=car, target=target, ends=ends,
+    return dict(frame=frame, drone=drone, car=car, target=target, ends=ends, goals=goals,
+                channels={k: rows[k] for k in CHANNELS if rows.get(k)},
                 sources=dict(drone=source, car=CAR if car else ""))
 
 
@@ -400,8 +446,8 @@ def parse_bag(path: Path, flight=None, goal=None, progress=None):
     map_id, key, sha, consistent = _map_info(rows, flight, goal, warn)
     data = _coordinates(rows, consistent, warn)
     progress(93, "整理航点与飞行事件")
-    goals = []
-    if consistent and data["frame"] == "drone_map":
+    goals = data.pop("goals")
+    if not goals and consistent and data["frame"] == "drone_map":
         for point in goal.get("goals_map") or []:
             try:
                 goals.append(list(_xyz(point)))

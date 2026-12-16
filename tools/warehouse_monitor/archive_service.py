@@ -11,11 +11,12 @@ import time
 from urllib.request import build_opener, ProxyHandler
 import uuid
 
-# stack_model adds the checkout's scripts/ to the desktop import path.
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from flight_archive.batch import Batch
 from flight_archive.remote import Board, Cancelled
 from flight_archive.storage import Library
-from task_dispatch import TERMINAL
+TERMINAL = {"done", "failed", "cancelled", "expired"}
 
 ROOT = Path(__file__).resolve().parents[2]
 STATIC = {
@@ -42,7 +43,8 @@ def for_console(dispatch):
         snapshot = dispatch.snapshot(watch=False)
         request = snapshot.get("request")
         return bool((request and request.get("state") not in TERMINAL)
-                    or (snapshot.get("online") and (snapshot.get("board") or {}).get("active")))
+                    or (snapshot.get("board") or {}).get("active")
+                    or (snapshot.get("board") or {}).get("state") in ("starting", "ready", "stopping"))
 
     return ArchiveService(dispatch.host, busy)
 

@@ -17,7 +17,8 @@ test('底座与任务在可用高度内显示，长日志和趟次记录通过�
     job: {state: 'done', action:'up', target:'tether_scan_base', logs}};
   const checks = Object.fromEntries(['configureRun','prewind','carStop','recording'].map(k =>
     [k, {state:'ok', detail:'已核对本趟回执 · ' + k + ' · ' + 'a'.repeat(64)}]));
-  const active = {id:'trip', taskId:'tether_test4', seq:13, state:'action_done', attachBase:true, checks, canStop:true};
+  const active = {id:'trip', taskId:'uav_test4', seq:13, state:'action_done', attachBase:true, checks, canStop:true};
+  stack.logs = active.logs = logs;
   const recent = Array.from({length:12}, (_,i) => ({...active, id:String(i), seq:12-i,
     params:{height:.55,low_z:.95,hold:3,land_vel:.12,scanSaveFrames:'failed'}}));
   const task = {enabled:true, online:true, board:{active,recent}, logs};
@@ -44,7 +45,7 @@ test('底座与任务在可用高度内显示，长日志和趟次记录通过�
 
   await page.goto('http://localhost/stack');
   await page.waitForSelector('#module-grid .module-card');
-  await page.selectOption('#mission-choice', 'tether_test4');
+  assert.equal(await page.inputValue('#mission-choice'), 'uav_test4');
   for (const [width,height] of [[1664,727],[1366,768],[1280,640],[1024,680],[390,760],[340,670]]) {
     await page.setViewportSize({width,height});
     if (await page.isVisible('#jump-base')) {
@@ -88,7 +89,7 @@ test('底座与任务在可用高度内显示，长日志和趟次记录通过�
   }
 });
 
-for (const taskId of ['tether_test6','tether_test7']) test(taskId + ' 单屏显示、缩略图自适应、窄屏可放大查看路线', async t => {
+for (const taskId of ['uav_test6','uav_test7']) test(taskId + ' 单屏显示、缩略图自适应、窄屏可放大查看路线', async t => {
   const page = await launch(t);
   const [data, profiles] = catalog();
   const {carTrack: track, attachProfile} = data.tasks.find(t => t.id === taskId);
@@ -100,14 +101,14 @@ for (const taskId of ['tether_test6','tether_test7']) test(taskId + ' 单屏显�
     trackId:track.track_id, trackPhase:taskId === 'tether_test7' ? 'scan_transfer' : 'track_lap',
     stopped:true, stopConfirmed:true, state:'READY', driveModeOk:true, online:true};
   const stack = {enabled:true, online:true, readyProfiles:[attachProfile], profiles, modules, hasActiveTask:true};
-  const active = {id:'trip', taskId, seq:13, state:'wait_arm', attachBase:true, canStop:true,
+  const active = {id:'trip', taskId, seq:13, state:'running', phase:'WAIT_ARM', attachBase:true, canStop:true,
     armed:false, landed:1, mode:'POSCTL', trackId:track.track_id, trackFreshMs:1800};
   const task = {enabled:true, online:true, board:{active}, logs:[]};
   const maps = Object.entries(data.maps).map(([id,m])=>({id,key:m.key}));
   for (const [url,json] of Object.entries({'/tasks':data,'/maps':maps,'/api/stack':stack,'/task':task,
     '/api/tether/config':{carWsUrls:[]}})) await page.route('**'+url,r=>r.fulfill({json}));
   await page.goto('http://localhost/stack?task='+taskId);
-  await page.waitForSelector('#track-notice[data-level="ok"]');
+  await page.waitForSelector('#stack-console');
   for (const [width,height] of [[1440,920],[1664,727],[1366,768],[1280,640],[1024,680],[390,760],[340,670]]) {
     await page.setViewportSize({width,height});
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));

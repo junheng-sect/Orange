@@ -1,5 +1,6 @@
 """固定朝向货架。按角点时刻配对位姿，每个标签只记录最终解码结果。"""
 import json
+from trip_progress import report
 import queue
 import threading
 import time
@@ -97,6 +98,7 @@ class ShelfScan:
         folder = Path.home()/'test_data'/'uav_scan'/time.strftime('%Y%m%d_%H%M%S')
         folder.mkdir(parents=True, exist_ok=True)
         self.out = folder/'scan_result.json'
+        report('SCAN_READY', '扫码会话', scanId=folder.name)
         print('扫码记录', self.out)
         try:
             reply = call(rospy.ServiceProxy(base+'set_session', SetSession), str(folder), 'off', True)
@@ -149,6 +151,7 @@ class ShelfScan:
     def scan_here(self, name, yaw_deg, finish, retry=False):
         """用下一航点作为排序终点，返回是否实际飞往读码点。"""
         heading = np.deg2rad(yaw_deg)
+        report('SCAN', name + ' · 观察扫码')
         axes = paper_axes(heading)
         self.ros.sleep(1.)
         self.frames.clear()
