@@ -13,7 +13,6 @@
 标准 ROS1 bag，离开触发位后再保留 1 s 尾巴关包。配合飞控 `SDLOG_MODE=3`（AUX1）可以做到
 **一个开关同时开始/停止 bag 与 ulog**。
 
-实现风格参照板端 `orange` 工作空间 `vz_step_control` 的 `offboard_bag_recorder`：
 直接用 rosbag Python API 写包（不 fork `rosbag record`），策略抽成不依赖 ROS 的纯模块，
 bag 名用六位序号 + 状态文件，崩溃最多留空号、绝不复用编号。
 

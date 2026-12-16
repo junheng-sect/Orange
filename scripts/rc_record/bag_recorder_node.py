@@ -11,8 +11,7 @@
 active_high=true、阈值 1650us，与之一致。若遥控器上该开关「拨下」输出的是
 低电平，需要在遥控器里把该通道反向，或改用另一个方向，否则 ulog 不会开始。
 
-写入方式：直接用 rosbag Python API 写（与板端 orange/vz_step_control 的
-offboard_bag_recorder 一致），不 fork rosbag record 进程；bag 名用六位序号，
+直接用 rosbag Python API 写包，不 fork rosbag record 进程。bag 名使用六位序号。
 崩溃最多留空号、不复用编号。
 
 话题：

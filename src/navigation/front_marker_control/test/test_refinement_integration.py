@@ -97,8 +97,7 @@ class RefinementIntegrationTest(unittest.TestCase):
         self.assertTrue(self.targets)
         self.assertAlmostEqual(self.targets[-1].data, self.wall_yaw, places=4)
         self.wait_mode('POS_HOLD')
-        # 新话题：到位（进入 POS_HOLD）在 control_mode 上出现一次跳变，
-        # 到位自动读码（barcode_arrival_trigger）就按它触发。
+        # 新话题：到位（进入 POS_HOLD）在 control_mode 上出现一次跳变。
         deadline = time.monotonic()+2
         while 'POS_HOLD' not in self.modes and time.monotonic() < deadline:
             self.drive(.06)

@@ -20,11 +20,8 @@ from drone_navigation.core import rotation
 width, height = 4224, 3136
 
 
-# Raw mono images from the two mounted cameras. Only the lower stream needs
-# a short history to bracket the selected full-resolution upper frame.
 PHOTO_STREAMS = {
     'ov13855': ('/ov13855_full/image_raw', 'ov13855_optical_frame', width, height),
-    'ov9281': ('/usb_cam/image_raw', 'usb_camera_optical_frame', 1280, 800),
 }
 
 
@@ -32,7 +29,7 @@ class Frame:
     def __init__(self, camera='ov13855', history=None):
         self.camera = camera
         topic, self.frame_id, self.width, self.height = PHOTO_STREAMS[camera]
-        self.recent = deque(maxlen=history or (16 if camera == 'ov9281' else 1))
+        self.recent = deque(maxlen=history or 1)
         self.subscription = rospy.Subscriber(topic, Image, self.receive, queue_size=1,
                                              buff_size=2 * self.width * self.height)
 
@@ -61,29 +58,6 @@ def wait_for_frame(frame, since, deadline, guard):
             break
         time.sleep(min(.03, left))
     raise Stopped('未收到带有效时间戳的 %s 新帧' % frame.camera.upper())
-
-
-def nearest_photo(frame, anchor, start, end, deadline, guard):
-    # The single USB publisher stamps images in acquisition order. Once we
-    # have crossed the anchor we have both neighbours (if both are in-window).
-    best = None
-    while not rospy.is_shutdown():
-        guard()
-        recent = frame.recent.copy()
-        for msg in recent:
-            stamp = msg.header.stamp
-            if start <= stamp < end and (best is None or
-                    abs((stamp - anchor).to_nsec()) < abs((best.header.stamp - anchor).to_nsec())):
-                best = msg
-        if recent and recent[-1].header.stamp >= anchor and best is not None:
-            return best
-        left = deadline - time.monotonic()
-        if left <= 0:
-            break
-        time.sleep(min(.01, left))
-    if best is None or rospy.is_shutdown():
-        raise Stopped('观察窗口内没有有效的 %s 照片帧' % frame.camera.upper())
-    return best
 
 
 def save_photo(msg, path, guard):

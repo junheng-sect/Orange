@@ -4,17 +4,18 @@ import unittest
 
 from tools.bag_review import cache, faults, tether
 from tools.bag_review.model import Report
-from src.navigation.orange_gates.src.orange_gates.events import build_fault_summary, WarnTracker
+from src.navigation.orange_gates.src.orange_gates.events import build_fault_summary
 
 
 class FaultReportTests(unittest.TestCase):
     def setUp(self):
         self.report = Report(100_000_000_000, 20.)
 
-    def test_new_journal_and_timeline(self):
-        tracker = WarnTracker()
-        tracker.record('D27', 'alignment', metric='elapsed', actual=10.2, limit=10, unit='s')
-        entry = dict(tracker.summary()[0], first_wall=101.5, last_wall=103.)
+    def test_v3_journal_and_timeline(self):
+        # Replay the original V3 wire data independently of the current recorder's policy.
+        entry = dict(code='0803', source='D27', level='WARN', first_message='alignment',
+                     metric='elapsed', actual=10.2, peak=10.2, limit=10, excess=.2, unit='s',
+                     first_wall=101.5, last_wall=103., count=1)
         flight = dict(error_policy_version=3, end='ABORTED', reason='handover', handover=dict(code='0802', wall=112.),
                       warnings=[entry], info_events=[dict(code='I02', source='J17', wall=105.),
                                                    dict(code='I03', source='S09', wall=106.),
@@ -27,6 +28,7 @@ class FaultReportTests(unittest.TestCase):
         self.assertEqual(data['retry_count'], 1)
         self.assertEqual(data['errors'][0]['code'], '0802')
         self.assertEqual(data['manual_events'][0]['source'], 'J17')
+        self.assertEqual(data['warnings'][0]['code'], '0803')
         self.assertAlmostEqual(data['warnings'][0]['excess'], .2)
         self.assertNotIn('t', summary['warnings'][0])
 
@@ -50,9 +52,12 @@ class FaultReportTests(unittest.TestCase):
         self.assertNotIn('t', event)
 
     def test_clearance_uses_hit_time_not_parking_or_handover(self):
-        from src.navigation.orange_gates.src.orange_gates.events import ClearanceStop, clearance_event
         hit = dict(source='grid', min_dist_m=.24, threshold_m=.56, wall=103.)
-        event = clearance_event(ClearanceStop('E10 地图净空不足', True, dict(hit=hit)), 'ROUTE')
+        # V3 used 0703 for a warning. V4 assigns the same code to an error.
+        event = dict(code='0703', level='WARN', source='M10', node='car_motion', phase='ROUTE',
+                     message='E10 地图净空不足', confirmed=True, report=dict(hit=hit), wall=hit['wall'],
+                     metrics=[dict(metric='clearance', actual=.24, limit=.56, unit='m',
+                                   minimum=True, excess=.32)])
         flight = dict(error_policy_version=3, end='ABORTED', end_wall=115.,
                       handover=dict(code='0703', reason='已停车', wall=110.), car_clearance_stop=event)
         faults.attach(self.report, flight)

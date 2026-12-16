@@ -2,7 +2,7 @@
 """Observe shelf AprilTags at the four indoor photo stops."""
 import argparse
 import csv
-from contextlib import ExitStack
+from contextlib import closing
 from collections import defaultdict, deque
 from pathlib import Path
 import threading
@@ -15,7 +15,7 @@ from ov13855_apriltag_vision.msg import TagSurveyFrame
 from tf.transformations import quaternion_from_matrix, quaternion_multiply
 from front_marker_control.localization import LocalPoseBuffer
 
-from indoor3_runner import Frame, Indoor3Runner, nearest_photo, probe_photo, save_photo, serve_route, wait_for_frame
+from indoor3_runner import Frame, Indoor3Runner, probe_photo, save_photo, serve_route, wait_for_frame
 from nav_forward import say
 from nav_indoor3 import load_route
 from nav_square import Stopped
@@ -110,24 +110,21 @@ class SurveyRunner(Indoor3Runner):
     test_name = record_prefix = 'test_indoor3_1'
     route_name = '室内 test3_1 四点 AprilTag 识别'
 
-    cameras = {'ov13855': (TOPIC, FRAME)}
     csv_fields = FIELDS + POSE_FIELDS
 
     def __init__(self, *args):
         super().__init__(*args)
         self.lock = threading.Lock()
-        self.frames = {name: deque(maxlen=150) for name in self.cameras}
+        self.frames = deque(maxlen=150)
         self.poses = LocalPoseBuffer(500)
-        self.detections = [
-            rospy.Subscriber(topic, TagSurveyFrame, self.on_frame, callback_args=name, queue_size=64)
-            for name, (topic, _) in self.cameras.items()]
+        self.detections = rospy.Subscriber(TOPIC, TagSurveyFrame, self.on_frame, queue_size=64)
         self.odometry = rospy.Subscriber('/drone_nav/odom', Odometry, self.on_odom, queue_size=50)
         self.csv_path = Path(self.a.out) / 'apriltag_observations.csv'
 
-    def on_frame(self, msg, name):
-        if valid_frame(msg, self.cameras[name][1]):
+    def on_frame(self, msg):
+        if valid_frame(msg):
             with self.lock:
-                self.frames[name].append(msg)
+                self.frames.append(msg)
 
     def on_odom(self, msg):
         with self.lock:
@@ -142,28 +139,21 @@ class SurveyRunner(Indoor3Runner):
             raise Stopped('任务目录中已有 ' + self.csv_path.name)
         goals = super().freeze()
         with self.lock:
-            for name, (_, frame_id) in self.cameras.items():
-                if not self.frames[name] or not valid_frame(self.frames[name][-1], frame_id):
-                    raise Stopped(name + ' AprilTag 检测流尚未就绪')
+            if not self.frames or not valid_frame(self.frames[-1]):
+                raise Stopped('ov13855 AprilTag 检测流尚未就绪')
         self.record.update(csv_file=self.csv_path.name,
                            map_sha256=self.a.route['map_sha256'], observations=[])
         self.write_results()
         return goals
 
-    def total_coverage(self, rows):
-        return coverage(rows)
-
-    def store_window(self, observation, stats):
-        observation.update(stats['ov13855'])
-
     def progress_text(self, stats):
         result = self.record['coverage']
         return '%s｜已见 %d/6 %s｜缺失 %s｜额外 %s' % (
-            stats['ov13855']['ids'], result['count'], result['seen'], result['missing'], result['extra'])
+            stats['ids'], result['count'], result['seen'], result['missing'], result['extra'])
 
     def write_results(self):
         rows = self.record['observations']
-        self.record['coverage'] = self.total_coverage(rows)
+        self.record['coverage'] = coverage(rows)
         self.save()
         temp = self.csv_path.with_suffix('.tmp.csv')
         try:
@@ -178,75 +168,42 @@ class SurveyRunner(Indoor3Runner):
     def hold_at_point(self, i, leg, seconds):
         name = self.a.route['points'][i]['name']
         path = self.csv_path.parent / ('%02d_%s.png' % (i + 1, name))
-        paths = {'ov13855': path}
-        if 'ov9281' in self.cameras:
-            paths['ov9281'] = path.with_name(path.stem + '_ov9281.png')
         observation = leg['observation'] = dict(status='settling')
         try:
-            for camera, target in paths.items():
-                if target.exists():
-                    raise Stopped('%s 照片已存在：%s' % (camera.upper(), target.name))
-            with ExitStack() as subscriptions:
-                streams = {}
-                for camera in paths:
-                    streams[camera] = Frame(camera)
-                    subscriptions.callback(streams[camera].close)
+            if path.exists():
+                raise Stopped('OV13855 照片已存在：' + path.name)
+            with closing(Frame()) as stream:
                 self.pause(1., stopped=True)
                 start = rospy.Time.now()
                 end = start + rospy.Duration(WINDOW_S)
                 observation.update(status='sampling', start_ns=start.to_nsec(), end_ns=end.to_nsec())
                 deadline = time.monotonic() + WINDOW_S
-                upper = wait_for_frame(streams['ov13855'], start, deadline, self.hold_guard)
-                streams['ov13855'].close()
-                if upper.header.stamp >= end:
+                image = wait_for_frame(stream, start, deadline, self.hold_guard)
+                if image.header.stamp >= end:
                     raise Stopped('观察窗口内没有 OV13855 全分辨率新帧')
-                images = {'ov13855': upper}
-                if 'ov9281' in streams:
-                    images['ov9281'] = nearest_photo(streams['ov9281'], upper.header.stamp,
-                                                     start, end, deadline, self.hold_guard)
             # Allow in-flight detections and bracketing odometry to arrive, but
             # only accept source stamps inside the original two-second window.
             self.pause(max(0., deadline - time.monotonic()) + .5, stopped=True)
-            photos = {camera: dict(file=paths[camera].name, stamp_ns=image.header.stamp.to_nsec(),
-                                  frame_id=image.header.frame_id) for camera, image in images.items()}
-            stats = {}
-            rows = []
+            photo = dict(file=path.name, stamp_ns=image.header.stamp.to_nsec(),
+                         frame_id=image.header.frame_id)
             with self.lock:
-                for camera, messages in self.frames.items():
-                    frames = {m.header.stamp.to_nsec(): m for m in messages if start <= m.header.stamp < end}
-                    hits = waypoint_rows(frames, i + 1, name, photos[camera],
-                                         lambda ns: self.poses.lookup(ns / 1e9, .20), self.reference)
-                    if 'camera' in self.csv_fields:
-                        for row in hits:
-                            row['camera'] = camera
-                    stamps = [start.to_nsec(), *sorted(frames), end.to_nsec()]
-                    gap = max(b - a for a, b in zip(stamps, stamps[1:]))
-                    stats[camera] = dict(frames=len(frames), max_gap_ns=gap, ids=[r['id'] for r in hits])
-                    rows.extend(hits)
-            saved = []
+                frames = {m.header.stamp.to_nsec(): m for m in self.frames if start <= m.header.stamp < end}
+                rows = waypoint_rows(frames, i + 1, name, photo,
+                                     lambda ns: self.poses.lookup(ns / 1e9, .20), self.reference)
+            stamps = [start.to_nsec(), *sorted(frames), end.to_nsec()]
+            gap = max(b - a for a, b in zip(stamps, stamps[1:]))
             try:
-                for camera, image in images.items():
-                    try:
-                        save_photo(image, paths[camera], self.hold_guard)
-                    except Stopped as error:
-                        raise Stopped('%s 拍照失败：%s' % (camera.upper(), error)) from error
-                    saved.append(paths[camera])
-            except BaseException:
-                for target in saved:
-                    target.unlink(missing_ok=True)
-                raise
-            leg['photo'] = photos['ov13855']
-            if 'ov9281' in photos:
-                leg['photos'] = photos
-                leg['photo_delta_ms'] = abs(photos['ov9281']['stamp_ns'] - photos['ov13855']['stamp_ns']) / 1e6
-            self.store_window(observation, stats)
-            faults = [camera for camera, item in stats.items() if item['max_gap_ns'] > MAX_FRAME_GAP_NS]
-            observation['status'] = 'stream_fault' if faults else 'complete'
+                save_photo(image, path, self.hold_guard)
+            except Stopped as error:
+                raise Stopped('OV13855 拍照失败：' + str(error)) from error
+            leg['photo'] = photo
+            observation.update(frames=len(frames), max_gap_ns=gap, ids=[r['id'] for r in rows],
+                               status='stream_fault' if gap > MAX_FRAME_GAP_NS else 'complete')
             self.record['observations'].extend(rows)
             self.write_results()
-            if faults:
-                raise Stopped('%s AprilTag 检测断流：%s' % (name, ', '.join(faults)))
-            say('AprilTag 观察 %d/4 %s %s' % (i + 1, name, self.progress_text(stats)))
+            if gap > MAX_FRAME_GAP_NS:
+                raise Stopped('%s AprilTag 检测断流：ov13855' % name)
+            say('AprilTag 观察 %d/4 %s %s' % (i + 1, name, self.progress_text(observation)))
         except BaseException as error:
             if observation['status'] != 'stream_fault':
                 observation['status'] = 'interrupted' if isinstance(error, KeyboardInterrupt) else 'failed'
@@ -256,49 +213,26 @@ class SurveyRunner(Indoor3Runner):
             raise
 
 
-class DualSurveyRunner(SurveyRunner):
-    test_name = record_prefix = 'test_indoor3_2'
-    route_name = '室内 test3_2 四点双相机 AprilTag 识别'
-    cameras = dict(SurveyRunner.cameras, ov9281=('/ov9281_apriltag_vision/survey', 'usb_camera_optical_frame'))
-    csv_fields = ('camera',) + SurveyRunner.csv_fields
-
-    def total_coverage(self, rows):
-        return {camera: coverage(row for row in rows if row['camera'] == camera) for camera in self.cameras}
-
-    def store_window(self, observation, stats):
-        observation['cameras'] = stats
-
-    def progress_text(self, stats):
-        return '｜'.join('%s %s (%d 帧)，累计 %d/6，缺 %s' % (
-            camera.upper(), item['ids'], item['frames'], self.record['coverage'][camera]['count'],
-            self.record['coverage'][camera]['missing']) for camera, item in stats.items())
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--preview', action='store_true')
     parser.add_argument('--probe-camera', action='store_true')
-    parser.add_argument('--dual-camera', action='store_true')
     args = parser.parse_args()
-    runner = DualSurveyRunner if args.dual_camera else SurveyRunner
     if args.probe_camera:
-        rospy.init_node(runner.test_name + '_camera_probe', anonymous=True)
-        probe_photo(args.out, runner.cameras)
-        for camera, (topic, frame_id) in runner.cameras.items():
-            deadline = time.monotonic() + 6.
-            while time.monotonic() < deadline:
-                try:
-                    msg = rospy.wait_for_message(topic, TagSurveyFrame, timeout=max(.01, deadline - time.monotonic()))
-                except rospy.ROSException as error:
-                    raise Stopped(camera + ' AprilTag 检测流尚未就绪') from error
-                if valid_frame(msg, frame_id):
-                    break
-            else:
-                raise Stopped(camera + ' AprilTag 检测流尚未就绪')
-            say(camera + ' AprilTag 检测流就绪')
-        return 0
-    return serve_route('nav_' + runner.test_name[len('test_'):], args, load_route(), runner)
+        rospy.init_node(SurveyRunner.test_name + '_camera_probe', anonymous=True)
+        probe_photo(args.out)
+        deadline = time.monotonic() + 6.
+        while time.monotonic() < deadline:
+            try:
+                msg = rospy.wait_for_message(TOPIC, TagSurveyFrame, timeout=max(.01, deadline - time.monotonic()))
+            except rospy.ROSException as error:
+                raise Stopped('ov13855 AprilTag 检测流尚未就绪') from error
+            if valid_frame(msg):
+                say('ov13855 AprilTag 检测流就绪')
+                return 0
+        raise Stopped('ov13855 AprilTag 检测流尚未就绪')
+    return serve_route('nav_indoor3_1', args, load_route(), SurveyRunner)
 
 
 if __name__ == '__main__':

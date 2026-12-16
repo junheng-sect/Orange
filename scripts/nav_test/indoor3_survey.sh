@@ -1,14 +1,9 @@
 # Shared camera and navigation setup for indoor AprilTag trials.
 SURVEY_VARIANT="${TEST_NAME#test_}"
-SURVEY_FLAGS=()
-CAMERA_ARGS=()
-SURVEY_RUNNER=nav_indoor3_1.py
-SURVEY_LAUNCH="${SURVEY_VARIANT}_camera.launch"
-if [[ "$SURVEY_VARIANT" == indoor3_3 ]]; then
-  SURVEY_RUNNER=nav_indoor3_3.py
-  SURVEY_LAUNCH=indoor3_1_camera.launch
-fi
-if [[ "$SURVEY_VARIANT" == indoor3_2 ]]; then SURVEY_FLAGS+=(--dual-camera); fi
+case "$SURVEY_VARIANT" in
+  indoor3_1|indoor3_3) SURVEY_RUNNER="nav_${SURVEY_VARIANT}.py" ;;
+  *) return 1 ;;
+esac
 DEFAULT_MAP="$HOME/test_data/mapping/20261114_101654_indoor_fly_raw_000001"
 DEFAULT_RELOC_CONFIG="$INDOOR_SCRIPT_DIR/../src/localization/drone_relocalization/config/indoor.yaml"
 DEFAULT_MAP_FRAME="$INDOOR_SCRIPT_DIR/../src/localization/car_bridge/config/map_frame_indoor_fly.yaml"
@@ -34,17 +29,13 @@ test_preflight() {
 test_after_fusion() {
   local topics
   topics="$(timeout 5 rostopic list)" || return 1
-  if [[ "$SURVEY_VARIANT" == indoor3_2 ]] && grep -Eq '^(/usb_cam/(image_raw|camera_info)|/ov9281_apriltag_vision/survey)$' <<<"$topics"; then
-    err "OV9281 相机或检测器已被占用"
-    return 1
-  fi
   if grep -Eq '^(/ov13855(_full)?/image_raw|/ov13855_apriltag_vision/(detections|survey)|/front_marker/pose|/barcode_reader_camera/result|/indoor4/target_tag_pose)$' <<<"$topics"; then
     err "OV13855 或标签视觉链路已有节点，请在地面结束原相机任务后再启动 $TEST_NAME"
     return 1
   fi
   PF_SURVEY_CAMERA="$RUN_DIR/${SURVEY_VARIANT}_camera.pid"
-  start_child "$PF_SURVEY_CAMERA" "$NT_LOG_DIR/camera.log" roslaunch "$NT_DIR/$SURVEY_LAUNCH" "${CAMERA_ARGS[@]}"
-  python3 -B "$NT_DIR/$SURVEY_RUNNER" "${SURVEY_FLAGS[@]}" --probe-camera --out "$OUT" 2>&1 | tee -a "$LOG"
+  start_child "$PF_SURVEY_CAMERA" "$NT_LOG_DIR/camera.log" roslaunch "$NT_DIR/indoor3_1_camera.launch"
+  python3 -B "$NT_DIR/$SURVEY_RUNNER" --probe-camera --out "$OUT" 2>&1 | tee -a "$LOG"
 }
 
 test_cleanup() {
@@ -65,7 +56,7 @@ run_test() {
   else
     log "$TEST_NAME：人工起飞悬停，等设定值预发送后切 OFFBOARD，从当前位置规划到 1 号点"
   fi
-  python3 -B "$NT_DIR/$SURVEY_RUNNER" "${SURVEY_FLAGS[@]}" --out "$OUT" "${flags[@]}" > >(trap '' INT; exec tee -a "$LOG") 2>&1
+  python3 -B "$NT_DIR/$SURVEY_RUNNER" --out "$OUT" "${flags[@]}" > >(trap '' INT; exec tee -a "$LOG") 2>&1
 }
 
 source "$INDOOR_SCRIPT_DIR/nav_test/common.sh"

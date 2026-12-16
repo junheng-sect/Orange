@@ -1,6 +1,7 @@
 import ast
 import json
 import re
+import runpy
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,14 @@ from orange_gates import SOURCE, DIGEST, LIMITS, load, snapshot, verify_digest
 from orange_gates.events import (WarnTracker, build_fault_summary, capture_node_warnings,
                                  fault_event, format_error, measurement)
 from orange_gates.policy import (ERRORS, WARNS, can_abort, normalize_warn_code)
+
+
+# 车端独立构建的 OrangePNC 将这些键编入 thresholds.hpp。仅此版本和
+# 整份门限摘要匹配时，才将它们计入仓库外的使用方。
+EXTERNAL_PNC_KEYS = {
+    'lower_sparse_timeout_s', 'lower_min_height_m', 'lower_max_height_m',
+    'lower_range_m', 'lower_half_angle_deg', 'obstacle_hold_s',
+}
 
 
 class LimitsTest(unittest.TestCase):
@@ -356,5 +365,10 @@ class LimitsTest(unittest.TestCase):
                                         if key in LIMITS[sec]:
                                             used.add((sec, key))
 
+        wire = runpy.run_path(str(repo / 'src/navigation/car_motion/src/car_motion/orange_path.py'))
+        self.assertEqual(wire['VERSION'], 'f3e8249e96773f69')
+        self.assertEqual(DIGEST, 'dce2f2562da60933958dd9074e283d631543ace2840baeaec8f79693aa8c5313')
+        self.assertTrue(EXTERNAL_PNC_KEYS <= LIMITS['car'].keys())
+        used.update(('car', key) for key in EXTERNAL_PNC_KEYS)
         unused = [f'{sec}.{key}' for sec, items in LIMITS.items() for key in items if (sec, key) not in used]
         self.assertEqual(unused, [], 'config/thresholds.yaml 存在未被引用的门限键，请清理或补齐引用')

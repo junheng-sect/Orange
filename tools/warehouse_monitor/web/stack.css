@@ -176,7 +176,6 @@
   font-size: 12px; border-radius: 4px; color: #c9d8e4; padding: 3px 6px; background: #1a2835;
 }
 #mission-map { color: #b4c8d8; }
-#mission-damper-row { max-width: 180px; }
 #base-gate-text, #mission-active-label { overflow-wrap: anywhere; }
 #btn-select-profile { flex: none; }
 #mission-confirm-summary { font-weight: 600; }

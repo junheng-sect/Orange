@@ -1,6 +1,5 @@
 """六位序号 bag 路径分配（崩溃安全）。
 
-参照板端 orange 工作空间 vz_step_control/scripts/sequence_allocator.py 的语义：
 状态文件保存「最后分配的序号」，所以崩溃最多留下空号，绝不会复用旧编号；
 锁文件独立存在，因为状态文件是原子替换（os.replace）的。
 """

@@ -14,10 +14,10 @@ ROS Noetic 前视 Marker 运动控制包。唯一视觉输入是标准
 roslaunch front_marker_control front_marker_control.launch
 ```
 
-完整 OV9281、TF、Vision、Control 入口：
+OV13855 相机、静态 TF、AprilTag 检测和控制的完整入口
 
 ```bash
-roslaunch front_marker_control front_marker_tracking.launch
+roslaunch front_marker_control ov13855_marker_tracking.launch
 ```
 
 ## 安全与失效策略
@@ -40,8 +40,7 @@ YAML”表达，加载顺序固定为先公共、后场景：
 
 - `config/front_marker_control.yaml` —— 公共配置（跟踪场景的默认值）。
 - `config/front_marker_control_rviz.yaml` —— RViz 可视化场景差异项
-  （关闭 `enable_yaw_control` 和 `enable_setpoint_output`，由
-  `orange_visualization` 入口自动叠加）。
+  （关闭 `enable_yaw_control` 和 `enable_setpoint_output`，通过 `scene_config` 指定）。
 
 只启动控制节点（需要外部提供 `drone_base <- pose.header.frame_id` TF）：
 
@@ -49,32 +48,21 @@ YAML”表达，加载顺序固定为先公共、后场景：
 roslaunch front_marker_control front_marker_control.launch
 ```
 
-ROI 只缩小 ArUco 检测输入，不裁剪相机 raw/compressed 或标注图；连续 3 帧丢失目标后
-会自动回到全图搜索。完整入口还会透传 `min_marker_perimeter_rate`（默认 `0.075`）；
-视觉节点会结合当前 ROI 大小和 12px 轮廓门禁动态提高实际阈值，从检测早期跳过不可能
-通过后续门禁的极小候选。
-
 相机静态外参也可单独启动，供只运行检测与可视化的场景复用：
 
 ```bash
-roslaunch front_marker_control front_camera_tf.launch
+roslaunch front_marker_control front_camera_tf.launch config_file:="$(rospack find front_marker_control)/config/ov13855_camera_tf.yaml"
 ```
 
-完整入口默认令 OV9281 保持 MJPEG 采集，同时将解码后的 raw 图像发布为 `mono8`
-（相机场景差异见 `ov9281_usb_cam/config/ov9281_mono8.yaml`）；位姿求解默认使用
-`IPPE_SQUARE`，并默认启用 ID33 自适应 ROI。要临时恢复兼容模式，改各包对应 YAML
-（如 `ov9281_rgb8.yaml`、`front_marker_vision.yaml` 的 `pose_solver`/`enable_roi`）
-或用 `scene_config`/`config_file` 传入自己的配置文件，例如：
+用 `scene_config` 和 `config_file` 传入自己的控制参数。
 
 ```bash
 roslaunch front_marker_control front_marker_control.launch \
   config_file:=/tmp/my_control.yaml scene_config:=/tmp/my_scene.yaml
-roslaunch front_marker_control front_marker_tracking.launch \
-  control_config:=/tmp/my_control.yaml vision_config:=/tmp/my_vision.yaml
 ```
 
-相机静态 TF（`drone_base -> usb_camera_optical_frame`）数值在
-`config/front_camera_tf.yaml` 中维护，由 `front_camera_static_tf_node.py` 读取并
+OV13855 相机静态 TF（`drone_base -> ov13855_optical_frame`）数值在
+`config/ov13855_camera_tf.yaml` 中维护，由 `front_camera_static_tf_node.py` 读取并
 发布，不再使用 launch 命令行数值；节点会拒绝非法配置（非有限值、非单位四元数、
 空或相同坐标系）。
 
@@ -137,8 +125,7 @@ XYZ 位置误差在进入比例控制、速度限幅和速度滞回死区之前�
 `ALIGN` / `YAW_SAMPLING` / `POSE_ALIGNING` / `POS_HOLD` / `RETREAT`（`fixed_face` 只用
 `ALIGN` / `POS_HOLD` / `RETREAT`），只在模式变化时发布；
 控制循环每周期检查一次，最迟晚一个控制周期（20 Hz）发出。不论是否启用 yaw 精对准都会
-发布：到位自动读码（`barcode_arrival_trigger`）按它的 `POS_HOLD` 跳变触发，各条到位
-路径共用这一条话题。
+发布该模式，所有到位路径共用这条话题。
 
 ## 货架朝向锁定（yaw_mode: fixed_face，默认）
 
@@ -240,10 +227,7 @@ roslaunch front_marker_control ov13855_marker_tracking.launch camera:=false
 ```
 
 悬停目标 `target_xyz_body: [0.8, 0, 0]` 是 tag 相对 drone_base 的位置；相机在 drone_base 前 0.18 m，所以到位时
-相机到 tag 约 0.62 m。到位后自动读码见 `barcode_arrival_trigger`（`auto_read.launch`），手动拨杆读码见
-`barcode_rc_trigger`（`manual_read.launch`，CSV 会记下拨杆时的控制模式）。
+相机到 tag 约 0.62 m。需要解码时使用[相机读码服务](../../perception/barcode_reader_camera/README.md)。
 可选参数：`roslaunch --ros-args front_marker_control ov13855_marker_tracking.launch`。
 
-旧 `front_marker_tracking.launch` 保持不变。退出新入口后可用旧入口回退；
-两者不能同时运行，因为共用 `/front_marker/pose` 和 `front_marker` TF。
 相机为 OV13855 双路：AprilTag 用自通路 1280×960，读码用主通路 4224×3136（见 `ov13855_cam` README）；尺度实测见新视觉包 `VALIDATION.md`。

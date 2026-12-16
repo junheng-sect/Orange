@@ -38,7 +38,7 @@ CONTINUOUS_FOLLOW_PARAMETERS = {
     'hover': dict(default=2., min=0., max=30., label='起飞悬停', unit='s'),
     'land_vel': dict(vertical_profile.FOLLOW_PARAMETERS['land_vel']),
 }
-OPTIONAL_SUBMIT_FIELDS = {"damperDeg", "vertical", "attachBase", "follow", "skipPrewind", "scanSaveFrames", "carMode", "trackId", "pncMode"}
+OPTIONAL_SUBMIT_FIELDS = {"vertical", "attachBase", "follow", "skipPrewind", "scanSaveFrames", "carMode", "trackId", "pncMode"}
 
 
 def _log_time():
@@ -184,13 +184,6 @@ def check_track(body, task):
             raise ValueError(task['label'] + ' 路线版本不匹配，请核对车图和任务配置')
     elif 'trackId' in body:
         raise ValueError('仅系留 test6、test7 接受路线编号')
-
-
-def check_damper(body):
-    if 'damperDeg' in body:
-        value = body['damperDeg']
-        if body.get('taskId') != 'test_indoor3_5' or type(value) is not int or not 0 <= value <= 100:
-            raise ValueError('减振球硬度应为 0 至 100 的整数，可留空')
 
 
 def check_vertical(body):
@@ -367,7 +360,6 @@ class Dispatch:
             raise ValueError("任务请求字段无效")
         if not isinstance(body["id"], str) or not REQUEST_ID.fullmatch(body["id"]):
             raise ValueError("请求 ID 无效")
-        check_damper(body)
         check_vertical(body)
         check_follow(body)
         check_attach(body)
@@ -385,7 +377,7 @@ class Dispatch:
                 raise ValueError("电脑缓存与任务绑定的 PCD 不匹配，请同步该地图")
         with self.lock:
             if self.request and self.request["id"] == body["id"]:
-                if (any(self.request.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "damperDeg", "vertical", "follow", "scanSaveFrames", "carMode", "trackId", "pncMode"))
+                if (any(self.request.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "vertical", "follow", "scanSaveFrames", "carMode", "trackId", "pncMode"))
                         or bool(self.request.get("attachBase", False)) != bool(body.get("attachBase", False))
                         or bool(self.request.get("skipPrewind", False)) != bool(body.get("skipPrewind", False))):
                     raise TaskConflict("请求 ID 已用于另一任务")

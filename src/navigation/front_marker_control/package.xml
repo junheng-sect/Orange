@@ -18,8 +18,6 @@
   <depend>tf2_ros</depend>
 
   <!-- Used only by the optional full-pipeline launch, never imported by the controller. -->
-  <exec_depend>front_marker_vision</exec_depend>
-  <exec_depend>ov9281_usb_cam</exec_depend>
   <exec_depend>ov13855_cam</exec_depend>
   <exec_depend>ov13855_apriltag_vision</exec_depend>
   <exec_depend>barcode_reader_camera</exec_depend>

@@ -649,11 +649,6 @@ function buildMissionPayload(task) {
   if (isAttached(task)) body.attachBase = true;
   if (task.carTrack) body.trackId = task.carTrack.track_id;
   if (isTrack(task.id)) body.pncMode = stackSnap.modules?.car_motion?.ros?.pnc?.mode;
-  if (task.id === "test_indoor3_5") {
-    const field = byId("mission-damper");
-    if (!field.reportValidity()) return null;
-    if (field.value !== "") body.damperDeg = field.valueAsNumber;
-  }
   if (task.verticalParameters) {
     body.vertical = {};
     for (const name of Object.keys(task.verticalParameters)) {
@@ -695,10 +690,7 @@ async function runMissionAction(verb, body) {
   paintMission();
   try {
     taskSnap = await postJson(`/task/${verb}`, body);
-    if (verb === "submit") {
-      nextRequestId = null;
-      byId("mission-damper").value = "";
-    }
+    if (verb === "submit") nextRequestId = null;
   } catch (err) {
     reportMissionError(err.message);
   } finally {

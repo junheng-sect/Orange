@@ -35,41 +35,28 @@ class IndoorDispatchTests(unittest.TestCase):
         progress.collect(['[12:00:03] test_indoor6 阶段：DONE'])
         self.assertEqual(progress.stage(task, health, True)[0], "action_done")
 
-    def test_damper_is_optional_and_survives_dispatch(self):
+    def test_retired_tasks_rejected_before_queue_or_board_session(self):
         import json
         from threading import Event
         from task_dispatch import Dispatch
-        task = dict(id='test_indoor3_5', mapId='indoor', automatic=False)
-        catalog = dict(tasks=[task],maps={'indoor':dict(key='shelf',sha256='test')})
-        for extra in ({},{'damperDeg':20}):
-            with tempfile.TemporaryDirectory() as tmp:
-                cache = Path(tmp)
-                (cache/'display').mkdir()
-                (cache/'display/shelf.bin').touch()
-                (cache/'display/shelf.json').write_text(json.dumps(dict(sha256='test')))
-                q=Dispatch(catalog,cache,'orange',[],Event(),'~/catkin_ws')
-                req=dict(id='a'*32,taskId=task['id'],mapKey='shelf',confirmAuto=False,**extra)
-                q.submit(req)
-                with patch.object(q,'remote',return_value=dict(boot='fixture',active=None,request=None)) as remote:
-                    q.tick()
-                payload=remote.call_args.args[1]
-                self.assertEqual({k:v for k,v in payload.items() if k=='damperDeg'},extra)
-                with patch.object(board_tasks,'catalog',return_value=catalog), patch.object(board_tasks,'BOOT','fixture'), \
-                     patch.object(board_tasks,'get_record',return_value=None), patch.object(board_tasks,'active_record',return_value=None), \
-                     patch.object(board_tasks,'session_exists',return_value=False), patch.object(board_tasks,'write'), \
-                     patch.object(board_tasks.board_stack,'STATE',cache/'stack'), \
-                     patch.object(board_tasks.board_stack,'TRIP_LOCK',cache/'trip.lock'), \
-                     patch.object(board_tasks,'tmux') as tmux, patch.object(board_tasks,'save') as save:
-                    tmux.return_value.returncode=0
-                    board_tasks.submit(payload)
-                    args=board_tasks.script_command(task,save.call_args.args[0].get('damperDeg'))
-                if extra:
-                    self.assertEqual(args[-2:],['--damper-deg','20'])
-                else:
-                    self.assertNotIn('--damper-deg',args)
-                for invalid in (True,-1,101,'20'):
+
+        data = json.loads((board_tasks.ROOT / 'tasks.json').read_text())
+        ids = {task['id'] for task in data['tasks']}
+        self.assertTrue({'test_indoor3_1', 'test_indoor3_3', 'test12'} <= ids)
+        indoor = next(t['mapId'] for t in data['tasks'] if t['id'] == 'test_indoor3_1')
+        with tempfile.TemporaryDirectory() as tmp, patch.object(board_tasks, 'catalog', return_value=data), \
+                patch.object(board_tasks, 'tmux') as tmux:
+            queue = Dispatch(data, Path(tmp), 'orange', [], Event(), '~/catkin_ws')
+            for retired in ('test_indoor3_2', 'test_indoor3_4', 'test_indoor3_5'):
+                self.assertNotIn(retired, ids)
+                body = dict(id='a' * 32, taskId=retired, mapKey=data['maps'][indoor]['key'], confirmAuto=False)
+                for request in (body, dict(body, damperDeg=20)):
                     with self.assertRaises(ValueError):
-                        q.submit(dict(req,damperDeg=invalid))
+                        queue.submit(request)
+                    with self.assertRaises(ValueError):
+                        board_tasks.submit(dict(request, boot=board_tasks.BOOT, remaining=60))
+            self.assertIsNone(queue.request)
+            tmux.assert_not_called()
 
     def test_task_logs_accumulate_without_overwriting(self):
         import json

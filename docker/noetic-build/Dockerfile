@@ -11,9 +11,9 @@ RUN set -eux; \
     apt-get -o Acquire::Retries=3 update; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         g++-13 python3-catkin-tools ros-noetic-mavros ros-noetic-mavros-msgs \
-        ros-noetic-camera-calibration libceres-dev libssl-dev libeigen3-dev libyaml-cpp-dev \
+        libceres-dev libssl-dev libeigen3-dev libyaml-cpp-dev \
         libopencv-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-        libavcodec-dev libavformat-dev libavutil-dev libv4l-dev v4l-utils ffmpeg \
+        v4l-utils qrencode tmux \
         python3-dev python3-nose python3-numpy python3-opencv python3-matplotlib \
         python3-websocket python3-yaml poppler-utils; \
     rm -rf /var/lib/apt/lists/* /tmp/toolchain.asc

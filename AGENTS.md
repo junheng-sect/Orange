@@ -6,20 +6,17 @@
 ## 多端角色与平台分工
 
 - **板端（Orange Pi 5 Max）**：RK3588，Ubuntu 20.04.6 LTS，ROS Noetic（`desktop-full`）+ `catkin-tools`（`/opt/ros/noetic`），工作空间 `~/catkin_ws`。唯一的实机算法编译、录包、建图与飞行验证端；ROS 核心固定在 dummy 网卡 `ros0`。
-- **Ubuntu 开发机**：底层 RViz 调试（`tools/ego_rviz`、`tools/ego_map_demo`）与 Docker / 原生 ROS 编译测试。
+- **Ubuntu 开发机**：底层 RViz 调试（`tools/ego_rviz`）与 Docker / 原生 ROS 编译测试。
 - **macOS 开发机**：代码编辑、Git 协作、离线分析与 `tools/warehouse_monitor` 网页监控（通过 SSH 隧道连接板端，无需配置 ROS 主机路由）。
 
 ## 目录与构建约束
 
-- **目录布局**：ROS 包按功能分布在 `src/{drivers,localization,navigation,perception,visualization,experiments}`，其余顶层目录为 `scripts/`、`tools/`、`docker/`、`third_party/`；模块职责见 [README.md](README.md#目录结构)，具体接口以各包目录的 `README.md` 与 `package.xml` 为准。
+- **目录布局**：ROS 包按功能分布在 `src/{drivers,localization,navigation,perception}`，其余顶层目录为 `scripts/`、`tools/`、`docker/`、`third_party/`；模块职责见 [README.md](README.md#目录结构)，具体接口以各包目录的 `README.md` 与 `package.xml` 为准。
 - **目录名与 ROS 包名不一致的例外**（调用 `scripts/build.sh <ROS包名>` 时须传包名）：
   - `src/localization/FAST_LIO` → `fast_lio`
-  - `src/localization/LiDAR_IMU_Init` → `lidar_imu_init`
   - `src/navigation/ego_swarm/plan_manage` → `ego_planner`
-- **按需包（`CATKIN_IGNORE`）**：运行 `find src -name CATKIN_IGNORE` 可查看当前未参与默认发现的包。临时启用时，将目标包及其按需依赖的 `CATKIN_IGNORE` 改名为 `CATKIN_IGNORE.off`，执行 `scripts/build.sh <ROS包名>`，实验结束后恢复原名。该标记仅控制源码发现，已有 `devel` 产物可能仍存在。
-  - 跨包依赖：`barcode_rc_trigger` 需同时启用 `barcode_reader_serial`；`barcode_arrival_trigger` 需同时启用上述两个包。室内 test4/test5 直接使用默认启用的 `barcode_reader_camera`。
 - **构建与离线验收**：`scripts/build.sh` 先构建 `third_party/`（Livox-SDK2、GTSAM 4.0.3）到 `.deps/` 再执行 `catkin build`。Ubuntu 依赖镜像与干净编译、单测命令见 [Noetic 构建验收](docker/noetic-build/README.md)。
-- **双份 EGO 维护边界**：实机规划位于 `src/navigation/ego_swarm/`，`tools/ego_map_demo/official/` 是独立构建的离线固定快照，勿混改；边界见 [离线地图演示](tools/ego_map_demo/README.md#源码与构建边界)。
+- **EGO 维护**　实机规划位于 `src/navigation/ego_swarm/`，RViz 显示工具位于 [ego_rviz](tools/ego_rviz/README.md)。
 
 ## 入口与本机配置
 
@@ -28,7 +25,7 @@
 - **MID-360S 与网络参数**：
   - 将 `src/drivers/livox_ros_driver2/config/MID360s_config.json` 复制为同目录私有文件 `MID360s_config.local.json`，填写主机网口和雷达 IPv4 地址；也可用 `MID360S_LIVOX_CONFIG` 指定配置文件绝对路径。
   - 板端通过环境变量或本机 `.env` 中的 `ORANGE_ROS_MASTER_IP` 核对 `ros0` 固定地址；车端 rosbridge 默认 `spirit.local:9090`，可用 `CAR_HOST` 覆盖。
-- **单工具配置**：[car_web](tools/car_web/README.md)、[ego_rviz](tools/ego_rviz/README.md)、[ego_map_demo](tools/ego_map_demo/README.md)、[ros-noetic-rviz](docker/ros-noetic-rviz/README.md) 与 `tools/seeker-boot-start` 等单工具私有配置与数据目录约定见各自文档或脚本头注释。
+- **单工具配置**　[car_web](tools/car_web/README.md)、[ego_rviz](tools/ego_rviz/README.md) 与 [ros-noetic-rviz](docker/ros-noetic-rviz/README.md) 的私有配置与数据目录约定见各自文档。
 
 ## 门限与报错规范
 

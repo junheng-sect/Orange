@@ -116,13 +116,6 @@ test('任务旧链接只预选，附着与独立明确切换，起降参数和�
   await page.click('#mission-details-open');
   assert.equal(await page.isVisible('#mission-diagram'), true);
   await page.click('#mission-details [data-close]');
-  await choice.selectOption('test_indoor3_5');
-  await page.fill('#mission-damper', '101');
-  await dispatch.click();
-  assert.equal(submits.length, 3);
-  await page.fill('#mission-damper', '67');
-  await submit();
-  assert.equal(submits.at(-1).damperDeg, 67);
   await choice.selectOption(mission.id);
   await page.click('#mission-preview');
   await page.locator('#route-preview').waitFor();
@@ -133,17 +126,34 @@ test('任务旧链接只预选，附着与独立明确切换，起降参数和�
   assert.equal(reads(), 1);
   await submit();
   assert.equal(submits.at(-1).mapKey, mission.mapKey);
-  assert.equal(submits.at(-1).damperDeg, undefined);
   assert.equal(new Set(submits.map(s => s.id)).size, submits.length);
   assert.deepEqual(errors, []);
 });
 
+test('退役任务链接不选中或派发其他任务', async t => {
+  const {page, choice, dispatch, errors, submits} = await setup(t);
+  for (const id of ['test_indoor3_2', 'test_indoor3_4', 'test_indoor3_5']) {
+    await page.goto('http://localhost/stack?task=' + id);
+    await page.waitForSelector('#mission-choice option:checked:disabled', {state: 'attached'});
+    assert.equal(await choice.inputValue(), '');
+    assert.equal(await dispatch.isDisabled(), true);
+    assert.equal(await page.locator('#mission-damper').count(), 0);
+    await page.check('#show-history');
+    assert.equal(await choice.inputValue(), '');
+    assert.equal(await dispatch.isDisabled(), true);
+    assert.equal(await choice.locator('option[value="' + id + '"]').count(), 0);
+    await choice.selectOption('test_indoor3_1');
+    assert.equal(await choice.inputValue(), 'test_indoor3_1');
+  }
+  assert.deepEqual([submits, errors], [[], []]);
+});
+
 test('历史链接自动展开，本机排队可取消，态势页收尾遵循本趟 canStop', async t => {
   const {page, map, stack, status, submits, controls, choice, dispatch, errors} = await setup(t);
-  status.request = {id: 'a'.repeat(32), taskId: 'test_indoor3_5', state: 'queued'};
-  await page.goto('http://localhost/stack?task=test_indoor3_5');
+  status.request = {id: 'a'.repeat(32), taskId: 'test_indoor3_1', state: 'queued'};
+  await page.goto('http://localhost/stack?task=test_indoor3_1');
   await page.locator('#btn-mission-cancel').waitFor();
-  assert.equal(await choice.inputValue(), 'test_indoor3_5');
+  assert.equal(await choice.inputValue(), 'test_indoor3_1');
   assert.equal(await page.isChecked('#show-history'), true);
   assert.equal(await dispatch.isDisabled(), true);
   await page.click('#tabs a[href="/"]');
@@ -182,7 +192,7 @@ test('离线预览和窄屏可浏览任务，无权派发或变更底座', async
   await choice.selectOption('manual_fastlio');
   assert.equal(await dispatch.isDisabled(), true);
   await page.check('#show-history');
-  await choice.selectOption('test_indoor3_5');
+  await choice.selectOption('test_indoor3_1');
   assert.equal(await page.isEnabled('#mission-preview'), true);
   assert.equal(await dispatch.isDisabled(), true);
   assert.ok(await page.locator('#stack-view').evaluate(el => el.scrollTop === 0 && el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth));

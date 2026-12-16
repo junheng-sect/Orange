@@ -134,23 +134,6 @@ M=~/test_data/mapping/20261105_114605_outdoor
 rosrun drone_relocalization relocalize --map $M --config $(rospack find drone_relocalization)/config/outdoor.yaml --bag $M/raw.bag --at 1 --save ""
 ```
 
-实机测试用一键脚本（开机后一条命令，默认就是这张室外图和 `outdoor.yaml`）：
-
-```bash
-"$ORANGE_ROOT"/scripts/reloc_test.sh
-```
-
-脚本依次做这几件事：
-1. 自己开 tmux 会话 `reloc`，ssh 断了也接着跑。
-2. 先载入地图：缓存不对就在这里重建，不占用在线 60 s 的预算。
-3. 起雷达、FAST-LIO 和重力桥，不送飞控。
-4. 默认录包，重定位节点和录包都只读，不改参数。
-5. 屏幕上只打印每次搜索的结论、原因，定位成功后每 2 s 打印一次当前位置。
-6. Ctrl+C 统一收尾，恢复对时。
-
-日志、结果 json、包和参数在 `~/test_data/reloc_test/<时间>/`。
-`--indoor` 换室内图，`--no-record` 不录包，`-h` 看全部选项。
-
 只起重定位节点（传感器链路另外起好、室外没有车所以关掉 car_bridge）：
 
 ```bash

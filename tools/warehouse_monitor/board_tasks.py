@@ -34,7 +34,6 @@ from task_dispatch import (
     catalog,
     check_attach,
     check_car_mode,
-    check_damper,
     check_follow,
     check_scan_save_frames,
     check_track,
@@ -195,8 +194,6 @@ def _trip_params(value):
         return dict(value["follow"])
     if "skipPrewind" in value:
         return dict(skipPrewind=bool(value["skipPrewind"]))
-    if "damperDeg" in value:
-        return dict(damperDeg=value["damperDeg"])
     return {}
 
 
@@ -311,7 +308,6 @@ def snapshot(request_id, error=None):
 
 def submit(body):
     expected = {"id", "taskId", "mapKey", "confirmAuto", "remaining", "boot"}
-    check_damper(body)
     check_vertical(body)
     check_follow(body)
     check_attach(body)
@@ -330,7 +326,7 @@ def submit(body):
             check_vertical(previous)
             check_scan_save_frames(previous)
         if "taskId" in previous and (
-            any(previous.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "damperDeg", "vertical", "follow", "scanSaveFrames", "carMode", "trackId", "pncMode"))
+            any(previous.get(key) != body.get(key) for key in ("taskId", "mapKey", "confirmAuto", "vertical", "follow", "scanSaveFrames", "carMode", "trackId", "pncMode"))
             or bool(previous.get("attachBase", False)) != bool(body.get("attachBase", False))
             or bool(previous.get("skipPrewind", False)) != bool(body.get("skipPrewind", False))
         ):
@@ -476,7 +472,7 @@ def initial_checks(task_id, skip_prewind=False):
     )
 
 
-def script_command(task, damper_deg=None, vertical=None, attach_base=False, out_dir=None, follow=None,
+def script_command(task, *, vertical=None, attach_base=False, out_dir=None, follow=None,
                    skip_prewind=False, scan_save_frames="off", car_mode="path", pnc_mode=None):
     if task.get("mission"):
         return ["rosrun", "drone_inspection", "run_mission", "--mission", "missions/" + task["mission"]]
@@ -554,9 +550,6 @@ def script_command(task, damper_deg=None, vertical=None, attach_base=False, out_
                     "--nav-config", str(SCRIPTS / "nav_test/indoor_fly_nav.yaml"),
                     "--map-frame", str(SCRIPTS.parent / "src/localization/car_bridge/config/map_frame_indoor_fly.yaml"),
                     "--ev-mode", "odom"]
-    if damper_deg is not None:
-        check_damper(dict(taskId=task["id"], damperDeg=damper_deg))
-        command += ["--damper-deg", str(damper_deg)]
     return command
 
 
@@ -778,7 +771,6 @@ class Progress:
         self.handfly_ready = False
         self.manual_ready = False
         self.fusion_stopped = False
-        self.video_state = ""
         self.recording = ""
         self.configure_info = None
         self.configure_error = ""
@@ -923,8 +915,6 @@ class Progress:
                 if "AprilTag 观察 " in line:
                     self.tag_coverage = line[line.index("AprilTag 观察 "):][:250]
                 self.note = line[:430]
-                if "VIDEO34 " in line:
-                    self.video_state = line.split("VIDEO34 ", 1)[1]
                 if "室外重定位已确认" in line or "室内重定位已确认" in line:
                     self.manual_ready = True
                 if "Channel 6 录包已待命" in line:
@@ -1185,16 +1175,6 @@ class Progress:
                     return "wait_arm", f"地面预检通过，遥控解锁后 {task['delay']:g} s 自动起飞"
                 if event["phase"] not in ("BRINGUP", "PREFLIGHT", "WAIT_ARM"):
                     return "running", event.get("action") or event["phase"]
-            if task["id"] == "test_indoor3_4":
-                display = self.video_state or self.note or "等待 OV13855 和室内定位"
-                if has_flown and health["ground"]:
-                    return "action_done", display + " · 关通道 6，视频封存后收尾"
-                if health["armed"]:
-                    return "running", "手飞 · " + display
-                camera_ready = self.video_state.startswith("ov13855 就绪 ")
-                if self.manual_ready and health["ready"] and camera_ready:
-                    return "wait_pilot", "定位就绪 · " + display
-                return "preparing", display
             if task.get("manual"):
                 if self.recording == "录包中":
                     record = "录包中。起飞前静置录够 20 秒"
@@ -1272,7 +1252,7 @@ class Progress:
             elif health["stream"] and self.runner_started and health["armed"] and health["landed"] == 2:
                 if task["id"] == "test_indoor3_3":
                     return "wait_offboard", "将 Tag 1 放入 OV13855 视野，切入 OFFBOARD 开始一轮扫码"
-                if task["id"] in {"test_indoor3", "test_indoor3_1", "test_indoor3_2", "test_indoor3_5", "test_indoor4", "test_indoor5"}:
+                if task["id"] in {"test_indoor3", "test_indoor3_1", "test_indoor4", "test_indoor5"}:
                     return "wait_offboard", "设定值已预发送，切 OFFBOARD 后从当前位置规划到 1 号点"
                 return "wait_offboard", "设定值已预发送，可用遥控器切 OFFBOARD"
             elif (health["ready"] and health["estimate"] and self.runner_started
@@ -1437,8 +1417,7 @@ def supervise(request_id):
         env.pop("NAV_TEST_IN_TMUX", None)
         cmd = script_command(
             task,
-            value.get("damperDeg"),
-            value.get("vertical"),
+            vertical=value.get("vertical"),
             attach_base=attach_base,
             out_dir=value.get("outDir") or None,
             follow=value.get("follow"),
@@ -1473,7 +1452,7 @@ def supervise(request_id):
         with progress.lock:
             scan = progress.scan
             mission_state = progress.mission_state
-            if task["id"] in {"test_indoor3_1", "test_indoor3_2"} and progress.tag_coverage and progress.tag_coverage not in message:
+            if task["id"] == "test_indoor3_1" and progress.tag_coverage and progress.tag_coverage not in message:
                 message += " · " + progress.tag_coverage
             if progress.stop_refused:
                 stopping = False

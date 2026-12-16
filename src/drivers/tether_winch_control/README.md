@@ -18,16 +18,7 @@
 
 ## 移动小车锚点
 
-在板端仓库根目录运行。首先参考 [car_bridge 标定说明](../../localization/car_bridge/README.md) 选定地图对。真实模式读取 `WINCH_HOST`、`WINCH_PORT` 或板端私有 `tools/car_web/winch.local.json`，也可在仓库私有 `.env` 中设置这两个变量。地址为设备的数字 IPv4，端口默认 8080。缺少地址时，脚本在启动定位或发送命令前报错。
-
-| 入口 | 用途 |
-|---|---|
-| `./scripts/tether_car_test.sh --handheld --mock` | 手持联调，保留实机阈值与档位，绞盘传输使用 mock |
-| `./scripts/tether_car_test.sh --handheld` | 手持联调并连接真实绞盘，收到第一帧定位前也会尝试发送回落值 0 |
-| `./scripts/tether_car_test.sh --flight` | 独立手飞，默认上锁态以 DUTY 220 预紧 2.5 秒（回 0 静置 0.5 秒）后再启动 fusion 和通道 6 录包，着地上锁后 Ctrl+C；`--no-prewind` 可跳过预紧 |
-| `./scripts/tether_car_test.sh --attach --mock` | 接入另一个任务的定位核心，核对地图和车桥实际加载的外参，按需补启重定位或车桥；去掉 `--mock` 使用真实绞盘 |
-
-可覆盖 `--map`、`--map-frame`、`--reloc-config`、`--winch-config` 和 `--car <主机>:9090`。交互终端使用 tmux 会话 `tether_car`，默认按固定起飞点同款分步骤事件方式输出（加 `--verbose` 可恢复每秒打印坐标与速度），每次日志和连续 bag 位于 `~/test_data/tether_car_test/<启动时间>/`。`--no-record` 关闭连续 bag，flight 的 RC 录包仍由通道 6 控制。接入模式退出只收尾本次创建的进程。
+新版车载手飞使用 [manual_car.sh](../../../tools/uav/missions/manual_car.sh) 和 [winch](../../../tools/winch/)。下文描述网页底座仍使用的 `tether_winch_control` 接口。车机定位配置见 [car_bridge 标定说明](../../localization/car_bridge/README.md)。
 
 `anchor_mode:=car` 对应 `config/winch_car.yaml`。地图地面为零，车定位原点高 0.20 m，车体出线偏移为 [0, 0, 0.20] m，因此出线口在 `map` 系中高 0.40 m。机端挂点默认取重定位的雷达 IMU 原点。控制器按无人机时间在相邻车位姿间插值，最大间隔 0.30 s；平移线性插值，车体航向沿最短弧插值。车数据使用板端接收时间，网络延迟仍会影响同步精度。
 

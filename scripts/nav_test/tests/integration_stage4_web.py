@@ -179,8 +179,9 @@ def main():
         board_stack_state = out_root / 'board_stack_state'
         nav_out_root = out_root / 'trips'
 
-        def _script_cmd_for_test(task, damper_deg=None, vertical=None, attach_base=False, out_dir=None, follow=None, skip_prewind=False):
-            cmd = orig_script_cmd(task, damper_deg, vertical, attach_base=attach_base, out_dir=out_dir, follow=follow, skip_prewind=skip_prewind)
+        def _script_cmd_for_test(task, **kwargs):
+            cmd = orig_script_cmd(task, **kwargs)
+            attach_base = kwargs.get('attach_base', False)
             if attach_base and task['id'] == vertical_profile.TETHER_FOLLOW:
                 cmd += ['--map', str(map_dir), '--frames', str(frames_path)]
             elif attach_base and task['id'] == CONTINUOUS_FOLLOW:

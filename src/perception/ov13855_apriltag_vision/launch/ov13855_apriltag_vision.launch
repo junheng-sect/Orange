@@ -5,7 +5,7 @@
   <arg name="corners_only" default="false" />
   <arg name="publish_survey" default="false" />
   <arg name="publish_detections" default="false" />
-  <!-- output：screen 打到终端；log 时 INFO 只进 ~/.ros/log，WARN/ERROR 仍打到终端（manual_read 用来让终端只留汇总） -->
+  <!-- output：screen 打到终端；log 时 INFO 只进 ~/.ros/log，WARN/ERROR 仍打到终端 -->
   <arg name="output" default="screen" />
 
   <node pkg="ov13855_apriltag_vision"

@@ -419,8 +419,7 @@ class PositionHoldRegressionTest(unittest.TestCase):
         self.assertEqual(0.0, node.command_pub.messages[-1].twist.linear.x)
 
     def test_legacy_lock_publishes_pos_hold_mode(self):
-        """旧单帧锁定路径（refiner=None、yaw 关）进入 POS_HOLD 也要发到 control_mode，
-        到位自动读码（barcode_arrival_trigger）靠它触发。"""
+        """旧单帧锁定路径（refiner=None、yaw 关）进入 POS_HOLD 也要发到 control_mode。"""
         node = self.hold_node(control_mode='ALIGN', error_x=0.0)
         node.localization_is_fresh = lambda _now: True
         node.try_lock_position_target = lambda: ((1.0, 2.0, 3.0), 0.5, 100.0)

@@ -105,24 +105,10 @@ def build(scripts, maps):
                       route='左下 → 左上 → 右上 → 右下，每点拍照并观察 AprilTag 2 s',
                       finish='右下悬停，汇总六个标签的覆盖情况，飞手接管降落',
                       points=points, stops=stops))
-    tasks.append(dict(id='test_indoor3_2', label='test3_2', title='双相机 AprilTag 对比',
-                      mapId=indoor_map, automatic=False, fixed=True,
-                      route='左下 → 左上 → 右上 → 右下，每点同时用 OV13855 和 OV9281 识别 2 s',
-                      finish='右下悬停，分别汇总两路标签覆盖，飞手接管降落',
-                      points=points, stops=stops))
     tasks.append(dict(id='test_indoor3_3', label='test3_3', title='OV13855 锁定 Tag 1 读 QR',
                       mapId=indoor_map, automatic=False, fixed=False, points=[], stops=[],
                       route='OV13855 光心沿 Tag 1 法线相距 0.80 m，地图航向 −89.5°；到位后最多读 2 s，首次读出 BOX-01 即结束本轮',
                       finish='到点悬停，切出再切入 OFFBOARD 开始下一轮'))
-    tasks.append(dict(id='test_indoor3_4', label='test3_4', title='手飞 OV13855 录像',
-                      mapId=indoor_map, automatic=False, fixed=False, manual=True, points=[], stops=[],
-                      route='室内定位后遥控手飞，通道 6 同步录 bag 和 OV13855 无损灰度视频',
-                      finish='落地上锁，关通道 6，OV13855 录像封存后收尾'))
-    tasks.append(dict(id='test_indoor3_5', label='test3_5', title='四点减振对照',
-                      mapId=indoor_map, automatic=False, fixed=True, points=points,
-                      stops=[dict(stop, seconds=5.) for stop in stops],
-                      route='左下 → 左上 → 右上 → 右下，通道 6 全程录像，每点采三张全分辨率图',
-                      finish='右下保持，飞手接管降落上锁，关通道 6 后封存'))
     tasks.append(dict(id='test_indoor4', label='test4', title='货架标签分批扫码',
                       mapId=indoor_map, automatic=False, fixed=True,
                       route='左下 → 左上 → 右上 → 右下，各点识别后扫描新标签',

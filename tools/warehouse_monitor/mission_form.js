@@ -123,7 +123,6 @@ export function createMissionForm({ onChange, onPreview }) {
     if (params.dataset.task !== (task?.id || "")) {
       params.replaceChildren();
       params.dataset.task = task?.id || "";
-      byId("mission-damper").value = "";
       byId("opt-skip-prewind").checked = false;
       mode.value = task?.attachProfile ? "attached" : "standalone";
       if (task?.carModes) byId("opt-car-mode").value = task.carModes[0];
@@ -151,7 +150,6 @@ export function createMissionForm({ onChange, onPreview }) {
     byId("mission-map").textContent = task ? taskMapKey(task, catalog) || "无需地图" : "—";
     byId("mission-route").textContent = task?.route || "—";
     byId("mission-finish").textContent = task?.finish || "—";
-    byId("mission-damper-row").hidden = task?.id !== "test_indoor3_5";
     byId("mission-handfly-opts").hidden = task?.id !== "handfly_winch";
     byId("mission-scan-opts").hidden = !task?.scanSaveFramesOptions;
     byId("mission-car-opts").hidden = !task?.carModes;
@@ -168,12 +166,20 @@ export function createMissionForm({ onChange, onPreview }) {
     const target = catalog.tasks.find(t => t.id === taskId);
     if (target && isHistorical(target)) history.checked = true;
     populateChoices(catalog.tasks, taskId);
+    if (taskId && !target) {
+      // A retired or stale deep link must never select another flight.
+      const missing = new Option("任务不可用，请重新选择", "", false, true);
+      missing.disabled = true;
+      select.prepend(missing);
+      select.value = "";
+    }
     render();
   }
 
   history.addEventListener("change", () => {
     const current = selected();
-    choose(current && (!isHistorical(current) || history.checked) ? current.id : "");
+    if (!current) choose(requested);
+    else choose(!isHistorical(current) || history.checked ? current.id : "");
   });
   select.addEventListener("change", render);
   mode.addEventListener("change", onChange);
@@ -181,7 +187,7 @@ export function createMissionForm({ onChange, onPreview }) {
     paintRouteDetails(selected());
     onChange();
   });
-  for (const id of ["mission-damper", "opt-skip-prewind", "opt-scan-save-frames", "opt-car-mode"]) {
+  for (const id of ["opt-skip-prewind", "opt-scan-save-frames", "opt-car-mode"]) {
     byId(id).addEventListener("input", onChange);
   }
   byId("mission-preview").addEventListener("click", () => {

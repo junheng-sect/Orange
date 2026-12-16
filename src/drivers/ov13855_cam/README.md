@@ -11,7 +11,7 @@ ROS Noetic OV13855/RKISP 独立驱动包。传感器固定输出 4224×3136，IS
 
 两路都是整幅 4224×3136 由 ISP 硬件缩放（crop 均为 (0,0)/4224×3136），视场相同；同一传感器帧两路时间戳差约 0.01 ms，
 共用 `ov13855_optical_frame`。都是 NV12、15 FPS，直接把 Y 平面（亮度）作为 mono8 发布，UV 平面不读；
-不翻转或缩放图像，曝光/增益由板端现有 ISP/3A 管理。不依赖 `ov9281_usb_cam`。
+不翻转或缩放图像，曝光/增益由板端现有 ISP/3A 管理。
 
 ```bash
 source /opt/ros/noetic/setup.bash
@@ -44,8 +44,8 @@ Y 平面当作 mono8 的前提是 ISP 输出全范围：colorimetry 第一位为
 
 | 文件 | 来源 |
 | --- | --- |
-| `config/ov13855_4224x3136.yaml` | 2026-10-15 主通路原生分辨率棋盘格标定（7x5 内角点、39.7 mm，`camera_calibration_pkg` 采集，`recalibrate.py --max-image-error 1.0` 离线重算）：k1、k2、k3 三项径向畸变，使用 23/27 张，RMS 0.59 px，fx/fy 标准差 ±3.8 px、cx/cy ±2.0 px（bootstrap fx ±7.5、cx/cy ±3 px）；角点最远到半对角线 0.85 处，画面四角畸变为外推 |
-| `config/ov13855_1280x960.yaml` | 由上面按纯缩放换算（`camera_calibration_pkg/scale_calibration.py`），未重新标定 |
+| `config/ov13855_4224x3136.yaml` | 2026-10-15 主通路原生分辨率棋盘格标定（7x5 内角点、39.7 mm，`recalibrate.py --max-image-error 1.0` 离线重算）：k1、k2、k3 三项径向畸变，使用 23/27 张，RMS 0.59 px，fx/fy 标准差 ±3.8 px、cx/cy ±2.0 px（bootstrap fx ±7.5、cx/cy ±3 px）；角点最远到半对角线 0.85 处，画面四角畸变为外推 |
+| `config/ov13855_1280x960.yaml` | 由上面按纯缩放换算，未重新标定 |
 | `config/ov13855_2560x1440.yaml` | 2026-10-11 棋盘格标定（7x5 内角点、39.5 mm，`recalibrate.py` 离线重算）：k1、k2、k3 三项径向畸变，使用 25/29 张，RMS 0.32 px，fx/fy/cx/cy 标准差 ≤1.7 px；同日另一组独立标定各参数差 ≤3.5 px |
 
 换算：K、P 的第一行乘 W1/W0、第二行乘 H1/H0，主点按像素中心 (c+0.5)·s−0.5，畸变系数不变；
@@ -53,8 +53,7 @@ Y 平面当作 mono8 的前提是 ISP 输出全范围：colorimetry 第一位为
 与 4224×3136 直接标定的 fx/fy=1.0003 一致，fx/fy/cx/cy 差 3~5 px，在标定误差内；2560×1440 的 fx/fy≈1.32
 来自全幅 4:3 经 ISP 输出 16:9。替换前的两份换算文件备份在板端 `~/backup/ov13855_calib_scaled_from_2560_20261014/`。
 
-节点不会自动缩放内参，标定尺寸与配置尺寸不符时报错退出。重新标定见 `camera_calibration_pkg` README
-（`stream:=full` 标 4224×3136，再用 `scale_calibration.py` 换算 1280×960）。
+节点不会自动缩放内参，标定尺寸与配置尺寸不符时报错退出。
 2560×1440 文件保留作历史标定与交叉核对，当前没有配置使用它。
 
 板端构建：

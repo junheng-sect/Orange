@@ -51,7 +51,7 @@ CameraInfo 必须有效，图像尺寸和 frame 必须与其匹配；无目标�
 旧的 pose_solver、ippe_*、pose_continuity_*、max_reprojection_error_px、enable_contour_gate 和轮廓参数已删除；
 外部自定义配置也应移除这些无效项，本包不提供旧解算模式回退。
 
-## 综合入口与旧链路
+## 综合入口
 
 ```bash
 source /opt/ros/noetic/setup.bash
@@ -60,8 +60,6 @@ roslaunch front_marker_control ov13855_marker_tracking.launch
 ```
 
 外参使用控制包 `config/ov13855_camera_tf.yaml`，子帧为 `ov13855_optical_frame`；控制算法和参数保持现状。
-退出新入口后，可用 `roslaunch front_marker_control front_marker_tracking.launch` 启动旧 OV9281 链路。
-两个入口不能同时运行，因为共用 `/front_marker/pose` 和 `front_marker` TF。
 
 ## 构建和验证
 

@@ -109,6 +109,12 @@ class TestOrangePath(unittest.TestCase):
         self.assertFalse(self.link.snapshot()['scan_complete'])
         np.testing.assert_array_equal(self.link.rest_pose, parked)
 
+    def test_external_controller_must_match_thresholds(self):
+        self.status('IDLE', thresholds_sha256='0' * 64)
+        with self.assertRaisesRegex(MotionError, '门限摘要'):
+            self.h.prepare('scan_start')
+        self.assertFalse(self.h.published)
+
     def test_legacy_binary_cannot_start_v3_trip(self):
         self.link.orange.version = wire.LEGACY_VERSION
         self.assertEqual(self.link.pnc_status()['supported_track_ids'], [track.TRACK_ID])

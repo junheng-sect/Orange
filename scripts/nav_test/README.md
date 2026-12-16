@@ -60,14 +60,14 @@ WARN 不等于动作成功。缺少动作依据时等待可用输入，重新验
 | D | 0.568 | 1.282 | 215° | 进入第二段半圆 |
 | A | 1.027 | 0.626 | 35° | 出弯继续直行回 P |
 
-**控制器准备。** 板端 car_motion 使用[同仓 OrangePNC](../../tools/orange_pnc/README.md) 的车端 Melodic 程序，安装包版本以 `car_motion.orange_path.VERSION` 为准。车端只读取站点配置的楼层、地图 ID 和栅格指纹。实际轨迹来自板端 v2。准备时核对已安装程序和站点文件的 SHA-256，任何不符都需先在地面处理。安装和准备分离，页面不会安装或重编程序。会话凭证仅由板端保管，禁止在任务中重启 car_motion 或切换模式。
+**控制器准备。** 旧版网页任务通过 `car_motion` 对接车端独立安装的 OrangePNC 程序，安装包版本以 `car_motion.orange_path.VERSION` 为准。车端只读取站点配置的楼层、地图 ID 和栅格指纹。实际轨迹来自板端 v2。准备时核对已安装程序和站点文件的 SHA-256，任何不符都需先在地面处理。安装和准备分离，页面不会安装或重编程序。会话凭证仅由板端保管，禁止在任务中重启 car_motion 或切换模式。
 
 **空车验收。** 先用 `./scripts/nav_tether_test6.sh --dry-run --car-only` 离线核对。实测前移开无人机和拖缆，现场确认全高度净空、急停人员及独占控制。在底座区选择 OrangePNC、空车、激光＋下深度，点击「启动底座」。可显式选「监护纯激光」。纯激光不能排除高处障碍。经单独授权后在板端执行 `./scripts/nav_tether_test6.sh --car-only`，每次一圈。逐趟核对三次 `car_track.json` 中的停车误差、路径偏差、角速度和激光距离。停车并结束任务后点击「释放」。空车结果不能替代载机和实飞验收。
 
 **载机准备。** 先在地面单独核对上锁归位，再单独安排联飞。确认着地上锁、小车停稳，选择载机模式并点击「启动底座」或「切换控制器」。准备不发车，派发也不启动控制器。两种载机模式均要求有效定位、`/scan` 和控制权。旧路线版本、车图不符、虚拟墙未核验、其他控制源活动或不具备本趟许可时保持上锁。
 
 - 「载机 · 激光＋下深度」为默认选项，要求 `/camera01_scan`，缺帧不自动降级。
-- 「载机 · 监护纯激光」允许下深度初始未接入。下路一旦收到扫描，就须持续提供新鲜有效证据。下路全为正无穷时，只有通过[同帧点云复核](../../tools/orange_pnc/README.md#下深度相机与空扫描)才算有效。小车水平扫描不能覆盖全部高度，准备和派发前需核对全高度净空、系留线和现场急停监护。无人机与车端 07 类避障保护 及心跳监视保持有效。
+- 「载机 · 监护纯激光」允许下深度初始未接入。下路一旦收到扫描，就须持续提供新鲜有效证据。下路全为正无穷时，只有通过同帧点云复核才算有效。小车水平扫描不能覆盖全部高度，准备和派发前需核对全高度净空、系留线和现场急停监护。无人机与车端 07 类避障保护 及心跳监视保持有效。
 
 网页请求用 `pncMode` 区分两种载机模式（`lower`、`laser`），控制器状态用 `pnc.mode` 标识，整圈报告用 `pnc_mode` 记录。空车模式 `car_lower` 和 `car` 不能作为载机准备。切换模式需在地面释放后重新准备。
 
@@ -200,12 +200,6 @@ bash "$ORANGE_ROOT"/scripts/nav_test/tests/run_indoor2_isolated.sh
 默认结果存入 `~/test_data/nav_indoor3_1_validation/<时间>/`。四点产生四张 PNG，样例 CSV 为八行，覆盖 ID 0–5，另列 ID 7。故障和回归模式分别为 `dropout`、`stop`、`photo`，例如 `./scripts/nav_test/tests/run_indoor3_1_isolated.sh "$(mktemp -d)" --mode dropout`。
 
 现场手持预览使用 `./scripts/nav_test_indoor3_1.sh --preview`，实飞入口为 `./scripts/nav_test_indoor3_1.sh`。两者都需要板端已归档的飞扫图 `20261114_101654_indoor_fly_raw_000001` 及匹配的 `prior_grid.bin`。任务复用 test3 的左下、左上、右上、右下四点，每点稳住 1 秒，采样 2 秒。任务目录中的 `apriltag_observations.csv` 按观察点和 ID 记录时间戳、帧数、同步位姿及照片。结束后右下悬停，飞手接管降落。
-
-### 同架次双相机 test3_2
-
-在板端运行 `"$ORANGE_ROOT"/scripts/nav_test_indoor3_2.sh`，手持预览加 `--preview`。沿用上述四点、原图拍照与每点 2 秒观察窗口。上方 OV13855 用 1280×960、15 Hz 检测，下方 OV9281 用 USB MJPEG 1280×800、30 Hz 和对应内参。两路均检测 tag36h11。
-
-`apriltag_observations.csv` 每行对应一个点位、一台相机和一个 ID。按 `camera`、`waypoint`、`id` 对照，用 `seen_frames / window_frames` 比较各自的命中率。每点各保存一张原始灰度 PNG，包括零命中点。上相机示例为 `01_左下.png`（4224×3136），下相机为 `01_左下_ov9281.png`（1280×800）。以下相机在同窗内最接近上相机图像时间戳的一帧配对。`photo_file` 和 `photo_stamp_ns` 对应本行相机。JSON 的 `legs[].photos` 记录双方的文件、时间戳和坐标系，`photo_delta_ms` 为两个消息时间戳差的绝对值（毫秒）。任务 JSON 的 `legs[].observation.cameras` 也记录零命中点的帧数、ID 和最大帧间隔，`coverage` 给出各自的 0–5 覆盖情况。任何一路在窗口内出现超过 0.5 秒的间隙，都保存窗口统计并沿用任务断流处理。
 
 ### test3_3 · OV13855 锁定 Tag 1 与扫码
 
@@ -515,16 +509,6 @@ test5 的 EGO 三维规划上限为 0.40 m/s、0.40 m/s²，执行器和网关�
 通道 6 录制 `test_indoor5_*.bag`。任务 JSON 含每张观测的角点与拟合误差、各批次的候选高度和访问顺序、到达航段、实际 QR 正文，以及 `tag_counts` 的发现、通过预检、到达、读对数量。普通未读到会继续下一张；飞手切出 OFFBOARD 后结束本圈。
 
 在私有 master 上，`scripts/nav_test/tests/run_indoor4_isolated.sh --indoor5` 验证六签任务与实发 action，`scripts/nav_test/tests/run_indoor5_replay.sh <历史实验目录> <回放输出目录>` 可复核 11 月 20 日 16:49 室内 test4 的四张照片和三张扫码命中原图。
-
-## 室内 test3_5 四点减振对照
-
-在板端工作空间根目录运行 `./scripts/nav_test_indoor3_5.sh --damper-deg 20`。手持预览加 `--preview`。网页选择“室内 test3_5 · 四点减振对照”也可填写硬度；留空记录为“未标注”。等室内重定位、相机和录像器就绪，起飞前拨下 Channel 6。人工起飞悬停后切 OFFBOARD，依次经过左下、左上、右上、右下，右下保持，由飞手接管、落地上锁，再关 Channel 6、等封存、收尾。一趟的实际时长由航线执行和遥控录制区间决定。
-
-沿用 `indoor3_route.yaml` 的四点、航向和限高，任务规划速度和加速度各为 0.40，单位分别为 m/s 和 m/s²。全程写 1280×960、15 fps 无损灰度 MKV、逐帧时间戳和定位 bag。每段按导航里程计源时间跟踪末次持续进入半径 0.15 m 的时刻 t0，确认停稳后保留该次进入的采样。t0 后 2、3、4 秒各选一张最接近的 4224×3136 原图；100 ms 内无有效帧标缺失。各点目标、确认时间、离开时间、照片及实测里程计写入目标记录；第四点的接管以 bag 中 OFFBOARD 切出为准。提前关通道或重开会分段保存，未配对的照片有空帧号。
-
-按正常 `import-flight-experiment --list --date YYYY-MM-DD` 和 `--run YYYY-MM-DD/实验ID` 导入。在装有 Python 3、OpenCV contrib、NumPy 和 FFmpeg 的电脑上运行 `python3 tools/score_indoor3_5.py "$RUN" "$OUT"`，其中 RUN 为含 manifest.json 的归档目录，OUT 为分析目录。输出逐帧目标与光流 CSV、12 张原图的独立结果、原速回放和中文报告。同一 OpenCV 字典和解码器用于各硬度。纸边测量定位于左纸边及顶部胶带，背景对比度不足时缺测；保留检测帧，短时漏检最多按光流追踪 0.25 秒，另在整帧尝试读出正确 QR。刹停为 [t0, t0+1.5 s)，稳态为 [t0+1.5 s, t0+5 s)。分母包含未检出预期标签的有效帧，分别列出缺录、里程计超差与无法估计的余振。连续三帧的横竖边缘宽度和光流抖动均恢复至该点稳态 P95 内，才报告恢复时间。
-
-隔离地面验收使用 `scripts/nav_test/tests/run_indoor3_1_isolated.sh "$NEW_EVIDENCE_DIR" --mode damper_ground`，须占用空闲的真实 OV13855；使用单独 master、模拟 RC 和无飞控输出的网关。结果清单保留“地面相机+模拟航线”标记。合成相机测试可选 `damper` 或 `damper_stop`。
 
 ## 室内 test6 自动起降巡检
 

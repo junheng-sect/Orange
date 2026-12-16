@@ -4,7 +4,7 @@
 
 相机读码：用 AprilTag 位姿框出标签区域，在 OV13855 全分辨率（4224×3136）图像上解 QR / DataMatrix / Code128。
 全分辨率图只在读码时订阅（相机主通路 `/ov13855_full/image_raw`），tag 位姿来自自通路 1280×960，见 `ov13855_cam` README。
-提供 `~decode` 服务，平时由 `barcode_rc_trigger`（拨 CH9 手动读）或 `barcode_arrival_trigger`（到位自动读）调用。
+任务通过 `~decode` 服务触发读码。独立调试可以使用 `trigger_decode`。
 ROS 接口全集、读码流程、与 Drone-Vision 原实现的差异见 [DETAILS.md](DETAILS.md)。
 
 ## 快速开始
@@ -13,7 +13,6 @@ ROS 接口全集、读码流程、与 Drone-Vision 原实现的差异见 [DETAIL
 
 | 场景 | 命令 |
 | --- | --- |
-| 拨 CH9 手动读码（最常用） | `roslaunch barcode_rc_trigger manual_read.launch camera:=true`，见 `barcode_rc_trigger` README |
 | 地面单独测：相机 + AprilTag + 读码一起起 | `roslaunch barcode_reader_camera bringup.launch` |
 | 相机和 AprilTag 已在跑，只加读码节点 | `roslaunch barcode_reader_camera barcode_reader_camera.launch` |
 | 命令行触发一次读码 | `rosrun barcode_reader_camera trigger_decode` |
@@ -42,8 +41,6 @@ roslaunch --ros-args barcode_reader_camera barcode_reader_camera.launch
 | `save_retry_frames` | 2 | 每次最多存几张重试帧原图，`-1` 全存（只有 `barcode_reader_camera.launch` 有） |
 | `log_attempts` | `true` | `true` 每次读码在 `attempts.csv` 记一行 / `false`（只有 `barcode_reader_camera.launch` 有） |
 | `camera_config` / `vision_config` | 各包默认 YAML | 相机、AprilTag 参数文件（只有 `bringup.launch` 有） |
-
-`manual_read.launch`、`auto_read.launch` 只透传其中的 `layout`、`save_frames`、`save_dir`。
 
 ## 标签版式
 
@@ -86,7 +83,6 @@ roslaunch --ros-args barcode_reader_camera barcode_reader_camera.launch
 ```
 ~/test_data/barcode/20261013_150000_qr_top_tag_bottom/
   attempts.csv                       # 默认就有：每次读码一行
-  rc_read.csv                        # 用 manual_read 拨杆时才有：每次拨杆一行（tag 位置 + 结果），见 barcode_rc_trigger
   20261013_150012_345_ok/            # 重试命中或保存原图时建立
   20261013_150015_901_decode_fail/
 ```
@@ -135,7 +131,7 @@ rosrun barcode_reader_camera decode_image 图片.jpg --annotate /tmp/out.jpg
 ## 注意
 
 - 标签上没有的码制要在版式的 `formats` 里关掉：启用但要求 0 个的码制永远不算读齐，每次都会重试满 2 s 并返回 `partial`。
-- 分开启动（`ov13855_marker_tracking.launch` + `auto_read.launch`）时两边的 `layout` 要一致；
+- 分开启动 `ov13855_marker_tracking.launch` 和 `barcode_reader_camera.launch` 时，确保两边的 `layout` 一致。
   tag 边长不一致时读码节点每 10 s 警告一次，位置也不准。
 - `trigger_decode` 在链路没就绪（`no_image` / `no_camera_info` / `no_tag`）时每 0.5 s 重试，直到 `--timeout`（默认 5 s）。
 

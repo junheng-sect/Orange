@@ -113,7 +113,7 @@ class BarcodeReaderCameraNode {
   }
 
   // A session records in <save_dir>/<start time>_<layout>/, created
-  // with the first decode; ~decode returns it as session_dir so barcode_rc_trigger writes there too.
+  // with the first decode; ~decode returns it as session_dir.
   // ~save_frames off/failed/all: per-attempt directory with frame, retries, pose, intrinsics, log.
   // ~save_retry_frames: retry images kept per attempt besides the one that read the code and the
   // last one (<0 = all); every retry frame's stamp and pose is recorded either way.
@@ -366,7 +366,7 @@ class BarcodeReaderCameraNode {
       }
     }
     // The result refers to the frame that produced the last new code: a retry frame when retries read it.
-    // Its stamp lets callers look up the pose of that frame (barcode_rc_trigger tag.source=img).
+    // Its stamp lets callers look up the pose of that frame.
     const int result_index = out.result_frame;
     const bool from_retry = result_index > 0 && result_index <= (int)retries.size();
     result.header.stamp = from_retry ? retry_stamps[result_index - 1] : frame.stamp;

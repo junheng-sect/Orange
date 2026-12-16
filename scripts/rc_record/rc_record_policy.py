@@ -1,11 +1,10 @@
 """RC 开关触发录包的纯策略（不依赖 ROS、不做 IO）。
 
-设计参照板端 orange 工作空间里 vz_step_control 的 offboard_bag_recorder：
 把「何时可以开包 / 何时该关包 / 记录器是否健康」的决策从 rospy 节点里拆出来，
 这样策略可以用脚本化的假时钟确定性地跑测试。
 
-与本项目那份实现的差异：
-  * 触发源是 RC 通道电平（AUX 开关），不是 OFFBOARD 上升沿；
+录包策略
+  * 使用 RC 通道电平（AUX 开关）触发。
   * 增加「去抖（confirm_samples）」与「松手后保留一段尾巴（release_tail_s）」；
   * 与飞控 ulog 的配对判据同向：PX4 logger 在 SDLOG_MODE=3 下用
     manual_control_setpoint.aux1 > 0.3 决定是否记录，而 aux1 由 PWM 归一化

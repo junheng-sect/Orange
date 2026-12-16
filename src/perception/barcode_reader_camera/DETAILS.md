@@ -22,8 +22,7 @@
 - `~decode`（`DecodeBarcodes.srv`）：解码最新一帧，没读齐时换新帧重试。返回 `success / partial / error / elapsed_s /
   used_tag_roi / report / codes[] / header`（`header` 为结果所在那一帧的时间戳和坐标系：重试帧读出时是那一帧，否则是第一帧；
   与 `~result` 相同；没取到图像时为空），每个码是 `Barcode.msg`：`format, code, raw_hex, symbology_id, center_x/y, corners, source`，
-  角点是该帧的像素坐标。`session_dir` 是本次运行的记录文件夹（没开记录时为空），`barcode_rc_trigger` 据此把
-  `rc_read.csv` 写进同一个文件夹。
+  角点是该帧的像素坐标。`session_dir` 是本次运行的记录文件夹，未开启记录时为空。
 - `~cancel`（`std_srvs/Trigger`）：中止正在进行的解码，`~decode` 返回 `cancelled`；空闲时 `success=false`。
 - `~result`（`BarcodeArray.msg`）：每次 `~decode` 结束都发布；监看时额外发送各帧的结构化结果。
 - 日志级别：成功以及 `decode_fail`、`partial` 打 INFO（定位到了但没读出，是正常结果）；`no_image`、`no_tag` 等链路问题打 WARN。
@@ -60,7 +59,7 @@
 - 依据：2026-10-11 实飞读码失败几乎都是运动模糊（曝光约 30 ms 内机体晃动），模糊一阵一阵出现，换帧最有效。原实现的重试
   是把整帧缩到 512 扫两次（`RT-2d-small`），实飞 18 次失败一次也没读出；全图金字塔和去畸变每帧 100 ms 以上，实飞也从未读出。
   用实飞记录回放（每次只有主帧和 2 张重试帧）：36 次中成功从 16 次升到 25 次，救回的约 0.3 s 内读出。
-- 读不出时 `~decode` 要等满 `timeout_ms` 才返回；`barcode_rc_trigger` 在这期间再拨杆会被忽略。
+- 读不出时 `~decode` 要等满 `timeout_ms` 才返回。
 - 全分辨率下第一帧整条链路（读不出时）约 0.68 s，2560×1440 时约 0.24 s（2026-10-14 用 34 个历史读码帧放大到 4224×3136 离线测）；
   多出的主要是整图金字塔的 FULL 层和整图去畸变，标签 ROI 策略几乎不变，第一帧就读出的仍是 11~22 ms。
   这部分占用 2 s 重试预算，留给换帧重试的时间相应变少。

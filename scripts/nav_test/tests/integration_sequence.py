@@ -30,7 +30,7 @@ from traj_utils.msg import Bspline
 from traj_utils.srv import CheckTrajectory
 from drone_navigation.core import rz, wrap
 from drone_navigation.msg import ExecuteRouteAction, ExecuteRouteGoal, NavigationCommand
-from drone_navigation.ros_common import path_of
+from drone_navigation.ros_common import path_of, status
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nav_sequence import SequenceRunner
@@ -94,8 +94,8 @@ class Fixture:
             est=EstimatorStatus();est.header.stamp=now
             for key in ('attitude_status_flag','velocity_horiz_status_flag','velocity_vert_status_flag','pos_horiz_rel_status_flag','pos_vert_abs_status_flag'):setattr(est,key,True)
             self.pubs['/mavros/estimator_status'].publish(est)
-            for topic,data in (('/drone_nav/input_status',dict(state='READY')),
-                               ('/drone_reloc/status',dict(state='LOCALIZED',valid=True)),
+            status(self.pubs['/drone_nav/input_status'], 'READY')
+            for topic,data in (('/drone_reloc/status',dict(state='LOCALIZED',valid=True)),
                                ('/drone_reloc/result',dict(confirmed=True,map='synthetic'))):
                 self.pubs[topic].publish(String(json.dumps(data)))
             tr=TransformStamped();tr.header=Header(stamp=now,frame_id='drone_map');tr.child_frame_id='drone_odom'
