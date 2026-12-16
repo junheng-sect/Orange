@@ -34,36 +34,22 @@ roslaunch drone_relocalization relocalize.launch map_dir:=$HOME/test_data/mappin
 ```
 
 两个终端使用同一套 ROS 网络环境；已有自定义值时沿用原值，程序不会覆盖 `ROS_MASTER_URI`、`ROS_IP`、`ROS_HOSTNAME`。
-不设 `ROS_IP` 时节点按主机名通告，本机 RViz 能列出话题但收不到数据。
+不设 `ROS_IP` 时节点按主机名通告，主机名无法解析的订阅端可能列得出话题但收不到数据。
 
 双确认成功时终端打印一行 `定位成功，当前位置（地图系，原点=建图起点的雷达 IMU）：x=… y=… z=… m，航向 …°，离地图地面 … m`，
 和 `/drone_reloc/pose` 同一条变换链（取最新一帧里程计）：位置是雷达 IMU，航向是机体（drone_base）航向。
 雷达相对机体约有 1.6° 安装偏航，所以按建图时的姿势放回起点，航向约 −1.4°（10-21 回放），不是 0°。之后的位置看 `/drone_reloc/pose`。
 launch 起重定位节点，默认带上 `car_bridge`（`car:=false` 关闭），把车位姿和统一 map 接进板端真实 TF，见 [car_bridge](../car_bridge/README.md)。
-板端不跑任何显示节点，也不再带 RViz 配置；RViz 只在本机看（见下节）。
 
-## RViz 对照显示（本机）
+## 网页对照显示
 
-本机（Orange 仓库根目录）：
+打开[仓库监控](../../../tools/warehouse_monitor/README.md)的实时态势页，选择与板端一致的地图版本。
+定位、TF 和数据时效检查通过后，网页叠加无人机位姿和轨迹。实时点云来自 `/drone_nav/cloud`，需要对应发布者在线。
+仅启动重定位时，可通过 `/drone_reloc/status` 和 `/drone_reloc/pose` 核对结果。
 
-```bash
-./scripts/run_rviz.sh --reloc
-```
-
-显示全在本机 docker 里：RViz 加显示辅助节点 `reloc_display`（`docker/ros-noetic-rviz/local_view`），二维车图、标签和状态文字都在本机生成；
-板端只提供真实 TF 和 `/drone_reloc/*`、`/car/status`。Fixed Frame 是 `map`，三组 0.3 m 坐标轴（红 x、绿 y、蓝 z）都是真实帧：
-- `map`（青色 `map (0,0,0)` 标签）：统一 map，原点是车 App 的「充电桩」点，x 是车插在桩上时的车头方向（从桩指向房间里），y 朝左，地面 z=0。
-- `car_base`（橙色标签）：车体，`/tracked_pose` 的位置和航向，离地 0.2 m（车激光高度）。车不在线或换了地图时，红色提示挂在 map 上方。
-  车的位姿由车端 Cartographer 纯定位给出。
-- `drone_base`（紫色标签，上方有状态文字）：无人机机体，在 map 里的位姿是一次重定位得到的固定 `drone_map←drone_odom`
-  乘上 FAST-LIO 里程计，锁定后不再对地图修正，FAST-LIO 漂多少就差多少。
-
-彩色是先验地图 `/drone_reloc/map`（`drone_map` 系，按高度着色），白色是 FAST-LIO 实时点云 `/cloud_registered`。
-定位成功前 `drone_map→drone_odom` 还不存在，三维里只有 map、车和先验地图，无人机和实时点云等定位成功后才出现，状态文字挂在 map 上方。
-
-窗口布局：左栏是 Displays、Views 和摄像头预览 `OV13855 Preview`（同 `fastlio_mid360s.rviz`，相机节点没跑时显示 No Image）；
-右侧上面三维，下面是二维车图 `Car map`：按车 App 的画法（车图 x 朝右、y 朝上，map 的 x 正好朝上），画 map 坐标轴、车身框（650×550 mm）和车头、
-定位有效时的无人机位置与离地高度，顶部一行是车定位分数和无人机状态。车的栅格图由本机直接从车端 rosbridge 取（只订阅 `/map`）。
+- `map` 原点为车 App 的充电桩点，x 沿车在桩上时的车头方向，y 朝左，地面 z=0。
+- `car_base` 使用车端 Cartographer 的 `/tracked_pose` 位置和航向，车激光高度为 0.2 m。
+- `drone_base` 在统一地图中的位姿由一次性重定位得到的 `drone_map←drone_odom`、FAST-LIO 里程计及相应的坐标变换确定。锁定后不再对地图修正，FAST-LIO 漂移会保留。
 
 同等 rosrun 入口：
 

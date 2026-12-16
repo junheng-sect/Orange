@@ -39,7 +39,7 @@ LOG_DIR="$WS/logs/handheld"
 LOCK_FILE="/tmp/mid360s_fusion.lock"
 
 # ROS 核心用板内固定地址（ros0，master 走 127.0.0.1），不依赖 Wi-Fi；
-# WIFI_IP 只用于提示本机 RViz 怎么连，没连 Wi-Fi 为空
+# WIFI_IP 只用于提示板端远程访问地址，没连 Wi-Fi 为空
 source "$DIR/ros_net.sh" || exit 1
 # 常驻 roscore / MAVROS 的服务名和 mavros_pid / resident_proc
 source "$DIR/resident/resident.sh"
@@ -342,9 +342,9 @@ fi
 if [ "$NET_CHECK" -eq 1 ]; then
   ok "ROS 核心地址 $ROS_IP（板内固定，master 走 127.0.0.1）"
   if [ -n "$WIFI_IP" ]; then
-    ok "板端 Wi-Fi IP $WIFI_IP（本机 RViz 经它访问 $ROS_IP）"
+    ok "板端 Wi-Fi IP $WIFI_IP（板内 ROS 地址 $ROS_IP）"
   else
-    warn "Wi-Fi 未连接：核心照常运行，只是本机 RViz / ssh 暂时连不上"
+    warn "Wi-Fi 未连接：核心照常运行，只是网页监控 / SSH 暂时连不上"
   fi
   read -r LIDAR_IFACE_IP LIDAR_IP < <(python3 -m drone_mapping.lidar_config "$WS") || exit 1
   if ! ip -4 addr show 2>/dev/null | grep -qw "$LIDAR_IFACE_IP"; then

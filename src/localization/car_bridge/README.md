@@ -3,7 +3,7 @@
 在当前 Orange 检出中执行 `export ORANGE_ROOT="$(git rev-parse --show-toplevel)"`，下文命令以此定位仓库。
 
 把 M65 小车的位姿接进板端 TF 树。只读车端 rosbridge（`${CAR_HOST}:9090`），**不给车发任何指令**。
-板端只做这一件事；二维车图、标签这类显示都在本地 docker RViz（`docker/ros-noetic-rviz`，`run_rviz.sh --reloc`）。
+在[仓库监控](../../../tools/warehouse_monitor/README.md)的实时态势页查看车机位姿，在小车控制台查看二维车图。
 
 ```bash
 roslaunch car_bridge car_bridge.launch          # 单独起

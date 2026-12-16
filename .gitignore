@@ -18,11 +18,6 @@ AGENTS.local.md
 *.bak-*
 *.codex-backup-*
 
-# Local EGO RViz data
-tools/ego_rviz/home/
-tools/ego_rviz/runtime/
-tools/ego_rviz/maps/
-
 # MID-360S local dependency builds, experiment output and private lidar settings
 /.deps/
 /test_artifacts/
@@ -31,8 +26,6 @@ tools/ego_rviz/maps/
 *.pcd
 *.log
 /src/drivers/livox_ros_driver2/config/MID360s_config.local.json
-/docker/ros-noetic-rviz/local.mac.env
-/docker/ros-noetic-rviz/.image.mac.env
 
 # Browser-visible car rosbridge endpoints for this installation
 /tools/car_web/config.local.js

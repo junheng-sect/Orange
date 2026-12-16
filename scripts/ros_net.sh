@@ -2,7 +2,7 @@
 # source 本文件：板端 ROS 核心环境，不跟随 Wi-Fi。
 # ROS_IP 用常驻 dummy 网卡 ros0 上的固定地址（NetworkManager 连接 ros-core，开机自动建立），
 # ROS_MASTER_URI 走 127.0.0.1：Wi-Fi 没连、断开、换网、地址被收回，板端节点之间的连接都不受影响。
-# 本机 RViz 经到 ${ORANGE_ROS_MASTER_IP}/32 的路由访问（下一跳是板端当前 Wi-Fi 地址），换网只影响远程连接。
+# 网页监控通过 SSH 隧道取板端遥测，换网只影响远程连接。
 # 地址不在时返回 1，ROS_IP / ROS_MASTER_URI 不动。ROS_NET_WIFI_IP 是 wlan0 当前地址（没连为空），只用于提示。
 # 手动起节点前：source ./scripts/ros_net.sh
 ROS_CORE_IP="${ORANGE_ROS_MASTER_IP:-}"

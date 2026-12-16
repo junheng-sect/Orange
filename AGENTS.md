@@ -6,7 +6,7 @@
 ## 多端角色与平台分工
 
 - **板端（Orange Pi 5 Max）**：RK3588，Ubuntu 20.04.6 LTS，ROS Noetic（`desktop-full`）+ `catkin-tools`（`/opt/ros/noetic`），工作空间 `~/catkin_ws`。唯一的实机算法编译、录包、建图与飞行验证端；ROS 核心固定在 dummy 网卡 `ros0`。
-- **Ubuntu 开发机**：底层 RViz 调试（`tools/ego_rviz`）与 Docker / 原生 ROS 编译测试。
+- **Ubuntu 开发机**：网页监控、离线分析和 Docker 内的 Noetic 编译测试。
 - **macOS 开发机**：代码编辑、Git 协作、离线分析与 `tools/warehouse_monitor` 网页监控（通过 SSH 隧道连接板端，无需配置 ROS 主机路由）。
 
 ## 目录与构建约束
@@ -16,7 +16,7 @@
   - `src/localization/FAST_LIO` → `fast_lio`
   - `src/navigation/ego_swarm/plan_manage` → `ego_planner`
 - **构建与离线验收**：`scripts/build.sh` 先构建 `third_party/`（Livox-SDK2、GTSAM 4.0.3）到 `.deps/` 再执行 `catkin build`。Ubuntu 依赖镜像与干净编译、单测命令见 [Noetic 构建验收](docker/noetic-build/README.md)。
-- **EGO 维护**　实机规划位于 `src/navigation/ego_swarm/`，RViz 显示工具位于 [ego_rviz](tools/ego_rviz/README.md)。
+- **EGO 维护**　实机规划位于 `src/navigation/ego_swarm/`，地图、点云与轨迹显示见[仓库监控](tools/warehouse_monitor/README.md)。
 
 ## 入口与本机配置
 
@@ -25,7 +25,7 @@
 - **MID-360S 与网络参数**：
   - 将 `src/drivers/livox_ros_driver2/config/MID360s_config.json` 复制为同目录私有文件 `MID360s_config.local.json`，填写主机网口和雷达 IPv4 地址；也可用 `MID360S_LIVOX_CONFIG` 指定配置文件绝对路径。
   - 板端通过环境变量或本机 `.env` 中的 `ORANGE_ROS_MASTER_IP` 核对 `ros0` 固定地址；车端 rosbridge 默认 `spirit.local:9090`，可用 `CAR_HOST` 覆盖。
-- **单工具配置**　[car_web](tools/car_web/README.md)、[ego_rviz](tools/ego_rviz/README.md) 与 [ros-noetic-rviz](docker/ros-noetic-rviz/README.md) 的私有配置与数据目录约定见各自文档。
+- **单工具配置**　[car_web](tools/car_web/README.md) 与 [warehouse_monitor](tools/warehouse_monitor/README.md) 的私有配置与数据目录约定见各自文档。
 
 ## 门限与报错规范
 

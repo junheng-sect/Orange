@@ -81,7 +81,7 @@ source "$WS_SETUP"
 set -u
 
 # ROS 核心用板内固定地址（ros0，master 走 127.0.0.1），不依赖 Wi-Fi；地址不在时第 3 步报错。
-# WIFI_IP 只用于提示本机 RViz 怎么连，没连 Wi-Fi 为空
+# WIFI_IP 只用于提示板端远程访问地址，没连 Wi-Fi 为空
 if source "${SCRIPT_DIR}/ros_net.sh"; then CORE_NET_OK=1; else CORE_NET_OK=0; fi
 WIFI_IP="${ROS_NET_WIFI_IP}"
 # 运行期间冻结板端时钟，见文件头
@@ -151,9 +151,9 @@ else
     [[ $CHECK_ONLY -eq 1 ]] && echo "[PASS] ROS 核心地址正常 ($ROS_IP，master 走 127.0.0.1)"
 fi
 if [[ -z "$WIFI_IP" ]]; then
-    echo "[WARN] Wi-Fi 未连接：核心照常运行，只是本机 RViz / ssh 暂时连不上" >&2
+    echo "[WARN] Wi-Fi 未连接：核心照常运行，只是网页监控 / SSH 暂时连不上" >&2
 else
-    [[ $CHECK_ONLY -eq 1 ]] && echo "[PASS] 板端 Wi-Fi IP $WIFI_IP（本机 RViz 经它访问 $ROS_IP）"
+    [[ $CHECK_ONLY -eq 1 ]] && echo "[PASS] 板端 Wi-Fi IP $WIFI_IP（板内 ROS 地址 $ROS_IP）"
 fi
 
 read -r EXPECTED_LIDAR_NET_IP LIDAR_DEVICE_IP < <(python3 -m drone_mapping.lidar_config "$WS_DIR") || exit 1

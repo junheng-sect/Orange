@@ -358,31 +358,31 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
                 elif request.path == "/inspection":
                     key = parse_qs(request.query).get("key", [""])[0]
                     self.json_reply(inspection.read(key))
-                elif request.path == "/drone-status":
+                elif request.path in ("/drone-status", "/telemetry"):
                     if self.headers.get("Sec-Fetch-Site") not in (None, "none", "same-origin"):
                         self.send_error(403)
                         return
+                    status = request.path == "/drone-status"
                     if upstream is None:
-                        self.send_error(503)
-                        return
-                    if telemetry is not None:
-                        telemetry.watch()
-                    with HTTP.open(upstream + "/status", timeout=.8) as response:
-                        self.reply(response.read(), "application/json; charset=utf-8")
-                elif request.path == "/telemetry":
-                    if self.headers.get("Sec-Fetch-Site") not in (None, "none", "same-origin"):
-                        self.send_error(403)
-                        return
-                    if upstream is None:
-                        self.json_reply({"offline": True})
+                        if status:
+                            self.send_error(503)
+                        else:
+                            self.json_reply({"offline": True})
                         return
                     if telemetry is not None:
                         telemetry.watch()
                     sent = time.monotonic()
-                    with HTTP.open(upstream + "/telemetry?" + request.query, timeout=.8) as response:
-                        payload = response.read()
-                    record_stack_health(payload, sent)
-                    self.reply(payload, "application/json")
+                    path = "/status" if status else "/telemetry?" + request.query
+                    try:
+                        with HTTP.open(upstream + path, timeout=.8) as response:
+                            payload = response.read()
+                    except (ConnectionResetError, BrokenPipeError):
+                        # SSH may be listening before the board HTTP server has started.
+                        self.send_error(503)
+                        return
+                    if not status:
+                        record_stack_health(payload, sent)
+                    self.reply(payload, "application/json; charset=utf-8" if status else "application/json")
                 else:
                     self.send_error(404)
             except FileNotFoundError:

@@ -83,8 +83,12 @@ class StatusTests(unittest.TestCase):
             try:
                 with patch.object(desktop.HTTP, "open") as fetch:
                     fetch.return_value.__enter__.return_value.read.return_value = b'{"master":{"ok":true}}'
-                    for origin, status in (("cross-site", 403), ("same-origin", 503), ("same-origin", 200)):
-                        fetch.side_effect = URLError("tunnel offline") if status == 503 else None
+                    for origin, status, error in (
+                            ("cross-site", 403, None),
+                            ("same-origin", 503, URLError("tunnel offline")),
+                            ("same-origin", 503, ConnectionResetError()),
+                            ("same-origin", 200, None)):
+                        fetch.side_effect = error
                         conn = HTTPConnection("127.0.0.1", http.server_port, timeout=3)
                         try:
                             conn.request("GET", "/drone-status", headers={"Sec-Fetch-Site": origin})
@@ -95,8 +99,8 @@ class StatusTests(unittest.TestCase):
                                 self.assertTrue(json.loads(body)["master"]["ok"])
                         finally:
                             conn.close()
-                    self.assertEqual(telemetry.watch.call_count, 2)
-                    self.assertEqual([c.args[0] for c in fetch.call_args_list], [upstream + "/status"] * 2)
+                    self.assertEqual(telemetry.watch.call_count, 3)
+                    self.assertEqual([c.args[0] for c in fetch.call_args_list], [upstream + "/status"] * 3)
             finally:
                 http.shutdown()
                 worker.join()

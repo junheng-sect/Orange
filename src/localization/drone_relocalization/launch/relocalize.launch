@@ -1,6 +1,6 @@
 <launch>
   <!-- Board side: localization plus the car pose bridge; reuse existing driver/LIO/bridge.
-       No display nodes here: RViz and its helpers run on the laptop (docker/ros-noetic-rviz, the run_rviz.sh reloc view). -->
+       网页监控通过板端遥测读取定位结果。 -->
   <arg name="map_dir" default="$(env HOME)/test_data/mapping/20261021_110311_indoor"/>
   <arg name="config" default="$(find drone_relocalization)/config/indoor.yaml"/>
   <!-- Car pose into the real TF tree: map->drone_map, map->car_map->car_base (see car_bridge). -->

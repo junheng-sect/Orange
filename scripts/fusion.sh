@@ -26,7 +26,7 @@
 #
 # 目标：Wi-Fi 没连、断开、换网、重连都不让 FAST-LIO 停止、重启或重新初始化，飞控外部定位不因此中断。
 #   1. 网络：ROS 核心用板内固定地址（dummy 网卡 ros0，master 走 127.0.0.1，见 ros_net.sh），
-#      不跟随 Wi-Fi；本机 RViz 经到 ${ORANGE_ROS_MASTER_IP} 的路由访问，换网只影响远程连接。
+#      不跟随 Wi-Fi；网页通过 SSH 隧道读取板端遥测，换网只影响远程连接。
 #   2. 时钟：启动前最多等 60 s 让 chrony 对时，没外网就按板端本地时间继续（标 UTC 未同步、不给飞控校时）；
 #      核心起来前停掉 chronyd、收尾后再启动（clock_guard.sh），运行中系统时间不跳、不调速。
 #   3. 进程：roscore 和 MAVROS 是开机常驻的 systemd 服务（scripts/resident/，mid360s-roscore / mid360s-mavros），
@@ -815,7 +815,7 @@ if core_alive; then
   fi
   echo "  日志：$LOGFILE"
   echo "  核心 / 附属都在独立会话里，收尾只能靠本脚本；roscore / MAVROS 常驻，收尾不停"
-  echo "  本机 RViz：板内地址 $ROS_IP，经板端 Wi-Fi ${ROS_NET_WIFI_IP:-（未连接）} 转发"
+  echo "  板内 ROS 地址 $ROS_IP，网页监控经 SSH 连接板端，Wi-Fi ${ROS_NET_WIFI_IP:-（未连接）}"
   echo
   if [ "$DO_RECORD" -eq 1 ]; then
     cat <<'TIP'
