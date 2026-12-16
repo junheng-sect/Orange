@@ -92,6 +92,10 @@ class TestPlayback(unittest.TestCase):
         return self.request("/api/replay/data" + key)
 
     def test_local_document_and_origin(self):
+        with patch.object(desktop.HTTP, "open") as fetch:
+            self.request("/drone-status", status=503)
+            fetch.assert_not_called()
+            self.telemetry.watch.assert_not_called()
         html = self.request("/replay").decode()
         self.assertIn('/replay.js', html)
         for script in ("/winch.js", "/monitor.js", "/app.js", "/rosbridge.js"):

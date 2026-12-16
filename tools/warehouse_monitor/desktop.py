@@ -35,7 +35,6 @@ import archive_service
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_CACHE = Path.home() / ".cache/warehouse-monitor"
-RVIZ_MAPS = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "ego-swarm-rviz/maps"
 REMOTE_MONITOR = "./tools/warehouse_monitor/serve.sh"
 REMOTE_MAPS = "test_data/mapping"
 MAP_ID = re.compile(r"[A-Za-z0-9_-]{1,160}")
@@ -106,13 +105,7 @@ def sync_map(cache, host, map_id):
     folder = cache / "maps" / map_id
     folder.mkdir(parents=True, exist_ok=True)
     local = folder / "map_world.pcd"
-    rviz = RVIZ_MAPS / map_id / local.name
-    source = None
-    for path in (local, rviz):
-        if path.is_file() and fingerprint(path) == expected:
-            source = path
-            break
-    if source is None:
+    if not local.is_file() or fingerprint(local) != expected:
         remote = remote_path(f"{REMOTE_MAPS}/{map_id}/{local.name}")
         with temporary_path(folder) as temp:
             with temp.open("wb") as file:
@@ -120,8 +113,7 @@ def sync_map(cache, host, map_id):
             if fingerprint(temp) != expected:
                 raise ValueError("同步时板端地图发生变化，请重试")
             temp.replace(local)
-        source = local
-    metadata, points = display_map(source)
+    metadata, points = display_map(local)
     metadata["sha256"] = expected
     payload = pack_display(metadata, points)
     display = cache / "display"
@@ -133,15 +125,14 @@ def sync_map(cache, host, map_id):
         temp.write_text(json.dumps({"sha256": expected}) + "\n")
         temp.replace(display / f"{key}.json")
     count = sum(metadata["counts"].values())
-    print(f"{map_id} · {count:,} 显示点 · {source}", flush=True)
+    print(f"{map_id} · {count:,} 显示点 · {local}", flush=True)
 
 
 class Telemetry:
-    def __init__(self, host, local_port, board_port, stopped, board_status=False, remote_root=DEFAULT_ROOT):
+    def __init__(self, host, local_port, board_port, stopped, remote_root=DEFAULT_ROOT):
         self.remote_root = remote_root
         self.host, self.local_port, self.board_port = host, local_port, board_port
         self.stopped = stopped
-        self.board_status = board_status
         self.control_path = None
         self.lock = Lock()
         self.last_view = -float("inf")
@@ -161,7 +152,7 @@ class Telemetry:
                 self.stopped.wait(.25)
                 continue
             try:
-                with tunnel(self.host, self.local_port, self.board_port, self.board_status, self.remote_root,
+                with tunnel(self.host, self.local_port, self.board_port, self.remote_root,
                             self.control_path) as connection:
                     while self.wanted() and connection.poll() is None and not self.stopped.wait(.25):
                         pass
@@ -186,11 +177,11 @@ class Telemetry:
                 self.control_path = None
 
 
-def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=None, camera=None, scans=None, tether=None, stack=None):
+def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, scans=None, tether=None, stack=None):
     tether = tether or TetherConfig(cache, temporary_path)
     archive = archive_service.for_console(dispatch) if upstream else None
     replay = Replay(cache, archive_root(ROOT.parents[1] / ".env"))
-    inspection = Inspection(cache, RVIZ_MAPS, MAP_KEY, fingerprint, temporary_path)
+    inspection = Inspection(cache, MAP_KEY, fingerprint, temporary_path)
     tasks = dispatch.data if dispatch else catalog(ROOT, cache)
     health_lock = Lock()
     cached_health = {"at": 0.0, "data": None}
@@ -368,16 +359,15 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
                     key = parse_qs(request.query).get("key", [""])[0]
                     self.json_reply(inspection.read(key))
                 elif request.path == "/drone-status":
-                    status_url = upstream if board_status else "http://127.0.0.1:8091"
-                    if status_url is None:
+                    if self.headers.get("Sec-Fetch-Site") not in (None, "none", "same-origin"):
+                        self.send_error(403)
+                        return
+                    if upstream is None:
                         self.send_error(503)
                         return
-                    if board_status and telemetry is not None:
-                        if self.headers.get("Sec-Fetch-Site") not in (None, "none", "same-origin"):
-                            self.send_error(403)
-                            return
+                    if telemetry is not None:
                         telemetry.watch()
-                    with HTTP.open(status_url + "/status", timeout=.8) as response:
+                    with HTTP.open(upstream + "/status", timeout=.8) as response:
                         self.reply(response.read(), "application/json; charset=utf-8")
                 elif request.path == "/telemetry":
                     if self.headers.get("Sec-Fetch-Site") not in (None, "none", "same-origin"):
@@ -573,11 +563,9 @@ def serve(port, cache, upstream, telemetry=None, board_status=False, dispatch=No
 
 
 @contextmanager
-def tunnel(host, local_port, board_port, board_status=False, remote_root=DEFAULT_ROOT, control_path=None):
+def tunnel(host, local_port, board_port, remote_root=DEFAULT_ROOT, control_path=None):
     forward = f"127.0.0.1:{local_port}:127.0.0.1:{board_port}"
-    command = f"exec env PYTHONDONTWRITEBYTECODE=1 {REMOTE_MONITOR} --port {board_port} --telemetry-only --stop-on-stdin-close"
-    if board_status:
-        command += " --board-status"
+    command = f"exec env PYTHONDONTWRITEBYTECODE=1 {REMOTE_MONITOR} --port {board_port} --telemetry-only --stop-on-stdin-close --board-status"
     command = in_checkout(remote_root, command)
     master = ["-S", control_path, "-o", "ControlMaster=yes", "-o", "ControlPersist=no"] if control_path else []
     with subprocess.Popen([*SSH, *master, "-T", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=3",
@@ -610,8 +598,8 @@ def main():
     parser.add_argument("--board-port", type=int, default=8767 if sys.platform == "darwin" else 8765)
     parser.add_argument("--sync", metavar="MAP_ID", nargs="+")
     parser.add_argument("--offline", action="store_true", help="只打开本地地图、路线预览和录包回放")
-    parser.add_argument("--board-status", action="store_true", default=sys.platform == "darwin",
-                        help="从板端遥测隧道读取飞控状态（macOS 默认）")
+    parser.add_argument("--board-status", action="store_true",
+                        help="兼容旧命令，在线模式始终从板端遥测隧道读取飞控状态")
     parser.add_argument("--car-ws", action="append", help="小车 WebSocket 地址，可重复或以逗号分隔")
     parser.add_argument("--winch-host")
     parser.add_argument("--winch-port", type=int)
@@ -644,7 +632,7 @@ def main():
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGTERM, stop)
     upstream = None if args.offline else f"http://127.0.0.1:{args.tunnel_port}"
-    telemetry = None if args.offline else Telemetry(args.host, args.tunnel_port, args.board_port, stopped, args.board_status, remote_root)
+    telemetry = None if args.offline else Telemetry(args.host, args.tunnel_port, args.board_port, stopped, remote_root)
     dispatch = None if args.offline else Dispatch(catalog(ROOT, args.cache), args.cache, args.host, SSH, stopped, remote_root)
     stack = None if args.offline else StackManager(args.host, SSH, stopped, remote_root)
     camera = None if args.offline else Camera(SSH, args.host, stopped, remote_root)
@@ -655,7 +643,7 @@ def main():
     except (ValueError, OSError, SyntaxError) as exc:
         parser.error(str(exc))
     with (closing(scans) if scans else nullcontext()), serve(
-        args.port, args.cache, upstream, telemetry, args.board_status, dispatch, camera, scans, tether, stack=stack
+        args.port, args.cache, upstream, telemetry, dispatch, camera, scans, tether, stack=stack
     ) as http:
         with (telemetry.running(dispatch) if telemetry else nullcontext()), (
             dispatch.running() if dispatch else nullcontext()

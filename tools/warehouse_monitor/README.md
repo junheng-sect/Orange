@@ -64,13 +64,13 @@ ssh -o BatchMode=yes orange true
 
 打开 [Mac 的 127.0.0.1:8765](http://127.0.0.1:8765/)，保持启动终端打开，Ctrl+C 退出。同步的地图 ID 应与板端当前使用的地图目录一致。Mac 会单独保存地图缓存和巡检点。离线试用可运行 `./warehouse-monitor --offline`，此时无需连接 Orange Pi。
 
-Mac 直接通过 SSH 隧道读取飞控状态，默认板端环回端口 `8767`，与 Ubuntu 默认的 `8765` 分开。Mac 本机仍打开 `8765`。多台同系统电脑同时使用时，给每台分配不同的 `--board-port`。板端需有兼容的监控、任务、底座和绞盘授权脚本，以及 `docker/ros-noetic-rviz/local_view/scripts/drone_status.py`。
+Mac 和 Ubuntu 通过 SSH 遥测隧道读取飞控状态，默认板端环回端口分别为 `8767` 和 `8765`。两者本机均打开 `8765`。多台同系统电脑同时使用时，给每台分配不同的 `--board-port`。板端需有兼容的监控、任务、底座和绞盘授权脚本。飞控状态桥 [drone_status.py](drone_status.py) 与板端 `monitor.py` 一起发布。桌面入口仍接受 `--board-status`，在线模式默认启用。
 
 ## Ubuntu
 
-图形登录后打开 [本机 127.0.0.1:8765](http://127.0.0.1:8765/)。本机以 `warehouse-monitor.service` 常驻时，可用 `journalctl --user -u warehouse-monitor.service` 查日志。飞控状态沿用本机 `drone-status.service`。Linux 也可以用 `--board-status` 改从板端遥测隧道读取。
+图形登录后打开 [本机 127.0.0.1:8765](http://127.0.0.1:8765/)。本机以 `warehouse-monitor.service` 常驻时，可用 `journalctl --user -u warehouse-monitor.service` 查日志。无需本机 ROS 或 Docker。页面通过同源 `/drone-status` 读取板端 `/status`，隧道断开时显示状态桥不可用，恢复连接后自动刷新。
 
-三个实时视图共用飞控、底座、任务及小车状态。页面在前台时按需读取遥测。使用板端状态源时，飞控轮询也会维持 SSH 隧道。停止续租 15 秒后隧道关闭。定位、地图版本、TF 和时效检查通过后才会叠加无人机位姿和实时轨迹。
+三个实时视图共用飞控、底座、任务及小车状态。页面在前台时按需读取遥测，飞控轮询也会维持 SSH 隧道。停止续租 15 秒后隧道关闭。定位、地图版本、TF 和时效检查通过后才会叠加无人机位姿和实时轨迹。
 
 三维视图用左键拖动旋转、Shift + 左键拖动平移、滚轮缩放。
 
@@ -124,7 +124,7 @@ Mac 直接通过 SSH 隧道读取飞控状态，默认板端环回端口 `8767`�
 warehouse-monitor --sync 20261114_101654_indoor_fly_raw_000001
 ```
 
-参数是板端 `~/test_data/mapping` 下的地图目录名。已有对应的 `ego-rviz` 本机缓存时，工具校验 SHA-256 后直接复用。缺少匹配的 PCD 时，从板端同步一次。电脑端完成分层降采样，缓存放在 `~/.cache/warehouse-monitor`。同步后刷新网页即可加载新版本。
+参数是板端 `~/test_data/mapping` 下的地图目录名。电脑端将原图保存在 `~/.cache/warehouse-monitor/maps/<地图目录名>/map_world.pcd`，SHA-256 匹配时直接复用。缺少匹配的 PCD 时，从板端同步一次并校验，再分层降采样。旧版本若只有显示缓存，重新执行一次 `--sync` 即可补齐巡检预览所需的原图。同步后刷新网页即可加载新版本。
 
 - 白色机头箭头随姿态更新，优先读取 `/drone_nav/odom`。青色是监看期间的已飞轨迹。
 - 紫色是 `/drone_nav/cloud` 的显示采样。橙色是采样后的 EGO B 样条，支持普通目标与连续航段。

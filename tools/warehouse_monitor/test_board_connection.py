@@ -27,6 +27,7 @@ class BoardConnectionTests(unittest.TestCase):
                 args = launch.call_args.args[0]
                 self.assertIn("ControlMaster=yes", args)
                 self.assertIn("ControlPersist=no", args)
+                self.assertIn("--board-status", args[-1])
                 self.assertEqual(args[args.index("-S")+1], str(path))
             run.return_value = subprocess.CompletedProcess([], 0, "{}")
             for verb in ("status", "submit", "resolve_attach", "cancel", "stop"):
@@ -79,20 +80,25 @@ class BoardConnectionTests(unittest.TestCase):
             desktop.main()
             self.assertEqual(sync.call_args.args[1:], ('selected-board', 'sample'))
 
-    def test_macos_uses_its_own_board_tunnel_without_ubuntu(self):
+    def test_both_desktops_use_board_tunnel(self):
+        for platform, board_port, flags in (("linux", 8765, []), ("linux", 8765, ["--board-status"]),
+                                            ("darwin", 8767, [])):
+            with self.subTest(platform=platform, flags=flags):
+                self.check_tunnel(platform, board_port, flags)
+
+    def check_tunnel(self, platform, board_port, flags):
         # Exercise actual CLI defaults but stop before starting any service.
         class Configured(Exception):
             pass
-        with tempfile.TemporaryDirectory() as tmp, patch('sys.argv', ['warehouse-monitor', '--cache', tmp]), \
-                patch.object(desktop, 'sys', platform='darwin'), patch.object(desktop.signal, 'signal'), \
+        with tempfile.TemporaryDirectory() as tmp, patch('sys.argv', ['warehouse-monitor', '--cache', tmp, *flags]), \
+                patch.object(desktop, 'sys', platform=platform), patch.object(desktop.signal, 'signal'), \
                 patch.object(desktop, 'TetherConfig') as config, patch.object(desktop, 'serve', side_effect=Configured) as serve, \
                 patch.object(subprocess, 'Popen') as proc:
             with self.assertRaises(Configured):
                 desktop.main()
-            port, cache, upstream, telemetry, board_status, dispatch, camera, scans, tether = serve.call_args.args
+            port, cache, upstream, telemetry, dispatch, camera, scans, tether = serve.call_args.args
             self.assertEqual((port, upstream), (8765, 'http://127.0.0.1:8766'))
-            self.assertTrue(board_status and telemetry.board_status)
-            self.assertEqual(telemetry.board_port, 8767)
+            self.assertEqual(telemetry.board_port, board_port)
             self.assertIsNone(config.call_args.kwargs['car_web_port'])
             self.assertEqual(config.call_args.kwargs['board_host'], telemetry.host)
             self.assertTrue(all((dispatch, camera, scans, tether, serve.call_args.kwargs['stack'])))
@@ -118,16 +124,27 @@ class BoardConnectionTests(unittest.TestCase):
             pcd.write_bytes(b'synthetic map')
             cache = Path(tmp) / 'cache'
             with patch.dict(os.environ, HOME=str(home)), patch.object(desktop, 'SSH', ssh), \
-                    patch.object(desktop, 'RVIZ_MAPS', Path(tmp) / 'empty'), \
                     patch.object(desktop, 'display_map', return_value=({'counts': {}}, b'')):
                 desktop.sync_map(cache, 'orange', 'example')
-                self.assertEqual((cache / 'maps/example/map_world.pcd').read_bytes(), pcd.read_bytes())
+                cached = cache / 'maps/example/map_world.pcd'
+                self.assertEqual(cached.read_bytes(), pcd.read_bytes())
+                identity = desktop.read_identity('orange', 'example')
+                with patch.object(desktop, 'read_identity', return_value=identity), \
+                        patch.object(subprocess, 'run') as transfer:
+                    desktop.sync_map(cache, 'orange', 'example')
+                    transfer.assert_not_called()
+                    cached.write_bytes(b'local mismatch')
+                    with self.assertRaisesRegex(ValueError, '同步时板端地图发生变化'):
+                        desktop.sync_map(cache, 'orange', 'example')
+                    self.assertEqual(cached.read_bytes(), b'local mismatch')
+                desktop.sync_map(cache, 'orange', 'example')
+                self.assertEqual(cached.read_bytes(), pcd.read_bytes())
                 for root in ('~/' + workspace.name, workspace.name, str(workspace)):
                     with self.subTest(root=root):
                         dispatch = Dispatch({}, cache, 'orange', ssh, Event(), root)
                         body = {'map': "Shelf A's"}
                         self.assertEqual(dispatch.remote('status', body), ['status', body])
-                        with desktop.tunnel('orange', 8766, 8767, True, root) as process:
+                        with desktop.tunnel('orange', 8766, 8767, remote_root=root) as process:
                             self.assertEqual(process.wait(timeout=4), 0)
                         self.assertIn('--board-status', (workspace / 'called').read_text().splitlines())
                         # Replace just the ROS payload; exercise Camera's real SSH argv and remote cd.

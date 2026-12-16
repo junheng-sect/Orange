@@ -198,9 +198,8 @@ def preview(grid, points, cruise):
 
 
 class Inspection:
-    def __init__(self, cache, rviz_maps, map_key, fingerprint, temporary_path):
+    def __init__(self, cache, map_key, fingerprint, temporary_path):
         self.cache = cache
-        self.rviz_maps = rviz_maps
         self.map_key = map_key
         self.fingerprint = fingerprint
         self.temporary_path = temporary_path
@@ -266,10 +265,8 @@ class Inspection:
                 raise ValueError("缺少原始 PCD 的版本校验，请先重新同步该地图")
             manifest = json.loads(display.with_suffix(".json").read_text())
             map_id = self.map_key.fullmatch(key)[1]
-            candidates = (self.cache / "maps" / map_id / "map_world.pcd",
-                          self.rviz_maps / map_id / "map_world.pcd")
-            path = next((p for p in candidates if p.is_file() and self.fingerprint(p) == manifest["sha256"]), None)
-            if path is None:
+            path = self.cache / "maps" / map_id / "map_world.pcd"
+            if not path.is_file() or self.fingerprint(path) != manifest["sha256"]:
                 raise ValueError("本机原始 PCD 与地图版本不符，请重新同步")
             cloud = read_pcd(path)
             if self.fingerprint(path) != manifest["sha256"]:

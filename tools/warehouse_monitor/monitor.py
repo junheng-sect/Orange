@@ -4,7 +4,6 @@ import argparse
 import base64
 from collections import OrderedDict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import importlib.util
 import json
 import math
 import os
@@ -836,13 +835,9 @@ class Monitor:
 
 
 def start_status_bridge():
-    # Reuse the same checks as the Ubuntu status service in this ROS process.
-    source = Path(__file__).resolve().parents[2] / "docker/ros-noetic-rviz/local_view/scripts/drone_status.py"
     try:
-        spec = importlib.util.spec_from_file_location("warehouse_drone_status", source)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        bridge = module.Bridge(os.environ.get("ROS_MASTER_URI", "http://127.0.0.1:11311"))
+        from drone_status import Bridge
+        bridge = Bridge(os.environ.get("ROS_MASTER_URI", "http://127.0.0.1:11311"))
         bridge.run_id = rospy.get_param("/run_id", None)
         bridge.subscribe()
         threading.Thread(target=bridge.poll_loop, daemon=True).start()
