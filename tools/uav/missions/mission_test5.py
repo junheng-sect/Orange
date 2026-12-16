@@ -544,7 +544,7 @@ def run_test5(mapping, site, launch, check, banner, mode):
         else:
             raise RuntimeError('UAV 或小车遥测未就绪')
         pubs = dict(rosgraph.Master('/test5_session').getSystemState()[0])
-        require(pubs.get('/mavros/setpoint_raw/local') == ['/uav_simple'], '飞控输出不独占', '0404')
+        require(pubs.get('/mavros/setpoint_raw/local') == ['/uav'], '飞控输出不独占', '0404')
         uav.watch = mission.sample
         mission.execute()
     except BaseException as exc:

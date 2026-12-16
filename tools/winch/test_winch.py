@@ -5,8 +5,8 @@ from queue import Queue
 from threading import Event
 from unittest.mock import MagicMock, patch
 import yaml
-from tools.winch_simple.control import Controller, endpoint, pose_remaining
-from tools.winch_simple.tcp_sender import Sender, tcp_options
+from tools.winch.control import Controller, endpoint, pose_remaining
+from tools.winch.tcp_sender import Sender, tcp_options
 
 CFG = yaml.safe_load(Path(__file__).with_name("winch.yaml").read_text())
 LOW, MID, HIGH = ("LOW", 0), ("MID", 130), ("HIGH", 140)

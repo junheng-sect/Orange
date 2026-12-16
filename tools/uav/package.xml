@@ -1,5 +1,5 @@
 <package format="2">
-  <name>uav_simple</name>
+  <name>uav</name>
   <version>0.1.0</version>
   <description>Independent preview-first UAV control and inspection scripts</description>
   <maintainer email="junhengsect+1647307223@qq.com">zjh</maintainer>

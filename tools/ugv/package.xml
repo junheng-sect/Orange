@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <package format="2">
-  <name>ugv_pnc</name>
+  <name>ugv</name>
   <version>0.1.0</version>
   <description>M65 local goal and path tracking with planar laser stopping.</description>
   <maintainer email="orange@example.com">orange</maintainer>

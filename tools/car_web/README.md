@@ -30,7 +30,7 @@ tools/car_web/serve.sh [端口] [--host 监听地址] [--winch-host 主机] [--w
 
 ## 系留绕线器
 
-独立小车页由电脑直连绕线器 TCP，板端关机也能点动。**同一时间只用一个发送端**。如果在运行 `winch_simple`，先将 `/winch/mode` 切到 `OFF`，核对已写零后再点动。旧联飞底座和空地控制台仍走旧协议，不要同时使用。
+独立小车页由电脑直连绕线器 TCP，板端关机也能点动。**同一时间只用一个发送端**。如果在运行 `winch`，先将 `/winch/mode` 切到 `OFF`，核对已写零后再点动。旧联飞底座和空地控制台仍走旧协议，不要同时使用。
 
 1. 打开 [独立小车页](http://localhost:8080/)，点「探测」核对设备地址和 TCP 状态。选择预设档位，或用滑块和输入框指定 0～500 的整数。选择档位不会直接发送。
 2. 按住「按住发送」，也可以聚焦后按住空格或 Enter。按下立即发送，按住时每 200 ms 续发。松手、切到后台或失焦时发零。「急停归零」只操作绕线器，行车控制中的「紧急停止」只操作小车。
@@ -49,7 +49,7 @@ tools/car_web/serve.sh [端口] [--host 监听地址] [--winch-host 主机] [--w
 2. 在运行控制台的电脑上创建 `tools/car_web/winch.local.json`，将 `host` 填为保留的地址，`port` 填为控制板的 TCP 端口。这个文件已由 Git 忽略。如果启动服务时指定了 `--winch-host` 或 `WINCH_HOST`，需要同步更新该设置。
 3. 重启网页服务，点击绕线器面板的「探测」。也可以请求 `/api/winch/status?probe=1`，核对返回的 `host`、`port` 和 `online`。探测只做 TCP 握手。
 
-独立板端节点从 [winch.yaml](../winch_simple/winch.yaml) 读取 `host` 和 `port`。启用前核对板端地址和电脑直连的设备地址。
+独立板端节点从 [winch.yaml](../winch/winch.yaml) 读取 `host` 和 `port`。启用前核对板端地址和电脑直连的设备地址。
 
 ## rosbridge 端点配置
 

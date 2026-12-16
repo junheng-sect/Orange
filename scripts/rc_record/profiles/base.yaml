@@ -63,7 +63,7 @@ topics:
   /tether_test6/status: {type: std_msgs/String, record: true, label: 跑道任务阶段, hz: 2.0}
   /tether_test7/status: {type: std_msgs/String, record: true, label: 双站扫码与转场, hz: 2.0}
   /tracked_pose: {type: geometry_msgs/PoseStamped, record: false, source: car}
-  # 由 uav_simple/rc_record_simple.yaml 显式选取，不扩展普通任务的默认订阅。
+  # 由 uav/rc_record_simple.yaml 显式选取，不扩展普通任务的默认订阅。
   /mavros/rc/in: {type: mavros_msgs/RCIn}
   /winch/mode: {type: std_msgs/String}
   /winch/manual_duty: {type: std_msgs/Int32}

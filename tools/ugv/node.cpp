@@ -169,7 +169,7 @@ public:
 } // namespace
 
 int main(int argc, char** argv) {
-    ros::init(argc,argv,"ugv_pnc",ros::init_options::NoSigintHandler);
+    ros::init(argc,argv,"ugv",ros::init_options::NoSigintHandler);
     std::signal(SIGINT,quit);
     std::signal(SIGTERM,quit);
     Node node;

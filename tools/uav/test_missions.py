@@ -600,7 +600,7 @@ class RoofTest(unittest.TestCase):
         modules = {'rospy': ros, 'std_msgs.msg': Mock(), 'ugv_client': Mock(UGVClient=car),
                    'uav_client': Mock(UAVClient=Mock(return_value=self.uav))}
         # 使用真实 WinchClient，只替换 ROS 发布器和时钟，在第一次收线后中断。
-        cfg = yaml.safe_load((HERE.parent/'winch_simple/winch.yaml').read_text())['prewind']
+        cfg = yaml.safe_load((HERE.parent/'winch/winch.yaml').read_text())['prewind']
         with patch.dict(sys.modules, modules):
             import winch_client
             with patch.object(winch_client, 'rospy', ros), patch.object(winch_client, 'time') as clock:

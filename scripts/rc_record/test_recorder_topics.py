@@ -60,7 +60,7 @@ class TopicTests(unittest.TestCase):
         return node, [c.args[0] for c in subscriber.call_args_list if 'callback_args' in c.kwargs]
 
     def test_simple_config_resolves_all_generated_message_types(self):
-        path = Path(__file__).resolve().parents[2] / 'tools/uav_simple/rc_record_simple.yaml'
+        path = Path(__file__).resolve().parents[2] / 'tools/uav/rc_record_simple.yaml'
         cfg = yaml.safe_load(path.read_text())['rc_bag_recorder']
         with patch.dict(os.environ, {'RC_RECORD_CONFIG': str(path), 'NAV_TEST_DLL_TASK': ''}):
             node, subscribed = self.recorder(topics=cfg['topics'], latched=cfg['latched_topics'])

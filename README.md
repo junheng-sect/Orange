@@ -118,7 +118,7 @@ source devel/setup.bash
 | `src/visualization/` | TF 桥接与 RViz 配置 |
 | `src/experiments/` | 相机/雷达标定、双相机同步录像及按需垂向控制辨识实验 |
 | `scripts/` | 构建入口（`build.sh`）、板端常驻服务、室内外导航采集与归档脚本 |
-| `tools/` | 仓库巡检监控（`warehouse_monitor`）、小车网页控制台（`car_web`）、RViz / 离线 EGO 演示与分析脚本 |
+| `tools/` | [无人机控制与任务](tools/uav/)、[小车控制](tools/ugv/)、[绕线器](tools/winch/)、仓库巡检监控（`warehouse_monitor`）、小车网页控制台（`car_web`）、RViz / 离线 EGO 演示与分析脚本 |
 | `docker/` | Ubuntu / CI 构建测试镜像（`noetic-build`）与 RViz 容器（`ros-noetic-rviz`） |
 | `third_party/` | 构建期编译并安装到 `.deps/` 的上游依赖（Livox-SDK2、GTSAM 4.0.3） |
 

@@ -76,7 +76,7 @@
     <param name="bspline/limit_vel" value="$(eval arg('max_vel') / 3**0.5)"/>
     <param name="bspline/limit_acc" value="$(eval arg('max_acc') / 3**0.5)"/>
   </node>
-  <!-- ROS_PACKAGE_PATH="$PWD/tools/uav_simple:$ROS_PACKAGE_PATH" roslaunch tools/uav_simple/uav.launch -->
-  <node pkg="uav_simple" type="node.py" name="uav_simple" output="screen" required="true"
+  <!-- ROS_PACKAGE_PATH="$PWD/tools/uav:$ROS_PACKAGE_PATH" roslaunch tools/uav/uav.launch -->
+  <node pkg="uav" type="node.py" name="uav" output="screen" required="true"
         args="--config '$(arg config)' $(arg output_switch) $(arg roof_switch)"/>
 </launch>

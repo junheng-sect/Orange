@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 从开发机仓库根目录执行 ssh -t orange "$(cat tools/uav_simple/missions/manual_car.sh)"
+# 从开发机仓库根目录执行 ssh -t orange "$(cat tools/uav/missions/manual_car.sh)"
 # 地面检查通过后自动切换绕线器至 AUTO。再次执行只接回同名会话。
 case "${1-}" in
     "") session=hand_car ;;
@@ -9,9 +9,11 @@ esac
 # shellcheck disable=SC2016  # 在 tmux 内部的 bash 展开参数。
 exec tmux new-session -A -s "$session" bash -c '
 cd ~/catkin_ws || exit 1
+ugv_env=~/.local/share/ugv/env.sh
+[[ -f "$ugv_env" ]] || ugv_env=~/.local/share/ugv_pnc/env.sh
 source /opt/ros/noetic/setup.bash && source devel/setup.bash &&
-source scripts/ros_net.sh && source ~/.local/share/ugv_pnc/env.sh || exit 1
-export RC_RECORD_CONFIG="$PWD/tools/uav_simple/rc_record_simple.yaml"
+source scripts/ros_net.sh && source "$ugv_env" || exit 1
+export RC_RECORD_CONFIG="$PWD/tools/uav/rc_record_simple.yaml"
 exec python3 -u -c "$1" "$0"
 ' "$session" "$(cat <<'PY'
 import json, math, os, signal, subprocess, sys, time
@@ -30,8 +32,12 @@ test5 = session == 'test5'
 frames = Path('src/localization/car_bridge/config/map_frame_indoor_fly.yaml')
 site = load(frames)
 mapping = Path.home() / 'test_data/mapping' / site['drone_map']
-winch = Path.home() / '.local/share/winch_simple/current/tools/winch_simple/node.py'
-deploy = [sys.executable, 'tools/ugv_pnc/deploy.py']
+# 使用板端独立发布的节点及其同目录设备配置，兼容改名前的安装。
+share = Path.home() / '.local/share'
+winch = share / 'winch/current/tools/winch/node.py'
+if not (share / 'winch').exists():
+    winch = share / 'winch_simple/current/tools/winch_simple/node.py'
+deploy = [sys.executable, 'tools/ugv/deploy.py']
 children = {}
 own_car = False
 
@@ -64,7 +70,7 @@ def ground():
         raise RuntimeError('需确认飞控已连接、着地、上锁')
 
 def check_car():
-    # 只订阅地图、定位和控制器状态。既有 ugv_pnc 仅在空闲时复用。
+    # 只订阅地图、定位和控制器状态。既有 ugv 仅在空闲时复用。
     topics = [(n, 0) for n in ('/current_floormap', '/location_status',
               '/androidmsg_locationstatus', '/tracked_pose', '/ugv/state')]
     url = 'ws://%s:%d' % parse_car_endpoint(os.environ['CAR_HOST'])
@@ -115,29 +121,30 @@ def start():
     busy = set(rosnode.get_node_names()).intersection({
         '/laserMapping', '/gravity_bridge', '/rc_bag_recorder', '/drone_reloc',
         '/car_bridge', '/car_bridge_simple', '/car_motion', '/offboard_gateway',
-        '/uav_simple', '/uav_ego', '/winch_simple', '/tether_winch_control',
+        '/uav', '/uav_ego', '/winch', '/tether_winch_control',
+        '/uav_simple', '/winch_simple',  # 改名前的节点也占用同一套设备。
         '/manual_car_session' if test5 else '/test5_session'})
     if busy:
         raise RuntimeError('已有节点占用：' + ', '.join(sorted(busy)))
     if not all(f.is_file() for f in (mapping/'map_world.pcd', winch, Path(os.environ['RC_RECORD_CONFIG']))):
         raise RuntimeError('请检查地图、绕线器和录包配置')
     if test5:
-        from tools.uav_simple.missions.mission_test5 import preflight, run_test5
+        from tools.uav.missions.mission_test5 import preflight, run_test5
         preflight(mapping)
     ground()
     if not check_car():
         subprocess.run(deploy + ['start'], check=True)
         own_car = True
-    launch('车桥', sys.executable, '-u', 'tools/uav_simple/car_bridge_simple.py', '--frames', frames)
+    launch('车桥', sys.executable, '-u', 'tools/uav/car_bridge_simple.py', '--frames', frames)
     wait_for('/car/odom', Odometry)
     # 机端重定位尚未启动，没有成对输入。确认写零并切 OFF 后才启动机端定位。
     mode = rospy.Publisher('/winch/mode', String, queue_size=1)
-    launch('绕线器', sys.executable, '-u', winch, '--mode', 'car')
+    launch('绕线器', sys.executable, '-u', winch, '--mode', 'car', '__name:=winch')
     wait_for('/winch/duty', Int32, lambda m: m.data == 0 and mode.get_num_connections())
     mode.publish('OFF')
     wait_for('/winch/state', String, lambda m: m.data == 'OFF')
     banner('OFF | 等待定位和录包器就绪，检查通过后自动切换 AUTO')
-    launch('手飞定位', 'tools/uav_simple/missions/manual_flight.sh', '--no-winch', '--bag-prefix',
+    launch('手飞定位', 'tools/uav/missions/manual_flight.sh', '--no-winch', '--bag-prefix',
            'simple_test5' if test5 else 'manual_car')
     wait_for('/fastlio/odom_world', Odometry, timeout=180)
     launch('重定位', sys.executable, '-u', 'scripts/drone_reloc.py', '--map', mapping)
@@ -217,7 +224,7 @@ def cleanup():
         try:
             subprocess.run(deploy + ['stop'], timeout=120, check=True)
         except (OSError, subprocess.SubprocessError) as exc:
-            print('本次启动的车端 ugv_pnc 未确认退出', exc, flush=True)
+            print('本次启动的车端 ugv 未确认退出', exc, flush=True)
             return False
     return not left
 

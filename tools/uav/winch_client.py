@@ -26,7 +26,7 @@ class WinchClient:
         time.sleep(.05)
 
     def prewind(self):
-        c = yaml.safe_load((Path(__file__).resolve().parents[1]/'winch_simple/winch.yaml').read_text())['prewind']
+        c = yaml.safe_load((Path(__file__).resolve().parents[1]/'winch/winch.yaml').read_text())['prewind']
         self.mode('OFF')
         end = time.monotonic()+c['duration_s']
         try:

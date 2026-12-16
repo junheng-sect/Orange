@@ -586,5 +586,5 @@ if __name__ == '__main__':
     parser.add_argument('--config', type=Path, default=Path(__file__).with_name('uav.yaml'))
     parser.add_argument('--enable-output', action='store_true')
     parser.add_argument('--roof-follow', action='store_true')
-    rospy.init_node('uav_simple')
+    rospy.init_node('uav')
     Node(parser.parse_args(rospy.myargv()[1:])).run()

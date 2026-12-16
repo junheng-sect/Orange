@@ -136,5 +136,5 @@ if __name__ == "__main__":
     if not args.host.strip() or not 1 <= args.port <= 65535:
         parser.error("主机不能为空，端口范围为 1～65535")
     cfg.update(host=args.host.strip(), port=args.port)
-    rospy.init_node("winch_simple", disable_rosout=True)
+    rospy.init_node("winch", disable_rosout=True)
     Node(cfg, args.mode).run()

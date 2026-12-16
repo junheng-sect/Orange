@@ -43,7 +43,7 @@ sections:
         self.assertFalse(set(registry.recording_topics()) & registry.CLOUDS)
 
     def test_simple_manual_topics_cover_recording_and_archive(self):
-        path = Path(__file__).resolve().parents[2] / 'tools/uav_simple/rc_record_simple.yaml'
+        path = Path(__file__).resolve().parents[2] / 'tools/uav/rc_record_simple.yaml'
         cfg = yaml.safe_load(path.read_text())['rc_bag_recorder']
         topics = set(cfg['topics'])
         self.assertEqual(len(topics), len(cfg['topics']))

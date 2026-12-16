@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""经 M65 管理接口安装或启停独立 ugv_pnc，install 只编译和自测。"""
+"""经 M65 管理接口安装或启停独立 ugv，install 只编译和自测。"""
 import argparse
 import base64
 import io
@@ -13,12 +13,20 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "scripts/nav_test"))
 from car_bag_recorder import RobotSshClient
 
-BIN = "build/devel/lib/ugv_pnc/ugv_pnc"
+BIN = "build/devel/lib/ugv/ugv"
 SETUP = f"""set -e
 umask 077
-mkdir -p "$HOME/.local/share/ugv_pnc"
-cd "$HOME/.local/share/ugv_pnc"
+# 已安装的车辆沿用同一把锁和 pid 文件，直到迁移安装目录。
+root="$HOME/.local/share/ugv"
+if [[ ! -d "$root" && -d "$HOME/.local/share/ugv_pnc" ]]; then
+  root="$HOME/.local/share/ugv_pnc"
+fi
+mkdir -p "$root"
+cd -P "$root"
 bin="$PWD/{BIN}"
+if [[ ! -f "$bin" && -x "$PWD/build/devel/lib/ugv_pnc/ugv_pnc" ]]; then
+  bin="$PWD/build/devel/lib/ugv_pnc/ugv_pnc"
+fi
 running() {{ test -s pid && read -r pid < pid && test "$(readlink /proc/$pid/exe)" = "$bin"; }}
 """
 
@@ -49,8 +57,8 @@ fi""")
 flock -n 9
 if running; then exit 1; fi
 source /opt/ros/melodic/setup.bash
-rosparam load pnc.yaml /ugv_pnc
-setsid "$bin" </dev/null >node.log 2>&1 &
+rosparam load pnc.yaml /ugv
+setsid "$bin" __name:=ugv </dev/null >node.log 2>&1 &
 echo $! > pid
 sleep 1
 running || { tail -15 node.log; exit 1; }
