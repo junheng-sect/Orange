@@ -6,6 +6,8 @@
   <license>BSD</license>
   <exec_depend>rospy</exec_depend>
   <exec_depend>ego_planner</exec_depend>
+  <exec_depend>drone_inspection</exec_depend>
+  <exec_depend>orange_gates</exec_depend>
   <exec_depend>traj_utils</exec_depend>
   <exec_depend>message_filters</exec_depend>
   <exec_depend>tf2_geometry_msgs</exec_depend>

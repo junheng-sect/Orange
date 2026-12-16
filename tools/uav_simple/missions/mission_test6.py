@@ -46,6 +46,7 @@ class Roof:
         uav.wait(lambda: uav.state == 'FOLLOWING', 2, 'HOVER')
         for path, pause in zip(paths, pauses):
             uav.guard('FOLLOWING')
+            uav.confirm_roof('FOLLOWING')
             track()
             car.send_path(path)
             # 每段重新确认发车，忽略 rosbridge 中尚未送达的上一段 IDLE。
@@ -75,7 +76,7 @@ def run(paths, mission, scan=False):
     from uav_client import UAVClient
     from winch_client import WinchClient
     rospy.init_node('mission_test7' if scan else 'mission_test6', disable_signals=True)
-    uav, winch = UAVClient(), WinchClient()
+    uav, winch = UAVClient(roof_follow=True), WinchClient()
     scanner = None
     if scan:
         from shelf_scan import ShelfScan
@@ -83,6 +84,12 @@ def run(paths, mission, scan=False):
     uav.wait(lambda: uav.fcu.connected and uav.ext.landed_state == 1)
     if uav.fcu.armed:
         raise RuntimeError('载机归位前请保持上锁')
+    if not scan:
+        # 预紧在建立车端连接之前完成，中断时由 prewind 自行发零。
+        print('test6 | 系留线预紧，归零静置后归位 P', flush=True)
+        winch.prewind()
+        if rospy.is_shutdown() or not uav.fcu.connected or uav.fcu.armed or uav.ext.landed_state != 1:
+            raise InterruptedError('预紧后取消载机归位')
     winch.mode('OFF')
     with UGVClient() as car:
         try:
@@ -95,8 +102,12 @@ def run(paths, mission, scan=False):
             uav.wait_ready()
             uav.pose('map', car=True)
             uav.pose('map')
-            uav.wait_arm()
+            # 两个任务都在停稳、上锁时绑定本趟偏置，转场与返顶共用同一个 Roof。
             roof = Roof(uav)
+            uav.prepare_roof(roof.offset)
+            station = 'test7 | P1' if scan else 'test6 | P'
+            print(f'{station} 点车顶偏置已确认，shaped-pva 随动就绪', flush=True)
+            uav.wait_arm()
             uav.takeoff(.70)
             rospy.sleep(3.)
             winch.mode('AUTO')
@@ -117,7 +128,8 @@ def main():
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
     paths = legs(6)
-    print('归位 P → 人工解锁 → 起飞 0.70 m → 悬停 3 s → AUTO → P→Q 停 2 s → Q→P 停 1 s → 悬停 → 慢降 → OFF')
+    print('着地上锁 → 系留线预紧一次 → 归零静置 → 归位 P → 确认 shaped-pva → 人工解锁 → 起飞 0.70 m → '
+          '悬停 3 s → AUTO → P→Q 停 2 s → Q→P 停 1 s → 悬停 → 慢降 → OFF')
     for path in paths:
         print(len(path), '点', path[0], '→', path[-1])
     if not args.dry_run:

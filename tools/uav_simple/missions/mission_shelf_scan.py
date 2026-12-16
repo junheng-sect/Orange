@@ -23,10 +23,17 @@ def show_score(score):
         print(f'小车定位匹配度 {score:.2f}' + ('，偏低，请核对重定位' if score < .6 else ''))
 
 
-def inspect(uav, scan, points, retry=False):
-    for name, point in points:
+def inspect(uav, scan, points, retry=False, transfer=None):
+    for i, (name, point) in enumerate(points):
         uav.goto(*point)
-        scan.scan_here(name, point[-1], retry=retry)
+        last = i == len(points)-1
+        if not last:
+            finish = points[i+1][1][:3]
+        else:
+            finish = transfer() if transfer else point[:3]
+        moved = scan.scan_here(name, point[-1], finish, retry=retry)
+        if last and transfer is None and moved:
+            uav.goto(*point)  # 最后一批读码后经右下观察点返顶。
 
 
 def main():
@@ -34,7 +41,8 @@ def main():
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
     points = route()
-    print('人工解锁 → 倒计时 → 起飞 0.50 m → 悬停 3 s → 扫码 → 返回车顶 → 慢降', points)
+    print('人工解锁 → 倒计时 → 起飞 0.50 m → 悬停 3 s → 四点扫码 → 经右下返回车顶 → 慢降', points)
+    print('整趟按标签去重，每点结合下一航点排序，漏码不补扫')
     if args.dry_run:
         return
     import rospy

@@ -8,9 +8,13 @@ from pathlib import Path
 import cv2
 import numpy as np
 import yaml
+from drone_inspection.geometry import shortest_order
 from math_util import rotation, rz, xyz
+from orange_gates import LIMITS
 
 ROOT = Path(__file__).resolve().parents[2]
+FAMILY = 'tag36h11'
+SCAN = LIMITS['inspection']
 
 
 def paper_axes(a):
@@ -48,24 +52,6 @@ def scan_target(tag, axes, label, lever, heading):
     return paper + .80*axes[:, 2] - rz(heading) @ lever
 
 
-def shortest_order(start, points, finish):
-    keys = sorted(points)
-    if not keys:
-        return ()
-    p = np.array([points[k] for k in keys])
-    dist = np.linalg.norm(p[:, None]-p[None, :], axis=2)
-    n = len(p)
-    dp = {(1 << i, i): (np.linalg.norm(p[i]-start), (keys[i],)) for i in range(n)}
-    for mask in range(1, 1 << n):
-        for i in range(n):
-            prev = mask ^ (1 << i)
-            if prev and prev < mask:
-                dp[mask, i] = min((dp[prev, j][0]+dist[j,i], dp[prev, j][1]+(keys[i],))
-                                  for j in range(n) if prev & (1 << j))
-    return min((dp[(1 << n)-1, i][0]+np.linalg.norm(p[i]-finish), dp[(1 << n)-1, i][1])
-               for i in range(n))[1]
-
-
 def call(service, *args):
     result = queue.Queue()
     def run():
@@ -99,6 +85,7 @@ class ShelfScan:
         self.lever = np.subtract(tf['translation'], uav.c.lever_body)
         self.cam = rotation(tf['rotation_quaternion'])
         self.results, self.poses, self.frames = [], deque(maxlen=100), deque(maxlen=100)
+        self.attempted = set()  # 一趟任务共用，test7 转场时保留。
         self.info = self.active = None
         base = '/barcode_reader_camera/'
         self.roi = rospy.Publisher(rospy.get_param(base+'pose_topic', '/uav/_scan/pose'), PoseStamped, queue_size=2)
@@ -122,7 +109,7 @@ class ShelfScan:
         from geometry_msgs.msg import PoseStamped, Pose, Point, Quaternion
         from tf.transformations import quaternion_from_matrix
         info, active = self.info, self.active
-        if (not info or not active or frame.family != 'tag36h11' or frame.header.stamp < active[0]
+        if (not info or not active or frame.family != FAMILY or frame.header.stamp < active[0]
                 or (frame.width, frame.height) != (info.width, info.height) or not self.poses):
             return
         _, axes, selected = active
@@ -159,7 +146,8 @@ class ShelfScan:
         except OSError as exc:
             self.ros.logwarn(str(exc))
 
-    def scan_here(self, name, yaw_deg, retry=False):
+    def scan_here(self, name, yaw_deg, finish, retry=False):
+        """用下一航点作为排序终点，返回是否实际飞往读码点。"""
         heading = np.deg2rad(yaw_deg)
         axes = paper_axes(heading)
         self.ros.sleep(1.)
@@ -170,21 +158,32 @@ class ShelfScan:
         finally:
             self.active = None
         samples, goals = defaultdict(dict), {}
-        for key, t, point in list(self.frames):
-            samples[key][t] = point
+        for tag_id, t, point in list(self.frames):
+            samples[FAMILY, tag_id][t] = point
+        if samples and self.attempted.issuperset(samples):
+            print(f'{name} | 本趟已访问全部可见标签，继续下一航点', flush=True)
+            return False
         for key, values in samples.items():
+            if key in self.attempted:
+                continue
             pts = np.array(list(values.values()))
             center = np.median(pts, axis=0)
             goal = scan_target(center, axes, self.layout['label'], self.lever, heading)
-            if (len(pts) >= 3 and np.linalg.norm(pts-center, axis=1).max() <= .1
+            if (len(pts) >= SCAN['min_frames']
+                    and np.linalg.norm(pts-center, axis=1).max() <= SCAN['sample_variation_m']
                     and 0 < goal[2] <= self.uav.c.max_map_z):
                 goals[key] = goal
-        if not 0 < len(goals) <= 10:
-            return self.record(point=name, error='无有效目标或目标过多', count=len(goals))
+        if not 0 < len(goals) <= SCAN['max_tags']:
+            self.record(point=name, error='无有效目标或目标过多', count=len(goals))
+            return False
         start = np.array(self.uav.pose()[:3])
-        for key in shortest_order(start, goals, start):
+        order, _ = shortest_order(start, goals, np.asarray(finish))
+        print(f'{name} | 读码顺序 {[tag_id for _, tag_id in order]}', flush=True)
+        for key in order:
             self.uav.goto(*goals[key], yaw_deg)
-            self.read_label(name, axes, key, retry)
+            self.attempted.add(key)
+            self.read_label(name, axes, key[1], retry)
+        return True
 
     def read_label(self, name, axes, key, retry):
         for attempt in range(2 if retry else 1):

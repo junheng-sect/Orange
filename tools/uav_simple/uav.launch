@@ -1,6 +1,8 @@
 <launch>
   <arg name="config" default="$(dirname)/uav.yaml"/>
   <arg name="enable_output" default="false"/>
+  <arg name="roof_follow" default="false"/>
+  <arg name="roof_switch" value="$(eval '--roof-follow' if arg('roof_follow') else '')"/>
   <arg name="output_switch" value="$(eval '--enable-output' if arg('enable_output') else '')"/>
   <arg name="radius" default="0.4"/>
   <arg name="half_height" default="0.3"/>
@@ -76,5 +78,5 @@
   </node>
   <!-- ROS_PACKAGE_PATH="$PWD/tools/uav_simple:$ROS_PACKAGE_PATH" roslaunch tools/uav_simple/uav.launch -->
   <node pkg="uav_simple" type="node.py" name="uav_simple" output="screen" required="true"
-        args="--config '$(arg config)' $(arg output_switch)"/>
+        args="--config '$(arg config)' $(arg output_switch) $(arg roof_switch)"/>
 </launch>

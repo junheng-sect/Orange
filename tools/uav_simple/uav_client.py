@@ -21,7 +21,7 @@ def target(x, y, z, yaw_deg, frame):
 
 
 class UAVClient:
-    def __init__(self):
+    def __init__(self, *, roof_follow=False, test6=False):
         cfg = rospy.get_param('/uav/_ego/config', yaml.safe_load(Path(__file__).with_name('uav.yaml').read_text()))
         cfg.pop('map_id', None)  # 仅规划器使用的地图路径，不参与数值配置校验。
         self.c = validate(SimpleNamespace(**cfg))
@@ -29,7 +29,13 @@ class UAVClient:
         self.listener = tf2_ros.TransformListener(self.buf)
         self.state, self.last, self.ready = None, 0., False
         self.fcu, self.ext, self.current, self.car = State(), ExtendedState(), None, None
-        self.pub = {k: rospy.Publisher('/uav/'+k, typ, queue_size=1, tcp_nodelay=True) for k, typ in (
+        self.roof_trip = None
+        if roof_follow or test6:  # 兼容旧任务客户端的 test6=True 调用
+            from roof_trip import RoofTrip
+            self.roof_trip = RoofTrip()
+        self.pub = {k: rospy.Publisher('/uav/'+k, typ, queue_size=1, tcp_nodelay=True,
+                    headers=self.roof_trip.headers if self.roof_trip and k in ('takeoff', 'follow_target') else None)
+                    for k, typ in (
             ('takeoff', Float32), ('goal', PoseStamped), ('follow_target', PoseStamped),
             ('land', Float32), ('stop', Empty))}
         for topic, typ, attr in [('/uav/pose', PoseStamped, 'current'), ('/car/pose', PoseStamped, 'car'),
@@ -57,6 +63,24 @@ class UAVClient:
         if (not self.ready or self.state != state or time.monotonic()-self.last > self.c.odom_timeout_s
                 or (state in ('HOVER', 'FOLLOWING') and self.fcu.mode != 'OFFBOARD')):
             raise RuntimeError('控制未就绪或任务已中止，当前状态 '+str(self.state))
+        if state == 'IDLE' and self.roof_trip and not self.roof_trip.confirmed(state, self.c.odom_timeout_s):
+            raise RuntimeError('本趟车顶随动就绪确认已失效')
+
+    def prepare_roof(self, offset):
+        if self.fcu.armed or not self.fcu.connected or self.ext.landed_state != 1:
+            raise RuntimeError('确认车顶偏置前请保持着地上锁')
+        self.roof_trip.bind(offset)
+        self.confirm_roof('IDLE')
+
+    def confirm_roof(self, state):
+        if self.roof_trip:
+            from roof_feed import FOLLOW
+            try:
+                self.wait(lambda: self.roof_trip.confirmed(state, self.c.odom_timeout_s),
+                          FOLLOW['handoff_timeout_s'])
+            except TimeoutError as exc:
+                raise TimeoutError(f'本趟 shaped-pva 未确认 ({state})，请检查控制节点、车姿和轮速') from exc
+            self.guard(state)
 
     def wait_ready(self):
         self.wait(lambda: self.ready and self.state == 'IDLE' and self.current is not None
