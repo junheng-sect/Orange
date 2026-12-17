@@ -22,6 +22,8 @@ for args in ([], ['save_dir:=/tmp/scan', 'save_frames:=failed', 'pose_topic:=/ua
 # A full devel overlay can conceal stale imports, including optional message imports.
 class RejectLegacy:
     def find_spec(self, fullname, path=None, target=None):
+        if fullname in {'orange_gates.events', 'orange_gates.policy', 'orange_gates.legacy'}:
+            raise AssertionError(fullname)
         if fullname.split('.')[0] in {'drone_navigation', 'tether_winch_control', 'nav_test'} or fullname == 'scripts.nav_test':
             raise AssertionError(fullname)
 
@@ -30,6 +32,8 @@ sys.path.insert(0, 'tools/warehouse_monitor')
 import monitor
 import console_session
 import console_hardware
+import p2_landing
+import roof_feed
 assert monitor.CameraScanTelemetry is console_hardware.CameraScanTelemetry
 with patch('rospy.Subscriber') as subscribe, patch('rospy.Timer'):
     monitor.Monitor(Path('/tmp/maps')).subscribe()

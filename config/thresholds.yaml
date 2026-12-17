@@ -1,105 +1,104 @@
-# V4 四位码标在对应门限旁。数字编号用于事件，字母加两位数字仅标记审查来源。
 # Orange 运行门限。修改后在地面重启使用该配置的模块。单位见键名。
 # 任务目标、平台标定、地图边界由各自的任务与地图文件提供。
 localization:
-  odom_timeout_s: 0.50          # V4 0101、0102、0104、0108、0112、0113、0141、0310、0715、0726 · 机车有效定位
-  reloc_status_s: 1.5          # V4 0138 · D06 重定位状态有效期
-  future_s: 0.05               # V4 0104、0108、0112、0128、0134、0141、0207、0208、0301、0310、0323、0327、0711、0902 · P05 未来时间戳容差
+  odom_timeout_s: 0.50          # 机车有效定位
+  reloc_status_s: 1.5          # 重定位状态有效期
+  future_s: 0.05               # 未来时间戳容差
 navigation:
-  clearance_lease_s: 0.25      # V4 0721 · F28 净空有效期和制动预测
-  fcu_timeout_s: 2.0           # V4 0202、0331 · 飞控心跳（达到即断流）
-  spline_min_s: 0.02           # V4 0607 · P17 最短样条
-  spline_max_s: 300.0          # V4 0607 · P17 最长样条
-  path_timeout_s: 90.0         # V4 0811、0824 · P09 路径提醒
+  clearance_lease_s: 0.25      # 净空有效期和制动预测
+  fcu_timeout_s: 2.0           # 飞控心跳（达到即断流）
+  spline_min_s: 0.02           # 最短样条
+  spline_max_s: 300.0          # 最长样条
+  path_timeout_s: 90.0         # 随动行驶超时
 follow:
-  ground_speed_mps: 0.10       # V4 0829 · F01 地面速度超限，等待复核，不中止
-  initial_yaw_deg: 5.0         # V4 0830 · F01 初始航向差超限，等待重新采样
-  dispatch_settle_s: 0.20      # V4 0814 · D27 发车前连续对准时长
-  xy_error_m: 0.20             # V4 0842 · F25 水平跟随误差
-  yaw_error_deg: 15.0          # V4 0843 · F25 机车相对航向
-  pose_age_s: 0.35             # V4 0128、0129 · F04/F20/F21 车机遥测
-  pose_twist_skew_s: 0.12      # V4 0130 · F22 插值配对
-  head_skew_s: 0.22            # V4 0131 · F23 最新源戳差
-  head_skew_duration_s: 0.20   # V4 0131 · F23 连续时间
-  check_period_s: 0.10         # F28 净空轮询
-  handoff_timeout_s: 1.5       # V4 0815、0880 · F19/F29 随动交接
-  departure_m: 0.02            # V4 0846 · F18/F19 发车起点
-  departure_deg: 2.0           # V4 0847 · F18/F19 发车航向
+  ground_speed_mps: 0.10       # test5 起飞前地面静止检查
+  initial_yaw_deg: 5.0         # test5 机车初始航向差
+  dispatch_settle_s: 0.20      # 发车前连续对准时长
+  xy_error_m: 0.20             # 水平跟随误差
+  yaw_error_deg: 15.0          # 机车相对航向
+  pose_age_s: 0.35             # 车机遥测
+  pose_twist_skew_s: 0.12      # 车姿与轮速时间戳配对
+  head_skew_s: 0.22            # 最新源戳差
+  head_skew_duration_s: 0.20   # 连续时间
+  check_period_s: 0.10         # 净空轮询
+  handoff_timeout_s: 1.5       # 随动交接
+  departure_m: 0.02            # 发车起点
+  departure_deg: 2.0           # 发车航向
 takeoff:
-  stable_position_m: 0.10      # V4 0836、0837 · D23 高度误差
-  min_height_m: 0.30           # G02/X09 起飞高度下限
-  max_height_m: 2.50           # G02 起飞高度上限
-  delay_s: 3.0                 # A05 解锁后倒计时
-  min_delay_s: 1.0             # A05 最短倒计时
-  max_delay_s: 4.0             # A05 最长倒计时
+  stable_position_m: 0.10      # 高度误差
+  min_height_m: 0.30           # 起飞高度下限
+  max_height_m: 2.50           # 起飞高度上限
+  delay_s: 3.0                 # 解锁后倒计时
+  min_delay_s: 1.0             # 最短倒计时
+  max_delay_s: 4.0             # 最长倒计时
 landing:
-  default_velocity_mps: 0.10   # G02 默认慢降
-  min_velocity_mps: 0.10       # G02 慢降速度范围
-  max_velocity_mps: 0.20       # G02 慢降速度范围
-  feedback_age_s: 1.0          # V4 0207、0209 · D10 着地状态接收时效
+  default_velocity_mps: 0.10   # 默认慢降
+  min_velocity_mps: 0.10       # 慢降速度范围
+  max_velocity_mps: 0.20       # 慢降速度范围
+  feedback_age_s: 1.0          # 着地状态接收时效
 roof_landing:
-  alignment_xy_m: 0.05         # V4 0814、0828、0839、0849、0855 · F30/S05/S08/S25 降落许可
-  descent_xy_m: 0.08           # V4 0844、0848 · F30/S05/S08/S25 已确认下降后的偏心
-  alignment_yaw_deg: 5.0       # V4 0828、0849、0855 · 重新对准
-  alignment_speed_mps: 0.10    # V4 0814、0828、0849、0855 · 停稳速度
-  alignment_duration_s: 1.0    # V4 0828、0855 · F30/S05/S08 连续停稳
+  alignment_xy_m: 0.05         # 降落许可
+  descent_xy_m: 0.08           # 已确认下降后的偏心
+  alignment_yaw_deg: 5.0       # 重新对准
+  alignment_speed_mps: 0.10    # 停稳速度
+  alignment_duration_s: 1.0    # 连续停稳
 car:
-  feedback_gap_s: 0.50         # V4 0866 · M02/M13 反馈间隔
-  stopped_s: 2.0               # V4 0845 · M04/M20 停稳
-  yaw_deg: 45.0                # M15 直线路径
-  corridor_pad_m: 0.15         # M15 纵向容差
-  corridor_y_m: 0.25           # M15/M16/M17 横向误差
-  scan_timeout_s: 0.25         # V4 0722、0723、0724 · 激光与深度扫描
-  stop_wait_s: 12.0            # V4 0818 · M29 停车复核线程
-  arrival_distance_m: 0.18     # V4 0863、0864 · M21 距目标或剩余路径过长，丢弃该次回报，继续监护
-  rest_pose_m: 0.030          # V4 0845 · M04 静止位置，test6 回 P、test7 到 P2 复核后固定以实测停车位置为准
-  rest_yaw_deg: 3.0           # V4 0845 · M04 静止航向，与静止位置使用同一参考帧
-  rest_speed_mps: 0.01        # V4 0845 · M04 停车线速度
-  rest_yaw_rate_radps: 0.05   # V4 0845 · M04 停车角速度
-  max_grid_resolution_m: 0.10 # M09 栅格分辨率
-  scan_min_points: 100        # M11 激光有效点
-  activation_timeout_s: 3.0   # V4 0816 · M24 厂家激活提醒
-  clearance_m: 0.10            # V4 0706、0707、0729 · M10 车身额外净空
+  feedback_gap_s: 0.50         # 反馈间隔
+  stopped_s: 2.0               # 停稳
+  yaw_deg: 45.0                # 直线路径
+  corridor_pad_m: 0.15         # 纵向容差
+  corridor_y_m: 0.25           # 横向误差
+  scan_timeout_s: 0.25         # 车端激光接收时效
+  stop_wait_s: 12.0            # 停车复核线程
+  arrival_distance_m: 0.18     # test5 停稳后核对到站位置与目标距离
+  rest_pose_m: 0.030          # 驻车复核的位置容差
+  rest_yaw_deg: 3.0           # 静止航向，与静止位置使用同一参考帧
+  rest_speed_mps: 0.01        # 停车线速度
+  rest_yaw_rate_radps: 0.05   # 停车角速度
+  max_grid_resolution_m: 0.10 # 栅格分辨率
+  scan_min_points: 100        # 激光有效点
+  activation_timeout_s: 3.0   # 其他导航任务状态有效期
+  clearance_m: 0.10            # 车身额外净空
 winch:
-  status_s: 0.50               # V4 0902 · J15 监护状态
+  status_s: 0.50               # 监护状态
 readiness:
-  track_age_s: 0.65            # A14 路线任务状态
-  connect_s: 15.0              # D01 飞控连接
-  service_wait_s: 10.0         # V4 0410 · D01/F09 服务可用及固定路线归位预检等待
-  grid_warmup_s: 5.0           # F11 走廊净空预热
-  grid_response_s: 0.50        # V4 0727、0728 · F12/F18 净空复核响应有效期
-  ground_motion_m: 0.05        # V4 0871 · F14 静止位移
-  startup_s: 60.0              # D02 就绪等待
+  track_age_s: 0.65            # 网页解锁提示有效期
+  connect_s: 15.0              # 飞控连接
+  service_wait_s: 10.0         # 走廊检查服务等待时间
+  grid_warmup_s: 5.0           # 走廊净空预热
+  grid_response_s: 0.50        # 净空复核响应有效期
+  ground_motion_m: 0.05        # 静止位移
+  startup_s: 60.0              # 就绪等待
 bridge:
-  stale_s: 1.0                 # L12 车端定位反馈
-  pose_age_s: 0.5              # L17 修正后的车姿与车速
-  probe_timeout_s: 0.5        # L13 车钟请求
-  max_roundtrip_s: 0.04       # L13 有效往返
-  refresh_s: 10.0             # L14 定时校准
-  max_hold_s: 20.0            # L15 车钟有效期
-  step_s: 0.025               # L16 车钟跳变
+  stale_s: 1.0                 # 车端定位反馈
+  pose_age_s: 0.5              # 修正后的车姿与车速
+  probe_timeout_s: 0.5        # 车钟请求
+  max_roundtrip_s: 0.04       # 有效往返
+  refresh_s: 10.0             # 定时校准
+  max_hold_s: 20.0            # 车钟有效期
+  step_s: 0.025               # 车钟跳变
 inspection:
-  max_tags: 10                 # S19 每批目标数
-  min_frames: 3               # V4 1009 · S16 每点观测
-  sample_variation_m: 0.10    # S17 标签位置离散
+  max_tags: 10                 # 每批目标数
+  min_frames: 3               # 每点观测
+  sample_variation_m: 0.10    # 标签位置离散
 warnings:
-  print_interval_s: 2.0        # 同一来源、阶段、编号的提示间隔
+  print_interval_s: 2.0        # 同一阶段、指标的重复告警打印间隔
 relocalization:
-  score_ok: 0.45                     # L08 重定位 score_ok
-  inlier_ok: 0.25                    # L08 重定位 inlier_ok
-  fit_ok: 0.8                        # L08 重定位 fit_ok
-  rmse_ok: 0.02                      # L08 重定位 rmse_ok
-  degen_ok: 0.12                     # L08 重定位 degen_ok
-  amb_max: 0.9                       # L08 重定位 amb_max
-  candidate_ratio: 0.6               # L08 重定位 candidate_ratio
-  max_tilt_deg: 3.0                  # L08 重定位 max_tilt_deg
-  window: 2.0                        # L07 重定位 window
-  confirmations: 2                   # L09 重定位 confirmations
-  consensus_m: 0.05                  # L09 重定位 consensus_m
-  consensus_deg: 1.0                 # L09 重定位 consensus_deg
-  still_m: 0.03                      # L07 重定位 still_m
-  still_deg: 2.0                     # L07 重定位 still_deg
-  freshness: 0.5                     # L11 重定位 freshness
-  timeout: 60.0                      # L09 重定位 timeout
-  tries: 3                           # L09 重定位 tries
-  fit_v_ok: 0.65                     # L08 重定位 fit_v_ok
+  score_ok: 0.45                     # 重定位 score_ok
+  inlier_ok: 0.25                    # 重定位 inlier_ok
+  fit_ok: 0.8                        # 重定位 fit_ok
+  rmse_ok: 0.02                      # 重定位 rmse_ok
+  degen_ok: 0.12                     # 重定位 degen_ok
+  amb_max: 0.9                       # 重定位 amb_max
+  candidate_ratio: 0.6               # 重定位 candidate_ratio
+  max_tilt_deg: 3.0                  # 重定位 max_tilt_deg
+  window: 2.0                        # 重定位 window
+  confirmations: 2                   # 重定位 confirmations
+  consensus_m: 0.05                  # 重定位 consensus_m
+  consensus_deg: 1.0                 # 重定位 consensus_deg
+  still_m: 0.03                      # 重定位 still_m
+  still_deg: 2.0                     # 重定位 still_deg
+  freshness: 0.5                     # 重定位 freshness
+  timeout: 60.0                      # 重定位 timeout
+  tries: 3                           # 重定位 tries
+  fit_v_ok: 0.65                     # 重定位 fit_v_ok

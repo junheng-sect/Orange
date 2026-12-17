@@ -225,6 +225,14 @@ class P2LandingTest(unittest.TestCase):
         self.assertIsNone(self.n.p2)
         self.assertEqual(self.n.state, 'IDLE')
 
+    def test_invalid_p2_reference(self):
+        car = (1., 2., .2, 90.)
+        identity = (np.eye(3), ZERO)
+        with self.assertRaisesRegex(ValueError, '竖直方向不一致'):
+            return_target(car, ZERO, 0., identity, (np.diag([1., -1., -1.]), ZERO), 1.35)
+        with self.assertRaisesRegex(ValueError, 'P2 车顶目标无效'):
+            return_target(car, ZERO, 0., identity, identity, math.nan)
+
     def test_tilt_and_car_offset(self):
         angle = math.radians(3.)
         c, s = math.cos(angle), math.sin(angle)

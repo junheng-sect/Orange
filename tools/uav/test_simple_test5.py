@@ -130,12 +130,34 @@ class TestStraightLine(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '实时激光障碍'):
             s.drive_clear()
 
+    def test_deviation_only_warns_and_keeps_suppressed_samples(self):
+        s = self.task()
+        s.phase = 'ROUTE'
+        s.uav.pose.return_value = (0., 0., .7, 0.)
+        xy, yaw = m.FOLLOW['xy_error_m'], m.FOLLOW['yaw_error_deg']
+        s.roof.point.return_value = (xy + .1, 0., .7, yaw + 1.)
+        with patch.object(m.time, 'monotonic', return_value=10.), redirect_stdout(StringIO()) as out:
+            self.assertFalse(s.sample()[3])
+            s.roof.point.return_value = (xy + .2, 0., .7, yaw + 2.)
+            self.assertFalse(s.sample()[3])
+            self.assertEqual(out.getvalue().count('[WARN]'), 2)
+            s.phase = 'PARK'
+            s.sample()
+            self.assertEqual(out.getvalue().count('[WARN]'), 4)
+        rows = {r['metric']: r for r in s.warnings.summary() if r['phase'] == 'ROUTE'}
+        self.assertEqual(rows['xy_error_m']['count'], 2)
+        self.assertAlmostEqual(rows['xy_error_m']['peak'], xy + .2)
+        self.assertAlmostEqual(rows['yaw_error_deg']['peak'], yaw + 2.)
+        self.assertAlmostEqual(rows['yaw_error_deg']['excess'], 2.)
+        s.car.stop.assert_not_called()
+        s.uav.stop.assert_not_called()
+
     def test_guard_on_landing(self):
         s = self.task()
         s.phase = 'LANDING'
         s.uav.pose.return_value = (0.,0.,.20,0.)
         s.roof.point.return_value = (m.ROOF['descent_xy_m']+.001,0.,.70,0.)
-        with self.assertRaisesRegex(RuntimeError,'0848'):
+        with self.assertRaisesRegex(RuntimeError, '下降偏心，请接管.*实测.*门限'):
             s.sample()
 
     def test_no_path_if_entry_fails(self):
@@ -144,7 +166,7 @@ class TestStraightLine(unittest.TestCase):
         s.ground_clear = Mock(return_value='occupied')
         s.uav.fcu.armed = False
         with patch.object(m.time,'monotonic',side_effect=[0.,1.,90.]),redirect_stdout(StringIO()):
-            with self.assertRaisesRegex(RuntimeError,'0701'):
+            with self.assertRaisesRegex(RuntimeError, 'occupied'):
                 s.execute()
         s.uav.takeoff.assert_not_called()
         s.car.send_path.assert_not_called()
@@ -169,9 +191,13 @@ class TestStraightLine(unittest.TestCase):
         s = self.task()
         s.telemetry = m.StraightFollow.telemetry.__get__(s)
         s.car._closed = True
-        with self.assertRaisesRegex(RuntimeError,'0309'):
+        with self.assertRaisesRegex(RuntimeError, '小车连接已断开'):
             s.telemetry()
         s.car.send_path.assert_not_called()
+
+    def test_missing_feedback_does_not_invent_an_age(self):
+        with self.assertRaisesRegex(RuntimeError, '^车姿缺少反馈$'):
+            self.task().recent('车姿', None, m.FOLLOW['pose_age_s'])
 
     def test_stale_pose_rejected(self):
         s = self.task()
@@ -179,7 +205,7 @@ class TestStraightLine(unittest.TestCase):
         with patch.object(m.time,'monotonic',return_value=1.):
             s.recent('车姿',pose,m.FOLLOW['pose_age_s'])
         with patch.object(m.time,'monotonic',return_value=2.):
-            with self.assertRaisesRegex(RuntimeError,'0102'):
+            with self.assertRaisesRegex(RuntimeError, '车姿反馈过期.*接收龄.*门限'):
                 s.recent('车姿',pose,m.FOLLOW['pose_age_s'])
 
     def test_abort_before_motion_owns_no_car(self):

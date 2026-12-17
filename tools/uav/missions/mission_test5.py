@@ -15,11 +15,10 @@ ROOT = HERE.parents[2]
 sys.path[:0] = [str(HERE), str(HERE.parent), str(ROOT)]
 from scripts.flight_profile import MAP, TETHER_SYNC_VALUES as PLAN
 from orange_gates import LIMITS
-from orange_gates.events import WarnTracker, fault_event, format_error, format_warning, measurement, record_state
 from math_util import rotation, wrap, xyz
 from roof_feed import OFFSET_TOPIC
 from mission_test6 import Roof
-from trip_progress import report
+from trip_progress import WarningLog, report
 from test5_grid import Corridor
 from tools.ugv.ugv_client import UGVClient
 
@@ -37,21 +36,28 @@ def line(start):
             for s in np.linspace(0., PLAN['distance'], 31).tolist()]
 
 
-def require(ok, reason, code='0305', *metrics):
+def require(ok, reason):
     if not ok:
-        event = fault_event(code, reason, 'simple_test5', 'test5', None, metrics)
-        raise RuntimeError(format_error(event))
+        raise RuntimeError(reason)
+
+
+def fresh_feedback(name, msg, at, limit):
+    require(msg is not None, name + '缺少反馈')
+    age = time.monotonic()-at
+    if age > limit:
+        raise RuntimeError(f'{name}反馈过期，接收龄 {age:.4g} s，门限 {limit:g} s')
+    return msg
 
 
 def preflight(mapping):
     import rosgraph
     import roslib.packages
     from drone_mapping.prior_grid import verify
-    require(mapping.name == MAP, '室内地图与任务不匹配', '0115')
+    require(mapping.name == MAP, '室内地图与任务不匹配')
     verify(mapping)
-    require(roslib.packages.find_node('plan_env', 'tether_trip_grid'), '缺少专属净空程序', '0601')
+    require(roslib.packages.find_node('plan_env', 'tether_trip_grid'), '缺少专属净空程序')
     publishers = dict(rosgraph.Master('/test5_session').getSystemState()[0])
-    require(not publishers.get('/mavros/setpoint_raw/local'), '飞控输出已被占用', '0404')
+    require(not publishers.get('/mavros/setpoint_raw/local'), '飞控输出已被占用')
 
 
 def at_rest(twist):
@@ -72,7 +78,7 @@ class Arrival:
         self.since = self.anchor = None
 
     def update(self, state, p, still, now, confirmed):
-        require(not (self.moving and state == 'IDLE'), '行驶任务已中断', '0405')
+        require(not (self.moving and state == 'IDLE'), '行驶任务已中断')
         self.moving |= state == 'MOVING'
         self.motion |= state == 'MOVING' and not still
         if state != 'ARRIVED' or not confirmed or not still or not self.moving or not self.motion:
@@ -91,15 +97,15 @@ class StraightFollow:
         self.seen = {}
         self.sent = self.takeoff_requested = False
         self.phase = ''
-        self.journal = dict(task='simple_test5', parameters=PLAN, map_id=MAP)
-        self.warnings = WarnTracker()
+        self.journal = dict(task='simple_test5', parameters=PLAN, map_id=MAP, phases=[])
+        self.warnings = WarningLog(lambda text: print('[WARN]', text, flush=True))
         self.inputs = inputs
         self.parked = self.home = None
 
     def phase_change(self, phase, text):
         self.phase = phase
         report(phase, text)
-        record_state(self.journal, 'test5', text, phase, time.time(), kind='phase')
+        self.journal['phases'].append(dict(phase=phase, message=text, wall=time.time()))
         self.banner('test5 | ' + text)
         print('[test5]', text, flush=True)
 
@@ -108,38 +114,37 @@ class StraightFollow:
         if msg is not last:
             self.seen[name] = msg, time.monotonic()
             at = self.seen[name][1]
-        require(msg is not None and time.monotonic()-at <= ttl, name + ' 缺失或过期', '0102')
-        return msg
+        return fresh_feedback(name, msg, at, ttl)
 
     def telemetry(self):
         from car_bridge.calib import pose_xyyaw
         from car_bridge.node import location_ok
         b, car = self.bridge, self.car
         self.check()
-        require(not car._closed, '小车连接已断开，停车未确认', '0309')
+        require(not car._closed, '小车连接已断开，停车未确认')
         floor = b.get('/current_floormap') or {}
-        require(str(floor.get('mapId')) == str(self.site['car_map_id']), '车图与标定不符', '0115')
+        require(str(floor.get('mapId')) == str(self.site['car_map_id']), '车图与标定不符')
         require(location_ok(b.get('/location_status'), b.get('/androidmsg_locationstatus')),
-                '小车须重新定位', '0118')
+                '小车须重新定位')
         driver = b.get('/driver_info', CAR['feedback_gap_s']) or {}
-        require(driver.get('MotorEnabled') == 0, '缺少 M65 驱动反馈或处于手推模式', '0309')
-        require(b.get('/scan', CAR['scan_timeout_s']), '未收到新鲜车端激光', '0701')
+        require(driver.get('MotorEnabled') == 0, '缺少 M65 驱动反馈或处于手推模式')
+        require(b.get('/scan', CAR['scan_timeout_s']), '未收到新鲜车端激光')
         state = (b.get('/ugv/state', CAR['feedback_gap_s']) or {}).get('data')
-        require(state in ('MOVING', 'IDLE', 'ARRIVED'), '未收到小车控制器反馈', '0309')
+        require(state in ('MOVING', 'IDLE', 'ARRIVED'), '未收到小车控制器反馈')
         require((b.get('/navigation_status', CAR['activation_timeout_s']) or {}).get('status') != 1,
-                '检测到其他导航任务', '0405')
+                '检测到其他导航任务')
         raw = self.recent('车姿', car.pose, FOLLOW['pose_age_s'])
         od = self.recent('轮速', car.odom, FOLLOW['pose_age_s'])
-        require(raw['header']['frame_id'].strip('/') == 'map', '小车路径需使用车端 map', '0105')
+        require(raw['header']['frame_id'].strip('/') == 'map', '小车路径需使用车端 map')
         pose = pose_xyyaw(raw)
         still = at_rest(od['twist']['twist'])
         self.drive_state = state
         if not self.sent or self.parked is not None:
-            require(state in ('IDLE', 'ARRIVED') and still, '小车在驻车阶段发生运动', '0405')
+            require(state in ('IDLE', 'ARRIVED') and still, '小车在驻车阶段发生运动')
             anchor = self.parked if self.parked is not None else self.home
             if anchor is not None:
                 require(close_to(pose, anchor, CAR['rest_pose_m'], CAR['rest_yaw_deg']),
-                        '车位相对驻车参考发生偏移', '0405')
+                        '车位相对驻车参考发生偏移')
         else:
             from tools.ugv.clearance import check_corridor
             check_corridor(self.home, pose, PLAN['distance'])
@@ -149,11 +154,11 @@ class StraightFollow:
         from tools.ugv.clearance import map_obstacles, scan_points, clearance
         p, _ = self.telemetry()
         require(close_to(p, self.home, FOLLOW['departure_m'], FOLLOW['departure_deg']),
-                '小车已离开预检起点', '0405')
+                '小车已离开预检起点')
         grid = self.bridge.get('/map')
-        require(grid is not None, '没有车端地图', '0701')
+        require(grid is not None, '没有车端地图')
         scan = self.bridge.get('/scan', CAR['scan_timeout_s'])
-        require(scan is not None, '车端激光过期', '0701')
+        require(scan is not None, '车端激光过期')
         clearance(np.array(self.path)[:, :2], map_obstacles(grid), scan_points(scan), np.array(p))
 
     def prepare(self):
@@ -180,8 +185,8 @@ class StraightFollow:
         self.route = [a,b]
         for p in self.route:
             require(np.all(p >= u.c.bounds_min) and np.all(p <= u.c.bounds_max),
-                    '预计飞行走廊越界', '0505')
-        require(u.pose()[2]+PLAN['height'] <= u.c.max_map_z, '车顶起飞将超出地图限高', '0503')
+                    '预计飞行走廊越界')
+        require(u.pose()[2]+PLAN['height'] <= u.c.max_map_z, '车顶起飞将超出地图限高')
         self.drive_clear()
         u.pub['roof_offset'].publish(Vector3Stamped(
             Header(stamp=rospy.Time.now(), frame_id='car_base'), Vector3(*self.roof.offset)))
@@ -199,17 +204,15 @@ class StraightFollow:
         actual, target = u.pose('map'), self.roof.point()
         error = math.dist(actual[:2], target[:2])
         angle = abs(math.degrees(wrap(math.radians(actual[3]-target[3]))))
-        require(math.isfinite(error + angle), '随动参考无效', '0311')
-        # F25 为质量告警。发车和降落分别需要连续对准，下降偏心另行保护。
-        for code, key, value, unit in (('0842', 'xy_error_m', error, 'm'),
-                                       ('0843', 'yaw_error_deg', angle, '°')):
+        require(math.isfinite(error + angle), '随动参考无效')
+        # 随动偏差只告警。发车和降落分别需要连续对准，下降偏心另行保护。
+        for key, label, value, unit in (('xy_error_m', '机车水平随动偏差过大', error, 'm'),
+                                        ('yaw_error_deg', '机车航向偏差过大', angle, '°')):
             if value > FOLLOW[key]:
-                metrics = dict(source='F25', metric=key, actual=value, limit=FOLLOW[key], unit=unit)
-                if self.warnings.record(code, '机车随动偏差', self.phase, **metrics):
-                    print(format_warning(code, '机车随动偏差', **metrics), flush=True)
+                self.warnings.warn(label, self.phase, metric=key, actual=value, limit=FOLLOW[key], unit=unit)
         if self.phase == 'LANDING':
-            require(error <= ROOF['descent_xy_m'], '下降偏心，请接管', '0848',
-                    measurement('xy', '降落偏差', error, ROOF['descent_xy_m'], 'm'))
+            limit = ROOF['descent_xy_m']
+            require(error <= limit, f'下降偏心，请接管，实测 {error:.4g} m，门限 {limit:g} m')
         aligned = (error <= ROOF['alignment_xy_m'] and angle <= ROOF['alignment_yaw_deg']
                    and abs(actual[2]-target[2]) <= LIMITS['takeoff']['stable_position_m']
                    and self.speed <= ROOF['alignment_speed_mps'])
@@ -219,7 +222,7 @@ class StraightFollow:
         u = self.uav
         self.sample()
         u.guard('IDLE')
-        require(u.ext.landed_state == 1, '起飞请求前离地', '0403')
+        require(u.ext.landed_state == 1, '起飞请求前离地')
         require(u.fcu.connected and u.fcu.mode == 'POSCTL'
                 and (armed is None or u.fcu.armed == armed), '需保持地面 POSCTL 和预期解锁状态')
         require(self.speed <= FOLLOW['ground_speed_mps'] and
@@ -238,35 +241,35 @@ class StraightFollow:
             if issue and issue != last:
                 print('地面等待净空', issue, flush=True)
                 last = issue
-            require(time.monotonic()-start < READY['startup_s'], issue or '地面检查超时', '0701')
+            require(time.monotonic()-start < READY['startup_s'], issue or '地面检查超时')
             time.sleep(PERIOD)
         self.drive_clear()
         require(not u.fcu.armed, '就绪前已解锁，取消本趟')
         self.phase_change('WAIT_ARM', '走廊通过 | CH6 拨高录包 | POSCTL 人工解锁')
         while not u.fcu.armed:
             issue = self.ground_clear(None)
-            require(not issue, issue, '0701')
+            require(not issue, issue)
             time.sleep(PERIOD)
         self.phase_change('COUNTDOWN', '已解锁，倒计时 3 s 后自动起飞')
         end = time.monotonic()+PLAN['delay']
         while time.monotonic() < end:
             issue = self.ground_clear(True)
-            require(not issue, issue, '0701')
+            require(not issue, issue)
             time.sleep(PERIOD)
         self.drive_clear()
         issue = self.ground_clear(True)
-        require(not issue, issue, '0701')
+        require(not issue, issue)
 
     def flying(self, state):
         self.uav.guard(state)
-        require(self.uav.fcu.armed and self.uav.ext.landed_state == 2, '未确认在空', '0801')
+        require(self.uav.fcu.armed and self.uav.ext.landed_state == 2, '未确认在空')
         pose, still, target, aligned = self.sample()
         actual = np.array(self.uav.pose('drone_odom')[:3])
         # 当前制动段、机位到车顶参考点、余下直行走廊一起复核。
         speed = np.linalg.norm(self.velocity)
         stop = actual + self.velocity * (NAV['clearance_lease_s']+speed/(2*self.uav.c.follow_max_acc))
         why = self.grid.check('trajectory', [stop, actual, self.to_odom(target), self.route[-1]])
-        require(not why, why, '0701')
+        require(not why, why)
         if state == 'FOLLOWING':
             self.uav.send_follow(*target)
         return pose, still, aligned
@@ -278,7 +281,7 @@ class StraightFollow:
         while self.grid.check('trajectory', self.route):
             self.sample()
             u.guard('HOVER')
-            require(time.monotonic()-start < READY['grid_warmup_s'], '空中走廊复核未通过', '0701')
+            require(time.monotonic()-start < READY['grid_warmup_s'], '空中走廊复核未通过')
             time.sleep(PERIOD)
         while time.monotonic()-start < PLAN['hover']:
             self.flying('HOVER')
@@ -330,12 +333,12 @@ class StraightFollow:
         self.wait_arm()
         self.phase_change('TAKEOFF', '自动起飞至车顶上方 0.70 m')
         issue = self.ground_clear(True)
-        require(not issue, issue, '0701')
+        require(not issue, issue)
         self.takeoff_requested = True
         self.uav.takeoff(PLAN['height'])
         self.follow()
         self.phase_change('LANDING', '已对准，按 0.10 m/s 下降')
-        require(self.flying('HOVER')[2], '退出随动后未对准车顶，请接管', '0849')
+        require(self.flying('HOVER')[2], '退出随动后未对准车顶，请接管')
         self.uav.land(PLAN['land_vel'])
         self.phase_change('DONE', '已着地上锁 | CH6 拨低或按 Ctrl+C 关包退出')
 
@@ -348,14 +351,14 @@ class StraightFollow:
         require(s.get('/winch/state').data in ('LOW', 'MID', 'HIGH')
                 and s.get('/winch/duty').data >= 0
                 and math.isfinite(s.get('/winch/distance').data), '绕线器或车机端点反馈失效')
-        require(s.localized(), '无人机重定位失效', '0114')
-        require(s.get('/mavros/state').connected, '飞控已断连', '0201')
+        require(s.localized(), '无人机重定位失效')
+        require(s.get('/mavros/state').connected, '飞控已断连')
         s.get('/mavros/extended_state')
         o = s.get('/uav/odom')
         v = o.twist.twist.linear
         self.velocity = rotation(o.pose.pose.orientation) @ xyz(v)
         self.speed = float(np.linalg.norm(self.velocity))
-        require(math.isfinite(self.speed), '无人机速度非有限', '0109')
+        require(math.isfinite(self.speed), '无人机速度非有限')
         self.uav.pose('map', car=True)
         self.uav.pose('map')
 
@@ -367,7 +370,7 @@ class StraightFollow:
                 try:
                     self.car.stop()
                 except Exception as exc:
-                    print(format_error(fault_event('0309', str(exc), 'simple_test5', 'M29', None)), flush=True)
+                    print('[ERROR] 小车停车请求失败，停车未确认', exc, flush=True)
             threading.Thread(target=stop_car, daemon=True).start()
         if self.takeoff_requested:
             self.uav.stop()
@@ -419,12 +422,7 @@ class Inputs:
 
     def get(self, name):
         at, msg = self.latest.get(name, (0., None))
-        age, limit = time.monotonic()-at, self.ttl[name]
-        if msg is None or age > limit:
-            code = '0202' if name == '/mavros/state' else '0113'
-            metrics = () if msg is None else (measurement('age', '接收龄', age, limit, 's'),)
-            require(False, name+' 未收到有效反馈', '0102' if name.startswith('/car/') else code, *metrics)
-        return msg
+        return fresh_feedback(name, msg, at, self.ttl[name])
 
     def localized(self):
         import json
@@ -478,7 +476,7 @@ class Shutdown:
                 if 'state=REC ' not in self.inputs.get('/rc_record/status').data:
                     return
             except RuntimeError:
-                print(format_warning('1004', '关包反馈不可用，退出时核对索引', source='O07'), flush=True)
+                print('[WARN] 关包反馈不可用，退出时核对索引', flush=True)
                 return
             if not shown:
                 self.banner('test5 | 已上锁，CH6 拨低或按 Ctrl+C 关包退出')
@@ -547,7 +545,7 @@ def run_test5(mapping, site, launch, check, banner, mode, *, attached=False):
         else:
             raise RuntimeError('UAV 或小车遥测未就绪')
         pubs = dict(rosgraph.Master('/test5_session').getSystemState()[0])
-        require(pubs.get('/mavros/setpoint_raw/local') == ['/uav'], '飞控输出不独占', '0404')
+        require(pubs.get('/mavros/setpoint_raw/local') == ['/uav'], '飞控输出不独占')
         uav.watch = mission.sample
         mission.execute()
     except BaseException as exc:

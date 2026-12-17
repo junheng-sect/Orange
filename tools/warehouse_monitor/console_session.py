@@ -15,7 +15,6 @@ from console_rpc import SOCKET, STATE, read, write
 
 sys.path[:0] = [str(ROOT), str(ROOT/'tools/uav'), str(ROOT/'tools/uav/missions')]
 from scripts.flight_profile import LIMITS
-from orange_gates.events import record_state
 
 MANUAL_TIMEOUT = yaml.safe_load((ROOT/'tools/winch/winch.yaml').read_text())['manual_timeout_s']
 TRIPS = Path.home()/'test_data/nav_test'
@@ -60,9 +59,7 @@ class Session:
 
     def phase(self, phase, message):
         self.active.update(phase=phase, message=message)
-        now = time.time()
-        record_state(self.flight, 'warehouse_monitor', message, phase, now, kind='phase')
-        self.flight['phases'].append(dict(phase=phase, wall=now))
+        self.flight['phases'].append(dict(phase=phase, message=message, wall=time.time()))
         self.save()
 
     def save(self):

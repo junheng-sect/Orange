@@ -11,7 +11,6 @@ from math_util import rz, wrap, yaw
 if find_spec('orange_gates') is None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'src/navigation/orange_gates/src'))
 from orange_gates import LIMITS
-from orange_gates.events import fault_event, format_error
 
 ROOF = LIMITS['roof_landing']
 
@@ -21,13 +20,12 @@ def return_target(car, offset, yaw_offset, odom_from_map, drone_map_from_odom, h
     r, t = odom_from_map
     map_r, map_t = drone_map_from_odom
     if not map_r[2, 2] > 0:
-        raise ValueError(format_error(fault_event('0105', '地图与里程计竖直方向不一致',
-                                                  'mission_test7', 'G05', None)))
+        raise ValueError('地图与里程计竖直方向不一致')
     point = r @ (np.asarray(car[:3]) + rz(radians(car[3])) @ offset) + t
     point[2] += (height - (map_r @ point + map_t)[2]) / map_r[2, 2]
     heading = yaw(r @ rz(radians(car[3] + yaw_offset)))
     if not np.isfinite(point).all() or not np.isfinite(heading):
-        raise ValueError(format_error(fault_event('0109', 'P2 车顶目标无效', 'mission_test7', 'G05', None)))
+        raise ValueError('P2 车顶目标无效')
     return (*point, degrees(heading))
 
 

@@ -28,7 +28,7 @@ flowchart LR
     nav -->|启用实机输出后| mavros
 ```
 
-- **任务与安全**　[新版任务](tools/uav/missions/)配合 [UGV](tools/ugv/) 和 [winch](tools/winch/) 使用。参见[统一门限](config/thresholds.yaml)与 [V4 错误码和历史复盘](doc/错误码与告警速查.md)。修改门限后需在地面重载相关进程。
+- **任务与安全**　[新版任务](tools/uav/missions/)配合 [UGV](tools/ugv/) 和 [winch](tools/winch/) 使用。运行日志直接说明原因，重复告警按阶段和指标汇总。参见[统一门限](config/thresholds.yaml)。修改门限后需在地面重载相关进程。
 - **漂移对照**　test4～7 按趟异步启动 [fastlio_dll](src/localization/fastlio_dll/README.md)，固定和车载手飞均关闭。仅重定位节点发布地图 TF。DLL 失锁、地图不匹配或进程退出时，网页提示不可用，主定位和安全检查照常运行。
 - **定位与导航**　`livox_ros_driver2` 提供点云和 IMU。FAST-LIO2 输出 `/Odometry` 和配准点云，重力桥输出 `/fastlio/odom_world`。重定位用先验地图确认一次 `drone_map → drone_odom` 变换，导航据此把地图航点转换到局部规划坐标系。导航默认发布到 `/uav/setpoint_preview`。[建图说明](src/localization/drone_mapping/README.md) · [重定位说明](src/localization/drone_relocalization/README.md) · [UAV 接口](tools/uav/uav_client.py)
 - **视觉巡检**　OV13855 的一路图像用于估计 AprilTag 位姿，另一路全分辨率图像用于读码。新版静车四点和双车位巡检共用[扫码相机入口](tools/uav/tether_scan_camera.launch)与[相机外参](config/ov13855_camera_tf.yaml)。[相机驱动](src/drivers/ov13855_cam/README.md) · [相机读码](src/perception/barcode_reader_camera/README.md)
@@ -113,7 +113,7 @@ source devel/setup.bash
 | --- | --- |
 | `src/drivers/` | MID-360S 雷达、OV13855 相机及录包消息 |
 | `src/localization/` | FAST-LIO2、重力对齐桥、离线先验建图（Voxel-SLAM）、重定位、漂移观测与车机坐标桥 |
-| `src/navigation/` | 统一门限与故障注册、实机 EGO 规划（`ego_swarm/`） |
+| `src/navigation/` | 统一门限与历史记录解码、实机 EGO 规划（`ego_swarm/`） |
 | `src/perception/` | AprilTag 位姿估计与相机读码 |
 | `config/` | 统一门限、OV13855 机体外参、室内四点航线及 M65 的 test6、test7 路线与栅格 |
 | `scripts/` | 构建入口（`build.sh`）、板端常驻服务、室内外导航采集与归档脚本 |

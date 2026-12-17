@@ -7,7 +7,7 @@ import numpy as np
 from math_util import rotation, rz, xyz, yaw
 from roof_trip import OFFSET as TEST6_OFFSET
 from orange_gates import LIMITS
-from orange_gates.events import WarnTracker, format_warning
+from trip_progress import WarningLog
 
 FOLLOW = LIMITS['follow']
 OFFSET_TOPIC = '/uav/_test5/roof_offset'
@@ -15,7 +15,7 @@ OFFSET_TOPIC = '/uav/_test5/roof_offset'
 
 class RoofFeed:
     def __init__(self, warn):
-        self.warn, self.warnings = warn, WarnTracker()
+        self.warnings = WarningLog(warn)
         self.offset = self.pose = self.frame = None
         self.wheels = deque(maxlen=64)
         self.skew_since = None
@@ -25,10 +25,6 @@ class RoofFeed:
     def reset(self):
         self.position = self.stamp = None
         self.remaining = np.zeros(2)
-
-    def warn_sample(self, code, reason, source, **values):
-        if self.warnings.record(code, reason, 'FOLLOWING', source=source, **values):
-            self.warn(format_warning(code, reason, source=source, **values))
 
     def receive(self, msg, key, now):
         stamp = msg.header.stamp.to_sec()
@@ -51,7 +47,7 @@ class RoofFeed:
                 elif self.skew_since is None:
                     self.skew_since = now
         except ValueError as exc:
-            self.warn_sample('0132', key + ' ' + str(exc), 'F24')
+            self.warnings.warn(key + ' ' + str(exc), 'FOLLOWING')
 
     @staticmethod
     def fresh(now, stamp):
@@ -65,19 +61,20 @@ class RoofFeed:
         last, velocity, omega = self.wheels[-1]
         for name, at in (('pose', stamp), ('odom', last)):
             if not self.fresh(now, at):
-                self.warn_sample('0128', '车桥反馈过期', 'F21', metric=name+'_age',
-                                 actual=now-at, limit=FOLLOW['pose_age_s'], unit='s')
+                label = '车姿反馈过期' if name == 'pose' else '轮速反馈过期'
+                self.warnings.warn(label, 'FOLLOWING', metric=name+'_age',
+                                   actual=now-at, limit=FOLLOW['pose_age_s'], unit='s')
                 return None
         if self.skew_since is not None and now-self.skew_since >= FOLLOW['head_skew_duration_s']:
-            self.warn_sample('0131', '最新车姿与轮速持续错时', 'F23', metric='head_skew_duration',
-                             actual=now-self.skew_since, limit=FOLLOW['head_skew_duration_s'], unit='s')
+            self.warnings.warn('最新车姿与轮速持续错时', 'FOLLOWING', metric='head_skew_duration',
+                               actual=now-self.skew_since, limit=FOLLOW['head_skew_duration_s'], unit='s')
             return None
         # 在车姿时刻找历史轮速。不能拿最新轮速回填整段，尤其在刚停车时。
         paired = min(self.wheels, key=lambda row: abs(row[0]-stamp))
         skew = abs(paired[0]-stamp)
         if skew > FOLLOW['pose_twist_skew_s']:
-            self.warn_sample('0130', '车姿与轮速配对失败', 'F22', metric='pose_twist_skew',
-                             actual=skew, limit=FOLLOW['pose_twist_skew_s'], unit='s')
+            self.warnings.warn('车姿与轮速配对失败', 'FOLLOWING', metric='pose_twist_skew',
+                               actual=skew, limit=FOLLOW['pose_twist_skew_s'], unit='s')
             return None
         cursor = stamp
         _, v, w = paired
@@ -115,7 +112,7 @@ class RoofFeed:
         r, t, height = self.frame
         target, feed = r @ np.array([*self.position, height])+t, r[:, :2] @ speed
         if not np.isfinite(target).all() or not np.isfinite(feed).all():
-            self.warn_sample('0132', '车顶位置或前馈变换非有限', 'F24')
+            self.warnings.warn('车顶位置或前馈变换非有限', 'FOLLOWING')
             self.reset()
             return None
         return target, feed

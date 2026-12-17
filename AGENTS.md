@@ -30,13 +30,10 @@
 ## 门限与报错规范
 
 - **门限统一管理与分层边界**：全仓仅维护唯一一份运行门限 [thresholds.yaml](config/thresholds.yaml)（按模块/能力分组，键名带单位，注释标明对应场景，由 `orange_gates` 不可变加载并校验 `thresholds_sha256`；修改后须在地面重启相关进程），不在业务代码中散落硬编码门限，也**不按 `test` 复制或新增独立门限文件**。
-  - **全局门限 vs 任务配置**：跨试验复用的模块安全/链路/判定门限进 [thresholds.yaml](config/thresholds.yaml)，新试验优先复用已有键；只属于单次试验的航点、高度、地图边界、机体标定、任务目标速度或一次性参数放在各自任务 YAML（如 `scripts/nav_test/*.yaml`）或命令行参数中。个别试验需临时收紧/放宽时，在任务配置中显式传参并受全局门限上下界约束。
+  - **全局门限 vs 任务配置**：跨试验复用的模块安全/链路/判定门限进 [thresholds.yaml](config/thresholds.yaml)，新试验优先复用已有键；只属于单次试验的航点、高度、地图边界、机体标定、任务目标速度或一次性参数放在各自任务 YAML（如 `config/indoor3_route.yaml`）或命令行参数中。个别试验需临时收紧/放宽时，在任务配置中显式传参并受全局门限上下界约束。
   - **变更确认与清理死键**：**新增门限或调整门限语义前，必须先向用户确认**（说明用途、默认值、单位与触发后果），确认后再写入 [thresholds.yaml](config/thresholds.yaml) 并按需补齐 `orange_gates` 校验规则；旧试验或保护逻辑下线、转离线/DROP 后，同步清理不再被引用的门限键（由 [test_thresholds.py](src/navigation/orange_gates/test/test_thresholds.py) 防死键单测把关）。
-- **报错与告警编写**：运行时故障、告警与关键状态统一走 `orange_gates`（[policy.py](src/navigation/orange_gates/src/orange_gates/policy.py) 与 [events.py](src/navigation/orange_gates/src/orange_gates/events.py)），使用已注册编号（V4 四位字符串编号，等级查 `LEVELS`；就绪等待、人工操作与重试使用 `record_state`，旧编号仅用于历史复盘）及 `fault_event` / `measurement` / `format_error` / `format_warning` / `WarnTracker` 接口，不私自新增未注册错误码或自由格式的报错文本。触发时应记录真实实测值、对应门限与单位（缺帧、非有限值或状态类故障不填假数值），重复告警按 `warnings.print_interval_s` 节流并保留完整计数与峰值。
-- **表单与门限同步**：凡新增或修改门限、错误码/告警项或触发判据，须同步更新三处并跑通单测：
-  1. 门限配置：[thresholds.yaml](config/thresholds.yaml)（及 `src/navigation/orange_gates/src/orange_gates/__init__.py` 关系校验）；
-  2. 报错注册与单测：[policy.py](src/navigation/orange_gates/src/orange_gates/policy.py) 与 [test_thresholds.py](src/navigation/orange_gates/test/test_thresholds.py)；
-  3. 报错表单：[错误码与告警速查](doc/错误码与告警速查.md)（同步触发条件、主要门限键、系统行为/现场核对与 Bag Review 排查入口）。
+- **运行日志**　使用中文说明原因与处置。异常沿原保护路径处理，WARN 仅提示，READY 与动作许可独立判断。保留阶段、时间、实测值、门限和单位，缺帧或非有限值不填假数值。重复告警按 `warnings.print_interval_s` 节流并统计次数与峰值。旧编号仅用于历史解码。
+- **同步验证**　变更判据时同步维护门限注释、关系校验和对应行为测试，覆盖告警、等待与中止路径。
 
 ## Git 工作流与安全边界
 

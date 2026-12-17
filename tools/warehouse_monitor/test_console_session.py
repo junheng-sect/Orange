@@ -128,6 +128,9 @@ class SessionTests(unittest.TestCase):
             doc = json.loads((folder/('flight_'+key+'.json')).read_text())
             self.assertEqual(doc['end'],'SUCCEEDED')
             self.assertEqual(doc['test'],key)
+            self.assertNotIn('state_events', doc)
+            self.assertTrue(doc['phases'])
+            self.assertTrue(all({'phase', 'wall', 'message'} <= p.keys() for p in doc['phases']))
 
     def test_cancel_unknown_ground_car_and_winch(self):
         body = self.dispatch('uav_test6')
