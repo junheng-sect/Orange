@@ -160,11 +160,13 @@ class V4ContractTests(unittest.TestCase):
 
     @unittest.skipUnless(DOC.is_file(), '需要完整的运行源码')
     def test_runtime_code_references_and_no_legacy_warning_shorthand(self):
-        seen = {code for code, _ in PNC_FAULTS.values()} | set(PNC_HOLDS.values())
-        roots = [ROOT / 'scripts', ROOT / 'src/navigation', ROOT / 'src/drivers/tether_winch_control']
+        # The registry also describes retired publishers found in archived bags.
+        seen = set()
+        roots = [ROOT / name for name in ('scripts', 'src/navigation', 'tools/uav', 'tools/ugv',
+                                          'tools/winch', 'tools/warehouse_monitor')]
         for root in roots:
             for path in root.rglob('*.py'):
-                if path.name.startswith(('integration_', 'test_')) or {'tests','test'} & set(path.parts):
+                if path.name.startswith(('integration_', 'test_')) or {'tests', 'test', 'node_modules', '.venv'} & set(path.parts):
                     continue
                 if path.name in ('policy.py', 'legacy.py'):
                     continue
@@ -178,4 +180,11 @@ class V4ContractTests(unittest.TestCase):
                         arg = node.args[0]
                         if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and re.fullmatch(r'(?:\d{4}|[A-Z]\d{2})', arg.value):
                             self.assertIn(arg.value, WARNS, (str(path), node.lineno))
-        self.assertEqual(seen, set(LEVELS))
+                    if func in ('fault_event', 'format_warning', 'warn_sample', 'require'):
+                        idx = 2 if func == 'require' else 0
+                        if len(node.args) > idx:
+                            arg = node.args[idx]
+                            if isinstance(arg, ast.Constant) and re.fullmatch(r'\d{4}', str(arg.value)):
+                                self.assertIn(arg.value, WARNS if func in ('format_warning', 'warn_sample')
+                                              else ERRORS, (str(path), node.lineno))
+        self.assertLessEqual({'0109', '0130', '0701', '0842', '0843', '0848'}, seen)

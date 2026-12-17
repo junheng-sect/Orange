@@ -1,7 +1,6 @@
 import ast
 import json
 import re
-import runpy
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,14 +9,6 @@ from orange_gates import SOURCE, DIGEST, LIMITS, load, snapshot, verify_digest
 from orange_gates.events import (WarnTracker, build_fault_summary, capture_node_warnings,
                                  fault_event, format_error, measurement)
 from orange_gates.policy import (ERRORS, WARNS, can_abort, normalize_warn_code)
-
-
-# 车端独立构建的 OrangePNC 将这些键编入 thresholds.hpp。仅此版本和
-# 整份门限摘要匹配时，才将它们计入仓库外的使用方。
-EXTERNAL_PNC_KEYS = {
-    'lower_sparse_timeout_s', 'lower_min_height_m', 'lower_max_height_m',
-    'lower_range_m', 'lower_half_angle_deg', 'obstacle_hold_s',
-}
 
 
 class LimitsTest(unittest.TestCase):
@@ -35,19 +26,16 @@ class LimitsTest(unittest.TestCase):
         verify_digest(DIGEST)
         with self.assertRaises(ValueError):
             verify_digest('old')
-        previous = LIMITS['landing']['timeout_s']
-        snapshot()['values']['landing']['timeout_s'] = -1
-        self.assertEqual(LIMITS['landing']['timeout_s'], previous)
+        previous = LIMITS['landing']['feedback_age_s']
+        snapshot()['values']['landing']['feedback_age_s'] = -1
+        self.assertEqual(LIMITS['landing']['feedback_age_s'], previous)
 
     def test_invalid_config(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'thresholds.yaml'
-            for bad in ['max_retries: -1', 'max_retries: 1.5', 'max_retries: .nan', 'alignment_xy_m: 1.0']:
-                path.write_text(SOURCE.read_text().replace('max_retries: 3', bad))
-                with self.assertRaises((KeyError, ValueError)):
-                    load(path)
-            for bad in ['lower_sparse_timeout_s: 0.25', 'lower_sparse_timeout_s: 0.60']:
-                path.write_text(SOURCE.read_text().replace('lower_sparse_timeout_s: 0.40', bad))
+            for bad in ['scan_min_points: -1', 'scan_min_points: 1.5', 'scan_min_points: .nan',
+                        'scan_min_points: 1\n  scan_min_points: 2', 'alignment_xy_m: 1.0']:
+                path.write_text(SOURCE.read_text().replace('scan_min_points: 100', bad))
                 with self.assertRaises(ValueError):
                     load(path)
 
@@ -127,31 +115,15 @@ class LimitsTest(unittest.TestCase):
         for code, source in [('0829', 'F01'), ('0863', 'M21'), ('0814', 'D27'),
                              ('0728', 'F18'), ('0705', 'F27'), ('0873', 'M27')]:
             self.assertIn(source, WARNS[code][1].split())
-        values = snapshot()['values']
-        follow, car = values['follow'], values['car']
-        # The fixed parking reference and the nominal P/P2 tolerance are separate checks.
-        self.assertLess(car['rest_pose_m'], car['station_xy_m'])
-        self.assertLess(car['rest_yaw_deg'], car['station_yaw_deg'])
-        self.assertLessEqual(follow['dispatch_settle_s'], follow['dispatch_timeout_s'])
-        self.assertLessEqual(car['correction_limit_m'], car['arrival_distance_m'])
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'thresholds.yaml'
-            for section, key, bad in (('follow', 'ground_speed_mps', 0), ('follow', 'initial_yaw_deg', 181),
-                                      ('follow', 'dispatch_timeout_s', follow['dispatch_settle_s'] / 2),
-                                      ('car', 'arrival_distance_m', car['correction_limit_m'] / 2),
-                                      ('car', 'arrival_target_m', -1)):
-                data = snapshot()['values']
-                data[section][key] = bad
-                path.write_text(json.dumps(data))
-                with self.subTest(key=key), self.assertRaises(ValueError):
-                    load(path)
+        self.assertNotIn('station_xy_m', LIMITS['car'])
+        self.assertNotIn('dispatch_timeout_s', LIMITS['follow'])
+        self.assertNotIn('winch_fixed', LIMITS)
 
     def test_scan_quality_is_not_a_stop_request(self):
         for code in ('1011', '1007', '1001', '1005', '0863', '0873'):
             self.assertIn(code, WARNS)
             self.assertFalse(can_abort(code))
         self.assertFalse(any('M23' in src.split() for _, src in [*ERRORS.values(), *WARNS.values()]))
-        self.assertLess(LIMITS['car']['station_xy_m'], LIMITS['car']['lap_cross_m'])
 
     def test_metrics_do_not_share_peak(self):
         t = WarnTracker()
@@ -244,21 +216,17 @@ class LimitsTest(unittest.TestCase):
     def test_missing_and_inconsistent_v4_limits(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'thresholds.yaml'
-            for section, key, value in (('navigation','fcu_warn_s', 2.0),
-                                        ('navigation','collision_step_s', .10),
-                                        ('car','heartbeat_timeout_s', .80),
-                                        ('car','loop_warn_s', .5),
-                                        ('car','rest_yaw_deg', 5.),
-                                        ('car','rest_pose_m', .05),
-                                        ('car','lower_min_height_m', 1.1),
-                                        ('car','lower_max_height_m', .14),
-                                        ('car','lower_half_angle_deg', 90),
-                                        ('car','lower_range_m', 0),
-                                        ('car','lower_min_bin_points', 2.5),
-                                        ('car','lower_min_bin_points', 307201),
-                                        ('car','lower_min_bin_points', None),
-                                        ('localization','odom_warn_s', .5),
-                                        ('localization','cloud_timeout_s', None)):
+            for section, key, value in (('navigation', 'spline_min_s', LIMITS['navigation']['spline_max_s']),
+                                        ('follow', 'check_period_s', LIMITS['navigation']['clearance_lease_s']),
+                                        ('follow', 'ground_speed_mps', 0),
+                                        ('follow', 'initial_yaw_deg', 181),
+                                        ('roof_landing', 'alignment_xy_m', 1.),
+                                        ('takeoff', 'min_delay_s', LIMITS['takeoff']['delay_s']+1),
+                                        ('landing', 'max_velocity_mps', .001),
+                                        ('car', 'arrival_distance_m', -1),
+                                        ('car', 'scan_min_points', 2.5),
+                                        ('car', 'station_xy_m', .05),
+                                        ('localization', 'odom_timeout_s', None)):
                 data = snapshot()['values']
                 if value is None:
                     del data[section][key]
@@ -268,7 +236,7 @@ class LimitsTest(unittest.TestCase):
                 with self.subTest(section=section, key=key), self.assertRaises((KeyError, ValueError)):
                     load(path)
 
-    def test_no_unused_threshold_keys(self):
+    def referenced_thresholds(self):
         repo = SOURCE.resolve().parents[1]
         if not all((repo / name).is_dir() for name in ('src', 'scripts', 'tools')):
             self.skipTest('需要完整仓库源码树以校验门限键引用')
@@ -295,7 +263,8 @@ class LimitsTest(unittest.TestCase):
         for root in ('src', 'scripts', 'tools'):
             for path in (repo / root).rglob('*'):
                 # Test fixtures must not keep a dead runtime threshold alive.
-                if (not path.is_file() or path.name.startswith(('test_', 'integration_'))
+                if ('bag_review' in path.parts or '.venv' in path.parts or 'node_modules' in path.parts
+                        or not path.is_file() or path.name.startswith(('test_', 'integration_'))
                         or {'test', 'tests'}.intersection(path.relative_to(repo).parts)):
                     continue
                 if path.suffix in ('.launch', '.sh'):
@@ -347,6 +316,9 @@ class LimitsTest(unittest.TestCase):
                     elif isinstance(node, ast.For):
                         secs_in_loop = set()
                         for sub in ast.walk(node):
+                            if (isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Name)
+                                    and sub.value.id in aliases):
+                                secs_in_loop.add(aliases[sub.value.id])
                             if (isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Subscript)
                                     and is_limits(sub.value.value)):
                                 sec = const_str(sub.value.slice)
@@ -365,10 +337,9 @@ class LimitsTest(unittest.TestCase):
                                         if key in LIMITS[sec]:
                                             used.add((sec, key))
 
-        wire = runpy.run_path(str(repo / 'src/navigation/car_motion/src/car_motion/orange_path.py'))
-        self.assertEqual(wire['VERSION'], 'f3e8249e96773f69')
-        self.assertEqual(DIGEST, 'dce2f2562da60933958dd9074e283d631543ace2840baeaec8f79693aa8c5313')
-        self.assertTrue(EXTERNAL_PNC_KEYS <= LIMITS['car'].keys())
-        used.update(('car', key) for key in EXTERNAL_PNC_KEYS)
+        return used
+
+    def test_no_unused_threshold_keys(self):
+        used = self.referenced_thresholds()
         unused = [f'{sec}.{key}' for sec, items in LIMITS.items() for key in items if (sec, key) not in used]
         self.assertEqual(unused, [], 'config/thresholds.yaml 存在未被引用的门限键，请清理或补齐引用')

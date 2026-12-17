@@ -1,4 +1,4 @@
-"""V4 runtime registry. Review sources identify observers, never severity or cause."""
+"""V4 registry for current tasks and archived flights. Preserve historical levels and sources."""
 from types import MappingProxyType
 
 ERROR_POLICY_VERSION = 4
@@ -301,6 +301,7 @@ REVIEW_IDS = frozenset('%s%02d' % (prefix, i) for prefix, count in
 
 # This is the existing controller's wire vocabulary. A combined reason cannot
 # identify a particular axis, stream or direction without extra evidence.
+# Archived OrangePNC receipts are still decoded by Bag Review.
 PNC_FAULTS = MappingProxyType({
     'brake_map': ('0703', 'M10'), 'other_command': ('0405', 'G06'),
     'second_path': ('0405', 'G06'), 'lost': ('0118', 'L05'),

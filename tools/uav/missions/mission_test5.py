@@ -23,7 +23,7 @@ from trip_progress import report
 from test5_grid import Corridor
 from tools.ugv.ugv_client import UGVClient
 
-CAR, FOLLOW, ROOF = (LIMITS[k] for k in ('car', 'follow', 'roof_landing'))
+CAR, FOLLOW, ROOF = LIMITS['car'], LIMITS['follow'], LIMITS['roof_landing']
 NAV, READY = LIMITS['navigation'], LIMITS['readiness']
 PERIOD = 1 / 15  # 与精简版 test6 同频
 
