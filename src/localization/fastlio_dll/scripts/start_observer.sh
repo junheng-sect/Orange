@@ -10,9 +10,13 @@ fail() {
   exit 1
 }
 trap 'fail "DLL 旁路启动失败，请查看 dll.log"' ERR
+# Defer shell exit until the foreground probe has closed the inherited lock.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 exec 9>"/tmp/fastlio-dll-observation-$(id -u).lock"
 flock -n 9 || fail '已有其他 DLL 旁路'
-nodes=$(timeout 5 rosnode list)
+# Keep the probe in the trip's process group so early cancellation reaches it.
+nodes=$(timeout --foreground 5 rosnode list)
 if grep -qx /fastlio_dll <<<"$nodes"; then
   fail '已有其他 DLL 节点，本任务未接管'
 fi

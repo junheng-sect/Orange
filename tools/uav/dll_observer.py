@@ -25,6 +25,12 @@ class Observer:
     def start(self, task, folder, mapping, *, cli=False):
         if task not in AUTOMATIC:
             return
+        # A concurrent cancellation must see the child as soon as Popen returns.
+        with self.lock:
+            self._start(task, folder, mapping, cli)
+        self.announce()
+
+    def _start(self, task, folder, mapping, cli):
         self.folder = Path(folder)
         self.marker = dict(mode='dll', task=task, run=str(folder), cli=cli, map=str(mapping), pending=True)
         try:
@@ -45,7 +51,6 @@ class Observer:
                     stderr=subprocess.STDOUT, env=dict(os.environ, OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1'))
         except Exception as exc:
             self.unavailable(str(exc))
-        self.announce()
 
     def unavailable(self, reason):
         self.marker['note'] = reason
@@ -75,10 +80,11 @@ class Observer:
                 print('DLL 旁路状态发布失败', exc, flush=True)
 
     def close(self):
-        if self.timer is not None:
-            self.timer.shutdown()
-            self.timer = None
         with self.lock:
+            if self.timer is not None:
+                self.timer.shutdown()
+                self.timer = None
+            child, self.process = self.process, None
             if self.publisher is not None:
                 try:
                     self.publisher.publish(json.dumps(dict(self.marker, mode='off')))
@@ -86,21 +92,26 @@ class Observer:
                 except Exception as exc:
                     print('DLL 旁路状态收尾失败', exc, flush=True)
                 self.publisher = None
-        child, self.process = self.process, None
-        if child is None or child.poll() is not None:
+        if child is None:
             return
-        # The shell execs roslaunch in its own session. Do not stop a node by name.
-        try:
-            child.send_signal(signal.SIGINT)
-            child.wait(timeout=20)
-        except subprocess.TimeoutExpired:
-            child.terminate()
+        # start_new_session makes the child's PID its PGID. Before exec roslaunch
+        # the shell can be waiting for a ROS or map probe holding the same lock.
+        for sig, timeout in ((signal.SIGINT, 20), (signal.SIGTERM, 5)):
+            if child.poll() is not None:
+                return
             try:
-                child.wait(timeout=5)
+                try:
+                    os.killpg(child.pid, sig)
+                except ProcessLookupError:
+                    pass  # Exited between poll and killpg. Still reap the child.
+                child.wait(timeout=timeout)
+                return
             except subprocess.TimeoutExpired:
-                self.unavailable('未确认本趟 DLL 退出')
-        except OSError as exc:
-            self.unavailable(str(exc))
+                continue
+            except OSError as exc:
+                self.unavailable(str(exc))
+                return
+        self.unavailable('未确认本趟 DLL 退出')
 
 
 @contextmanager

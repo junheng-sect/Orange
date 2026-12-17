@@ -1,6 +1,7 @@
 """Noetic only, synthetic messages & processes. No Master or device connection."""
 from contextlib import ExitStack
 import json
+import signal
 from pathlib import Path
 import tempfile
 import time
@@ -36,6 +37,7 @@ class BoardAdapter(unittest.TestCase):
             cam.return_value.snapshot.return_value = {'ok':True}
             master = ctx.enter_context(patch.object(h.rosgraph,'Master'))
             proc = ctx.enter_context(patch.object(h.subprocess,'Popen'))
+            killpg = ctx.enter_context(patch('tools.uav.dll_observer.os.killpg'))
             hw = h.Hardware('car')
             hw.mode = Mock()
             hw.car = Mock()
@@ -75,6 +77,7 @@ class BoardAdapter(unittest.TestCase):
                 t = tasks[task_id]
                 signals()
                 launched.clear()
+                killpg.reset_mock()
                 track = t.get('carTrack')
                 if track:
                     bridge['/current_floormap']=dict(mapId=track['map_id'],floorId=track['floor_id'])
@@ -113,9 +116,9 @@ class BoardAdapter(unittest.TestCase):
                 self.assertFalse(hw.aux)
                 self.assertIsNone(hw.observer.process)
                 if exited:
-                    observer.send_signal.assert_not_called()
+                    killpg.assert_not_called()
                 else:
-                    observer.send_signal.assert_called_once()
+                    killpg.assert_called_once_with(observer.pid, signal.SIGINT)
                     observer.wait.assert_called_once()
                 self.assertEqual(hw.record['rc_session'][1]['bag_prefix'],'manual_car')
                 for process in modules:
