@@ -157,6 +157,9 @@
 .base-gate[data-ready=true] {
   background: #173026; border-color: #366f53; color: var(--green);
 }
+.base-gate[data-wait-arm] {
+  background: #102028; border-color: #36636d; color: var(--cyan);
+}
 .base-gate button { padding: 3px 9px; font-size: 12px; }
 
 /* Mission form */

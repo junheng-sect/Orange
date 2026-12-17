@@ -147,6 +147,15 @@ button[aria-pressed=true] { color: #bdedf2; border-color: #438490; background: #
 }
 #track-notice[data-level=warn] { color: var(--amber); background: #352f23; }
 #track-notice[data-level=ok] { color: var(--green); background: #173026; }
+#track-notice[data-level=waiting] {
+  display: flex; align-items: baseline; gap: 2px 14px; border-color: #36636d;
+}
+#track-notice strong { font-weight: 600; }
+#track-notice span { font-size: 13px; font-weight: 500; color: var(--amber); }
+#track-notice span[data-current=true] { color: var(--green); }
+@media (max-width: 480px) {
+  #track-notice[data-level=waiting] { flex-direction: column; }
+}
 
 /* Read-only CH6 detail panel shared by the task page and stack. */
 .rec-open { cursor: pointer; }

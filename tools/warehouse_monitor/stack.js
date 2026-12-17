@@ -28,6 +28,9 @@ export function createStack({onUpdate, onPreview}) {
   const selected = () => catalog?.tasks.find(t => t.id === choice.value);
   const active = () => task.board?.active;
   const online = () => task.online && stack.online && task.board?.session === stack.session;
+  const notice = $("track-notice");
+  const armTitle = document.createElement("strong"), armHint = document.createElement("span");
+  armTitle.textContent = "等待人工解锁";
   const baseLog = createLogPages($("stack-log")), missionLog = createLogPages($("mission-log"));
   $("stack-log-clear").onclick = baseLog.clear;
   $("mission-log-clear").onclick = missionLog.clear;
@@ -119,9 +122,15 @@ export function createStack({onUpdate, onPreview}) {
     $("btn-mission-cancel").hidden = !canCancel;
     $("btn-mission-stop").hidden = !canStop;
     $("mission-preview").hidden = !t.points.length;
+    const waiting = a?.phase === "WAIT_ARM";
+    const homeWait = waiting && !!t.returnBeforeArm;
+    const prompt = waiting && live && task.board.armPrompt;
+    const instruction = prompt ? a.message : "状态待核对，请保持上锁";
+    // 载机归位后的等待阶段保持稳定，只有顶部操作提示受回执时效影响。
     $("base-gate").dataset.ready = String(!!ready);
-    const summary = !live ? "等待板端回执" : a?.phase === "WAIT_ARM" && !task.board.armPrompt ?
-      "状态待核对，请保持上锁" : (a?.message || "待命");
+    $("base-gate").toggleAttribute("data-wait-arm", homeWait);
+    const summary = homeWait ? armTitle.textContent : !live ? "等待板端回执" :
+      waiting ? instruction : (a?.message || "待命");
     const need = stack.profiles?.[t.attachProfile] || t.attachProfile;
     const hint = live ? (stack.profile && stack.profile !== t.attachProfile ? "请先停用当前底座，切换到"+need :
       stack.profile ? stack.message : "先启动"+need+"底座，再准备本趟") : stack.error || "离线预览 · 不能派发";
@@ -138,12 +147,18 @@ export function createStack({onUpdate, onPreview}) {
     put("mission-map",t.mapId || "固定锚点 · 无需先验地图");
     put("mission-route",t.route+" · "+params);
     put("mission-finish","着地上锁、停车、关包、绞盘 OFF 并写零，保留底座");
-    const notice = $("track-notice");
-    notice.hidden = !a || a.phase !== "WAIT_ARM";
-    notice.dataset.level = live && task.board.armPrompt ? "ok" : "warn";
-    notice.textContent = !notice.hidden && live && task.board.armPrompt ? a.message : "状态待核对，请保持上锁";
+    notice.hidden = !waiting;
+    if (homeWait) {
+      notice.dataset.level = "waiting";
+      if (armHint.textContent !== instruction) armHint.textContent = instruction;
+      armHint.dataset.current = String(!!prompt);
+      if (notice.firstChild !== armTitle) notice.replaceChildren(armTitle, armHint);
+    } else {
+      notice.dataset.level = prompt ? "ok" : "warn";
+      notice.textContent = waiting ? instruction : "";
+    }
     put("checks-trip-tag",current?.id?.slice(0,8) || "等待派发");
-    $("mission-finish-hint").hidden = !current;
+    $("mission-finish-hint").hidden = !current || homeWait;
     put("mission-finish-hint",a ? summary : current?.message);
     history(recent);
     const entries = lines => (lines || []).map(text => typeof text === "string" ? {text} : text);
