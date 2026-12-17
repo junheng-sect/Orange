@@ -7,7 +7,6 @@ from time import monotonic
 import unittest
 from unittest.mock import patch
 
-import board_tasks
 from recording_status import inspect_trip_bags, module_quality, recorder_snapshot
 
 
@@ -133,18 +132,6 @@ class RecordingStatusTest(unittest.TestCase):
         self.assertTrue(result['live'])
         self.assertTrue(result['topics'][0]['connected'])
         self.assertIsNone(module_quality(dict(self.health, schema_version=2)))
-
-    def test_regular_session_must_belong_to_this_web_request(self):
-        value = dict(id='a' * 32)
-        with patch.object(board_tasks, 'NAV_OUT_ROOT', self.out.parent):
-            self.assertIsNone(board_tasks.regular_recording(value, {'rc_session': self.session}))
-            other = self.out.parent / '20260802_105533_test6-aaaaaaaa'
-            other.mkdir()
-            session = dict(bag_dir=str(other), bag_prefix='test6', recording=False)
-            result = board_tasks.regular_recording(value, {'rc_session': session})
-            self.assertTrue(result['recording']['sessionSwitched'])
-            self.assertEqual(value['outDir'], str(other))
-
 
 if __name__ == '__main__':
     unittest.main()

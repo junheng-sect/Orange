@@ -15,7 +15,7 @@ def camera(path, args):
 
 for args in ([], ['save_dir:=/tmp/scan', 'save_frames:=failed', 'pose_topic:=/uav/_scan/pose']):
     new = camera('tools/uav/tether_scan_camera.launch', args)
-    assert new == camera('scripts/nav_test/tether_scan_camera.launch', args)
+    assert new[0] and any(node[0] == 'barcode_reader_camera' for node in new[0])
     assert new[1]['/barcode_reader_camera/pose_topic'] == (
         '/uav/_scan/pose' if args else '/tether_test4/target_tag_pose')
 

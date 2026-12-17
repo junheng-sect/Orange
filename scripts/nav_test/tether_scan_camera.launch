@@ -1,4 +1,0 @@
-<launch>
-  <!-- 兼容旧终端命令，所有默认值和节点均由新版入口定义。 -->
-  <include file="$(dirname)/../../tools/uav/tether_scan_camera.launch" pass_all_args="true"/>
-</launch>

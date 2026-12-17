@@ -6,7 +6,6 @@ import tempfile
 import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(SCRIPTS / 'nav_test'))
 sys.path.insert(0, str(SCRIPTS / 'rc_record'))
 
 from car_bag_recorder import CarBagWatcher  # noqa: E402

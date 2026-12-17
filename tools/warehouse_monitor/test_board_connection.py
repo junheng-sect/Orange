@@ -10,14 +10,14 @@ from unittest.mock import patch
 import board_connection
 import desktop
 from camera_view import Camera, REMOTE
-from task_dispatch import Dispatch
+from console_dispatch import Dispatch, PROTOCOL
 
 
 class BoardConnectionTests(unittest.TestCase):
-    def test_only_status_reuses_the_private_telemetry_socket(self):
+    def test_status_reuses_the_private_telemetry_socket(self):
         stopped = Event()
         stopped.set()  # No worker connections.
-        dispatch = Dispatch({}, None, "board", ["ssh"], stopped)
+        dispatch = Dispatch({}, None, "board", ["ssh"], stopped, "~/catkin_ws")
         telemetry = desktop.Telemetry("board", 8766, 8765, stopped)
         with telemetry.running(dispatch), patch.object(subprocess, "run") as run:
             path = Path(telemetry.control_path)
@@ -29,15 +29,11 @@ class BoardConnectionTests(unittest.TestCase):
                 self.assertIn("ControlPersist=no", args)
                 self.assertIn("--board-status", args[-1])
                 self.assertEqual(args[args.index("-S")+1], str(path))
-            run.return_value = subprocess.CompletedProcess([], 0, "{}")
-            for verb in ("status", "submit", "resolve_attach", "cancel", "stop"):
-                dispatch.remote(verb, {})
-                args = run.call_args.args[0]
-                if verb == "status":
-                    self.assertIn("ControlMaster=no", args)
-                    self.assertEqual(args[args.index("-S")+1], str(path))
-                else:
-                    self.assertNotIn("-S", args)
+            run.return_value = subprocess.CompletedProcess([], 0, json.dumps(dict(protocol=PROTOCOL)))
+            dispatch.update("status", {})
+            args = run.call_args.args[0]
+            self.assertIn("ControlMaster=no", args)
+            self.assertEqual(args[args.index("-S")+1], str(path))
         self.assertFalse(path.parent.exists())
         self.assertEqual(dispatch.status_ssh, dispatch.ssh)
 
@@ -114,8 +110,8 @@ class BoardConnectionTests(unittest.TestCase):
             fake_ssh.write_text('#!/bin/bash\n[[ "${@: -2:1}" == orange ]] || exit 2\nexec /bin/sh -c "${!#}"\n')
             fake_ssh.chmod(0o755)
             ssh = [str(fake_ssh)]
-            (tools / 'board_tasks.py').write_text(
-                'import sys,json\nprint(json.dumps([sys.argv[1], json.loads(sys.argv[2])]))\n')
+            (tools / 'console_rpc.py').write_text(
+                'import sys,json\nprint(json.dumps(dict(protocol="%s",request=[sys.argv[1], json.loads(sys.argv[2])])))\n' % PROTOCOL)
             serve = tools / 'serve.sh'
             serve.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > called\n')
             serve.chmod(0o755)
@@ -143,7 +139,7 @@ class BoardConnectionTests(unittest.TestCase):
                     with self.subTest(root=root):
                         dispatch = Dispatch({}, cache, 'orange', ssh, Event(), root)
                         body = {'map': "Shelf A's"}
-                        self.assertEqual(dispatch.remote('status', body), ['status', body])
+                        self.assertEqual(dispatch.update('status', body)['request'], ['status', body])
                         with desktop.tunnel('orange', 8766, 8767, remote_root=root) as process:
                             self.assertEqual(process.wait(timeout=4), 0)
                         self.assertIn('--board-status', (workspace / 'called').read_text().splitlines())

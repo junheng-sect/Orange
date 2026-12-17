@@ -83,14 +83,6 @@ FC_TIME_TIMEOUT=20    # 飞控校时脚本的总时限（秒），正常 5~10 s
 DO_RECORD=1
 ALLOW_UNSYNCED_CLOCK=0
 SEND_TO_MAVROS=true
-# 独立运行时只启用录包。保留旧 CLI 在同一进程内追加附属节点的能力，
-# 复用定位锁、启动检查、心跳和同一组 roslaunch 的信号收尾。
-AUX_NODE=""
-AUX_PROCESS=""
-AUX_ARGS=()
-if [[ ${BASH_SOURCE[0]} != "$0" ]] && declare -F configure_fusion_aux >/dev/null; then
-  configure_fusion_aux || exit 2
-fi
 BAG_PREFIX="noprop"
 TIMING_DIR=""
 TIMING_TMP=""
@@ -106,7 +98,7 @@ while [ $# -gt 0 ]; do
     --winch|--winch-car|--winch-high-duty)
       echo "fusion 已移除 $1，请通过系留底座启动绕线器" >&2
       exit 2 ;;
-    --no-winch) [[ -z "$AUX_NODE" ]] || { echo "旧系留入口不接受 --no-winch" >&2; exit 2; } ;;
+    --no-winch) : ;;
     --no-camera) : ;;
     --bag-prefix) BAG_PREFIX="${2:-}"; shift ;;
     --bag-dir) BAG_DIR="${2:-}"; shift ;;
@@ -204,7 +196,6 @@ if [ "$SEND_TO_MAVROS" = "true" ]; then
 else
   EXPECT_NODES="/livox_lidar_publisher2 /laserMapping /gravity_bridge"
 fi
-[[ -z "$AUX_NODE" ]] || EXPECT_NODES="$EXPECT_NODES $AUX_NODE"
 
 # pgrep -f 会匹配到「命令行里恰好含关键词」的祖先进程（例如通过 ssh/bash -c 调用本
 # 脚本时），先算出自身进程树并排除，避免把父 shell 误判成残留节点。
@@ -391,12 +382,9 @@ verify_clean() {
   alive "gravity_bridge_nod[e]"  && _left="$_left gravity_bridge_node"
   alive "bag_recorder_node.p[y]" && _left="$_left bag_recorder_node.py"
   alive "core_watch.p[y]"        && _left="$_left core_watch.py"
-  if [[ -n "$AUX_PROCESS" ]] && alive "$AUX_PROCESS"; then
-    _left="$_left $AUX_NODE"
-  fi
   if [ -n "$_left" ]; then
     warn "仍有节点进程残留：$_left"
-    warn "核对：ps -eo pid,args | grep -E 'livox_ros_driver2_node|fastlio_mapping|gravity_bridge_node|bag_recorder_node${AUX_PROCESS:+|$AUX_PROCESS}'"
+    warn "核对：ps -eo pid,args | grep -E 'livox_ros_driver2_node|fastlio_mapping|gravity_bridge_node|bag_recorder_node'"
   else
     ok "链路节点已全部退出"
   fi
@@ -504,14 +492,11 @@ for pat in '(^|[ /])fusion(_core)?\.launc[h]([[:space:]]|$)' "livox_ros_driver2_
            "fastlio_mappin[g]" "gravity_bridge_nod[e]" "core_watch.p[y]"; do
   alive "$pat" && stale="$stale ${pat//[\[\]]/}"
 done
-if [[ "$DO_RECORD" == 1 || -n "$AUX_NODE" ]]; then
+if [[ "$DO_RECORD" == 1 ]]; then
   alive '(^|[ /])fusion_aux\.launc[h]([[:space:]]|$)' && stale="$stale fusion_aux.launch"
 fi
 if [ "$DO_RECORD" -eq 1 ] && alive "bag_recorder_node.p[y]"; then
   stale="$stale bag_recorder_node.py"
-fi
-if [[ -n "$AUX_PROCESS" ]] && alive "$AUX_PROCESS"; then
-  stale="$stale $AUX_NODE"
 fi
 if [ -n "$stale" ]; then
   err "检测到残留进程：$stale"
@@ -705,9 +690,9 @@ log "核心 roslaunch pid=$(proc_pid_now "$CORE_PIDFILE")（雷达驱动 / FAST-
 MAVROS_PID0="$(mavros_pid)"
 MAVROS_SEEN="$MAVROS_PID0"
 log "常驻 MAVROS：mavros_node pid=${MAVROS_PID0:-不在运行}（运行中重启会告警）"
-if [[ "$DO_RECORD" == 1 || -n "$AUX_NODE" ]]; then
+if [[ "$DO_RECORD" == 1 ]]; then
   if spawn "$AUX_PIDFILE" tee roslaunch --screen "$AUX_LAUNCH" \
-       "record:=$REC_ARG" "${AUX_ARGS[@]}" \
+       "record:=$REC_ARG" \
        bag_prefix:="$BAG_PREFIX" bag_dir:="$BAG_DIR"; then
     log "附属 roslaunch pid=$(proc_pid_now "$AUX_PIDFILE")（录包节点退出自动重启）"
   else
@@ -811,16 +796,11 @@ TIP
   fi
   HB=0
   _utc="utc=ok"; [ "$CLOCK_SYNCED" -eq 1 ] || _utc="utc=未同步"
-  AUX_GONE=0
   while core_alive; do
     reap_fc_time
     sleep 2
     HB=$((HB + 2))
     if [ "$SEND_TO_MAVROS" = "true" ]; then check_mavros; fi
-    if [[ -n "$AUX_PROCESS" && "$AUX_GONE" == 0 ]] && ! alive "$AUX_PROCESS"; then
-      AUX_GONE=1
-      warn "附属节点 $AUX_NODE 已退出且不会自动重启，请人工检查"
-    fi
     if [ "$HB" -ge 30 ]; then
       HB=0
       _armed="disabled"
@@ -838,9 +818,6 @@ TIP
       _aux=""
       if [ -e "$AUX_PIDFILE.tried" ]; then
         if proc_alive "$AUX_PIDFILE"; then _aux=" · aux=up"; else _aux=" · aux=down"; fi
-      fi
-      if [[ -n "$AUX_NODE" ]]; then
-        if (( AUX_GONE )); then _aux+=" · $AUX_NODE=已退出"; else _aux+=" · $AUX_NODE=up"; fi
       fi
       log "运行中 · armed=${_armed:-?} · ${_mav}${_aux} · ${_rec:-rec=n/a} · ${_utc}"
     fi
