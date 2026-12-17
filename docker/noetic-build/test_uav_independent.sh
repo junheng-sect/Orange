@@ -35,7 +35,7 @@ with patch('rospy.Subscriber') as subscribe, patch('rospy.Timer'):
     monitor.Monitor(Path('/tmp/maps')).subscribe()
     topics = {call.args[0] for call in subscribe.call_args_list}
     assert {'/winch/duty', '/winch/state', '/winch/endpoints', '/uav/_ego/bspline'} <= topics
-    assert not any(t.startswith('/tether_winch_control/') for t in topics)
+    assert not any(t.startswith(('/tether_winch_control/', '/car_motion/', '/drone_nav/')) for t in topics)
 aux = load_config_default(['scripts/launch/fusion_aux.launch'], 11311, verbose=False)
 assert [node.name for node in aux.nodes] == ['rc_bag_recorder']
 PY

@@ -188,8 +188,10 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
     });
   });
   const plan = Buffer.from(new Float32Array([1, 1, 1, 2, 1, 1.3]).buffer).toString('base64');
+  let dllComparison = {valid:true, horizontal_m:.023, dz_m:-.04, yaw_deg:1.5};
   await page.route('**/telemetry?**', r => r.fulfill({
     json: {
+      dllComparison,
       epoch: 'test',
       aligned: valid,
       mapKey: key(activeMap),
@@ -239,6 +241,16 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   assert.deepEqual(frames, []);
   await page.click('#connect-devices');
   await page.waitForFunction(() => document.querySelector('#dx').textContent === '1.00');
+  await page.waitForSelector('#dll-comparison:visible');
+  assert.equal(await page.textContent('#dll-state'), 'TRACKING');
+  assert.equal(await page.textContent('#dll-xy'), '2.30');
+  assert.equal(await page.textContent('#dll-z'), '-4.00');
+  assert.equal(await page.textContent('#dll-yaw'), '+1.50');
+  dllComparison = {valid:false, state:'LOST', reason:'失去跟踪'};
+  await page.waitForFunction(() => document.querySelector('#dll-state').textContent.includes('LOST'));
+  for (const id of ['xy', 'z', 'yaw']) assert.equal(await page.textContent('#dll-' + id), '—');
+  dllComparison = null;
+  await page.waitForSelector('#dll-comparison', {state:'hidden'});
   const ticks = setInterval(() => {
     if (ws) carPose();
   }, 160);

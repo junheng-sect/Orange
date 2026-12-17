@@ -44,7 +44,7 @@ launch 起重定位节点，默认带上 `car_bridge`（`car:=false` 关闭）�
 ## 网页对照显示
 
 打开[仓库监控](../../../tools/warehouse_monitor/README.md)的实时态势页，选择与板端一致的地图版本。
-定位、TF 和数据时效检查通过后，网页叠加无人机位姿和轨迹。实时点云来自 `/drone_nav/cloud`，需要对应发布者在线。
+定位、TF 和数据时效检查通过后，网页叠加无人机位姿和轨迹。实时点云来自 `/uav/_ego/cloud`，需要对应发布者在线。
 仅启动重定位时，可通过 `/drone_reloc/status` 和 `/drone_reloc/pose` 核对结果。
 
 - `map` 原点为车 App 的充电桩点，x 沿车在桩上时的车头方向，y 朝左，地面 z=0。

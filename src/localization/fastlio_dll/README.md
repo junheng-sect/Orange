@@ -4,6 +4,12 @@
 
 在 ROS Noetic 上为现有 FAST-LIO2 约 10 Hz 的里程计叠加地图纠偏。配准核心采用 [DLL 固定版本](https://github.com/robotics-upo/dll/tree/04623521a21e809f8b695d65a141387fb9b1a2f9) 的距离场与四自由度优化，使用原地图坐标建立 0.10 m 网格。
 
+## 新版自动任务
+
+test4～7 使用[同一个观察进程管理器](../../../tools/uav/dll_observer.py)，经主定位确认后以低优先级启动。固定和车载手飞关闭。室内沿用 `config/indoor.yaml`。网页任务在本趟目录写入 `dll.log`、地图与配置指纹 `dll_observer.json`，启动失败时检查 `dll_unavailable.txt`。终端独立任务的观察目录位于 `~/test_data/nav_test/`，由标记的 `run` 字段定位。
+
+原重定位节点独占 `drone_map → drone_odom`。DLL 不修改外部定位、EGO 输入、READY 或中止条件。监控按同一帧比较主定位与 DLL，切换趟次时仅复用同图已确认初值。失锁和退出时对照值不可用，CH6 主录包继续。轻量包增加 `/dll_localization/pose`、`/dll_localization/correction`、`/dll_localization/status` 和 `/nav_test/observer`。原始点云需独立采集。
+
 ## 手持 A → B → A 的单包两组对照
 
 1. 在 A 标记机体位置和朝向，飞控保持上锁，通道 6 先拨到关闭位。从电脑执行：
@@ -44,10 +50,10 @@ B 参考衡量先验图内的一致性。初值、同一地图的系统误差和
 
 ```bash
 root="$HOME/test_data/fastlio_dll/20261117"
-ws="$root/outdoor_ws"
+ws="$ORANGE_ROOT"
 source "$ws/devel/setup.bash"
-DLL_REPLAY_CONFIG="$ws/src/fastlio_dll/config/outdoor_large_field.yaml" DLL_STARTUP_TIMEOUT=240 \
-  "$ws/src/fastlio_dll/scripts/replay.sh" \
+DLL_REPLAY_CONFIG="$ws/src/localization/fastlio_dll/config/outdoor_large_field.yaml" DLL_STARTUP_TIMEOUT=240 \
+  "$ws/src/localization/fastlio_dll/scripts/replay.sh" \
   "$HOME/test_data/mapping/20261105_114605_outdoor/raw.bag" \
   "$HOME/test_data/mapping/20261105_114605_outdoor_screenshot_roi" \
   "$root/screenshot_roi_replay_$(date +%Y%m%d_%H%M%S)" \
@@ -76,7 +82,7 @@ rostopic echo /dll_localization/status
 
 `observe.launch` 也可单独启动旁路节点，传入绝对路径 `map_dir:=...`。使用独立裁图时，再用 `legacy_map_dir:=...` 指向原重定位地图。节点在建场前验证裁图清单中的原图 PCD、原图元数据、裁图 PCD 和裁图元数据 SHA-256。旁路只从同一原重定位节点发出的已确认结果、健康状态和匹配的实时 TF 接收初值。它检查初值时间晚于本次重力对齐，固定 TF 重置或原定位失效后清掉旧会话的输出。TF 由原重定位节点发布，DLL 结果通过独立话题录制。
 
-飞行包可用 `python3 scripts/summarize_replay.py <录制目录>` 导出按时间戳匹配的 XYZ 和航向差。原定位与 DLL 使用同一个局部姿态参考点。差值反映两种估计的变化。
+飞行包可用 `python3 "$ORANGE_ROOT/src/localization/fastlio_dll/scripts/summarize_replay.py" <录制目录>` 导出按时间戳匹配的 XYZ 和航向差。原定位与 DLL 使用同一个局部姿态参考点。差值反映两种估计的变化。
 
 ## 香橙派回放
 

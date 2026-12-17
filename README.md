@@ -8,7 +8,7 @@ Orange 是 Orange Pi 5 Max 上的 ROS 1 Noetic 工作空间，用于仓库无人
 flowchart LR
     lidar["MID-360S 点云与 IMU"] --> lio["FAST-LIO2"]
     lio --> bridge["重力对齐里程计"]
-    bridge --> nav["drone_navigation / EGO"]
+    bridge --> nav["tools/uav + EGO"]
     bridge -->|外部视觉估计| mavros["MAVROS / PX4"]
     lidar --> bag["建图原始 bag"]
     bag --> mapping["离线 Voxel-SLAM"]
@@ -16,13 +16,21 @@ flowchart LR
     prior --> reloc["drone_relocalization"]
     lio --> reloc
     reloc -->|地图与里程计坐标变换| nav
+    lio --> dll["fastlio_dll 只读旁路"]
+    bridge --> dll
+    reloc -->|确认初值| dll
+    dll --> view["网页对照与 CH6 轻量录包"]
+    trip["test4～7"] --> nav
+    trip -->|按趟启停| dll
+    trip --> ugv["tools/ugv"]
+    trip --> winch["tools/winch"]
     nav --> preview["设定值预览"]
     nav -->|启用实机输出后| mavros
 ```
 
-- **监护测试 V3**　[统一门限](config/thresholds.yaml) · [共用起降接口](src/navigation/drone_flight_skills/README.md) · [错误码与告警速查](doc/错误码与告警速查.md) · [控制事件表](src/navigation/orange_gates/src/orange_gates/policy.py)。修改门限后需在地面重载对应进程，配置不会热切换。
-- **通用巡检**　`drone_inspection` 从任务 YAML 加载巡检点、机头朝向和扫码动作，保留命令行入口，网页只派发新版系留任务。[任务配置与验收](src/navigation/drone_inspection/README.md)
-- **定位与导航**　`livox_ros_driver2` 提供点云和 IMU。FAST-LIO2 输出 `/Odometry` 和配准点云，重力桥输出 `/fastlio/odom_world`。重定位用先验地图确认一次 `drone_map → drone_odom` 变换，导航据此把地图航点转换到局部规划坐标系。导航默认发布到 `/drone_nav/setpoint_preview`。[建图说明](src/localization/drone_mapping/README.md) · [重定位说明](src/localization/drone_relocalization/README.md) · [导航接口](src/navigation/drone_navigation/README.md)
+- **任务与安全**　[新版任务](tools/uav/missions/)配合 [UGV](tools/ugv/) 和 [winch](tools/winch/) 使用。参见[统一门限](config/thresholds.yaml)与 [V4 错误码和历史复盘](doc/错误码与告警速查.md)。修改门限后需在地面重载相关进程。
+- **漂移对照**　test4～7 按趟异步启动 [fastlio_dll](src/localization/fastlio_dll/README.md)，固定和车载手飞均关闭。仅重定位节点发布地图 TF。DLL 失锁、地图不匹配或进程退出时，网页提示不可用，主定位和安全检查照常运行。
+- **定位与导航**　`livox_ros_driver2` 提供点云和 IMU。FAST-LIO2 输出 `/Odometry` 和配准点云，重力桥输出 `/fastlio/odom_world`。重定位用先验地图确认一次 `drone_map → drone_odom` 变换，导航据此把地图航点转换到局部规划坐标系。导航默认发布到 `/uav/setpoint_preview`。[建图说明](src/localization/drone_mapping/README.md) · [重定位说明](src/localization/drone_relocalization/README.md) · [UAV 接口](tools/uav/uav_client.py)
 - **视觉巡检**　OV13855 的一路图像用于估计 AprilTag 位姿，另一路全分辨率图像用于读码。新版静车四点和双车位巡检共用[扫码相机入口](tools/uav/tether_scan_camera.launch)与[相机外参](config/ov13855_camera_tf.yaml)。[相机驱动](src/drivers/ov13855_cam/README.md) · [相机读码](src/perception/barcode_reader_camera/README.md)
 - **板端与地面端**　板端的 roscore 和 MAVROS 由常驻服务提供，定位、采集和巡检入口位于 `scripts/`。Ubuntu 和 macOS 通过 SSH 遥测隧道在网页查看地图、点云、轨迹和飞控状态。板端的网络与设备参数按本机配置填写。[板端配置](AGENTS.md#入口与本机配置) · [仓库监控](tools/warehouse_monitor/README.md)
 - **离线飞行复盘**　运行 `tools/bag_review/bag-review`，在本机上传 ROS1 bag 或选择归档实验，查看位置速度跟踪、FAST-LIO 退化、PX4 控制响应与车机协同图表。[Orange Bag Review](tools/bag_review/README.md)
@@ -44,7 +52,7 @@ rosrun drone_mapping build_map --name warehouse      # 实机采集并自动离�
 rosrun drone_mapping build_map --bag raw.bag
 ```
 
-### 2. 同步地图、标点与编写任务（电脑端）
+### 2. 同步地图与预览巡检点（电脑端）
 
 在 macOS 或 Ubuntu 上独立运行[空地控制台](tools/warehouse_monitor/README.md)，使用[实时态势](http://localhost:8765/)、[底座与任务](http://localhost:8765/stack)和 [M65 小车控制台](http://localhost:8765/car)。局域网设备可继续使用[独立小车页](tools/car_web/README.md)。
 
@@ -53,29 +61,21 @@ tools/warehouse_monitor/warehouse-monitor --host orange --sync <地图目录名>
 tools/warehouse_monitor/warehouse-monitor --host orange
 ```
 
-1. 在网页「巡检点与路线」中点选地图上的观察点 XY、填写高度 Z、机头朝向（`yaw_deg`）和停留时间，点击「生成路线」检查静态净空与连通性。
-2. 将确认好的航点整理为巡检任务 YAML（示例见 [indoor_shelf.yaml](src/navigation/drone_inspection/missions/indoor_shelf.yaml)），填写地图路径、PCD SHA-256、重定位配置，以及各航点动作（`pass` 通行、`hover` 悬停、`scan_shelf` 货架扫码）。[任务配置说明](src/navigation/drone_inspection/README.md)
+在网页「巡检点与路线」中选择观察点 XY、填写高度 Z、机头朝向和停留时间，生成路线检查静态净空与连通性。编辑结果不会改写自动任务。当前任务仍绑定[已标定室内路线](config/indoor3_route.yaml)，还不支持直接执行任意新地图上的航点列表。
 
-### 3. 校验配置与预览演练（板端）
+### 3. 离线预览（板端或 Noetic 容器）
 
-实飞前先在板端做配置干跑与规划预览。`--dry-run` 校验地图指纹、栅格和重定位参数；`--preview` 启动真实定位、感知与 EGO 规划，但网关关闭飞控输出，确认重定位与规划轨迹无误后再实飞：
-
-```bash
-rosrun drone_inspection run_mission --mission missions/<任务>.yaml --dry-run
-rosrun drone_inspection run_mission --mission missions/<任务>.yaml --preview
-```
-
-### 4. 下发任务、实机巡检与归档（板端 + 电脑端）
-
-现场确认场地安全、设备静止完成一次重定位（建立 `drone_map → drone_odom` 变换）后，可在板端直接启动通用巡检。网页「底座与任务」提供两种手飞和系留 test4～7，详见[控制台说明](tools/warehouse_monitor/README.md#底座与任务双栏控制台)。通用巡检命令如下：
+以下命令只打印既有任务的计划，不启动飞控输出。预览不代替地面设备检查。
 
 ```bash
-rosrun drone_inspection run_mission --mission missions/<任务>.yaml
+for mission in shelf_scan test5 test6 test7; do
+  python3 -B "tools/uav/missions/mission_${mission}.py" --dry-run
+done
 ```
 
-- 按任务配置的地面解锁起飞或手飞悬停切入 OFFBOARD 后，无人机沿 EGO 规划轨迹依次执行通行、悬停与货架读码动作，全程可随时由遥控器接管。
-- 电脑端网页实时显示三维先验图、当前位姿、EGO 轨迹、OV13855 相机画面与读码结果。
-- 着地上锁并收尾后，bag、解析后的任务配置、状态与扫码结果自动保存在板端 `~/test_data/nav_test/`。
+### 4. 准备、派发与归档
+
+从[底座与任务](tools/warehouse_monitor/README.md#底座与任务双栏控制台)选择固定或车载系留手飞，或在车载底座准备 test4～7。准备和派发分开确认。test6、test7 在人工解锁前有载机归位动作。着地上锁并关包后，按控制台说明归档，旧实验仍可通过离线回放和 Bag Review 读取。
 
 ## 编译与测试
 
@@ -111,9 +111,9 @@ source devel/setup.bash
 
 | 目录 | 说明 |
 | --- | --- |
-| `src/drivers/` | MID-360S 雷达、OV13855 相机、系留绞盘及录包消息 |
+| `src/drivers/` | MID-360S 雷达、OV13855 相机及录包消息 |
 | `src/localization/` | FAST-LIO2、重力对齐桥、离线先验建图（Voxel-SLAM）、重定位、漂移观测与车机坐标桥 |
-| `src/navigation/` | 单机航点导航、巡检任务编排与实机 EGO 规划（`ego_swarm/`） |
+| `src/navigation/` | 统一门限与故障注册、实机 EGO 规划（`ego_swarm/`） |
 | `src/perception/` | AprilTag 位姿估计与相机读码 |
 | `config/` | 统一门限、OV13855 机体外参、室内四点航线及 M65 的 test6、test7 路线与栅格 |
 | `scripts/` | 构建入口（`build.sh`）、板端常驻服务、室内外导航采集与归档脚本 |

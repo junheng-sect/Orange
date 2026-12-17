@@ -35,6 +35,9 @@ check bash scripts/rc_record/test_rc_record_e2e.sh
 check python3 -m unittest discover -s tools/warehouse_monitor -p test_recording_status.py
 check python3 scripts/rc_record/test_raw_bag_recorder_e2e.py
 check python3 -m unittest discover -s tools/uav -p 'test_*.py'
+check cmake -S tools/ugv -B /tmp/ugv-tests
+check cmake --build /tmp/ugv-tests
+check /tmp/ugv-tests/test_control
 check bash docker/noetic-build/test_uav_independent.sh
 check python3 -m unittest discover -s tools/winch -p 'test_*.py'
 for suite in test_dll_drift.py test_tether_telemetry.py test_scan_records.py; do

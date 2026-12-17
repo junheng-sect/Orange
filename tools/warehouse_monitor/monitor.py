@@ -2,7 +2,7 @@
 """Read ROS navigation telemetry and serve a loopback-only browser viewer."""
 import argparse
 import base64
-from collections import OrderedDict, deque
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
@@ -21,16 +21,11 @@ from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import PoseStamped, TransformStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import PointCloud2
-from std_msgs.msg import Bool, String
+from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
 from traj_utils.msg import Bspline
-try:
-    from traj_utils.msg import PathTrajectory
-except ImportError:
-    PathTrajectory = None
 
 from orange_gates import LIMITS
-from orange_gates.policy import policy_matches
 
 from map_cloud import display_map, sample
 from recording_status import module_quality
@@ -45,9 +40,7 @@ import dll_drift
 MAP_FRESH = 1.25
 POSE_FRESH = .8
 CLOUD_FRESH = 1.25
-PLAN_FRESH = .8
 TRAIL_LENGTH = 4800
-PATH_GENERATION = 1 << 32
 
 
 def xyz(p):
@@ -111,7 +104,6 @@ class Monitor(LiveTopics):
         self.solution = None
         self.transform = None
         self.relocation = (0, False, "WAITING")
-        self.executor = (0, {})
         self.poses = {}
         self.source = None
         self.pose = None
@@ -119,21 +111,12 @@ class Monitor(LiveTopics):
         self.drift = dll_drift.Comparison()
         self.cloud = None
         self.cloud_at = 0
-        self.plans = OrderedDict()
         self.aligned = False
         self.subs = []
         self.car_status = None
         self.car_status_at = 0.
         self.car_source = None
         self.bridge_tf = {}
-        self.gateway_status = None
-        self.gateway_at = 0.
-        self.input_status = None
-        self.input_at = 0.
-        self.prior_grid_ready = None
-        self.prior_grid_at = 0.
-        self.car_motion = None
-        self.car_motion_at = 0.
         self.rc_status = None
         self.rc_status_at = 0.
         self.rc_quality = None
@@ -152,7 +135,6 @@ class Monitor(LiveTopics):
             ("/drone_reloc/status", String, self.on_relocation, {}),
             ("/tf", TFMessage, self.on_tf, {}),
             ("/tf_static", TFMessage, self.on_mount, {}),
-            ("/drone_nav/odom", Odometry, self.on_pose, {"callback_args": "navigation"}),
             ("/fastlio/odom_world", Odometry, self.on_pose, {"callback_args": "fastlio"}),
             (dll_drift.BASE, PoseStamped, None, {}),
             (dll_drift.DLL, PoseStamped, None, {}),
@@ -160,25 +142,16 @@ class Monitor(LiveTopics):
             (dll_drift.HEALTH, DiagnosticArray, None, {}),
             (dll_drift.MODE, String, None, {}),
             (dll_drift.NAV_MODE, String, None, {}),
-            ("/drone_nav/cloud", PointCloud2, self.on_cloud, {"buff_size": 4 * 1024 * 1024}),
-            ("/drone_nav/bspline", Bspline, self.on_legacy_plan, {}),
-            ("/drone_nav/executor_status", String, self.on_executor, {}),
         ]
         topics.extend(self.live_subscriptions())
         topics.extend([("/uav/odom", Odometry, self.on_pose, {"callback_args":"uav"}),
                        ("/uav/_ego/cloud", PointCloud2, self.on_cloud, {"buff_size": 4 * 1024 * 1024}),
                        ("/uav/_ego/bspline", Bspline, self.on_uav_plan, {})])
         topics.append(("/car/status", String, self.on_car_status, {}))
-        topics.append(("/drone_nav/gateway_status", String, self.on_gateway_status, {}))
-        topics.append(("/drone_nav/input_status", String, self.on_input_status, {}))
-        topics.append(("/drone_nav/prior_grid_ready", Bool, self.on_prior_grid_ready, {}))
-        topics.append(("/car_motion/status", String, self.on_car_motion_status, {}))
         topics.append(("/rc_record/status", String, self.on_rc_status, {}))
         topics.append(("/rc_record/health", String, self.on_rc_health, {}))
         topics.append(("/rc_record/bag_path", String, self.on_rc_bag_path, {}))
         topics.append(("/rc_record/session", String, self.on_rc_session, {}))
-        if PathTrajectory is not None:
-            topics.append(("/drone_nav/path_trajectory", PathTrajectory, self.on_path_plan, {}))
         for topic, kind, callback, options in topics:
             options = dict(options)
             if topic in dll_drift.TOPICS:
@@ -234,7 +207,6 @@ class Monitor(LiveTopics):
         self.epoch = uuid.uuid4().hex
         self.pose = self.cloud = None
         self.trail.clear()
-        self.plans.clear()
         for key in ('spline', '/uav/goal', '/uav/follow_target'):
             self.live.pop(key, None)
         self.source = None
@@ -341,7 +313,7 @@ class Monitor(LiveTopics):
                 self.bridge_tf[source] = edges
 
     def on_pose(self, msg, source):
-        expected = {"navigation":"drone_nav_base", "uav":"uav_base"}.get(source, "drone_base")
+        expected = "uav_base" if source == "uav" else "drone_base"
         if (msg.header.frame_id, msg.child_frame_id) != ("drone_odom", expected):
             return
         point = np.asarray(xyz(msg.pose.pose.position))
@@ -363,12 +335,6 @@ class Monitor(LiveTopics):
             self.poses[source] = (now, stamp, point, q)
             uav = self.poses.get("uav")
             if source != "uav" and uav and now - uav[0] <= POSE_FRESH:
-                return
-            nav = self.poses.get("navigation")
-            prefer_fastlio = self.drift.mode_topic == dll_drift.MODE and self.dll_mode()
-            if prefer_fastlio and source != "fastlio":
-                return
-            if source == "fastlio" and nav and now - nav[0] <= POSE_FRESH and not prefer_fastlio:
                 return
             if not self.valid_alignment(now):
                 return
@@ -407,49 +373,6 @@ class Monitor(LiveTopics):
             if self.epoch == epoch:
                 self.cloud = (self.next_id(), now, encoded, len(cloud))
 
-    def on_executor(self, msg):
-        try:
-            value = json.loads(msg.data)
-            with self.lock:
-                self.executor = time.monotonic(), value
-        except ValueError:
-            return
-
-    def on_gateway_status(self, msg):
-        try:
-            value = json.loads(msg.data)
-            if isinstance(value, dict):
-                with self.lock:
-                    self.gateway_status = value
-                    self.gateway_at = time.monotonic()
-        except ValueError:
-            return
-
-    def on_input_status(self, msg):
-        try:
-            value = json.loads(msg.data)
-            if isinstance(value, dict):
-                with self.lock:
-                    self.input_status = value
-                    self.input_at = time.monotonic()
-        except ValueError:
-            return
-
-    def on_prior_grid_ready(self, msg):
-        with self.lock:
-            self.prior_grid_ready = bool(msg.data)
-            self.prior_grid_at = time.monotonic()
-
-    def on_car_motion_status(self, msg):
-        try:
-            value = json.loads(msg.data)
-            if isinstance(value, dict):
-                with self.lock:
-                    self.car_motion = value
-                    self.car_motion_at = time.monotonic()
-        except ValueError:
-            return
-
     def on_rc_status(self, msg):
         text = str(msg.data or "").strip()
         if not text:
@@ -486,7 +409,7 @@ class Monitor(LiveTopics):
         except ValueError:
             return
 
-    def _stack_health(self, now, aligned, exec_state):
+    def _stack_health(self, now, aligned):
         fastlio = self.poses.get("fastlio")
         fusion_ok = bool(fastlio and now - fastlio[0] <= 1.2)
         reloc_at, reloc_valid, reloc_state = self.relocation
@@ -513,19 +436,6 @@ class Monitor(LiveTopics):
             rc_bags = int(rc_st.get("bags", "0")) if rc_st else 0
         except ValueError:
             rc_bags = 0
-        cm = self.car_motion if now - self.car_motion_at <= 2.5 else None
-        cm_state = str(cm.get("state") or "") if cm else ""
-        cm_ok = bool(policy_matches(cm) and cm.get("online") and cm.get("map_ok") and cm.get("localized")
-                     and cm_state in ("READY", "IDLE", "STOPPED")
-                     and cm.get("stop_confirmed") is True and not cm.get("error"))
-        gw = self.gateway_status if now - self.gateway_at <= 1.5 else None
-        gw_state = str(gw.get("state") or "") if gw else ""
-        inp = self.input_status if now - self.input_at <= 1.5 else None
-        gw_ok = bool(policy_matches(gw) and policy_matches(inp) and gw.get("real_output") is True and gw_state in ("READY", "PREPARED", "ALIGNING") and not gw.get("reason")
-                     and gw.get("vertical_aborted") is not True
-                     and inp and inp.get("state") == "READY")
-        prior_ok = self.prior_grid_ready if self.prior_grid_at > 0 else None
-        ego_ok = bool(exec_state and policy_matches(self.executor[1]) and exec_state != "FAULT" and prior_ok is not False)
         return dict(
             fusion=dict(ok=fusion_ok, state="READY" if fusion_ok else "WAITING",
                         detail="里程计新鲜" if fusion_ok else "等待 /fastlio/odom_world"),
@@ -549,65 +459,10 @@ class Monitor(LiveTopics):
                           activeBagPath=active_path,
                           recordingQuality=quality,
                           detail=(f"{rc_state} · {rc_bags} 包" if rc_st else "等待录包器")),
-            car_motion=dict(ok=cm_ok,
-                            error_policy_version=cm.get('error_policy_version') if cm else None,
-                            thresholds_sha256=cm.get('thresholds_sha256') if cm else None,
-                            mapId=str(cm.get("map_id", "")) if cm else "",
-                            pose=cm.get("pose_xyyaw") if (cm and cm.get("online") and cm.get("map_ok")
-                                                         and cm.get("localized") and now - self.car_motion_at < LIMITS['readiness']['track_age_s']) else None,
-                            pnc=cm.get("pnc") if cm and now - self.car_motion_at < LIMITS['readiness']['track_age_s'] else None,
-                            pathBackend=cm.get("path_backend") if cm else None,
-                            trackId=cm.get("track_id") if cm else None,
-                            leaseActive=bool(cm and cm.get("lease_active")),
-                            trackPhase=cm.get("track_phase") if cm else None,
-                            segment=cm.get("segment") if cm else None,
-                            progress=cm.get("progress") if cm else None,
-                            state=cm_state or "WAITING",
-                            online=bool(cm and cm.get("online")),
-                            stopped=bool(cm and cm.get("stopped")),
-                            stopConfirmed=bool(cm and cm.get("stop_confirmed")),
-                            allowLanding=bool(cm and cm.get("allow_landing")),
-                            driveModeOk=bool(cm and cm.get("drive_mode_ok")),
-                            reason=(cm.get("error") or cm.get("reason") or "") if cm else "",
-                            detail=("错误码版本不一致" if cm and not policy_matches(cm) else
-                                    (cm.get("error") or cm.get("reason") or
-                                     ("停稳已复核 · 允许下降" if cm.get("allow_landing") else cm_state))
-                                    if cm else "等待 car_motion")),
-            drone_gateway=dict(ok=gw_ok,
-                               error_policy_version=gw.get('error_policy_version') if gw else None,
-                               thresholds_sha256=gw.get('thresholds_sha256') if gw else None,
-                               state=gw_state or "WAITING",
-                               realOutput=bool(gw and gw.get("real_output")),
-                               runSeq=gw.get("run_seq") if gw else None,
-                               height=gw.get("vertical_test_height") if gw else None,
-                               landVel=gw.get("vertical_test_land_vel") if gw else None,
-                               allowPlannerMotion=gw.get("allow_planner_motion") if gw else None,
-                               postflightMode=gw.get("postflight_mode", "") if gw else "",
-                               verticalAborted=bool(gw and gw.get("vertical_aborted")),
-                               reason=gw.get("reason", "") if gw else "",
-                               detail=("错误码版本不一致" if (gw and not policy_matches(gw)) or (inp and not policy_matches(inp)) else
-                                       (gw.get("reason") or
-                                        f"{gw_state} · seq={gw.get('run_seq', 0)}")
-                                       if gw else "等待网关")),
-            ego_planner=dict(ok=ego_ok,
-                             executor=exec_state or "WAITING",
-                             priorGridReady=prior_ok,
-                             detail=(f"执行器 {exec_state}" + (" · 先验栅格就绪" if prior_ok else "")
-                                     if exec_state else "等待 EGO 执行器")),
             camera_scan=self.camera_scan_health(now),
         )
 
     def on_uav_plan(self, msg):
-        self.on_plan(msg, "uav", 0, False)
-
-    def on_legacy_plan(self, msg):
-        self.on_plan(msg, False, 0, False)
-
-    def on_path_plan(self, msg):
-        if msg.identity.trajectory_id == msg.spline.traj_id:
-            self.on_plan(msg.spline, True, msg.identity.path_seq, msg.pending_start)
-
-    def on_plan(self, msg, path, sequence, pending):
         now = time.monotonic()
         with self.lock:
             if not self.valid_alignment(now):
@@ -630,13 +485,8 @@ class Monitor(LiveTopics):
         with self.lock:
             if self.solution is not solution or not self.valid_alignment(time.monotonic()):
                 return
-            key = (path, sequence, msg.traj_id, pending)
-            self.plans[key] = dict(id=self.next_id(), points=encoded, pending=pending)
-            if path == "uav":
-                self.live["spline"] = (now, self.plans[key], None)
-            self.plans.move_to_end(key)
-            while len(self.plans) > 20:
-                self.plans.popitem(last=False)
+            plan = dict(id=self.next_id(), points=encoded, pending=False)
+            self.live["spline"] = (now, plan, None)
 
     def snapshot(self, query, local_map=False):
         epoch = query.get("epoch", [""])[0]
@@ -644,7 +494,7 @@ class Monitor(LiveTopics):
         now = time.monotonic()
         with self.lock:
             aligned = self.valid_alignment(now)
-            if not aligned and (self.aligned or self.cloud or self.plans):
+            if not aligned and (self.aligned or self.cloud or "spline" in self.live):
                 self.clear_motion()
             comparison = None
             if self.dll_mode():
@@ -654,20 +504,8 @@ class Monitor(LiveTopics):
             fresh_pose = bool(self.pose and self.source in self.poses
                               and now - self.poses[self.source][0] <= POSE_FRESH)
             cloud = self.cloud if aligned and self.cloud and now - self.cloud[1] <= CLOUD_FRESH else None
-            exec_at, executor = self.executor
-            state = executor.get("state", "") if now - exec_at <= PLAN_FRESH else ""
-            plan = None
-            if aligned and state in {"RUNNING", "HOLD", "ALIGNING_HEADING"}:
-                generation = executor.get("generation", 0)
-                trajectory = executor.get("trajectory_id")
-                if isinstance(generation, int) and isinstance(trajectory, int):
-                    path = generation >= PATH_GENERATION
-                    seq = generation - PATH_GENERATION if path else 0
-                    plan = self.plans.get((path, seq, trajectory, state == "ALIGNING_HEADING"))
-            uav_state = self.sample_live("/uav/state", now)
-            if uav_state:
-                state = uav_state
-                plan = self.sample_live("spline", now, math.inf) if aligned and state == "MOVING" else None
+            state = self.sample_live("/uav/state", now) or ""
+            plan = self.sample_live("spline", now, math.inf) if aligned and state == "MOVING" else None
             trail_reset = bool(trail_id and self.trail and trail_id < self.trail[0][0])
             status = self.car_status if now - self.car_status_at <= 3 else None
             edges = self.bridge_tf.get(self.car_source, {})
@@ -686,7 +524,7 @@ class Monitor(LiveTopics):
                 planId=plan["id"] if plan else 0, pending=plan["pending"] if plan else False,
                 trailId=self.trail[-1][0] if self.trail else 0, trailReset=trail_reset,
                 trail=[item[2] for item in self.trail if item[0] > trail_id],
-                stackHealth=self._stack_health(now, aligned, state),
+                stackHealth=self._stack_health(now, aligned),
             )
             self.live_snapshot(result, now)
             if cloud and cloud[0] != cloud_id:

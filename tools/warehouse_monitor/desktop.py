@@ -216,14 +216,7 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
             health = cached_health["data"]
             if age > 3.0 or health is None:
                 return None
-            car = health.get("car_motion")
-            if not isinstance(car, dict):
-                return health
-            # The browser counts from the start of this request. Deduct cache
-            # age at that instant, not the same HTTP round trip twice.
-            cached_for = max(0., now - cached_health["at"])
-            remaining = max(0, int(1000 * (HEALTH_CACHE_S - cached_for))) if age < HEALTH_CACHE_S else 0
-            return dict(health, car_motion=dict(car, freshMs=remaining))
+            return health
 
     if stack is not None and stack.health_provider is None:
         stack.health_provider = latest_stack_health

@@ -70,7 +70,9 @@ class BoardAdapter(unittest.TestCase):
                 hw.receive(NS(data='state=IDLE bags=0 last=- rc_valid=True healthy=True'),'/rc_record/status')
                 hw.receive(NS(data=json.dumps(dict(valid=True,state='LOCALIZED',map=h.base.mapping.name))),'/drone_reloc/status')
                 hw.rest_since = time.monotonic()-h.CAR['stopped_s']
-            for t in app.data['tasks'][:4]:
+            tasks = {task['id']: task for task in app.data['tasks']}
+            for task_id in ('uav_test5', 'uav_test6', 'uav_test4', 'uav_test7'):
+                t = tasks[task_id]
                 signals()
                 launched.clear()
                 track = t.get('carTrack')
@@ -85,9 +87,12 @@ class BoardAdapter(unittest.TestCase):
                 self.assertTrue(t['dllObserver'])
                 self.assertIn('start_observer.sh', launched[0][4])
                 observer = hw.observer.process
-                observer.poll.return_value = 1  # Optional process can exit before READY.
-                hw.observer.announce()
-                self.assertIn('note', hw.observer.marker)
+                exited = task_id in ('uav_test5', 'uav_test6')
+                if exited:
+                    observer.poll.return_value = 1  # Optional process can exit before READY.
+                    hw.observer.announce()
+                    self.assertIn('note', hw.observer.marker)
+                self.assertEqual(hw.observer.marker['run'], str(hw.trip_directory))
                 self.assertIn('roof_follow:='+('true' if t['id']=='uav_test5' else 'false'),launched[-1])
                 self.assertEqual(hw.record['rc_session'][1]['bag_prefix'],t['id'])
                 master.return_value.getSystemState.return_value = [[('/mavros/setpoint_raw/local',['/uav'])],[],[]]
@@ -107,12 +112,17 @@ class BoardAdapter(unittest.TestCase):
                 self.assertIsNone(app.active)
                 self.assertFalse(hw.aux)
                 self.assertIsNone(hw.observer.process)
+                if exited:
+                    observer.send_signal.assert_not_called()
+                else:
+                    observer.send_signal.assert_called_once()
+                    observer.wait.assert_called_once()
                 self.assertEqual(hw.record['rc_session'][1]['bag_prefix'],'manual_car')
                 for process in modules:
                     process.send_signal.assert_called_once()
                     process.wait.assert_called_once()
             self.assertEqual(cam.call_count,2)
-            for manual in app.data['tasks'][4:]:
+            for manual in (tasks['uav_manual_car'], tasks['uav_manual_fixed']):
                 self.assertFalse(manual['dllObserver'])
                 hw.fixed = manual['attachProfile'] == 'fixed'
                 with patch.object(hw, 'ready'), patch.object(hw, 'recorder'):
