@@ -64,15 +64,56 @@ class Hardware:
         except ValueError:
             self.record.pop(key, None)
 
-    def start(self, data):
+    def start(self, data, report):
         if not self.fixed:
+            report('phase', '正在核对室内地图指纹')
             info = data['maps'][base.mapping.name]
             if fingerprint(base.mapping/'map_world.pcd') != info['sha256']:
                 raise ValueError('室内地图指纹不一致')
+            report('ok', '室内地图指纹一致')
             url = 'ws://%s:%d' % parse_car_endpoint(os.environ['CAR_HOST'])
             self.car = Bridge(url, topics=TOPICS+(('/ugv/state', 0), ('/ugv/odom', 0), ('/ugv/pose', 0)))
             self.car.start()
-        self.mode = base.start(self.fixed)
+        self.mode = base.start(self.fixed, report)
+
+    def module_states(self):
+        """仅取已订阅的反馈，不运行飞行门禁或改变停车计时。"""
+        def get(name):
+            try:
+                return self.inputs.get(name)
+            except RuntimeError:
+                return None
+
+        def health(ok, reason='等待新鲜反馈'):
+            return ('ok', '反馈正常') if ok else ('warn', reason)
+
+        fcu = get('/mavros/state')
+        rc = get('/rc_record/status')
+        states = {
+            '飞控': health(fcu and fcu.connected, '等待飞控连接'),
+            '定位融合': health(get('/fastlio/odom_world') is not None, '等待里程计'),
+            'CH6 录包器': health(rc and 'healthy=True' in rc.data and 'rc_valid=True' in rc.data,
+                              '请核对录包器和遥控器反馈'),
+        }
+        mode, duty, distance = get('/winch/state'), get('/winch/duty'), get('/winch/distance')
+        if mode is None or duty is None:
+            states['绞盘'] = ('warn', '等待模式和写出反馈')
+        elif duty.data < 0:
+            states['绞盘'] = ('error', '写出失败，请核对设备')
+        elif mode.data in AUTOMATIC and (distance is None or not math.isfinite(distance.data)):
+            states['绞盘'] = ('warn', '等待有效的系留距离')
+        else:
+            states['绞盘'] = ('ok', 'AUTO' if mode.data in AUTOMATIC else mode.data)
+        if not self.fixed:
+            try:
+                localized = self.inputs.localized()
+            except (RuntimeError, ValueError, AttributeError):
+                localized = False
+            states['重定位'] = health(localized, '等待地图对齐')
+            states['车机坐标桥'] = health(get('/car/odom') is not None and get('/car/pose') is not None)
+            car = self.car_state
+            states['小车 UGV'] = ('ok', car) if car else ('warn', '等待小车反馈')
+        return states
 
     def ground(self, after=0):
         return self.inputs.grounded(after)

@@ -99,7 +99,7 @@ def show_pair():
     print('车端到机端（map）', detail)
     return detail
 
-def start(fixed=False):
+def start(fixed=False, report=lambda level, text: None):
     global own_car
     busy = set(rosnode.get_node_names()).intersection({
         '/laserMapping', '/gravity_bridge', '/rc_bag_recorder', '/drone_reloc',
@@ -117,31 +117,49 @@ def start(fixed=False):
     if test5:
         from tools.uav.missions.mission_test5 import preflight
         preflight(mapping)
+    report('phase', '检查飞控连接、着地和上锁状态')
     ground()
+    report('ok', '飞控已连接，已着地上锁')
     if not fixed:
-        if not check_car():
+        report('phase', '检查小车地图、定位和 UGV 状态')
+        if check_car():
+            report('ok', '小车定位通过，复用空闲的 UGV')
+        else:
+            report('phase', '正在启动车端 UGV')
             subprocess.run(deploy + ['start'], check=True)
             own_car = True
+            report('ok', '车端 UGV 进程已启动')
+        report('phase', '正在启动车机坐标桥，等待小车里程计')
         launch('车桥', sys.executable, '-u', 'tools/uav/car_bridge_simple.py', '--frames', frames)
         wait_for('/car/odom', Odometry)
+        report('ok', '车机坐标桥已收到小车里程计')
     # 机端重定位尚未启动，没有成对输入。确认写零并切 OFF 后才启动机端定位。
+    report('phase', '正在启动绞盘，等待写零和 OFF 确认')
     mode = rospy.Publisher('/winch/mode', String, queue_size=1)
     launch('绕线器', sys.executable, '-u', winch, '--mode', 'fixed' if fixed else 'car', '__name:=winch')
     wait_for('/winch/duty', Int32, lambda m: m.data == 0 and mode.get_num_connections())
     mode.publish('OFF')
     wait_for('/winch/state', String, lambda m: m.data == 'OFF')
+    report('ok', '绞盘 OFF 和写零已确认')
     banner('OFF | 等待定位和录包器就绪，检查通过后自动切换 AUTO')
+    report('phase', '正在启动雷达、FAST-LIO、重力桥和 CH6 录包器，等待首帧里程计')
     launch('手飞定位', 'tools/uav/missions/manual_flight.sh', '--no-winch', '--bag-prefix',
            'manual' if fixed else ('simple_test5' if test5 else 'manual_car'))
     wait_for('/fastlio/odom_world', Odometry, timeout=180)
+    report('ok', '定位融合已输出里程计')
     if not fixed:
+        report('phase', '正在进行室内重定位，等待地图对齐')
         launch('重定位', sys.executable, '-u', 'scripts/drone_reloc.py', '--map', mapping)
         def localized(m):
             s = json.loads(m.data)
             return s.get('valid') and s.get('state') == 'LOCALIZED' and s.get('map') == mapping.name
         wait_for('/drone_reloc/status', String, localized, 180)
+        report('ok', '重定位成功，地图已对齐')
+    report('phase', '等待 CH6 录包器空闲和遥控器信号')
     wait_for('/rc_record/status', String, lambda m: 'state=IDLE' in m.data and 'rc_valid=True' in m.data
              and 'healthy=True' in m.data)
+    report('ok', 'CH6 录包器就绪')
+    report('phase', '复核飞控和系留端点，检查通过后自动收线')
     banner('OFF | 正在复核车机状态，随后自动切换 AUTO')
     ground()
     if fixed:
@@ -150,13 +168,16 @@ def start(fixed=False):
     else:
         if not check_car():
             raise RuntimeError('未收到车端状态')
+        report('ok', 'UGV 已连接，小车状态复核通过')
         wait_for('/drone_reloc/status', String, localized)
         detail = show_pair()
     wait_for('/winch/duty', Int32, lambda m: m.data == 0 and mode.get_num_connections())
     rospy.loginfo('车机检查通过，自动切换绕线器至 AUTO。%s', detail)
+    report('phase', '正在切换绞盘至 AUTO，' + detail)
     mode.publish('AUTO')
     wait_for('/winch/state', String, lambda m: m.data in ('LOW', 'MID', 'HIGH'))
     wait_for('/winch/duty', Int32, lambda m: m.data >= 0)
+    report('ok', '绞盘 AUTO 和写出反馈已确认')
     return mode
 
 

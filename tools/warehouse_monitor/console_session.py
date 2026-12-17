@@ -11,7 +11,8 @@ import traceback
 import yaml
 
 from console_protocol import ROOT, PROTOCOL, ID, HOME, catalog, validate
-from console_rpc import SOCKET, STATE, read, write
+from console_rpc import SOCKET, STATE, read, terminal, write
+from console_events import BaseEvents
 
 sys.path[:0] = [str(ROOT), str(ROOT/'tools/uav'), str(ROOT/'tools/uav/missions')]
 from scripts.flight_profile import LIMITS
@@ -52,7 +53,8 @@ class Session:
         return dict(protocol=PROTOCOL, state=self.state, session=self.session, profile=self.profile,
                     available=self.available and not self.manual, armPrompt=arm,
                     armFreshMs=int(LIMITS['readiness']['track_age_s']*1000) if arm else 0,
-                    message=self.message, recent=self.recent, active=self.active, logs=tail(STATE/'base.log'),
+                    message=self.message, recent=self.recent, active=self.active,
+                    logs=terminal(STATE, self.session).get('logs', []),
                     manualAllowed=self.safe and not self.active and self.state == 'ready',
                     driveAllowed=self.hw.ground() and not self.active and self.state == 'ready' and not self.manual,
                     ugv=dict(state=self.hw.car_state, pose=self.hw.car_pose, mapId=getattr(self.hw,'car_map',None)))
@@ -297,7 +299,8 @@ class Handler(socketserver.StreamRequestHandler):
         self.wfile.write(json.dumps(reply, allow_nan=False).encode()+b'\n')
 
 
-def run(profile, session):
+def run(profile, session, events):
+    events.report('phase', '正在连接 ROS，加载底座配置')
     import rospy
     from console_hardware import Hardware
     rospy.init_node('warehouse_base', disable_signals=True)
@@ -308,8 +311,9 @@ def run(profile, session):
     app = Session(hw, profile, session)
     rospy.set_param('~anchor_mode', profile)
     try:
-        hw.start(app.data)
-    except BaseException:
+        hw.start(app.data, events.report)
+    except BaseException as exc:
+        events.report('error', '启动失败，等待地面确认并收尾 · ' + str(exc))
         from tools.uav.missions import base_session
         if '手飞定位' in base_session.children:
             while not hw.ground():
@@ -321,12 +325,19 @@ def run(profile, session):
     with socketserver.UnixStreamServer(SOCKET, Handler) as server:
         server.session = app
         server.timeout = .05
+        events.report('ok', '底座启动完成')
         while not app.stop:
             server.handle_request()
             try:
                 app.tick()
+                if app.state == 'ready' and events.observe is None:
+                    events.observe = hw.module_states
+                elif app.state == 'stopping' and events.observe is not None:
+                    events.observe = None
+                    events.report('phase', '正在停止底座，等待绞盘 OFF、写零和地面确认')
             except Exception as exc:
                 traceback.print_exc()
+                events.report('error', '底座状态检查异常 · ' + str(exc))
                 if app.active:
                     app.active['message'] = str(exc)
                     if not app.child or app.child.poll() is not None:
@@ -334,8 +345,13 @@ def run(profile, session):
                 else:
                     app.message = str(exc)
                 time.sleep(.2)
+    events.view['stopping'] = True
+    events.report('phase', '正在回收本次启动的底座进程')
     rospy.delete_param('~anchor_mode')
-    write(STATE/'last', '已关闭底座' if hw.close() else '收尾未确认，请核对进程')
+    closed = hw.close()
+    message = '已关闭底座' if closed else '收尾未确认，请核对进程'
+    write(STATE/'last', message)
+    events.report('ok' if closed else 'error', message)
 
 
 if __name__ == '__main__':
@@ -344,7 +360,9 @@ if __name__ == '__main__':
             base_lease = Path('/tmp/orange-uav-base-%d.lock' % os.getuid()).open('a')
             fcntl.flock(base_lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            run(*sys.argv[1:])
+            profile, session = sys.argv[1:]
+            with BaseEvents(STATE, session, profile, LIMITS['warnings']['print_interval_s']) as events:
+                run(profile, session, events)
         except Exception as error:
             write(STATE/'last', '启动失败 · '+str(error))
             raise

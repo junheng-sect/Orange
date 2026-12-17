@@ -17,6 +17,52 @@ except ImportError:
 
 @unittest.skipIf(rospy is None, '仅隔离 Noetic')
 class BoardAdapter(unittest.TestCase):
+    def test_base_progress_follows_evidence(self):
+        import console_session  # Load the board's Python search paths.
+        import console_hardware as h
+        base = h.base
+        for fixed, reuse in ((True, False), (False, True), (False, False)):
+            with self.subTest(fixed=fixed, reuse=reuse), ExitStack() as ctx:
+                ctx.enter_context(patch.dict(h.os.environ, RC_RECORD_CONFIG='mock', CAR_HOST='localhost'))
+                ctx.enter_context(patch.object(Path, 'is_file', return_value=True))
+                ctx.enter_context(patch.object(h, 'Bridge'))
+                ctx.enter_context(patch.object(h, 'fingerprint', return_value='match'))
+                ctx.enter_context(patch.object(h.rosnode, 'get_node_names', return_value=[]))
+                ctx.enter_context(patch.object(rospy, 'Publisher'))
+                ctx.enter_context(patch.object(rospy, 'loginfo'))
+                ctx.enter_context(patch.object(base, 'own_car', False))
+                for name in ('launch', 'banner', 'ground', 'show_pair', 'check_car', 'wait_for'):
+                    ctx.enter_context(patch.object(base, name))
+                deploy = ctx.enter_context(patch.object(base.subprocess, 'run'))
+                base.check_car.side_effect = [reuse, True]
+                base.show_pair.return_value = '距离 0.3 m'
+                events = []
+                def wait(topic, *args, **kwargs):
+                    events.append(('wait', topic))
+                base.wait_for.side_effect = wait
+                hw = h.Hardware.__new__(h.Hardware)
+                hw.fixed = fixed
+                data = dict(maps={base.mapping.name: dict(sha256='match')})
+                hw.start(data, lambda level, message: events.append((level, message)))
+                def index(text):
+                    return next(i for i, (_, value) in enumerate(events) if text in value)
+                self.assertLess(index('等待首帧'), index('/fastlio/odom_world'))
+                self.assertLess(index('/fastlio/odom_world'), index('已输出里程计'))
+                self.assertLess(index('/rc_record/status'), index('CH6 录包器就绪'))
+                self.assertEqual(events[-2], ('wait', '/winch/duty'))
+                self.assertIn('AUTO 和写出反馈已确认', events[-1][1])
+                self.assertEqual(deploy.call_count, int(not fixed and not reuse))
+                self.assertEqual(any('重定位成功' in text for _, text in events), not fixed)
+                self.assertEqual(any('复用空闲' in text for _, text in events), reuse)
+                self.assertEqual(hw.mode.publish.call_args_list[0][0], ('OFF',))
+                self.assertEqual(hw.mode.publish.call_args_list[1][0], ('AUTO',))
+                if fixed:
+                    events.clear()
+                    base.wait_for.side_effect = RuntimeError('未收到绞盘反馈')
+                    with self.assertRaises(RuntimeError):
+                        hw.start(data, lambda level, message: events.append((level, message)))
+                    self.assertFalse(any('已确认' in text for _, text in events))
+
     def test_real_prepare_and_release(self):
         import console_session as cs
         import console_hardware as h
@@ -73,6 +119,18 @@ class BoardAdapter(unittest.TestCase):
                 hw.receive(NS(data=json.dumps(dict(valid=True,state='LOCALIZED',map=h.base.mapping.name))),'/drone_reloc/status')
                 hw.rest_since = time.monotonic()-h.CAR['stopped_s']
             tasks = {task['id']: task for task in app.data['tasks']}
+            signals()
+            hw.car_state = 'IDLE'
+            rest = hw.rest_since
+            healthy = hw.module_states()
+            self.assertEqual(hw.rest_since, rest)
+            self.assertTrue(all(level == 'ok' for level, _ in healthy.values()))
+            hw.receive(NS(data='HIGH'), '/winch/state')
+            self.assertEqual(hw.module_states(), healthy)
+            hw.receive(NS(data=-1), '/winch/duty')
+            self.assertEqual(hw.module_states()['绞盘'][0], 'error')
+            hw.inputs.latest.pop('/fastlio/odom_world')
+            self.assertEqual(hw.module_states()['定位融合'][0], 'warn')
             for task_id in ('uav_test5', 'uav_test6', 'uav_test4', 'uav_test7'):
                 t = tasks[task_id]
                 signals()

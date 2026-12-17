@@ -6,9 +6,10 @@ import shlex
 import socket
 import subprocess
 import sys
+import time
 import uuid
 
-from console_protocol import ROOT, PROTOCOL, catalog, validate
+from console_protocol import ROOT, PROFILES, PROTOCOL, catalog, validate
 
 BOOT = Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-", "")
 STATE = Path.home() / ".cache/warehouse-monitor/uav" / BOOT
@@ -41,11 +42,31 @@ def running():
     return subprocess.run(["tmux", "has-session", "-t", "=" + SESSION], capture_output=True).returncode == 0
 
 
+def terminal(folder, session):
+    """只读操作记录在控制套接字建立前和关闭后也可用。"""
+    try:
+        data = read(folder / "base.events", {})
+        if (isinstance(data, dict) and data.get("session") == session and data.get("profile") in PROFILES
+                and isinstance(data.get("logs"), list)
+                and all(isinstance(row, dict) and isinstance(row.get("text"), str) for row in data["logs"])):
+            return data
+    except (OSError, TypeError, ValueError):
+        pass
+    return {}
+
+
 def idle():
     busy = running()
-    return dict(protocol=PROTOCOL, session=read(STATE/"generation", BOOT), profile=None,
-                state="starting" if busy else "stopped", active=None, recent=read(STATE/"recent", []),
-                message="等待板端会话" if busy else read(STATE/"last", "底座未启动"))
+    session = read(STATE/"generation", BOOT)
+    view = terminal(STATE, session)
+    logs = view.get("logs", [])
+    # 没有控制套接字时，终端记录绝不能将底座置为 ready。
+    state = "stopping" if view.get("stopping") else "starting"
+    message = logs[-1]["text"] if logs else "等待板端会话"
+    return dict(protocol=PROTOCOL, session=session, profile=view.get("profile") if busy else None,
+                state=state if busy else "stopped",
+                active=None, recent=read(STATE/"recent", []), logs=logs,
+                message=message if busy else read(STATE/"last", "底座未启动"))
 
 
 def start(body):
@@ -59,6 +80,11 @@ def start(body):
         session = uuid.uuid4().hex
         write(STATE/"generation", session)
         write(STATE/"last", "底座启动中断，请核对终端日志")
+        first = dict(time=time.strftime("%H:%M:%S"), level="phase", text="开始启动" + PROFILES[body["profile"]] + "底座")
+        try:
+            write(STATE/"base.events", dict(session=session, profile=body["profile"], logs=[first]))
+        except OSError:
+            pass  # 展示文件不可用时仍沿用原有启动和控制流程。
         log = STATE/"base.log"
         env = ""
         if body["profile"] == "car":

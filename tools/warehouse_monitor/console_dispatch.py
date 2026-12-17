@@ -113,7 +113,8 @@ class Dispatch:
                     self.update("status", {})
                 except TaskConflict:
                     pass
-            self.wake.wait(TRACK_POLL_S if self.board.get("active") else 1.5)
+            tracking = self.board.get("active") or self.board.get("state") in ("starting", "stopping")
+            self.wake.wait(TRACK_POLL_S if tracking else 1.5)
             self.wake.clear()
 
     @contextmanager
