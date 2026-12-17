@@ -1,0 +1,19 @@
+[Unit]
+Description=Orange resident UGV bridge (M65 rosbridge)
+Requires=roscore.service
+PartOf=roscore.service
+After=roscore.service
+
+[Service]
+Type=simple
+User=orangepi
+Group=orangepi
+WorkingDirectory=@WORKSPACE@
+ExecStart=/bin/bash ./scripts/resident/run_ugv_bridge.sh
+KillSignal=SIGINT
+TimeoutStopSec=15
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

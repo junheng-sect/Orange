@@ -20,7 +20,7 @@
 
 ## 入口与本机配置
 
-- **板端单一检出与常驻服务**：导航和采集入口从所在仓库加载 `devel/setup.bash`。移动板端检出后，须从新位置重跑 `scripts/resident/install.sh`（可先运行 `scripts/resident/install.sh --render /tmp/orange-units` 检查两份 systemd 单元）。
+- **板端单一检出与常驻服务**：导航和采集入口从所在仓库加载 `devel/setup.bash`。移动板端检出后，须从新位置重跑 `scripts/resident/install.sh`（可先运行 `scripts/resident/install.sh --render /tmp/orange-units` 检查 `roscore.service`、`mavros.service`、`ugv_bridge.service` 三份单元）。
 - **SSH 与远端路径**：仓库监控等工具默认使用 SSH 别名 `orange`，可在本机 `.env` 通过 `ORANGE_SSH_HOST`、`ORANGE_REMOTE_ROOT`（按远端用户解释）覆盖。
 - **MID-360S 与网络参数**：
   - 将 `src/drivers/livox_ros_driver2/config/MID360s_config.json` 复制为同目录私有文件 `MID360s_config.local.json`，填写主机网口和雷达 IPv4 地址；也可用 `MID360S_LIVOX_CONFIG` 指定配置文件绝对路径。

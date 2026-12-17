@@ -1,14 +1,13 @@
 """Shared car/fixed session. Only the owner stops children it launched."""
-import json, math, os, signal, subprocess, sys, time
+import json, math, os, signal, subprocess, sys, time, uuid
 from pathlib import Path
 import rosnode, rospy
 from geometry_msgs.msg import PoseArray
 from mavros_msgs.msg import State, ExtendedState
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Float32, Int32, String
-from car_bridge.node import Bridge, car_state
+from orange_gates import LIMITS
 from car_bridge.calib import load
-from tools.ugv.robot_ssh import parse_car_endpoint
 
 session = sys.argv[1] if __name__ == '__main__' else 'warehouse-uav'
 test5 = session == 'test5'
@@ -20,7 +19,7 @@ share = Path.home() / '.local/share'
 winch = share / 'winch/current/tools/winch/node.py'
 if not (share / 'winch').exists():
     winch = share / 'winch_simple/current/tools/winch_simple/node.py'
-deploy = [sys.executable, 'tools/ugv/deploy.py']
+owner = uuid.uuid4().hex
 children = {}
 own_car = False
 
@@ -52,31 +51,38 @@ def ground():
     if not state.connected or state.armed or ext.landed_state != ExtendedState.LANDED_STATE_ON_GROUND:
         raise RuntimeError('需确认飞控已连接、着地、上锁')
 
-def check_car():
-    # 只订阅地图、定位和控制器状态。既有 ugv 仅在空闲时复用。
-    topics = [(n, 0) for n in ('/current_floormap', '/location_status',
-              '/androidmsg_locationstatus', '/tracked_pose', '/ugv/state')]
-    url = 'ws://%s:%d' % parse_car_endpoint(os.environ['CAR_HOST'])
-    probe = Bridge(url, topics=topics)
-    probe.start()
+def manage_car(operation):
+    from ugv_bridge.srv import ManageNode
+    name = '/ugv/manage_node'
+    rospy.wait_for_service(name, timeout=LIMITS['readiness']['service_wait_s'])
+    reply = rospy.ServiceProxy(name, ManageNode)(operation, owner)
+    if not reply.success:
+        raise RuntimeError(reply.reason)
+
+
+def check_car(require_alive=False):
+    from ugv_bridge.msg import UGVStatus
+    from ugv_bridge.ros_client import check_status
     try:
-        end = time.monotonic() + 10
-        while True:
-            pose, why = car_state(probe, site)
-            if pose is not None:
-                break
-            if time.monotonic() >= end:
-                raise RuntimeError('请核对车图和小车重定位：' + why)
-            time.sleep(.1)
-        time.sleep(.5)
-        state = probe.get('/ugv/state')
-        if state and state.get('data') not in ('IDLE', 'ARRIVED'):
-            raise RuntimeError('小车已有任务')
-        return state is not None
-    finally:
-        probe.stop.set()
-        if probe.ws:
-            probe.ws.close()
+        status = wait_for('/ugv/status', UGVStatus,
+                          lambda m: m.ugv_alive or not require_alive or not m.ws_connected,
+                          LIMITS['readiness']['connect_s'])
+    except RuntimeError as exc:
+        raise RuntimeError('请检查 ugv_bridge.service 和车端 UGV：' + str(exc)) from exc
+    check_status(status, site['car_map_id'])
+    if not status.ugv_alive:
+        return False
+    state = wait_for('/ugv/state', String)
+    if state.data not in ('IDLE', 'ARRIVED'):
+        raise RuntimeError('小车已有任务')
+    latest = wait_for('/ugv/status', UGVStatus,
+                      lambda m: not m.ws_connected or m.connection_gen != status.connection_gen
+                      or (m.pose_fresh and m.odom_fresh))
+    check_status(latest, site['car_map_id'])
+    if latest.connection_gen != status.connection_gen:
+        raise RuntimeError('复核期间车桥连接已变化')
+    return True
+
 
 def banner(text):
     # 仅覆盖本会话的底栏，避免启动日志刷走绕线器状态。
@@ -126,8 +132,9 @@ def start(fixed=False, report=lambda level, text: None):
             report('ok', '小车定位通过，复用空闲的 UGV')
         else:
             report('phase', '正在启动车端 UGV')
-            subprocess.run(deploy + ['start'], check=True)
+            manage_car('start')
             own_car = True
+            check_car(require_alive=True)
             report('ok', '车端 UGV 进程已启动')
         report('phase', '正在启动车机坐标桥，等待小车里程计')
         launch('车桥', sys.executable, '-u', 'tools/uav/car_bridge_simple.py', '--frames', frames)
@@ -243,8 +250,8 @@ def cleanup():
             left['手飞定位'] = fusion
     if own_car:
         try:
-            subprocess.run(deploy + ['stop'], timeout=120, check=True)
-        except (OSError, subprocess.SubprocessError) as exc:
+            manage_car('stop')
+        except Exception as exc:
             print('本次启动的车端 ugv 未确认退出', exc, flush=True)
             return False
     return not left

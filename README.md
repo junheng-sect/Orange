@@ -22,7 +22,9 @@ flowchart LR
     dll --> view["网页对照与 CH6 轻量录包"]
     trip["test4～7"] --> nav
     trip -->|按趟启停| dll
-    trip --> ugv["tools/ugv"]
+    trip -->|test5、test6| ugv["tools/ugv"]
+    trip -->|test7 · /ugv/*| carbridge["ugv_bridge.service"]
+    carbridge <-->|rosbridge| ugv
     trip --> winch["tools/winch"]
     nav --> preview["设定值预览"]
     nav -->|启用实机输出后| mavros
@@ -32,7 +34,7 @@ flowchart LR
 - **漂移对照**　test4～7 按趟异步启动 [fastlio_dll](src/localization/fastlio_dll/README.md)，固定和车载手飞均关闭。仅重定位节点发布地图 TF。DLL 失锁、地图不匹配或进程退出时，网页提示不可用，主定位和安全检查照常运行。
 - **定位与导航**　`livox_ros_driver2` 提供点云和 IMU。FAST-LIO2 输出 `/Odometry` 和配准点云，重力桥输出 `/fastlio/odom_world`。重定位用先验地图确认一次 `drone_map → drone_odom` 变换，导航据此把地图航点转换到局部规划坐标系。导航默认发布到 `/uav/setpoint_preview`。[建图说明](src/localization/drone_mapping/README.md) · [重定位说明](src/localization/drone_relocalization/README.md) · [UAV 接口](tools/uav/uav_client.py)
 - **视觉巡检**　OV13855 的一路图像用于估计 AprilTag 位姿，另一路全分辨率图像用于读码。新版静车四点和双车位巡检共用[扫码相机入口](tools/uav/tether_scan_camera.launch)与[相机外参](config/ov13855_camera_tf.yaml)。[相机驱动](src/drivers/ov13855_cam/README.md) · [相机读码](src/perception/barcode_reader_camera/README.md)
-- **板端与地面端**　板端的 roscore 和 MAVROS 由常驻服务提供，定位、采集和巡检入口位于 `scripts/`。Ubuntu 和 macOS 通过 SSH 遥测隧道在网页查看地图、点云、轨迹和飞控状态。板端的网络与设备参数按本机配置填写。[板端配置](AGENTS.md#入口与本机配置) · [仓库监控](tools/warehouse_monitor/README.md)
+- **板端与地面端**　板端开机启动 `roscore.service`、`mavros.service` 和 [`ugv_bridge.service`](src/drivers/ugv_bridge/README.md)，定位、采集和巡检入口位于 `scripts/`。Ubuntu 和 macOS 通过 SSH 遥测隧道在网页查看地图、点云、轨迹和飞控状态。板端的网络与设备参数按本机配置填写。[板端配置](AGENTS.md#入口与本机配置) · [仓库监控](tools/warehouse_monitor/README.md)
 - **离线飞行复盘**　运行 `tools/bag_review/bag-review`，在本机上传 ROS1 bag 或选择归档实验，查看位置速度跟踪、FAST-LIO 退化、PX4 控制响应与车机协同图表。[Orange Bag Review](tools/bag_review/README.md)
 
 ## 使用流程：从建图到巡检
@@ -75,7 +77,7 @@ done
 
 ### 4. 准备、派发与归档
 
-从[底座与任务](tools/warehouse_monitor/README.md#底座与任务双栏控制台)选择固定或车载系留手飞，或在车载底座准备 test4～7。准备和派发分开确认。test6、test7 在人工解锁前有载机归位动作。着地上锁并关包后，按控制台说明归档，旧实验仍可通过离线回放和 Bag Review 读取。
+从[底座与任务](tools/warehouse_monitor/README.md#底座与任务双栏控制台)选择固定或车载系留手飞，或在车载底座准备 test4～7。准备和派发分开确认。test6、test7 在人工解锁前有载机归位动作。test7 派发后请等提示再拨高 CH6，确认开包后自动归位 P1。着地上锁并关包后，按控制台说明归档，旧实验仍可通过离线回放和 Bag Review 读取。
 
 ## 编译与测试
 

@@ -51,3 +51,10 @@ rc_bag_recorder:
     - /drone_reloc/result
     - /tf
     - /tf_static
+    - /ugv/goal
+    - /ugv/path
+    - /ugv/stop
+    - /ugv/state
+    - /ugv/loc_score
+    - /ugv/status
+    - /ugv/motor_lock

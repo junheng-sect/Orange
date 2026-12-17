@@ -87,11 +87,11 @@ class UAVClient:
         self.wait(lambda: self.ready and self.state == 'IDLE' and self.current is not None
                   and all(p.get_num_connections() for p in self.pub.values()))
 
-    def wait_arm(self):
+    def wait_arm(self, prompt='请拨高 CH6 录包，在 POSCTL 人工解锁'):
         self.wait_ready()
         if self.fcu.armed:
             raise RuntimeError('任务开始前请保持上锁')
-        report('WAIT_ARM', '请拨高 CH6 录包，在 POSCTL 人工解锁')
+        report('WAIT_ARM', prompt)
         print('等待地面 POSCTL 人工解锁', flush=True)
         self.wait(lambda: self.fcu.armed, during='IDLE')
         end = time.monotonic()+self.c.takeoff_delay_s

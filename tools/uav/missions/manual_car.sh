@@ -12,7 +12,8 @@ cd ~/catkin_ws || exit 1
 ugv_env=~/.local/share/ugv/env.sh
 [[ -f "$ugv_env" ]] || ugv_env=~/.local/share/ugv_pnc/env.sh
 source /opt/ros/noetic/setup.bash && source devel/setup.bash &&
-source scripts/ros_net.sh && source "$ugv_env" || exit 1
+source scripts/ros_net.sh || exit 1
+if [[ -f "$ugv_env" ]]; then source "$ugv_env" || exit 1; fi
 export RC_RECORD_CONFIG="$PWD/tools/uav/rc_record_simple.yaml"
 exec python3 -u -m tools.uav.missions.base_session "$0"
 ' "$session"

@@ -15,11 +15,9 @@ import rosservice
 from std_msgs.msg import Bool, Int32, String
 from nav_msgs.msg import Odometry
 from recorder_msgs.srv import SetRecorderSession
-from car_bridge.node import Bridge, car_state, TOPICS
-from car_bridge.calib import pose_xyyaw
+from geometry_msgs.msg import PoseStamped
 from drone_mapping.prior_grid import verify
 from orange_gates import LIMITS
-from tools.ugv.robot_ssh import parse_car_endpoint
 from tools.uav.missions import base_session as base
 from mission_test5 import Inputs, preflight
 from tools.uav.dll_observer import Observer
@@ -37,7 +35,8 @@ class Hardware:
     def __init__(self, profile):
         self.fixed = profile == 'fixed'
         self.inputs = Inputs(base.mapping)
-        self.camera = self.car = None
+        self.camera = None
+        self.car_gen = None
         self.rest_since = None
         self.mode = None
         self.manual = rospy.Publisher('/winch/manual_duty', Int32, queue_size=1)
@@ -50,6 +49,12 @@ class Hardware:
         for key, typ in (('/uav/state', String), ('/uav/ready', Bool), ('/uav/_ego/status', String), ('/fastlio/odom_world', Odometry)):
             self.inputs.ttl[key] = FRESH
             self.inputs.subs.append(rospy.Subscriber(key, typ, self.receive, key, queue_size=1))
+        if not self.fixed:
+            from ugv_bridge.msg import UGVStatus
+            for key, typ in (('/ugv/status', UGVStatus), ('/ugv/state', String),
+                             ('/ugv/pose', PoseStamped), ('/ugv/odom', Odometry)):
+                self.inputs.ttl[key] = LIMITS['bridge']['stale_s'] if key == '/ugv/status' else FRESH
+                self.inputs.subs.append(rospy.Subscriber(key, typ, self.receive, key, queue_size=1))
         for key, topic in [('rc_session', 'session'), ('rc_health', 'health'), ('rc_path', 'bag_path'),
                            ('rc_status', 'status')]:
             self.inputs.subs.append(rospy.Subscriber('/rc_record/'+topic, String, self.recording, key, queue_size=1))
@@ -71,9 +76,6 @@ class Hardware:
             if fingerprint(base.mapping/'map_world.pcd') != info['sha256']:
                 raise ValueError('室内地图指纹不一致')
             report('ok', '室内地图指纹一致')
-            url = 'ws://%s:%d' % parse_car_endpoint(os.environ['CAR_HOST'])
-            self.car = Bridge(url, topics=TOPICS+(('/ugv/state', 0), ('/ugv/odom', 0), ('/ugv/pose', 0)))
-            self.car.start()
         self.mode = base.start(self.fixed, report)
 
     def module_states(self):
@@ -111,8 +113,16 @@ class Hardware:
                 localized = False
             states['重定位'] = health(localized, '等待地图对齐')
             states['车机坐标桥'] = health(get('/car/odom') is not None and get('/car/pose') is not None)
-            car = self.car_state
-            states['小车 UGV'] = ('ok', car) if car else ('warn', '等待小车反馈')
+            status, state = get('/ugv/status'), get('/ugv/state')
+            if not status:
+                car = '等待 ugv_bridge.service 反馈'
+            elif not status.ws_connected:
+                car = '小车车桥未连接'
+            elif not status.ugv_alive:
+                car = '车端 UGV 未启动或反馈过期'
+            else:
+                car = status.why or ('' if state else '等待小车状态')
+            states['小车 UGV'] = ('warn', car) if car else ('ok', state.data)
         return states
 
     def ground(self, after=0):
@@ -121,18 +131,22 @@ class Hardware:
     def parked(self):
         if self.fixed:
             return True
-        self.car_map = str((self.car.get('/current_floormap') or {}).get('mapId', ''))
-        msg = self.car.get('/ugv/state', FRESH) or {}
-        od = self.car.get('/ugv/odom', FRESH)
-        pose = self.car.get('/ugv/pose', FRESH)
-        self.car_state = msg.get('data')
+        from ugv_bridge.ros_client import xyyaw
+        self.car_map = self.car_pose = self.car_state = None
         try:
-            self.car_pose = pose_xyyaw(pose) if pose else None
-            v = od['twist']['twist']
-            still = (self.car_state in ('IDLE', 'ARRIVED') and self.car_pose is not None
-                     and math.hypot(v['linear']['x'], v['linear']['y']) <= CAR['rest_speed_mps']
-                     and abs(v['angular']['z']) <= CAR['rest_yaw_rate_radps'])
-        except (KeyError, ValueError, TypeError):
+            status = self.inputs.get('/ugv/status')
+            if self.car_gen != status.connection_gen:
+                self.rest_since = None
+                self.car_gen = status.connection_gen
+            self.car_map = status.map_id
+            self.car_state = self.inputs.get('/ugv/state').data
+            self.car_pose = xyyaw(self.inputs.get('/ugv/pose'))
+            v = self.inputs.get('/ugv/odom').twist.twist
+            still = (status.ws_connected and status.ugv_alive and status.pose_fresh and status.odom_fresh
+                     and self.car_state in ('IDLE', 'ARRIVED')
+                     and math.hypot(v.linear.x, v.linear.y) <= CAR['rest_speed_mps']
+                     and abs(v.angular.z) <= CAR['rest_yaw_rate_radps'])
+        except (RuntimeError, ValueError, TypeError):
             still = False
         now = time.monotonic()
         self.rest_since = (self.rest_since or now) if still else None
@@ -196,9 +210,10 @@ class Hardware:
         if state not in (*AUTOMATIC, 'OFF') or duty < 0 or not math.isfinite(distance):
             raise ValueError('请核对绕线器及端点')
         if not self.fixed:
-            pose, why = car_state(self.car, base.site)
-            if not pose or not self.inputs.localized():
-                raise ValueError(why or '等待机端重定位')
+            from ugv_bridge.ros_client import check_status
+            check_status(self.inputs.get('/ugv/status'), base.site['car_map_id'])
+            if not self.inputs.localized():
+                raise ValueError('等待机端重定位')
             self.inputs.get('/car/odom')
             self.inputs.get('/car/pose')
             if task and task.get('carTrack'):
@@ -226,8 +241,8 @@ class Hardware:
 
     def check_track(self, task):
         track = task['carTrack']
-        floor = self.car.get('/current_floormap') or {}
-        if any(str(floor.get(k)) != str(track[t]) for k, t in [('mapId','map_id'), ('floorId','floor_id')]):
+        status = self.inputs.get('/ugv/status')
+        if (status.map_id, status.floor_id) != (str(track['map_id']), str(track['floor_id'])):
             raise ValueError('车图或楼层与路线不一致')
 
     def recorder(self, directory, prefix):
@@ -298,8 +313,4 @@ class Hardware:
 
     def close(self):
         self.observer.close()
-        if self.car:
-            self.car.stop.set()
-            if self.car.ws:
-                self.car.ws.close()
         return base.cleanup()

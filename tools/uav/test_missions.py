@@ -599,6 +599,23 @@ class RoofTest(unittest.TestCase):
             self.assertIs(events.mission.call_args.args[2].offset, self.uav.prepare_roof.call_args.args[0])
             self.assertEqual(events.mock_calls[-1], call.mode('OFF'))
 
+    def test_cancel_before_recording_never_dispatches(self):
+        ros, winch, client = Mock(), Mock(), MagicMock()
+        ros.is_shutdown.return_value = False
+        self.uav.fcu.connected, self.uav.ext.landed_state, self.uav.fcu.armed = True, 1, False
+        modules = dict(rospy=ros, uav_client=Mock(UAVClient=Mock(return_value=self.uav)),
+                       winch_client=Mock(WinchClient=Mock(return_value=winch)))
+        before = Mock(side_effect=KeyboardInterrupt)
+        with patch.dict(sys.modules, modules), patch('shelf_scan.ShelfScan'):
+            with self.assertRaises(KeyboardInterrupt):
+                run([[(0., 0., 0.)]], Mock(), True, ugv_client_cls=client, before_home=before)
+        car = client.return_value.__enter__.return_value
+        before.assert_called_once_with(car)
+        car.send_goal.assert_not_called()
+        car.send_path.assert_not_called()
+        self.uav.wait_arm.assert_not_called()
+        winch.mode.assert_called_once_with('OFF')
+
     def test_prewind_interrupt_zeroes_without_car_or_flight_commands(self):
         ros, car, duty, mode = Mock(), Mock(), Mock(), Mock()
         ros.Publisher.side_effect = [mode, duty]

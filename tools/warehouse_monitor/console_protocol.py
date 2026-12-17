@@ -41,6 +41,8 @@ def catalog(root=None, cache=None):
         if script:
             task.update(height=.5 if key == "uav_test4" else .7, hover=3, landVel=.1,
                         delay=3, prewind=key == "uav_test6", returnBeforeArm=key in HOME)
+        if key == "uav_test7":
+            task["recordBeforeHome"] = True
         if key in SCAN:
             for i, (p, h) in enumerate(zip(route["points"], (.95, 1.35, 1.35, .95))):
                 task["points"].append([*p["xyz"][:2], h])

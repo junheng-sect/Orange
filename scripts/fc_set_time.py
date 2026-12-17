@@ -11,7 +11,7 @@
 
 只影响 ulog 文件名、日期这类 UTC 时间；EKF 融合用的是飞控开机时间 + TIMESYNC，不受影响。
 
-连接：串口 /dev/ttyS3 一直被常驻 MAVROS（mid360s-mavros.service）占着，默认改连它的本地口
+连接：串口 /dev/ttyS3 一直被常驻 MAVROS（mavros.service）占着，默认改连它的本地口
 udp 127.0.0.1:14555（mavros.launch 的 gcs_url，MAVROS 原样转发 MAVLink）。这个口开了 gcs_quiet_mode：
 MAVROS 收到第一个包才知道往哪回，而且最近 10 s 内收到过本地口的消息才转发，所以收包前每隔 1 s
 补一个 PING 保活。不能发心跳：PX4 会把 GCS 类型的心跳当成地面站连上，脚本走后又判地面站丢失，

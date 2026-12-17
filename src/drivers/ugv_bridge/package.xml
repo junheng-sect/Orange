@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>ugv_bridge</name>
+  <version>0.1.0</version>
+  <description>Resident ROS bridge for M65 telemetry and motion.</description>
+  <maintainer email="orange@example.com">orange</maintainer>
+  <license>MIT</license>
+  <buildtool_depend>catkin</buildtool_depend>
+  <build_depend>message_generation</build_depend>
+  <depend>std_msgs</depend>
+  <exec_depend>message_runtime</exec_depend>
+  <exec_depend>rospy</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>orange_gates</exec_depend>
+  <exec_depend>python3-websocket</exec_depend>
+</package>

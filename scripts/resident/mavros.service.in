@@ -4,10 +4,10 @@
 # 依赖，MAVROS 就再也起不来了（10-30 实测）。
 # 源文件在 scripts/resident/，改完重跑 install.sh 才会生效。
 [Unit]
-Description=mid360s resident MAVROS (/dev/ttyS3)
-Requires=mid360s-roscore.service
-PartOf=mid360s-roscore.service
-After=mid360s-roscore.service
+Description=Orange resident MAVROS (/dev/ttyS3)
+Requires=roscore.service
+PartOf=roscore.service
+After=roscore.service
 
 [Service]
 Type=simple

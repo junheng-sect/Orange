@@ -26,7 +26,7 @@
 #      不跟随 Wi-Fi；网页通过 SSH 隧道读取板端遥测，换网只影响远程连接。
 #   2. 时钟：启动前最多等 60 s 让 chrony 对时，没外网就按板端本地时间继续（标 UTC 未同步、不给飞控校时）；
 #      核心起来前停掉 chronyd、收尾后再启动（clock_guard.sh），运行中系统时间不跳、不调速。
-#   3. 进程：roscore 和 MAVROS 是开机常驻的 systemd 服务（scripts/resident/，mid360s-roscore / mid360s-mavros），
+#   3. 进程：roscore 和 MAVROS 是开机常驻的 systemd 服务（scripts/resident/，roscore / mavros），
 #      本脚本只用不起不停，fusion 没跑时也连着飞控（网页状态页靠它）。定位核心（fusion_core.launch）带 required，
 #      任一节点退出整组停下、本脚本以失败退出、不自动重启（重启会重置 drone_odom 原点）；附属（fusion_aux.launch）
 #      里的录包节点 respawn，退出只重启自己，不连带核心。

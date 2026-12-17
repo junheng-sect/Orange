@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 常驻 MAVROS：systemd mid360s-mavros.service 的 ExecStart（安装见同目录 install.sh）。
+# 常驻 MAVROS：systemd mavros.service 的 ExecStart（安装见同目录 install.sh）。
 # 走 scripts/launch/mavros.launch 的默认参数：飞控 /dev/ttyS3:921600，另开只绑 127.0.0.1 的本地口
 # udp 14555（gcs_quiet_mode，fc_set_time.py 校时走它）。mavros 节点是 required（respawn_mavros 默认 false），
 # 节点一退 roslaunch 跟着退，由 systemd 重启整个服务。

@@ -1,0 +1,7 @@
+# 经 rosbridge 转发车端 /publish_map（仅表示转发受理，加载结果仍核对 /ugv/status）
+string map_id
+string floor_id
+int32 map_type             # 默认 0，与 tools/car_web/maps.js 一致
+---
+bool accepted
+string reason

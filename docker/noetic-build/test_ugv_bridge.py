@@ -1,0 +1,197 @@
+"""Docker-only integration: private ROS master, simulated M65, real recorder and client."""
+import asyncio
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+import yaml
+from autobahn.asyncio.websocket import WebSocketServerFactory, WebSocketServerProtocol
+
+if __name__ != '__main__' or not Path('/.dockerenv').exists() or set(os.listdir('/sys/class/net')) != {'lo'}:
+    raise SystemExit('仅在断网 Noetic 容器中运行')
+with socket.socket() as s:
+    s.bind(('127.0.0.1', 0))
+    port = s.getsockname()[1]
+os.environ.update(ROS_MASTER_URI='http://127.0.0.1:%s' % port, ROS_IP='127.0.0.1')
+os.environ.pop('ROS_HOSTNAME', None)
+sys.path[:0] = ['tools/uav', 'tools/uav/missions']
+import rospy
+import rosbag
+import rosgraph
+from geometry_msgs.msg import PoseStamped, TwistStamped, Vector3Stamped
+from fast_lio.msg import DegeneracyStatus
+from nav_msgs.msg import Odometry
+from sensor_msgs.msg import Imu
+from mavros_msgs.msg import TimesyncStatus
+from mavros_msgs.msg import State, ExtendedState, RCIn
+from std_msgs.msg import String, UInt8
+from ugv_bridge.msg import UGVStatus
+from ugv_bridge.srv import SetMap, ManageNode
+from ugv_bridge.ros_client import UGVRosClient
+from test7_recording import wait_recording
+
+track = json.loads(Path('config/tether_test7.json').read_text())
+pnc = yaml.safe_load(Path('tools/ugv/pnc.yaml').read_text())
+zero = dict(x=0., y=0., z=0.)
+position = dict(position=zero, orientation=dict(zero, w=1.))
+odom = dict(header=dict(frame_id='odom'), child_frame_id='base',
+            pose=dict(pose=position, covariance=[0.]*36),
+            twist=dict(twist=dict(linear=zero, angular=zero), covariance=[0.]*36))
+commands, calls, links = [], [], []
+loop = asyncio.get_event_loop()
+
+
+class M65(WebSocketServerProtocol):
+    def onOpen(self):
+        links.append(self)
+        self.topics = set()
+        self.until = None
+        self.stream()
+
+    def stream(self):
+        if self.state != self.STATE_OPEN:
+            return
+        state = 'IDLE' if self.until is None else ('MOVING' if time.monotonic() < self.until else 'ARRIVED')
+        for name, msg in [('/current_floormap', dict(mapId=track['map_id'], floorId=track['floor_id'])),
+                          ('/location_status', dict(data=3)), ('/ugv/state', dict(data=state)),
+                          ('/ugv/pose', dict(pose=position)), ('/ugv/odom', odom),
+                          ('/ugv/loc_score', dict(data=.86))]:
+            if name in self.topics:
+                self.sendMessage(json.dumps(dict(op='publish', topic=name, msg=msg)).encode())
+        loop.call_later(.04, self.stream)
+
+    def onMessage(self, payload, binary):
+        req = json.loads(payload)
+        if req['op'] == 'subscribe':
+            self.topics.add(req['topic'])
+        if req['op'] == 'call_service':
+            calls.append(req)
+            self.sendMessage(json.dumps(dict(op='service_response', id=req['id'], result=True,
+                                             values=dict(status=0, data='UGV_OK'))).encode())
+        if req['op'] == 'publish':
+            commands.append(req)
+            self.until = None if req['topic'] == '/ugv/stop' else time.monotonic()+.25
+
+
+def wait(check, timeout=15):
+    deadline = time.monotonic()+timeout
+    while time.monotonic() < deadline:
+        if check():
+            return
+        time.sleep(.05)
+    raise AssertionError('等待失败：' + str(check))
+
+
+def exercise():
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        ws_port = s.getsockname()[1]
+    start('roscore', '-p', str(port))
+    wait(rosgraph.is_master_online)
+    rospy.init_node('test_ugv_bridge')
+    start('roslaunch', '--wait', 'ugv_bridge', 'ugv_bridge.launch', 'car_host:=127.0.0.1:%s' % ws_port)
+    status = rospy.wait_for_message('/ugv/status', UGVStatus, timeout=15)
+    assert not status.ws_connected and not status.ugv_alive
+    assert rospy.wait_for_message('/ugv/motor_lock', UInt8, timeout=3).data == 0
+    offline = rospy.Publisher('/ugv/goal', PoseStamped, queue_size=1)
+    wait(offline.get_num_connections)
+    goal = PoseStamped()
+    goal.header.frame_id, goal.header.stamp, goal.pose.orientation.w = 'car_map', rospy.Time.now(), 1.
+    offline.publish(goal)
+    time.sleep(.15)
+    offline.unregister()
+
+    factory = WebSocketServerFactory()
+    factory.protocol = M65
+    asyncio.set_event_loop(loop)
+    loop.run_until_complete(loop.create_server(factory, '127.0.0.1', ws_port))
+    def serve():
+        asyncio.set_event_loop(loop)
+        loop.run_forever()
+    threading.Thread(target=serve, daemon=True).start()
+    start('python3', 'tools/uav/car_bridge_simple.py')
+    start('bash', 'scripts/rc_record/start_rc_record.sh', '__name:=rc_bag_recorder')
+    channels = [1500]*8
+    signals = [('/mavros/state', State(connected=True)), ('/mavros/extended_state', ExtendedState(landed_state=1)),
+               ('/winch/state', String(data='OFF')), ('/mavros/rc/in', RCIn(channels=channels))]
+    # 满足录包器现有机端诊断要求，所有信号仅在容器环回网络上模拟。
+    signals += [('/mavros/timesync_status', TimesyncStatus()), ('/mavros/local_position/pose', PoseStamped()),
+                ('/mavros/local_position/velocity_local', TwistStamped()), ('/fastlio/odom_world', Odometry()),
+                ('/fastlio/degeneracy', DegeneracyStatus()), ('/Odometry', Odometry()),
+                ('/fastlio/velocity', Vector3Stamped())]
+    imu = rospy.Publisher('/livox/imu', Imu, queue_size=10)
+    imu_timer = rospy.Timer(rospy.Duration(.005), lambda _: imu.publish(Imu()))
+    pubs = [(rospy.Publisher(k, type(m), queue_size=1), m) for k, m in signals]
+    def emit(event):
+        for pub, msg in pubs:
+            pub.publish(msg)
+    timer = rospy.Timer(rospy.Duration(.05), emit)
+    rospy.wait_for_message('/rc_record/status', String, timeout=15)
+    rospy.wait_for_message('/car/pose', PoseStamped, timeout=15)
+    assert not commands and len(links) == 1
+    assert rospy.ServiceProxy('/ugv/set_map', SetMap)(track['map_id'], track['floor_id'], 0).accepted
+    assert rospy.ServiceProxy('/ugv/manage_node', ManageNode)('stop', 'a'*32).success
+    assert [c['service'] for c in calls] == ['/publish_map', '/robot_ssh']
+    assert calls[0]['args']['map_id'] == int(track['map_id'])
+    with UGVRosClient(track, pnc) as car:
+        assert car.connected(recorder=True)
+        threading.Timer(1., lambda: channels.__setitem__(5, 1900)).start()
+        wait_recording(car)
+        assert channels[5] == 1900 and not commands
+        car.send_goal(*track['points'][0])
+        assert car.wait_arrived(4)
+        car.send_path(track['points'])
+        assert car.wait_arrived(4)
+        car.stop()
+        wait(lambda: len(commands) == 3)
+        assert [m['topic'] for m in commands] == ['/ugv/goal', '/ugv/path', '/ugv/stop']
+        assert commands[0]['msg']['header']['frame_id'] == 'map'
+        assert all(p['header']['frame_id'] == 'map' for p in commands[1]['msg']['poses'])
+        assert len(links) == 1
+        loop.call_soon_threadsafe(links[0].sendClose)
+        wait(lambda: car._closed)
+        wait(lambda: len(links) == 2)
+        time.sleep(.7)
+        assert car._closed and len(commands) == 3
+        channels[5] = 1000
+        wait(lambda: rospy.wait_for_message('/rc_record/bag_path', String, timeout=3).data.startswith('CLOSED '))
+    imu_timer.shutdown()
+    timer.shutdown()
+    bag = next(Path(folder).glob('*.bag'))
+    with rosbag.Bag(str(bag)) as log:
+        counts = {name: v.message_count for name, v in log.get_type_and_topic_info().topics.items()}
+        for name in ('goal', 'path', 'stop', 'state', 'status', 'loc_score', 'motor_lock'):
+            assert counts['/ugv/'+name] > 0, counts
+        assert counts['/ugv/goal'] == counts['/ugv/path'] == counts['/ugv/stop'] == 1
+        assert counts['/car/pose'] and counts['/car/odom']
+        events = [row for row in log.read_messages(topics=['/ugv/goal','/ugv/path','/ugv/stop'])]
+        assert [row.topic for row in events] == ['/ugv/goal','/ugv/path','/ugv/stop']
+        assert events[0].message.header.frame_id == 'car_map'
+        print('模拟 M65 单连接、CH6 开包、P1、P2、停车、断线重连通过', counts)
+
+
+children = []
+with tempfile.TemporaryDirectory() as folder:
+    os.environ.update(ORANGE_TRIP_FOLDER=folder, RC_BAG_DIR=folder, RC_BAG_PREFIX='uav_test7',
+                      RC_RECORD_CONFIG=str(Path('tools/uav/rc_record_simple.yaml').resolve()))
+    def start(*args):
+        children.append(subprocess.Popen(args, start_new_session=True))
+    try:
+        exercise()
+    finally:
+        rospy.signal_shutdown('done')
+        for child in reversed(children):
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGINT)
+                try:
+                    child.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()

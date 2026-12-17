@@ -43,7 +43,7 @@ def system_state():
         with bounded(5):
             pubs, subs, services = master.getSystemState()
     except (Deadline, rosgraph.MasterException, OSError) as exc:
-        raise ValueError('常驻 roscore 不可达（systemctl status mid360s-roscore）') from exc
+        raise ValueError('常驻 roscore 不可达（systemctl status roscore）') from exc
     nodes = {name for _, owners in pubs + subs + services for name in owners}
     return master, nodes, {topic for topic, _ in pubs + subs}
 

@@ -258,12 +258,14 @@ class TestShutdown(unittest.TestCase):
             if stuck:
                 children['无人机控制'].wait.side_effect = subprocess.TimeoutExpired('roslaunch', 30)
             env = dict(children=children, time=m.time, signal=signal, subprocess=subprocess,
-                       banner=Mock(), session='test5', own_car=own, deploy=['stub'])
+                       banner=Mock(), session='test5', own_car=own, manage_car=Mock())
             exec(ast.get_source_segment(code, fn), env)
-            with patch.object(signal, 'signal'), patch.object(subprocess, 'run') as run, \
+            with patch.object(signal, 'signal'), \
                     redirect_stdout(StringIO()) as out:
                 self.assertEqual(env['cleanup'](), not stuck)
-            self.assertEqual(run.call_count, int(own))
+            self.assertEqual(env['manage_car'].call_count, int(own))
+            if own:
+                env['manage_car'].assert_called_once_with('stop')
             children['重定位'].send_signal.assert_not_called()
             self.assertTrue(all(p.wait.called for p in children.values()))
             self.assertEqual(children['无人机控制'].send_signal.call_args_list[0].args[0], signal.SIGINT)

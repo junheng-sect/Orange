@@ -44,13 +44,22 @@ def main(*, standalone=False):
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
     paths, points = legs(7), route()
-    print('P1 归位 → 确认 shaped-pva → 人工解锁 → 起飞 0.70 m → 悬停 3 s → AUTO → 左站', points[:2])
+    print('保持上锁 → CH6 开包确认 → P1 归位 → 确认 shaped-pva → 人工解锁 → 起飞 0.70 m → 悬停 3 s → AUTO → 左站', points[:2])
     print('回车顶 1.35 m → 固定扫码航向，轮速前馈随动 P1→P2', len(paths[0]), '点 → 悬停 → 右站', points[2:])
     print('经右下回 P2 车顶 → 恢复起飞时的相对车头航向 → 水平对准 ≤ %g cm 连续 %g s → 固定车顶 XY 一次慢降 → OFF'
           % (100*ROOF['alignment_xy_m'], ROOF['alignment_duration_s']))
     print('跨站去重，结合下一航点排序。每点停稳 1 s、观察 2 s，漏码原地补扫 1 次，服务超时不重试')
     if not args.dry_run:
-        run(paths, scan_stations, scan=True, standalone=standalone)
+        from functools import partial
+        import json
+        import yaml
+        from mission_shelf_scan import ROOT
+        from ugv_bridge.ros_client import UGVRosClient
+        from test7_recording import wait_recording
+        track = json.loads((ROOT/'config/tether_test7.json').read_text())
+        pnc = yaml.safe_load((ROOT/'tools/ugv/pnc.yaml').read_text())
+        run(paths, scan_stations, scan=True, standalone=standalone,
+            ugv_client_cls=partial(UGVRosClient, track, pnc), before_home=wait_recording)
 
 
 if __name__ == '__main__':

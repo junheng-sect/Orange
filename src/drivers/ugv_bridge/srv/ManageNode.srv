@@ -1,0 +1,6 @@
+# 仅管理本次底座启动的车端运动节点。与 /ugv/stop 停车指令分开。
+string operation   # start / stop
+string owner       # 本次底座生成的随机会话标识
+---
+bool success
+string reason

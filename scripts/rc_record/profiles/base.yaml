@@ -86,3 +86,12 @@ topics:
   /uav/_ego/bspline: {type: traj_utils/Bspline}
   /uav/_ego/status: {type: std_msgs/String}
   /uav/_ego/cloud: {type: sensor_msgs/PointCloud2, record: false, label: UAV 避障点云, hz: 1.0}
+  /ugv/goal: {type: geometry_msgs/PoseStamped, record: false}
+  /ugv/path: {type: nav_msgs/Path, record: false}
+  /ugv/stop: {type: std_msgs/Empty, record: false}
+  /ugv/state: {type: std_msgs/String, record: false}
+  /ugv/loc_score: {type: std_msgs/Float32, record: false}
+  /ugv/status: {type: ugv_bridge/UGVStatus, record: false}
+  /ugv/motor_lock: {type: std_msgs/UInt8, record: false}
+  /ugv/pose: {type: geometry_msgs/PoseStamped, record: false}
+  /ugv/odom: {type: nav_msgs/Odometry, record: false}

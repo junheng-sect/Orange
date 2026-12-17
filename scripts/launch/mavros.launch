@@ -1,7 +1,7 @@
 <launch>
   <!--
     MAVROS 入口：include 系统的 px4.launch（/opt 下的文件不改），再把帧名换成和本工作空间 TF 树一致的名字，
-    换法见 mavros_frames.yaml。由常驻服务 mid360s-mavros.service（scripts/resident/run_mavros.sh）开机拉起，
+    换法见 mavros_frames.yaml。由常驻服务 mavros.service（scripts/resident/run_mavros.sh）开机拉起，
     fusion.sh、start_handheld_test.sh 都不再起 MAVROS，只用它。
     帧名不能在 roslaunch 之前用 rosparam set 预先设好：node.launch 给 mavros 节点开了 clear_params，
     启动时会清掉 /mavros 下的旧参数。写在同一个 roslaunch 里就没问题——roslaunch 先清、再统一设参数，

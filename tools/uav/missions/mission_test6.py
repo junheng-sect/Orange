@@ -72,19 +72,20 @@ class Roof:
         uav.wait(lambda: uav.state == 'HOVER', 2, 'FOLLOWING')
 
 
-def run(paths, mission, scan=False, *, standalone=False):
+def run(paths, mission, scan=False, *, standalone=False, ugv_client_cls=None, before_home=None):
     import rospy
     rospy.init_node('mission_test7' if scan else 'mission_test6', disable_signals=True)
     if standalone:
         from dll_observer import cli_observer
         with cli_observer('uav_test7' if scan else 'uav_test6'):
-            return fly(paths, mission, scan)
-    return fly(paths, mission, scan)
+            return fly(paths, mission, scan, ugv_client_cls, before_home)
+    return fly(paths, mission, scan, ugv_client_cls, before_home)
 
 
-def fly(paths, mission, scan):
+def fly(paths, mission, scan, ugv_client_cls=None, before_home=None):
     import rospy
-    from tools.ugv.ugv_client import UGVClient
+    if ugv_client_cls is None:
+        from tools.ugv.ugv_client import UGVClient as ugv_client_cls
     from uav_client import UAVClient
     from winch_client import WinchClient
     uav, winch = UAVClient(roof_follow=True), WinchClient()
@@ -103,7 +104,11 @@ def fly(paths, mission, scan):
         if rospy.is_shutdown() or not uav.fcu.connected or uav.fcu.armed or uav.ext.landed_state != 1:
             raise InterruptedError('预紧后取消载机归位')
     winch.mode('OFF')
-    with UGVClient() as car:
+    with ugv_client_cls() as car:
+        if before_home:
+            before_home(car)
+            if rospy.is_shutdown() or not uav.fcu.connected or uav.fcu.armed or uav.ext.landed_state != 1:
+                raise InterruptedError('开包后飞控状态变化，已取消载机归位')
         try:
             report('HOME', '载机归位 P1' if scan else '载机归位 P')
             car.send_goal(*paths[0][0])
@@ -120,7 +125,11 @@ def fly(paths, mission, scan):
             uav.prepare_roof(roof.offset)
             station = 'test7 | P1' if scan else 'test6 | P'
             print(f'{station} 点车顶偏置已确认，shaped-pva 随动就绪', flush=True)
-            uav.wait_arm()
+            if before_home:
+                car.check_ready()
+                uav.wait_arm(prompt='请保持 CH6 高位录包，在 POSCTL 人工解锁')
+            else:
+                uav.wait_arm()
             uav.takeoff(.70)
             rospy.sleep(3.)
             winch.mode('AUTO')

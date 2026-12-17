@@ -90,7 +90,7 @@ def start(body):
         if body["profile"] == "car":
             env = """ugv=~/.local/share/ugv/env.sh
 [[ -f "$ugv" ]] || ugv=~/.local/share/ugv_pnc/env.sh
-source "$ugv"
+if [[ -f "$ugv" ]]; then source "$ugv"; fi
 """
         command = f"""set -e
 cd {shlex.quote(str(ROOT))}
