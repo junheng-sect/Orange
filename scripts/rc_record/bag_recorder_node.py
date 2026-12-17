@@ -59,7 +59,7 @@ VALID_PREFIX_RE = re.compile(r'^[A-Za-z0-9._-]+$')
 DEFAULT_TOPICS = recording_topics()
 DEFAULT_LATCHED_TOPICS = [t for t in DEFAULT_TOPICS if TOPICS[t]['latched']]
 DLL_MODE = '/nav_test/observer'
-DLL_TOPICS = ('/drone_reloc/pose', '/dll_localization/pose', '/dll_localization/correction',
+DLL_TOPICS = ('/dll_localization/pose', '/dll_localization/correction',
               '/dll_localization/status', DLL_MODE)
 CLOUD_FLAGS = {'record_raw_cloud': '/livox/lidar', 'record_registered_cloud': '/cloud_registered',
                'record_nav_cloud': '/drone_nav/cloud'}
@@ -130,8 +130,6 @@ class RcBagRecorder(object):
         self._bag = None
         self._bag_path = ''
         self._bag_count = 0
-        self._test6_cloud = None
-        self._test6_recorded = False
         self._last_rc_time = None
         self._rc_warned = False
         self._last_logged_pwm = None
@@ -157,11 +155,13 @@ class RcBagRecorder(object):
         # Subscribe to the full static union once. Prefix changes alter the
         # validation profile at a bag boundary without disconnecting publishers.
         wanted, latched, selection, sections = _selection()
-        self._dll_task = os.environ.get('NAV_TEST_DLL_TASK', '')
-        self._dll_publisher = None
-        if self._dll_task:
-            wanted.extend(topic for topic in DLL_TOPICS if topic not in wanted)
-            self._dll_publisher = rospy.Publisher(DLL_MODE, String, queue_size=1, latch=True)
+        # One resident recorder serves both manual and automatic flights.
+        self._observe_trips = '/uav/state' in wanted
+        self._observer_at = None
+        if self._observe_trips:
+            wanted.extend(t for t in DLL_TOPICS if t not in wanted)
+            if DLL_MODE not in latched:
+                latched.append(DLL_MODE)
         cloud_flags = {k: rospy.get_param('~'+k, False) for k in CLOUD_FLAGS}
         for flag, topic in CLOUD_FLAGS.items():
             if cloud_flags[flag] not in (True, False):
@@ -186,8 +186,6 @@ class RcBagRecorder(object):
             rospy.signal_shutdown('no topics to record')
             return
         recorded = set(t for t, _ in self._topics)
-        if self._dll_task and DLL_MODE not in latched:
-            latched.append(DLL_MODE)
         for topic in latched:
             if topic not in recorded:
                 rospy.logwarn('latched_topics 里的 %s 不在录制话题里，已忽略', topic)
@@ -195,7 +193,7 @@ class RcBagRecorder(object):
         self._health = Health(recorded, wanted, sections=sections)
         self._settings = dict(
             registry_sha256=FINGERPRINT, selection=selection, record_sections=sections,
-            dll_observer=bool(self._dll_task), **cloud_flags,
+            dll_observer=False, **cloud_flags,
             topics=sorted(recorded), skipped_topics=sorted(set(wanted) - recorded),
             latched_topics=sorted(self._latched), rc_channel=self._rc_channel,
             rc_topic=self._rc_topic, rc_threshold=self._rc_threshold, active_high=self._active_high,
@@ -278,13 +276,19 @@ class RcBagRecorder(object):
             pass
         return False
 
+    def _reset_trip(self):
+        self._health.switch()
+        self._observer_at = None
+        if self._observe_trips:
+            self._latched[DLL_MODE] = None
+
     def _apply_pending_session(self):
         if self._pending_session is None or self._bag is not None:
             return False
         new_dir, new_prefix = self._pending_session
         self._bag_directory = new_dir
         self._bag_prefix = new_prefix
-        self._health.switch()
+        self._reset_trip()
         self._pending_session = None
         rospy.loginfo('录包会话已生效：dir=%s prefix=%s', self._bag_directory, self._bag_prefix)
         self._publish_session()
@@ -320,7 +324,7 @@ class RcBagRecorder(object):
                 return (True, '当前存在活动录包，下一新包启用新会话', True, self._session_payload())
             self._bag_directory = clean_dir
             self._bag_prefix = prefix
-            self._health.switch()
+            self._reset_trip()
             self._pending_session = None
             self._publish_session()
             self._publish_status()
@@ -393,34 +397,33 @@ class RcBagRecorder(object):
         elif action == RcRecordSession.CLOSE:
             self._close_bag()
 
-    def _test6_settings(self):
-        """Collect the first test6 lap per resident recorder, without changing other profiles."""
-        topic = CLOUD_FLAGS['record_nav_cloud']
-        if (self._bag_prefix != 'tether_test6' or self._test6_recorded or os.environ.get('RC_RECORD_NAV_CLOUD')
-                or self._settings['selection'] != 'default' or topic in self._settings['topics']):
+    def _observer_message(self, message):
+        try:
+            marker = json.loads(message.data)
+            task = marker['task']
+            if task not in ('uav_test4', 'uav_test5', 'uav_test6', 'uav_test7'):
+                return False
+            if marker.get('cli') is True:
+                if self._bag_prefix not in ('manual_car', 'simple_test5', 'uav'):
+                    return False
+            elif task != self._bag_prefix or marker['run'] != self._bag_directory:
+                return False
+            return marker['mode'] == 'dll'
+        except (KeyError, ValueError, TypeError):
+            return False
+
+    def _observing(self):
+        return self._observer_at is not None and time.monotonic() - self._observer_at < 2.5
+
+    def _bag_settings(self):
+        if not self._observe_trips:
             return self._settings
-        from sensor_msgs.msg import PointCloud2
-        bag = self._bag
-
-        def receive(message):
-            with self._lock:
-                if self._bag is bag:
-                    self._data_callback(message, topic)
-
-        self._test6_cloud = rospy.Subscriber(topic, PointCloud2, receive, queue_size=2, tcp_nodelay=True)
-        self._health.topics.add(topic)
-        self._health.requested.add(topic)
-        return dict(self._settings, record_nav_cloud=True, topics=sorted(self._settings['topics'] + [topic]))
-
-    def _end_test6_cloud(self, sealed):
-        if self._test6_cloud is not None:
-            topic = CLOUD_FLAGS['record_nav_cloud']
-            self._test6_cloud.unregister()
-            self._test6_cloud = None
-            self._health.topics.discard(topic)
-            self._health.requested.discard(topic)
-            self._test6_recorded = bool(sealed and self._health.written[topic]
-                                        and self._health.written['/drone_nav/roof_follow_command'])
+        if self._observing():
+            return dict(self._settings, dll_observer=True)
+        self._latched[DLL_MODE] = None
+        return dict(self._settings,
+                    topics=[t for t in self._settings['topics'] if t not in DLL_TOPICS],
+                    latched_topics=[t for t in self._settings['latched_topics'] if t != DLL_MODE])
 
     def _open_bag(self):
         if self._bag is not None:
@@ -439,12 +442,7 @@ class RcBagRecorder(object):
             rospy.signal_shutdown('cannot open bag')
             return
         self._bag_count += 1
-        try:
-            settings = self._test6_settings()
-        except rospy.ROSException as exc:
-            from orange_gates.events import format_warning
-            rospy.logwarn('%s', format_warning('1004', 'test6 导航点云订阅失败', source='O07', actual=str(exc)))
-            settings = self._settings
+        settings = self._bag_settings()
         self._health.begin(self._bag_path, self._bag_prefix, settings)
         self._write_latched()
         self._path_publisher.publish(String(data='OPEN ' + self._bag_path))
@@ -465,7 +463,6 @@ class RcBagRecorder(object):
         finally:
             self._bag = None
             self._bag_path = ''
-        self._end_test6_cloud(not close_failed)
         if close_failed:
             self._health.finish('写入 bag 索引失败')
             self._session.fail()
@@ -499,6 +496,15 @@ class RcBagRecorder(object):
 
     def _data_callback(self, message, topic):
         with self._lock:
+            if self._observe_trips and topic in DLL_TOPICS:
+                if topic == DLL_MODE:
+                    if not self._observer_message(message):
+                        self._latched[DLL_MODE] = None
+                        self._observer_at = None
+                        return
+                    self._observer_at = time.monotonic()
+                elif not self._observing():
+                    return
             self._health.receive(topic, message, time.monotonic())
             if topic == '/tf_static' and topic in self._latched:
                 previous = self._latched[topic]
@@ -519,7 +525,6 @@ class RcBagRecorder(object):
                     self._bag.close()
                 except Exception as close_exception:
                     rospy.logerr('顺便关闭 %s 也失败：%s', path, close_exception)
-                self._end_test6_cloud(False)
                 self._bag = None
                 self._bag_path = ''
                 self._session.fail()
@@ -552,15 +557,6 @@ class RcBagRecorder(object):
             rospy.logwarn_throttle(10, '录包健康信息暂不可用：%s' % exc)
 
     def _publish_status(self):
-        if self._dll_publisher is not None:
-            note = ''
-            try:
-                with open(os.path.join(self._bag_directory, 'dll_unavailable.txt')) as stream:
-                    note = stream.read(250).strip()
-            except OSError:
-                pass
-            self._dll_publisher.publish(String(data=json.dumps(dict(
-                mode='dll', task=self._dll_task, run=self._bag_directory, note=note), ensure_ascii=False)))
         state = 'REC' if self._session.recording() else 'IDLE'
         self._status_publisher.publish(String(data=(
             'state=%s bags=%d last=%s rc_valid=%s healthy=%s'

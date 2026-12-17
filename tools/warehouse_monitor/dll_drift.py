@@ -1,4 +1,4 @@
-"""Shared test12 drift measurement, in map axes at one scan-end timestamp."""
+"""Shared trip drift measurement, in map axes at one scan-end timestamp."""
 from collections import OrderedDict, deque
 import json
 import math
@@ -58,7 +58,15 @@ class Comparison:
     def feed(self, topic, msg, received_ns):
         if topic in MODE_TOPICS:
             value = json.loads(msg.data)
-            if self.run and self.run != value["run"]:
+            if value.get("map") and topic == NAV_MODE:
+                # Relocalization is latched only once per base. Reuse the confirmed
+                # solution on the same map, never poses or health from another trip.
+                if self.run != value["run"] or value["mode"] != self.mode:
+                    solution = self.solution
+                    self.reset()
+                    if solution and solution[0] == value["map"]:
+                        self.solution = solution
+            elif self.run and self.run != value["run"]:
                 self.reset()
             self.mode_topic = topic
             self.run, self.mode = value["run"], value["mode"]

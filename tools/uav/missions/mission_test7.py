@@ -39,7 +39,7 @@ def scan_stations(uav, car, roof, paths, scanner):
     uav.goto(*goal, frame='drone_odom')
 
 
-def main():
+def main(*, standalone=False):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
@@ -50,7 +50,7 @@ def main():
           % (100*ROOF['alignment_xy_m'], ROOF['alignment_duration_s']))
     print('跨站去重，结合下一航点排序。每点停稳 1 s、观察 2 s，漏码原地补扫 1 次，服务超时不重试')
     if not args.dry_run:
-        run(paths, scan_stations, scan=True)
+        run(paths, scan_stations, scan=True, standalone=standalone)
 
 
 if __name__ == '__main__':
@@ -58,4 +58,4 @@ if __name__ == '__main__':
     from contextlib import nullcontext
     from trip_progress import standalone_lease
     with (nullcontext() if '--dry-run' in sys.argv or '--help' in sys.argv else standalone_lease()):
-        main()
+        main(standalone=True)

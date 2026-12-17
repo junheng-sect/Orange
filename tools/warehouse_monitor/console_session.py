@@ -86,6 +86,7 @@ class Session:
                            canStop=False, logs=[], checks={})
         self.flight = dict(test=task['id'], request_id=key, start_wall=time.time(), phases=[], end='RUNNING',
                            map_id=task['mapId'], map_sha256=self.data['maps'].get(task['mapId'], {}).get('sha256'),
+                           dll_observer=task['dllObserver'],
                            parameters={k: task[k] for k in ('height','hover','landVel','delay') if k in task})
         if task.get('carTrack'):
             track = task['carTrack']

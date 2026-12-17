@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check optional cloud subscriptions and standard types without opening a bag."""
+import json
 import builtins
 import os
 import tempfile
@@ -14,7 +15,7 @@ from geometry_msgs.msg import PoseArray, TransformStamped, Vector3Stamped
 from tf2_msgs.msg import TFMessage
 from sensor_msgs.msg import PointCloud2
 from mavros_msgs.msg import ExtendedState, EstimatorStatus
-from bag_recorder_node import DEFAULT_TOPICS, RcBagRecorder, _selection, topic_type_registry
+from bag_recorder_node import DLL_TOPICS, DLL_MODE, DEFAULT_TOPICS, RcBagRecorder, _selection, topic_type_registry
 from recording_registry import FINGERPRINT, TOPICS, recording_topics
 
 
@@ -72,8 +73,9 @@ class TopicTests(unittest.TestCase):
                 patch('builtins.__import__', new_only):
             node, subscribed = self.recorder(topics=cfg['topics'], latched=cfg['latched_topics'])
         self.assertEqual(node._settings['skipped_topics'], [])
-        self.assertCountEqual(subscribed, cfg['topics'])
-        self.assertCountEqual(node._latched, cfg['latched_topics'])
+        self.assertCountEqual(subscribed, cfg['topics'] + list(DLL_TOPICS))
+        self.assertCountEqual(node._latched, cfg['latched_topics'] + [DLL_MODE])
+        self.assertCountEqual(node._bag_settings()['topics'], cfg['topics'])
 
     def test_registry_default_union_and_lambda_subset_survive_session_switch(self):
         cfg = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']
@@ -97,27 +99,6 @@ class TopicTests(unittest.TestCase):
                                            '/Odometry', '/fastlio/degeneracy', '/tf_static'})
             self.assertEqual(node._settings['record_sections'], ['lambda'])
             self.assertEqual(set(node._latched), {'/tf_static'})
-
-    def test_first_test6_lap_cloud_is_scoped_to_one_sealed_follow_bag(self):
-        node, _ = self.recorder()
-        with patch.object(rospy, 'Subscriber') as subscribe:
-            for prefix in ('tether_test5', 'tether_test7'):
-                node._bag_prefix = prefix
-                self.assertIs(node._test6_settings(), node._settings)
-            node._bag_prefix = 'tether_test6'
-            node._bag = Mock()
-            self.assertTrue(node._test6_settings()['record_nav_cloud'])
-            self.assertIn('/drone_nav/cloud', node._health.requested)
-            node._end_test6_cloud(True)
-            self.assertFalse(node._test6_recorded)
-            node._health.written.update(['/drone_nav/cloud', '/drone_nav/roof_follow_command'])
-            self.assertEqual(node._test6_settings()['topics'].count('/drone_nav/cloud'), 1)
-            node._end_test6_cloud(True)
-            self.assertTrue(node._test6_recorded)
-            self.assertNotIn('/drone_nav/cloud', node._health.requested)
-            self.assertFalse(node._test6_settings()['record_nav_cloud'])
-            self.assertEqual(subscribe.call_count, 2)
-            self.assertEqual(subscribe.return_value.unregister.call_count, 2)
 
     def test_topic_selection_and_explicit_cloud_precedence(self):
         env = {'RC_RECORD_CONFIG': '', 'RC_RECORD_SECTIONS': '', 'NAV_TEST_DLL_TASK': ''}
@@ -218,17 +199,27 @@ class TopicTests(unittest.TestCase):
         self.assertFalse(c['record_registered_cloud'])
         self.assertNotIn('/cloud_registered', c['topics'])
 
-    def test_dll_topics_are_opt_in_and_lightweight(self):
-        with patch.dict(os.environ, {'NAV_TEST_DLL_TASK': ''}):
-            _, before = self.recorder()
-        self.assertNotIn('/dll_localization/pose', before)
-        with patch.dict(os.environ, {'NAV_TEST_DLL_TASK': 'test_indoor3_1'}):
-            node, topics = self.recorder(topics=['/fastlio/odom_world', '/dll_localization/pose'])
-        for topic in ('/drone_reloc/pose', '/dll_localization/pose', '/dll_localization/status',
-                      '/dll_localization/correction', '/nav_test/observer'):
-            self.assertEqual(topics.count(topic), 1)
-        self.assertIn('/nav_test/observer', node._latched)
+    def test_trip_observer_is_scoped_and_lightweight(self):
+        node, topics = self.recorder(topics=['/uav/state', '/drone_reloc/pose', '/fastlio/odom_world'])
         self.assertNotIn('/livox/lidar', topics)
+        for topic in DLL_TOPICS:
+            self.assertEqual(topics.count(topic), 1)
+        with tempfile.TemporaryDirectory() as folder:
+            for task in ('uav_test4', 'uav_test7', 'uav_manual_car', 'uav_manual_fixed'):
+                self.assertTrue(node.set_session(folder, task)[0])
+                self.assertFalse(node._bag_settings()['dll_observer'])
+                for run in (folder+'-stale', folder):
+                    marker = String(data=json.dumps(dict(task=task, run=run, mode='dll')))
+                    node._data_callback(marker, DLL_MODE)
+                    expected = task.startswith('uav_test') and run == folder
+                    self.assertEqual(node._bag_settings()['dll_observer'], expected)
+                    self.assertEqual(node._latched[DLL_MODE] is not None, expected)
+            node.set_session(folder, 'manual_car')
+            msg = String(data=json.dumps(dict(task='uav_test4', run=folder, mode='dll', cli=True)))
+            node._data_callback(msg, DLL_MODE)
+            self.assertTrue(node._observing())
+            node._observer_at -= 10.
+            self.assertFalse(node._bag_settings()['dll_observer'])
 
     def test_nav_cloud_follows_its_own_switch_and_explicit_topics(self):
         topic = '/drone_nav/cloud'

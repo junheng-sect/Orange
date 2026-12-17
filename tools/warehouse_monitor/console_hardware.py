@@ -22,6 +22,7 @@ from orange_gates import LIMITS
 from tools.ugv.robot_ssh import parse_car_endpoint
 from tools.uav.missions import base_session as base
 from mission_test5 import Inputs, preflight
+from tools.uav.dll_observer import Observer
 from tools.uav.camera_scan_health import CameraScanTelemetry, SERVICES
 from board_connection import fingerprint
 from console_protocol import ROOT, SCAN
@@ -41,6 +42,7 @@ class Hardware:
         self.mode = None
         self.manual = rospy.Publisher('/winch/manual_duty', Int32, queue_size=1)
         self.aux = {}
+        self.observer = Observer()
         self.record = {}
         self.trip_directory = None
         self.out = None
@@ -211,6 +213,7 @@ class Hardware:
             verify(base.mapping)
         if task.get('carTrack'):
             self.check_track(task)
+        self.observer.start(task['id'], folder, base.mapping)
         self.out = (folder/'modules.log').open('ab')
         def launch(name, *args):
             self.aux[name] = subprocess.Popen(['roslaunch', '--wait', 'tools/uav/'+name+'.launch', *args],
@@ -235,6 +238,7 @@ class Hardware:
         return evidence
 
     def release(self):
+        self.observer.close()
         if self.camera:
             self.camera.close()
             self.camera = None
@@ -252,6 +256,7 @@ class Hardware:
             self.trip_directory = None
 
     def close(self):
+        self.observer.close()
         if self.car:
             self.car.stop.set()
             if self.car.ws:

@@ -27,6 +27,7 @@ class BoardAdapter(unittest.TestCase):
             ctx.enter_context(patch.multiple(cs, TRIPS=root/'nav_test', STATE=root))
             ctx.enter_context(patch.object(rospy,'Subscriber'))
             ctx.enter_context(patch.object(rospy,'Publisher'))
+            ctx.enter_context(patch.object(rospy,'Timer'))
             ctx.enter_context(patch.object(h.rosnode,'get_node_names',return_value=[]))
             ctx.enter_context(patch.object(h.rosservice,'get_service_list',return_value=list(h.SERVICES)))
             ctx.enter_context(patch.object(h,'preflight'))
@@ -80,7 +81,13 @@ class BoardAdapter(unittest.TestCase):
                          mapKey=t['mapKey'],protocol=PROTOCOL,confirmed=True)
                 app.command('prepare',b)
                 self.assertEqual(app.active['state'],'preparing',app.active)
-                self.assertEqual(len(launched),2 if t['id'] in SCAN else 1)
+                self.assertEqual(len(launched),3 if t['id'] in SCAN else 2)
+                self.assertTrue(t['dllObserver'])
+                self.assertIn('start_observer.sh', launched[0][4])
+                observer = hw.observer.process
+                observer.poll.return_value = 1  # Optional process can exit before READY.
+                hw.observer.announce()
+                self.assertIn('note', hw.observer.marker)
                 self.assertIn('roof_follow:='+('true' if t['id']=='uav_test5' else 'false'),launched[-1])
                 self.assertEqual(hw.record['rc_session'][1]['bag_prefix'],t['id'])
                 master.return_value.getSystemState.return_value = [[('/mavros/setpoint_raw/local',['/uav'])],[],[]]
@@ -99,8 +106,18 @@ class BoardAdapter(unittest.TestCase):
                 app.tick()
                 self.assertIsNone(app.active)
                 self.assertFalse(hw.aux)
+                self.assertIsNone(hw.observer.process)
                 self.assertEqual(hw.record['rc_session'][1]['bag_prefix'],'manual_car')
                 for process in modules:
                     process.send_signal.assert_called_once()
                     process.wait.assert_called_once()
             self.assertEqual(cam.call_count,2)
+            for manual in app.data['tasks'][4:]:
+                self.assertFalse(manual['dllObserver'])
+                hw.fixed = manual['attachProfile'] == 'fixed'
+                with patch.object(hw, 'ready'), patch.object(hw, 'recorder'):
+                    master.return_value.getSystemState.return_value = [[], [], []]
+                    size = len(launched)
+                    hw.prepare(manual, root)
+                    hw.release()
+                    self.assertEqual(len(launched), size)

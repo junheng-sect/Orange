@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Optional child of nav_test/common.sh. All preflight work stays in this process.
+# Optional child of an automatic trip. All expensive checks stay here.
 set -euo pipefail
 map=$1
 reloc_config=$2
@@ -10,6 +10,8 @@ fail() {
   exit 1
 }
 trap 'fail "DLL 旁路启动失败，请查看 dll.log"' ERR
+exec 9>"/tmp/fastlio-dll-observation-$(id -u).lock"
+flock -n 9 || fail '已有其他 DLL 旁路'
 nodes=$(timeout 5 rosnode list)
 if grep -qx /fastlio_dll <<<"$nodes"; then
   fail '已有其他 DLL 节点，本任务未接管'
@@ -23,13 +25,13 @@ if [[ "$map" == "$HOME/test_data/mapping/20261105_114605_outdoor" ]]; then
 fi
 cp -- "$reloc_config" "$out/dll_reloc.yaml"
 cp -- "$config" "$out/dll_config.yaml"
-python3 - "$map" "$target" "$out" <<'PY'
+python3 - "$map" "$target" "$out" "$4" <<'PY'
 import hashlib
 import json
 from pathlib import Path
 import sys
 
-source, target, out = map(Path, sys.argv[1:])
+source, target, out = map(Path, sys.argv[1:4])
 def digest(file):
     h = hashlib.sha256()
     with file.open('rb') as stream:
@@ -41,6 +43,8 @@ def map_hashes(folder):
     return {n: digest(folder / n) for n in ('map_world.pcd', 'meta.json')}
 
 origin = map_hashes(source)
+if origin["map_world.pcd"] != sys.argv[4]:
+    raise ValueError("DLL map fingerprint differs from the trip")
 tracked = origin if target == source else map_hashes(target)
 if source != target:
     manifest = json.loads((target / 'manifest.json').read_text())
@@ -54,5 +58,15 @@ record = dict(map_dir=str(target), source_map_dir=str(source), map_sha256=tracke
 temp = out/'dll_observer.json.tmp'
 temp.write_text(json.dumps(record, indent=2) + '\n')
 temp.replace(out/'dll_observer.json')
+
+# Standalone tasks can attach to a running base. Never seed from another map.
+import rospy
+from std_msgs.msg import String
+rospy.init_node('dll_trip_probe', anonymous=True)
+result = json.loads(rospy.wait_for_message('/drone_reloc/result', String, timeout=5).data)
+status = json.loads(rospy.wait_for_message('/drone_reloc/status', String, timeout=5).data)
+if not (result.get('confirmed') and result.get('ok') and result.get('map') == str(source)
+        and status.get('state') == 'LOCALIZED' and status.get('valid')):
+    raise ValueError('DLL requires confirmed localization on the trip map')
 PY
 exec roslaunch fastlio_dll observe.launch "map_dir:=$target" "legacy_map_dir:=$map" "config:=$config"

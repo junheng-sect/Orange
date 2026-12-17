@@ -37,6 +37,7 @@ def catalog(root=None, cache=None):
                     manual=not script, attachProfile="fixed" if fixed else "car",
                     mapId=None if fixed else name, mapKey=None if fixed else version["key"],
                     fixed=key in SCAN, points=[], stops=[])
+        task["dllObserver"] = key in {"uav_test4", "uav_test5", "uav_test6", "uav_test7"}
         if script:
             task.update(height=.5 if key == "uav_test4" else .7, hover=3, landVel=.1,
                         delay=3, prewind=key == "uav_test6", returnBeforeArm=key in HOME)

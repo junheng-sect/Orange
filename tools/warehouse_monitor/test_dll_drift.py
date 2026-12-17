@@ -110,6 +110,15 @@ class DriftTests(unittest.TestCase):
                     time.monotonic_ns())
         self.assertFalse(self.s.measure(self.t)['valid'])
 
+    def test_same_base_new_trip_keeps_only_the_latched_map(self):
+        for run in ('one', 'two'):
+            self.send(NAV_MODE, String(data=json.dumps(dict(run=run, mode='dll', map=self.seed['map']))))
+            self.assertEqual(self.s.solution[0], self.seed['map'])
+            self.assertFalse(self.s.measure(self.t)['valid'])
+            self.assertFalse(self.s.frames)
+        self.send(NAV_MODE, String(data=json.dumps(dict(run='three', mode='dll', map='other'))))
+        self.assertIsNone(self.s.solution)
+
     def test_frozen_bag_clock(self):
         from export_dll_drift import bag_events
         Event = namedtuple("Event", ["topic", "message", "timestamp"])

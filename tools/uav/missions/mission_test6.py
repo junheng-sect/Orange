@@ -72,12 +72,21 @@ class Roof:
         uav.wait(lambda: uav.state == 'HOVER', 2, 'FOLLOWING')
 
 
-def run(paths, mission, scan=False):
+def run(paths, mission, scan=False, *, standalone=False):
+    import rospy
+    rospy.init_node('mission_test7' if scan else 'mission_test6', disable_signals=True)
+    if standalone:
+        from dll_observer import cli_observer
+        with cli_observer('uav_test7' if scan else 'uav_test6'):
+            return fly(paths, mission, scan)
+    return fly(paths, mission, scan)
+
+
+def fly(paths, mission, scan):
     import rospy
     from tools.ugv.ugv_client import UGVClient
     from uav_client import UAVClient
     from winch_client import WinchClient
-    rospy.init_node('mission_test7' if scan else 'mission_test6', disable_signals=True)
     uav, winch = UAVClient(roof_follow=True), WinchClient()
     scanner = None
     if scan:
@@ -127,7 +136,7 @@ def run(paths, mission, scan=False):
             winch.mode('OFF')
 
 
-def main():
+def main(*, standalone=False):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
@@ -137,7 +146,7 @@ def main():
     for path in paths:
         print(len(path), '点', path[0], '→', path[-1])
     if not args.dry_run:
-        run(paths, lambda uav, car, roof, legs, scan: roof.follow(car, legs, (2., 1.)))
+        run(paths, lambda uav, car, roof, legs, scan: roof.follow(car, legs, (2., 1.)), standalone=standalone)
 
 
 if __name__ == '__main__':
@@ -145,4 +154,4 @@ if __name__ == '__main__':
     from contextlib import nullcontext
     from trip_progress import standalone_lease
     with (nullcontext() if '--dry-run' in sys.argv or '--help' in sys.argv else standalone_lease()):
-        main()
+        main(standalone=True)

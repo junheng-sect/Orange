@@ -36,7 +36,7 @@ def inspect(uav, scan, points, retry=False, transfer=None):
             uav.goto(*point)  # 最后一批读码后经右下观察点返顶。
 
 
-def main():
+def main(*, standalone=False):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
@@ -46,10 +46,19 @@ def main():
     if args.dry_run:
         return
     import rospy
+    rospy.init_node('mission_shelf_scan', disable_signals=True)
+    if standalone:
+        from dll_observer import cli_observer
+        with cli_observer('uav_test4'):
+            return fly(points)
+    fly(points)
+
+
+def fly(points):
+    import rospy
     from std_msgs.msg import Float32
     from uav_client import UAVClient
     from shelf_scan import ShelfScan
-    rospy.init_node('mission_shelf_scan', disable_signals=True)
     uav = UAVClient()
     scan = ShelfScan(uav)
     try:
@@ -76,4 +85,4 @@ if __name__ == '__main__':
     from contextlib import nullcontext
     from trip_progress import standalone_lease
     with (nullcontext() if '--dry-run' in sys.argv or '--help' in sys.argv else standalone_lease()):
-        main()
+        main(standalone=True)

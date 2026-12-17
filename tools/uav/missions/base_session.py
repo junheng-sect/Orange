@@ -164,7 +164,9 @@ def standalone():
     mode = start()
     if test5:
         from tools.uav.missions.mission_test5 import run_test5
-        return run_test5(mapping, site, launch, check_children, banner, mode)
+        from tools.uav.dll_observer import cli_observer
+        with cli_observer('uav_test5'):
+            return run_test5(mapping, site, launch, check_children, banner, mode)
     rospy.loginfo('车载自动收线已开启。CH6 拨高录包。着地上锁并关包后按 Ctrl+C 结束。')
     # 只展示上一秒收到的数据，断流后不沿用旧值。显示不参与控制。
     latest = {}
