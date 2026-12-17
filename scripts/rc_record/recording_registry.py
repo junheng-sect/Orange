@@ -10,7 +10,7 @@ import yaml
 
 PROFILES = Path(__file__).with_name('profiles')
 SOURCES = {'@ulog': '配对 ULog', '@flight': '任务记录 JSON', '@goal': '航点记录 JSON', '@car': '已对时 M65 车包'}
-CLOUDS = {'/livox/lidar', '/cloud_registered', '/drone_nav/cloud'}
+CLOUDS = {'/livox/lidar', '/cloud_registered', '/drone_nav/cloud', '/uav/_ego/cloud'}
 BUILTINS = {'flight', 'tether', 'control', 'degeneracy'}
 IDENT = re.compile(r'[a-z][a-z0-9_]*')
 LARGE = {'sensor_msgs/PointCloud2', 'livox_ros_driver2/CustomMsg', 'sensor_msgs/Image', 'sensor_msgs/CompressedImage'}

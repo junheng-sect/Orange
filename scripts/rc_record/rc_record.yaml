@@ -16,7 +16,7 @@ rc_bag_recorder:
   bag_prefix: handheld       # 包名 handheld_000001.bag，序号文件 .handheld_sequence
   record_raw_cloud: false    # true 则额外录 /livox/lidar（约 +5 MB/s）
   record_registered_cloud: false  # true 则额外录 /cloud_registered（约 +3 MB/s）
-  record_nav_cloud: false         # true 额外录 /drone_nav/cloud，用于避障复盘
+  record_nav_cloud: false         # true 额外录 /uav/_ego/cloud，用于避障复盘
   status_rate: 2.0           # /rc_record/status 发布频率
 
   # ---- 录制专题，使用 profiles 中定义的 ID ----
@@ -40,12 +40,7 @@ rc_bag_recorder:
     - /car/pose
     - /car/twist
     - /car/status
-    - /tether_test6/status                    # 固定跑道阶段、就绪提示和车机偏差
-    - /tether_test7/status                    # 双站扫码阶段、转场偏差、读码统计和降落次数
-    - /car_motion/status                      # M65 停车、降落许可、导航状态与故障
     - /drone_reloc/pose
-    - /tether_winch_control/endpoints
-    - /tether_winch_control/status
     - /Odometry
     - /livox/imu
     # front_marker_control（控制节点没跑时没有消息，不影响录包）：
@@ -54,20 +49,6 @@ rc_bag_recorder:
     - /front_marker_control/position_error    # 视觉位置误差（机体系）
     - /mavros/setpoint_raw/local              # 实际发给飞控的 setpoint（20 Hz）
     - /fastlio/velocity
-    - /drone_nav/odom
-    - /drone_nav/sensor_odom
-    - /drone_nav/planner_goal
-    - /drone_nav/planner_path
-    - /drone_nav/path_trajectory
-    - /drone_nav/bspline
-    - /drone_nav/command
-    - /drone_nav/roof_follow_command
-    - /drone_nav/cancel
-    - /drone_nav/setpoint_preview
-    - /drone_nav/input_status
-    - /drone_nav/planner_status
-    - /drone_nav/executor_status
-    - /drone_nav/gateway_status
     - /drone_reloc/status
     - /drone_reloc/result
     - /tf

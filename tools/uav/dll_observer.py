@@ -26,7 +26,7 @@ class Observer:
         if task not in AUTOMATIC:
             return
         self.folder = Path(folder)
-        self.marker = dict(mode='dll', task=task, run=str(folder), cli=cli, map=str(mapping))
+        self.marker = dict(mode='dll', task=task, run=str(folder), cli=cli, map=str(mapping), pending=True)
         try:
             import rospy
             from std_msgs.msg import String
@@ -65,6 +65,10 @@ class Observer:
                 except OSError:
                     reason = 'DLL 进程已退出，请查看 dll.log'
                 self.unavailable(reason)
+            # The launcher writes this receipt only after acquiring the observation
+            # lock and verifying the map and current relocalization session.
+            if self.marker.get('pending') and (self.folder/'dll_observer.json').is_file():
+                self.marker['pending'] = False
             try:
                 self.publisher.publish(json.dumps(self.marker, ensure_ascii=False))
             except Exception as exc:

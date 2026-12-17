@@ -72,6 +72,18 @@ class DriftTests(unittest.TestCase):
         self.s.frames[self.t].pop(EDGE)
         self.assertFalse(self.s.measure(self.t)['valid'])
 
+    def test_tracking_loss_hides_the_last_fix_even_ahead_of_odom(self):
+        self.assertTrue(self.s.live(self.t, True, self.t)['valid'])
+        lost = DiagnosticArray()
+        lost.header.stamp = rospy.Time(100, 1)
+        lost.status = [DiagnosticStatus(name='fastlio_dll', message='LOST', level=2)]
+        self.send(HEALTH, lost)
+        result = self.s.live(self.t, True, self.t)
+        self.assertFalse(result['valid'])
+        self.assertEqual(result['state'], 'LOST')
+        self.assertFalse({'horizontal_m', 'dz_m', 'yaw_deg'} & result.keys())
+        self.assertIsNotNone(self.s.solution)
+
     def test_session_and_main_source(self):
         mon=Monitor(Path('/tmp'))
         mon.drift=self.s
@@ -86,7 +98,7 @@ class DriftTests(unittest.TestCase):
         self.send(MODE,String(data=json.dumps(dict(run='b', mode='dll'))))
         self.assertIsNone(self.s.solution)
 
-    def test_generic_marker_keeps_navigation_primary(self):
+    def test_generic_marker_keeps_uav_primary(self):
         import time
         import numpy as np
         mon = Monitor(Path('/tmp'))
@@ -99,11 +111,11 @@ class DriftTests(unittest.TestCase):
         msg.header.stamp = rospy.Time(100)
         msg.pose.pose.orientation.w = 1.
         with patch.object(mon, 'valid_alignment', return_value=True):
-            msg.child_frame_id = 'drone_nav_base'
-            mon.on_pose(msg, 'navigation')
+            msg.child_frame_id = 'uav_base'
+            mon.on_pose(msg, 'uav')
             msg.child_frame_id = 'drone_base'
             mon.on_pose(msg, 'fastlio')
-        self.assertEqual(mon.source, 'navigation')
+        self.assertEqual(mon.source, 'uav')
         self.assertEqual(self.s.mode_topic, NAV_MODE)
         self.assertTrue(self.s.measure(self.t)['valid'])
         self.s.feed(NAV_MODE, String(data=json.dumps(dict(mode='dll', run='indoor', note='已有其他 DLL'))),
@@ -117,6 +129,17 @@ class DriftTests(unittest.TestCase):
             self.assertFalse(self.s.measure(self.t)['valid'])
             self.assertFalse(self.s.frames)
         self.send(NAV_MODE, String(data=json.dumps(dict(run='three', mode='dll', map='other'))))
+        self.assertIsNone(self.s.solution)
+
+    def test_receipt_and_map_fingerprint_clear_unrelated_samples(self):
+        marker = dict(run='one', mode='dll', map=self.seed['map'], map_sha256='a'*64)
+        self.send(NAV_MODE, String(data=json.dumps(dict(marker, pending=True))))
+        self.assertFalse(self.s.live(self.t, True, self.t)['valid'])
+        self.status()
+        self.send(NAV_MODE, String(data=json.dumps(dict(marker, pending=False))))
+        self.assertFalse(self.s.health)
+        self.assertIsNotNone(self.s.solution)
+        self.send(NAV_MODE, String(data=json.dumps(dict(marker, map_sha256='b'*64))))
         self.assertIsNone(self.s.solution)
 
     def test_frozen_bag_clock(self):

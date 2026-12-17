@@ -94,18 +94,18 @@ rostopic echo -n 1 /rc_record/health # 实时接收、写入计数和封包验�
 
 ## 按分析专题录包
 
-系留 test6 和 test7 的默认轻量机包分别记录 `/tether_test6/status` 和 `/tether_test7/status`。实际写入取决于对应任务是否发布。复盘整趟车机任务时使用默认清单，显式选择分析专题会收窄订阅范围。
+新版任务使用 [rc_record_simple.yaml](../../tools/uav/rc_record_simple.yaml)。默认录包和专题选择均不会订阅旧控制节点的话题。历史消息类型和诊断规则保留在 profiles，供 Bag Review 与归档分析读取。
 
 默认不设置 `RC_RECORD_SECTIONS`，保持完整的日常轻量清单。需要收窄时，可在 Bag Review 勾选专题，点「录包清单」复制变量。在仓库根目录可先运行以下**离线预览**，不需要 ROS 或板端。
 
 ```bash
-python3 scripts/rc_record/recording_registry.py --prefix tether_test5 --sections position velocity lambda
+python3 scripts/rc_record/recording_registry.py --prefix uav_test5 --sections position velocity lambda
 python3 scripts/rc_record/recording_registry.py --sections lambda --json
 ```
 
-在板端将 `RC_RECORD_SECTIONS=position,velocity,lambda` 放在原录包器启动命令前，或在启动底座录包模块前导出同名环境变量。也支持 ROS 私有参数 `~record_sections` 的字符串或列表。当前 3 项组合订阅 11 个话题，含飞控状态、着地和时间同步。只选 `lambda` 订阅 6 项。订阅范围在录包器启动时确定，任务切换只改变新段的目录、前缀和质量检查规则。已经启动的常驻节点不会被网页修改。恢复默认时取消环境变量并在任务结束后按原流程重新启动录包器。
+在板端将 `RC_RECORD_SECTIONS=position,velocity,lambda` 放在原录包器启动命令前，或在启动底座录包模块前导出同名环境变量。也支持 ROS 私有参数 `~record_sections` 的字符串或列表。当前 3 项组合订阅 10 个话题，含飞控状态、着地和时间同步。只选 `lambda` 订阅 6 项。订阅范围在录包器启动时确定，任务切换只改变新段的目录、前缀和质量检查规则。已经启动的常驻节点不会被网页修改。恢复默认时取消环境变量并在任务结束后按原流程重新启动录包器。
 
-- 自定义 `RC_RECORD_CONFIG` 中显式的 `topics` 优先，其次是环境变量，再次为 ROS 专题参数。原有 DLL 与点云开关独立生效。专题选择不会开启原始、导航、配准点云，也不会控制车包或飞控记录。
+- 自定义 `RC_RECORD_CONFIG` 中显式的 `topics` 优先，其次是环境变量，再次为 ROS 专题参数。自动任务的 DLL 随本趟启停，点云开关独立生效。专题选择不会开启原始、导航、配准点云，也不会控制车包或飞控记录。
 - 原有 `rc_record.yaml` 兼容旧启动方式，扩展话题请改 [共用配置](profiles/README.md)。消息类须已在板端生成。选择只影响本次启动的 CH6 机包，其他独立采集脚本沿用原规则。
 - 每次开包固定本段的专题、规则和配置 SHA-256，写入两份 JSON。Bag Review 对照版本和实际输入提示差异。缺项仅告警，不改变控制逻辑。
 
@@ -146,7 +146,7 @@ python3 scripts/rc_record/recording_registry.py --sections lambda --json
 | `stop_on_rc_loss` | `false` | false: 丢遥控也不截断正在录的包 |
 | `bag_directory` / `bag_prefix` | `~/test_data/bags` / `handheld` | 输出位置与包名前缀 |
 | `record_raw_cloud` | `false` | true 额外录 `/livox/lidar`（约 +5 MB/s，需先 source devel） |
-| `record_nav_cloud` | `false` | 开启后录制 `/drone_nav/cloud`，可用 `RC_RECORD_NAV_CLOUD=true` 覆盖。显式列入 `topics` 也会录制。 |
+| `record_nav_cloud` | `false` | 开启后录制 `/uav/_ego/cloud`，可用 `RC_RECORD_NAV_CLOUD=true` 覆盖。显式列入 `topics` 也会录制。 |
 | `record_registered_cloud` | `false` | true 额外录 `/cloud_registered`（约 +3 MB/s）；可用 `RC_RECORD_REGISTERED_CLOUD=true` 覆盖 |
 | `status_rate` | `2.0` | `/rc_record/status` 频率 |
 | `topics` | 见 yaml | 录制话题；类型必须在共用 profiles 中登记，否则启动时跳过并报错 |
@@ -172,22 +172,11 @@ python3 scripts/rc_record/recording_registry.py --sections lambda --json
 节点平时缓存最新一条，开包时先补写一条当前值，包里第一条就是开包时刻所处的阶段。
 控制节点没跑时这些话题没有消息，不影响录包。
 
-## M65 停车状态记录
+## 新版车机与 DLL 记录
 
-飞机端通道 6 录包默认订阅 `/car_motion/status`（`std_msgs/String`，JSON），按接收时刻写入。
-其中 `stopped` 表示当前静止条件是否成立，`stop_confirmed` 是停车复核结果，`allow_landing` 是降落许可。
-定位有效性另见 `/car/status`。排查角速度尖峰时还需对照车端包的 `/raw_odom`。
+车载任务记录 `/car/pose`、`/car/odom`、`/car/status`、`/car/loc_score` 及 `/winch/*`。绞盘 duty 是发送值，不能作为电机实际反馈。历史机包的 `/car_motion/status`、`/drone_nav/*`、旧系留任务状态及 `/tether_winch_control/*` 仍按原注册类型解读。
 
-## 绕线器状态记录
-
-默认话题列表已加入 `/tether_winch_control/status`，类型为
-`tether_winch_control/WinchStatus`。包含档位、距离、径向速度、目标DUTY、
-最近发送DUTY/时间和通信错误；这些是控制/发送状态，不是电机实际反馈。
-
-`start_rc_record.sh` 从自身所在工作空间加载一次 `devel/setup.bash`，其中包含 Livox 和绕线器消息。
-需要板端已经构建 `tether_winch_control` 消息；缺失时会明确告警并跳过此话题。
-录制器可先启动，绕线器状态发布者稍后出现时也能订阅；只有录包期间收到的消息会写入bag。
-配置修改后需重启录制器生效，不影响原来的RC触发规则，不启动绕线器节点。
+同一录包器复用订阅。自动任务通过 `/nav_test/observer` 标记本趟，将标记和 `/dll_localization/{pose,correction,status}` 写入轻量机包。网页派发时核对任务前缀与目录，终端独立入口保留原有包前缀。手飞不写这四路，自动任务也不默认打开原始雷达。需要重新配准或 ICP 时使用[独立室外对照](../../src/localization/fastlio_dll/README.md)。
 
 ## 行为约定
 

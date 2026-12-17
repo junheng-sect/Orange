@@ -49,12 +49,12 @@ rc_bag_recorder:
   active_high: true
   confirm_samples: 2
   release_tail_s: 1.0
-  topics: [/mavros/local_position/pose, /tether_winch_control/status, /front_marker_control/control_mode, /tether_test6/status, /tether_test7/status]
+  topics: [/mavros/local_position/pose, /winch/duty, /front_marker_control/control_mode, /winch/state, /uav/_ego/status]
   latched_topics: [/front_marker_control/control_mode]
 YAML
 rosparam load "$BAGDIR/config.yaml" || { echo "[FAIL] rosparam load 失败"; exit 1; }
-rosparam set /drone_nav/config/takeoff_height 0.81
-rosparam set /tether_winch_control/controller/mid_duty 127
+rosparam set /uav/_ego/config/takeoff_height 0.81
+rosparam set /uav_ego/grid_map/prior_map_sha256 fixture
 rosparam set /mavros/param/MPC_XY_P 0.93
 
 RC_RECORD_CONFIG="$BAGDIR/config.yaml" bash "$DIR/start_rc_record.sh" __name:=rc_bag_recorder >"$BAGDIR/node.log" 2>&1 &
@@ -69,7 +69,7 @@ import sys, time, rospy
 from geometry_msgs.msg import PoseStamped
 from mavros_msgs.msg import RCIn
 from std_msgs.msg import String
-from tether_winch_control.msg import WinchStatus
+from std_msgs.msg import Int32
 
 rospy.init_node('fake_rc_and_pose', anonymous=True, disable_signals=True)
 bagdir = sys.argv[1]
@@ -77,10 +77,11 @@ def save_health(msg):
     with open(bagdir + '/health.jsonl', 'a') as f:
         f.write(msg.data + '\n')
 health_sub = rospy.Subscriber('/rc_record/health', String, save_health)
-status_pubs = {n: rospy.Publisher('/tether_test%d/status' % n, String, queue_size=10) for n in (6, 7)}
+statuses = {'/winch/state': 'LOW', '/uav/_ego/status': '1'}
+status_pubs = {k: rospy.Publisher(k, String, queue_size=10) for k in statuses}
 pose_pub = rospy.Publisher('/mavros/local_position/pose', PoseStamped, queue_size=10)
 rc_pub = rospy.Publisher('/test/rc_in', RCIn, queue_size=10)
-winch_pub = rospy.Publisher('/tether_winch_control/status', WinchStatus, queue_size=10)
+winch_pub = rospy.Publisher('/winch/duty', Int32, queue_size=10)
 # latch 话题只在变化时发：两次都在开包前发，靠录制器缓存补写进包。
 mode_pub = rospy.Publisher('/front_marker_control/control_mode', String, queue_size=1, latch=True)
 time.sleep(1.0)   # 等订阅者连上
@@ -109,18 +110,9 @@ for index, (pwm, duration) in enumerate(script):
         pose.header.frame_id = 'map'
         pose.pose.position.z = 0.63
         pose_pub.publish(pose)
-        for n, pub in status_pubs.items():
-            pub.publish(String(data='fixture-test%d' % n))
-        winch = WinchStatus()
-        winch.header.stamp = pose.header.stamp
-        winch.header.frame_id = 'drone_odom'
-        winch.mode = 'HIGH' if pwm == 2000 else 'LOW'
-        winch.enabled = True
-        winch.command_valid = True
-        winch.target_duty = 220 if pwm == 2000 else 10
-        winch.last_sent_duty = winch.target_duty
-        winch.hardware_feedback_valid = False
-        winch_pub.publish(winch)
+        for topic, pub in status_pubs.items():
+            pub.publish(String(data=statuses[topic]))
+        winch_pub.publish(Int32(data=220 if pwm == 2000 else 10))
         pose_count += 1
         print('t=%.2f ch6=%d pose_msgs=%d' % (time.monotonic() - start, pwm, pose_count), flush=True)
         time.sleep(0.05)         # 20 Hz
@@ -159,23 +151,17 @@ RC_RECORD_TEST_DIR="$DIR" PYTHONPATH="$DIR:${PYTHONPATH:-}" python3 - "$BAGDIR" 
 import glob, os, sys
 import rosbag, yaml
 from bag_recorder_node import DEFAULT_TOPICS, topic_type_registry
-expected = '/tether_winch_control/status'
-assert expected in DEFAULT_TOPICS
-assert expected in topic_type_registry()
-with open(os.path.join(os.environ['RC_RECORD_TEST_DIR'], 'rc_record.yaml')) as stream:
-    assert expected in yaml.safe_load(stream)['rc_bag_recorder']['topics']
+expected = '/winch/duty'
+assert topic_type_registry()[expected]._type == 'std_msgs/Int32'
 for path in glob.glob(os.path.join(sys.argv[1], 'e2e_*.bag')):
     with rosbag.Bag(path) as bag:
         rows = list(bag.read_messages(topics=[expected]))
     assert len(rows) > 10, (path, len(rows))
     for _, msg, stamp in rows:
-        assert msg._type == 'tether_winch_control/WinchStatus'
-        assert msg.mode in ('LOW', 'HIGH')
-        assert msg.target_duty == (220 if msg.mode == 'HIGH' else 10)
-        assert msg.last_sent_duty == msg.target_duty
-        assert not msg.hardware_feedback_valid
-        assert stamp == msg.header.stamp
-    print('[PASS] WinchStatus bag readback:', path, len(rows), 'messages')
+        assert msg._type == 'std_msgs/Int32'
+        assert msg.data in (10, 220)
+        assert stamp.to_sec() > 0
+    print('[PASS] winch duty bag readback:', path, len(rows), 'messages')
 CHECK_WINCH
 RC_RECORD_TEST_DIR="$DIR" PYTHONPATH="$DIR:${PYTHONPATH:-}" python3 - "$BAGDIR" <<'CHECK_LATCHED' || FAILED=1
 import glob, os, sys
@@ -203,10 +189,9 @@ assert len(paths) == len(expected), paths
 for path, want in zip(paths, expected):
     with rosbag.Bag(path) as bag:
         rows = [msg.data for _, msg, _ in bag.read_messages(topics=[topic])]
-        for n in (6, 7):
-            status = '/tether_test%d/status' % n
+        for status, value in [('/winch/state', 'LOW'), ('/uav/_ego/status', '1')]:
             values = [msg.data for _, msg, _ in bag.read_messages(topics=[status])]
-            assert len(values) > 10 and set(values) == {'fixture-test%d' % n}, (path, status, len(values))
+            assert len(values) > 10 and set(values) == {value}, (path, status, len(values))
     assert rows == [want], (path, rows)
     print('[PASS] latched control_mode replayed at open:', path, rows)
 CHECK_LATCHED
@@ -228,13 +213,13 @@ for path in sorted(folder.glob('e2e_*.bag')):
     assert a['selection'] == cfg['recorder']['selection'] == 'topics'
     assert a['registry_sha256'] == cfg['recorder']['registry_sha256'] == cfg['registry_sha256']
     assert len(a['registry_sha256']) == 64
-    assert set(cfg['recorder']['topics']) == {pose, '/tether_winch_control/status', '/front_marker_control/control_mode',
-                                           '/tether_test6/status', '/tether_test7/status'}
+    assert set(cfg['recorder']['topics']) == {pose, '/winch/duty', '/front_marker_control/control_mode',
+                                           '/winch/state', '/uav/_ego/status'}
     # Intentional omissions in this fixture must be flagged despite a valid index.
     assert a['state'] == 'bad' and any(row['topic'] == '/livox/imu' and row['state'] == 'bad'
                                       for row in a['topics'])
-    assert cfg['parameters']['/drone_nav/config']['takeoff_height'] == 0.81
-    assert cfg['parameters']['/tether_winch_control/controller']['mid_duty'] == 127
+    assert cfg['parameters']['/uav/_ego/config']['takeoff_height'] == 0.81
+    assert cfg['parameters']['/uav_ego/grid_map/prior_map_sha256'] == 'fixture'
     assert cfg['parameters']['/mavros/param']['MPC_XY_P'] == 0.93
     print('[PASS] receipt, write counts, configuration, missing data and hash', path.name)
 CHECK_AUDIT

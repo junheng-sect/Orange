@@ -20,20 +20,15 @@ from recording_registry import FINGERPRINT, TOPICS, recording_topics
 
 
 class TopicTests(unittest.TestCase):
-    def test_follow_inputs_commands_and_cancel_have_subscribers(self):
-        from drone_navigation.msg import NavigationCommand
-        from geometry_msgs.msg import TwistStamped
-        from std_msgs.msg import Empty
-
-        topics = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']['topics']
-        _, subscribed = self.recorder(topics=topics)
-        registry = topic_type_registry()
-        for topic, kind in (('/car/twist', TwistStamped), ('/drone_nav/roof_follow_command', NavigationCommand),
-                            ('/drone_nav/cancel', Empty), ('/tether_test6/status', String),
-                            ('/tether_test7/status', String)):
-            self.assertIs(registry[topic], kind)
-            self.assertIn(topic, DEFAULT_TOPICS)
-            self.assertEqual(subscribed.count(topic), 1)
+    def test_defaults_resolve_without_historical_control_packages(self):
+        cfg = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']
+        node, subscribed = self.recorder(topics=cfg['topics'])
+        self.assertEqual(node._settings['skipped_topics'], [])
+        self.assertCountEqual(subscribed, DEFAULT_TOPICS)
+        self.assertFalse(any(t.startswith(('/drone_nav/', '/tether_winch_control/', '/car_motion/',
+                                           '/tether_test6/', '/tether_test7/')) for t in subscribed))
+        self.assertEqual(TOPICS['/drone_nav/command']['type'], 'drone_navigation/NavigationCommand')
+        self.assertEqual(TOPICS['/tether_winch_control/status']['type'], 'tether_winch_control/WinchStatus')
 
     def test_landing_feedback_topics_are_registered_and_in_defaults(self):
         with Path(__file__).with_name('rc_record.yaml').open() as stream:
@@ -69,7 +64,7 @@ class TopicTests(unittest.TestCase):
             self.assertNotIn(name, ('drone_navigation.msg', 'tether_winch_control.msg'))
             return original(name, *args, **kwargs)
 
-        with patch.dict(os.environ, {'RC_RECORD_CONFIG': str(path), 'NAV_TEST_DLL_TASK': ''}), \
+        with patch.dict(os.environ, {'RC_RECORD_CONFIG': str(path)}), \
                 patch('builtins.__import__', new_only):
             node, subscribed = self.recorder(topics=cfg['topics'], latched=cfg['latched_topics'])
         self.assertEqual(node._settings['skipped_topics'], [])
@@ -79,12 +74,12 @@ class TopicTests(unittest.TestCase):
 
     def test_registry_default_union_and_lambda_subset_survive_session_switch(self):
         cfg = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']
-        env = {'RC_RECORD_CONFIG': '', 'RC_RECORD_SECTIONS': '', 'NAV_TEST_DLL_TASK': ''}
+        env = {'RC_RECORD_CONFIG': '', 'RC_RECORD_SECTIONS': ''}
         with patch.dict(os.environ, env):
             original, subscribed = self.recorder(topics=cfg['topics'], latched=cfg['latched_topics'])
             self.assertCountEqual(subscribed, recording_topics())
             for status in ('/tether_test6/status', '/tether_test7/status'):
-                self.assertEqual(subscribed.count(status), 1)
+                self.assertNotIn(status, subscribed)
             self.assertEqual(original._settings['selection'], 'default')
             self.assertEqual(original._settings['registry_sha256'], FINGERPRINT)
             for prefix in ('tether_test2', 'tether_test5', 'tether_test6', 'tether_test7'):
@@ -101,15 +96,15 @@ class TopicTests(unittest.TestCase):
             self.assertEqual(set(node._latched), {'/tf_static'})
 
     def test_topic_selection_and_explicit_cloud_precedence(self):
-        env = {'RC_RECORD_CONFIG': '', 'RC_RECORD_SECTIONS': '', 'NAV_TEST_DLL_TASK': ''}
+        env = {'RC_RECORD_CONFIG': '', 'RC_RECORD_SECTIONS': ''}
         with patch.dict(os.environ, env):
             node, topics = self.recorder(sections=['position', 'velocity', 'position'], raw=0)
             self.assertEqual(topics, recording_topics(['position', 'velocity']))
             self.assertEqual(node._settings['selection'], 'sections')
-            self.assertFalse(set(topics) & {'/livox/lidar', '/cloud_registered', '/drone_nav/cloud'})
+            self.assertFalse(set(topics) & {'/livox/lidar', '/cloud_registered', '/uav/_ego/cloud'})
             _, topics = self.recorder(sections='lambda', raw=1, nav_cloud=True, cloud=True)
             self.assertEqual(set(topics), set(recording_topics(['lambda'])) |
-                             {'/livox/lidar', '/cloud_registered', '/drone_nav/cloud'})
+                             {'/livox/lidar', '/cloud_registered', '/uav/_ego/cloud'})
             with self.assertRaises(ValueError):
                 self.recorder(sections='unknown_topic_group')
             os.environ.update(RC_RECORD_CONFIG='custom.yaml', RC_RECORD_SECTIONS='lambda')
@@ -162,8 +157,8 @@ class TopicTests(unittest.TestCase):
         self.assertNotIn('/fastlio/degeneracy', subscribed)
         self.assertIn('/Odometry', subscribed)
 
-    def test_car_motion_status_is_recorded_once_in_both_topic_lists(self):
-        topic = '/car_motion/status'
+    def test_car_status_is_recorded_once_in_both_topic_lists(self):
+        topic = '/car/status'
         cfg = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']
         self.assertIs(topic_type_registry()[topic], String)
         for topics in (DEFAULT_TOPICS, cfg['topics']):
@@ -171,7 +166,7 @@ class TopicTests(unittest.TestCase):
             self.assertEqual(subscribed.count(topic), 1)
             node._bag = Mock()
             node._session.bag_opened()
-            msg = String(data='{"stopped":false,"allow_landing":false}')
+            msg = String(data='{"online":true,"valid":true}')
             with patch.object(rospy.Time, 'now', return_value=rospy.Time(10)):
                 node._data_callback(msg, topic)
             node._bag.write.assert_called_once_with(topic, msg, t=rospy.Time(10))
@@ -179,9 +174,9 @@ class TopicTests(unittest.TestCase):
     def test_tether_topics_and_static_edges_at_bag_open(self):
         cfg = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']
         required = {'/car/pose', '/car/status', '/drone_reloc/pose', '/drone_reloc/status',
-                    '/tf', '/tf_static', '/tether_winch_control/endpoints', '/tether_winch_control/status'}
+                    '/tf', '/tf_static'}
         self.assertTrue(required.issubset(cfg['topics']))
-        self.assertIs(topic_type_registry()['/tether_winch_control/endpoints'], PoseArray)
+        self.assertIs(topic_type_registry()['/winch/endpoints'], PoseArray)
         self.assertIn('/car/status', cfg['latched_topics'])
         node, _ = self.recorder(topics=cfg['topics'])
         for child in ('drone_base','drone_map','car_map'):
@@ -221,8 +216,51 @@ class TopicTests(unittest.TestCase):
             node._observer_at -= 10.
             self.assertFalse(node._bag_settings()['dll_observer'])
 
+    def test_unavailable_observer_does_not_record_another_publishers_data(self):
+        node, _ = self.recorder(topics=['/uav/state'])
+        with tempfile.TemporaryDirectory() as folder, patch.object(rospy.Time, 'now', return_value=rospy.Time(10)):
+            node.set_session(folder, 'uav_test4')
+            node._bag = Mock()
+            node._session.bag_opened()
+            for fields in (dict(pending=True), dict(note='已有其他 DLL 节点')):
+                marker = dict(mode='dll', task='uav_test4', run=folder, **fields)
+                node._data_callback(String(data=json.dumps(marker)), DLL_MODE)
+                node._data_callback(TransformStamped(), '/dll_localization/correction')
+                node._data_callback(String(data='IDLE'), '/uav/state')
+            topics = [c.args[0] for c in node._bag.write.call_args_list]
+            self.assertEqual(topics, [DLL_MODE, '/uav/state'] * 2)
+
+    def test_bag_readback_across_automatic_and_manual_trips(self):
+        import rosbag
+        node, _ = self.recorder(topics=['/uav/state'])
+        registry = topic_type_registry(DLL_TOPICS)
+        with tempfile.TemporaryDirectory() as root, patch('recording_health.AuditJob'), \
+                patch.object(rospy.Time, 'now', return_value=rospy.Time(10)):
+            for task in ('uav_test4', 'uav_test7', 'uav_manual_car'):
+                folder = Path(root)/task
+                folder.mkdir()
+                self.assertTrue(node.set_session(str(folder), task)[0])
+                automatic = task != 'uav_manual_car'
+                if automatic:
+                    marker = dict(mode='dll', run=str(folder), task=task, map_sha256='a'*64)
+                    node._data_callback(String(data=json.dumps(marker)), DLL_MODE)
+                node._open_bag()
+                path = node._bag_path
+                try:
+                    node._data_callback(String(data='IDLE'), '/uav/state')
+                    for topic in DLL_TOPICS:
+                        if topic != DLL_MODE:
+                            node._data_callback(registry[topic](), topic)
+                finally:
+                    node._close_bag()
+                with rosbag.Bag(path) as bag:
+                    rows = {t: m for t, m, _ in bag.read_messages()}
+                self.assertEqual(set(rows), {'/uav/state'} | (set(DLL_TOPICS) if automatic else set()))
+                if automatic:
+                    self.assertEqual(json.loads(rows[DLL_MODE].data), marker)
+
     def test_nav_cloud_follows_its_own_switch_and_explicit_topics(self):
-        topic = '/drone_nav/cloud'
+        topic = '/uav/_ego/cloud'
         with Path(__file__).with_name('rc_record.yaml').open() as stream:
             config = yaml.safe_load(stream)['rc_bag_recorder']
         self.assertFalse(config['record_nav_cloud'])

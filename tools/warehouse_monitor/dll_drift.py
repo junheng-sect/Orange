@@ -43,6 +43,8 @@ class Comparison:
         self.mode_topic = None
         self.mode = ""
         self.run = ""
+        self.map_key = None
+        self.pending = False
         self.note = ""
         self.mode_at = 0
         self.reset()
@@ -58,19 +60,25 @@ class Comparison:
     def feed(self, topic, msg, received_ns):
         if topic in MODE_TOPICS:
             value = json.loads(msg.data)
+            map_key = (value.get("map"), value.get("map_sha256"))
+            pending = value.get("pending", False)
             if value.get("map") and topic == NAV_MODE:
                 # Relocalization is latched only once per base. Reuse the confirmed
                 # solution on the same map, never poses or health from another trip.
-                if self.run != value["run"] or value["mode"] != self.mode:
+                if (self.run != value["run"] or value["mode"] != self.mode or map_key != self.map_key
+                        or pending != self.pending):
                     solution = self.solution
                     self.reset()
-                    if solution and solution[0] == value["map"]:
+                    changed = self.map_key and self.map_key[0] == map_key[0] and self.map_key[1] != map_key[1]
+                    if solution and solution[0] == value["map"] and not changed:
                         self.solution = solution
             elif self.run and self.run != value["run"]:
                 self.reset()
             self.mode_topic = topic
+            self.map_key, self.pending = map_key, pending
             self.run, self.mode = value["run"], value["mode"]
-            self.note, self.mode_at = value.get("note", ""), received_ns
+            self.note = value.get("note") or ("等待本趟 DLL 地图校验" if pending else "")
+            self.mode_at = received_ns
             return
         if topic == RESULT:
             v = json.loads(msg.data)
@@ -178,6 +186,8 @@ class Comparison:
         return result
 
     def live(self, now_ns, aligned, wall_ns=None):
+        if self.mode_topic == NAV_MODE and self.note:
+            return dict(valid=False, state="不可用", reason=self.note)
         stamp = self.latest_odom
         result = self.measure(stamp)
         if not aligned:

@@ -39,7 +39,7 @@ sections:
         original = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']
         defaults = set(registry.recording_topics())
         self.assertLessEqual(set(original['topics']), defaults)
-        self.assertLessEqual({'/tether_test6/status', '/tether_test7/status'}, defaults)
+        self.assertTrue({'/tether_test6/status', '/tether_test7/status'}.isdisjoint(defaults))
         self.assertFalse(set(registry.recording_topics()) & registry.CLOUDS)
 
     def test_simple_manual_topics_cover_recording_and_archive(self):
@@ -86,8 +86,8 @@ sections:
         self.assertEqual(plan['external'], [])
         self.assertIn('配对 ULog', registry.recording_plan(['power'])['external'])
         self.assertNotIn('/car/pose', registry.quality_rules('tether_test5', sections=['lambda']))
-        self.assertTrue(registry.quality_rules('debug_lidar', sections=['tether_angle'])[
-            '/tether_winch_control/endpoints']['required'])
+        self.assertIn('/tether_winch_control/endpoints', registry.recording_plan(['tether_angle'])['manual'])
+        self.assertTrue(registry.quality_rules('tether_test5')['/tether_winch_control/endpoints']['required'])
         for selection in ([], ['does_not_exist'], 'lambda'):
             with self.assertRaises(ValueError):
                 registry.recording_plan(selection)

@@ -22,8 +22,6 @@ ROOT = Path(__file__).resolve().parents[2]
 # Never archive the whole parameter server, .env, command lines, or device endpoints.
 PARAM_KEYS = (
     '/uav/_ego/config', '/uav_ego/grid_map/prior_map_sha256',
-    '/drone_nav/config', '/offboard_gateway', '/tether_winch_control/controller',
-    '/tether_winch_control/anchor_mode', '/tether_winch_control/auto_enable',
     '/mapping', '/preprocess', '/degeneracy', '/common/time_sync_en',
     '/common/time_offset_lidar_to_imu', '/filter_size_map', '/filter_size_surf',
     '/point_filter_num', '/max_iteration', '/feature_extract_enable',

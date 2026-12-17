@@ -11,9 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 if __package__:
-    from .recording_registry import quality_rules
+    from .recording_registry import CLOUDS, quality_rules
 else:
-    from recording_registry import quality_rules
+    from recording_registry import CLOUDS, quality_rules
 
 STATE = '/mavros/state'
 SETPOINT = '/mavros/setpoint_raw/local'
@@ -104,8 +104,7 @@ class _Audit:
         self.rules = rules
         # Confirm the recorded schema actually decodes for critical low-rate
         # streams. Leave large optional clouds and images as raw records.
-        clouds = {'/livox/lidar', '/drone_nav/cloud', '/cloud_registered'}
-        self.decode = {t for t, rule in rules.items() if rule['required'] and t not in clouds}
+        self.decode = {t for t, rule in rules.items() if rule['required'] and t not in CLOUDS}
         self.decode.update((STATE, SETPOINT))
         self.streams = defaultdict(_Stream)
         self.offboard = _Offboard()

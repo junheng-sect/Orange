@@ -62,7 +62,7 @@ DLL_MODE = '/nav_test/observer'
 DLL_TOPICS = ('/dll_localization/pose', '/dll_localization/correction',
               '/dll_localization/status', DLL_MODE)
 CLOUD_FLAGS = {'record_raw_cloud': '/livox/lidar', 'record_registered_cloud': '/cloud_registered',
-               'record_nav_cloud': '/drone_nav/cloud'}
+               'record_nav_cloud': '/uav/_ego/cloud'}
 
 
 def topic_type_registry(wanted=None):
@@ -158,6 +158,7 @@ class RcBagRecorder(object):
         # One resident recorder serves both manual and automatic flights.
         self._observe_trips = '/uav/state' in wanted
         self._observer_at = None
+        self._observer_ready = False
         if self._observe_trips:
             wanted.extend(t for t in DLL_TOPICS if t not in wanted)
             if DLL_MODE not in latched:
@@ -279,6 +280,7 @@ class RcBagRecorder(object):
     def _reset_trip(self):
         self._health.switch()
         self._observer_at = None
+        self._observer_ready = False
         if self._observe_trips:
             self._latched[DLL_MODE] = None
 
@@ -408,6 +410,7 @@ class RcBagRecorder(object):
                     return False
             elif task != self._bag_prefix or marker['run'] != self._bag_directory:
                 return False
+            self._observer_ready = not marker.get('pending') and not marker.get('note')
             return marker['mode'] == 'dll'
         except (KeyError, ValueError, TypeError):
             return False
@@ -503,7 +506,7 @@ class RcBagRecorder(object):
                         self._observer_at = None
                         return
                     self._observer_at = time.monotonic()
-                elif not self._observing():
+                elif not self._observer_ready or not self._observing():
                     return
             self._health.receive(topic, message, time.monotonic())
             if topic == '/tf_static' and topic in self._latched:
