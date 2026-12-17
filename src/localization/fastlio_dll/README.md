@@ -4,11 +4,11 @@
 
 在 ROS Noetic 上为现有 FAST-LIO2 约 10 Hz 的里程计叠加地图纠偏。配准核心采用 [DLL 固定版本](https://github.com/robotics-upo/dll/tree/04623521a21e809f8b695d65a141387fb9b1a2f9) 的距离场与四自由度优化，使用原地图坐标建立 0.10 m 网格。
 
-## 手持 A → B → A 的单包三组对照
+## 手持 A → B → A 的单包两组对照
 
 1. 在 A 标记机体位置和朝向，飞控保持上锁，通道 6 先拨到关闭位。从电脑执行：
    ```bash
-   ssh -t orange 'cd ~/orange && exec ./scripts/nav_test12.sh --no-dll'
+   ssh -t orange 'cd ~/catkin_ws && exec ./scripts/nav_test12.sh --no-dll'
    ```
 2. 室外重定位确认后拨通道 6 开包，看到「录包中」后在 A 静止至少 20 秒。手持到 B 放稳 10 秒；按标记放回 A，再静止 10 秒。关闭通道 6，看到「已封包」后按 Ctrl+C 收尾。B 和沿途应在共用子图内。选能看到两个朝向的固定墙面的 B 点。
 3. 在板端用实际 bag 路径运行，输出目录须是新目录：
@@ -16,9 +16,9 @@
    bag="$HOME/test_data/nav_test/<时间>_test12/<录制文件>.bag"
    "$ORANGE_ROOT/src/localization/fastlio_dll/scripts/replay_aba.sh" "$bag" "${bag%.bag}_aba"
    ```
-   入口默认用 11 月 5 日室外原图计算 A 的双窗口初值，校验同源地图哈希后用截图裁图分别进行完整的 DLL 和 YWL 回放。DLL 回放中原始 FAST-LIO2 的局部轨迹乘以固定的 A 初值即为第三组。已有 CSV 的 `fixed_map_*` 字段使用首个 DLL 校正，三组评分使用 `odom_*` 重新计算。在线重定位时间与离线初值时间分别记录。
+   入口默认用 11 月 5 日室外原图计算 A 的双窗口初值，校验同源地图哈希后用截图裁图完整回放 DLL。原始 FAST-LIO2 的局部轨迹乘以固定的 A 初值作为基线。已有 CSV 的 `fixed_map_*` 字段使用首个 DLL 校正，两组评分使用 `odom_*` 重新计算。在线重定位时间与离线初值时间分别记录。
 
-`aba.json` 记录输入哈希、各传感器时段和断流、共同初值、静止窗口、ICP 五个初值及配准质量，以及三组在 B 刚放稳、B 末段、返回 A 的 XYZ 差、水平误差、有符号高度差和三维距离。B 的前后窗口各 1 秒，参考使用中间 4 秒原始扫描，先依 FAST-LIO 标定转到雷达 IMU 原点。原始观测仅在已测地图体积和室外量程内评分。回 A 用各自出发和返回静止段的中位位置相减。每个窗口都报告同一批预期扫描及有效帧数，DLL 仅采纳 TRACKING 状态。定位缺帧、B 静止段缺失或 ICP 共识/几何质量不足时，对应读数为空，保留其余可用项；完整报告退出码 0，部分报告退出码 2。
+`aba.json` 记录输入哈希、各传感器时段和断流、共同初值、静止窗口、ICP 五个初值及配准质量，以及两组在 B 刚放稳、B 末段、返回 A 的 XYZ 差、水平误差、有符号高度差和三维距离。B 的前后窗口各 1 秒，参考使用中间 4 秒原始扫描，先依 FAST-LIO 标定转到雷达 IMU 原点。原始观测仅在已测地图体积和室外量程内评分。回 A 用各自出发和返回静止段的中位位置相减。每个窗口都报告同一批预期扫描及有效帧数，DLL 仅采纳 TRACKING 状态。定位缺帧、B 静止段缺失或 ICP 共识/几何质量不足时，对应读数为空，保留其余可用项；完整报告退出码 0，部分报告退出码 2。
 
 时间标注相对包中第一帧原始雷达。记录的本地里程计仅用于识别静止段和传播粗略朝向。B 的默认 ICP 粗位置来自仅按 A 对齐的本地里程计，五种扰动检验局部收敛；独立地标粗值可用 `--b-hint X Y Z IMU_YAW_DEG` 指定（`drone_map` 中的雷达 IMU 原点和航向）。多个中途停顿时，用 `--b-at 秒数` 指认 B 停顿内的时刻。上述参数也可加在完整回放命令的末尾。已有回放可单独重算，例如：
 
@@ -30,31 +30,13 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python3 "$ORANGE_ROOT"/src/localization
 
 B 参考衡量先验图内的一致性。初值、同一地图的系统误差和重复场景会影响结论。
 
-## 室外同包回放 DLL 与 YWL
+## 独立室外手飞对照
 
-默认使用当前 Orange 构建的两个包。复现独立版本时显式设置 `YWL_REPLAY_WS` 和 `DLL_REPLAY_WS` 指向对应工作空间。
+在 Orange 根目录使用 `scripts/nav_test12.sh --dry-run` 检查配置。去掉 `--dry-run` 后按原有流程确认地面状态，通道 6 低位待命。默认录制原始雷达、IMU、主定位和 DLL 对照，`--no-dll` 仅关掉对照。`tmux attach -t nav12` 接回会话。着地上锁后关闭通道 6 并等待封包，Ctrl+C 收尾。独立录包器为 `rosrun fastlio_dll record_outdoor_dll`。
 
-早期室外对照子图为 `$HOME/test_data/mapping/20261105_114605_outdoor_shared`，范围包含现有 test11 航点。当前 test12 使用下文的截图裁图。
+回放脚本从同一原始包重新生成 FAST-LIO 里程计和静态 TF，再用原重定位算法得到已确认的 A 点初值。共同初值保存在 `common_seed.json`，历史对照目录可直接读取原初值。输出目录须为新目录，分析不读取其他算法的轨迹。
 
-室外 test12 会一起启动 FAST-LIO2、原室外地图重定位、DLL 和 Channel 6 录包。在网页的室外预设启动，或在电脑上执行：
-
-```bash
-ssh -t orange '~/.local/bin/record_outdoor_dll_ywl'
-```
-
-板端也可直接运行 `"$ORANGE_ROOT"/scripts/nav_test12.sh`。先让 Channel 6 处于关闭位，等终端确认 FAST-LIO2 和原室外重定位就绪，再拨到录制位并留够 20 秒静止数据。DLL 作为旁路运行，进入 TRACKING 后网页单列其与主位姿的水平差、高度差和航向差；缺测期间通道 6 继续录包。默认 test12 的实测 bag 可通过 [漂移指标导出说明](../../../tools/warehouse_monitor/README.md#test12-的-dll-对照差) 复盘。落地静止几秒后拨回关闭位，约 1 秒后封包。着地并上锁后按 Ctrl+C 收尾，SSH 断开可用 `tmux attach -t nav12` 接回。bag、DLL 日志、地图哈希和运行配置保存在 `~/test_data/nav_test/<时间>_test12/`。原手飞录包入口使用 `--no-dll`。
-
-封包后用 `rosbag info` 确认原始雷达为 `livox_ros_driver2/CustomMsg`，IMU 为 `sensor_msgs/Imu`。PX4 ULog 按原方式下载。
-
-```bash
-root="$HOME/test_data/fastlio_dll/20261117"
-"$root/outdoor_ws/src/fastlio_dll/scripts/replay_pair_outdoor.sh" \
-  /path/to/outdoor_dll_ywl.bag "$root/outdoor_pair_$(date +%Y%m%d_%H%M%S)"
-```
-
-入口先用室外配置从同包重跑双窗口初值，再顺序使用独立 ROS master 回放 DLL 和 YWL。两者使用同一份 PCD 和同一个确认时间戳。YWL 用完整姿态做切图，DLL 沿用四自由度配准。若首段静止时间足够但初值窗还需延长，可设置 `PAIR_SEED_SECONDS`，默认 18 秒。正式比较用完整 bag。
-
-### 按截图裁图的 DLL 性能回放
+## 室外裁图
 
 截图选区存放于 `$HOME/test_data/mapping/20261105_114605_outdoor_screenshot_roi`。先把截图的透视边界投影到地图参考地面，再按所得 XY 多边形和原高度带筛选 PCD，保留选中点的原始密度。相机反推和裁图边界分别保存在 `roi_source.json` 和 `manifest.json`。`prepare_outdoor_map.py --xy-polygon` 可复现裁图。
 
@@ -98,22 +80,12 @@ rostopic echo /dll_localization/status
 
 ## 香橙派回放
 
-把本包复制到独立 catkin 工作区的 `src/fastlio_dll` 下。依赖当前 Orange 检出 已构建的 FAST-LIO、重力桥、重定位包及板端 Ceres、PCL。
+在已编译的 Orange 工作空间执行。依赖 FAST-LIO、重力桥、重定位和建图工具。
 
 ```bash
-run="$HOME/test_data/fastlio_dll/20261117"
-ws="$run/ws"
 source /opt/ros/noetic/setup.bash
 source "$ORANGE_ROOT/devel/setup.bash"
-cd "$ws"
-catkin config --extend "$ORANGE_ROOT/devel" --cmake-args -DCMAKE_BUILD_TYPE=Release
-catkin build fastlio_dll -j2
-source "$ws/devel/setup.bash"
-
-"$ws/src/fastlio_dll/scripts/replay.sh" \
-  "$HOME/test_data/mapping/indoor_fly_raw_000001.bag" \
-  "$HOME/test_data/mapping/20261021_110311_indoor" \
-  "$run/replay"
+rosrun fastlio_dll replay.sh "$bag" "$map" "$output"
 ```
 
 输出目录须是新目录。默认用回环地址的 ROS master（11471，可用 `DLL_REPLAY_PORT` 指定另一个端口）。脚本只播放 `/livox/lidar` 和 `/livox/imu`，重力桥以 `send_to_mavros=false` 运行。脚本默认调用现有重定位程序计算初值，也可把同一 bag 和地图的重定位 JSON 作为第四个参数复用。

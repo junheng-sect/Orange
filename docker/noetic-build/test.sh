@@ -26,7 +26,6 @@ check catkin_test_results build
 for package in car_bridge drone_mapping drone_relocalization fastlio_dll; do
     check python3 -m unittest discover -s "src/localization/$package/test" -p 'test_*.py'
 done
-check python3 src/localization/ywl_localization/test/test_init_adapter.py
 for suite in land takeoff; do
     check python3 -m unittest discover -s src/navigation/drone_navigation/test -p "test_$suite.py"
 done
@@ -53,7 +52,7 @@ check python3 scripts/rc_record/test_raw_bag_recorder_e2e.py
 check python3 -m unittest discover -s tools/uav -p 'test_*.py'
 check bash docker/noetic-build/test_uav_independent.sh
 check python3 -m unittest discover -s tools/winch -p 'test_*.py'
-for suite in test_dll_drift.py test_ywl_monitor.py test_tether_telemetry.py test_board_tasks.py test_board_stack.py test_stack_console.py test_stage4_guards.py test_mission_presets.py test_scan_records.py; do
+for suite in test_dll_drift.py test_tether_telemetry.py test_board_tasks.py test_board_stack.py test_stack_console.py test_stage4_guards.py test_mission_presets.py test_scan_records.py; do
     check python3 -m unittest discover -s tools/warehouse_monitor -p "$suite"
 done
 check python3 -m unittest discover -s tools/car_web -p 'test_*.py'

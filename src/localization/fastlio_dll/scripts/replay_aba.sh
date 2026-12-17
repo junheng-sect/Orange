@@ -20,7 +20,6 @@ if [[ -z ${DLL_REPLAY_CONFIG:-} ]]; then
   export DLL_REPLAY_CONFIG="$package/config/outdoor_large_field.yaml"
 fi
 export DLL_STARTUP_TIMEOUT=${DLL_STARTUP_TIMEOUT:-240}
-export PAIR_ALLOW_EMPTY_YWL=1
 unset PAIR_REPLAY_SECONDS DLL_REPLAY_SECONDS
 "$dir/replay_pair_outdoor.sh" "$bag" "$out" "$map"
 source "$dll_ws/devel/setup.bash"

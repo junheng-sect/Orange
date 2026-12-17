@@ -45,7 +45,7 @@ def position(t):
 
 def fixture(root):
     folder = root/'map'
-    for path in (folder, root/'dll', root/'ywl'):
+    for path in (folder, root/'dll'):
         path.mkdir()
     rng = np.random.RandomState(42)
     surfaces = []
@@ -59,7 +59,7 @@ def fixture(root):
     (folder/'outdoor_reloc.yaml').write_text('split_ground: 1\n')
     raw = root/'raw.bag'
     odom_header = ['odom_'+k for k in 'xyz'] + ['dll_map_'+k for k in 'xyz']
-    path_rows, y_rows = [], []
+    path_rows = []
     with rosbag.Bag(str(raw),'w') as bag, rosbag.Bag(str(root/'dll/result.bag'),'w') as results:
         for i in range(520):
             t = i/10.
@@ -93,28 +93,22 @@ def fixture(root):
             returned = .03 if t >= 39 else 0.
             local = rotz(ANGLE).T @ (center + [bias*.3, 0, returned] - TRANSLATION)
             dll = center + [0,.2*bias, returned]
-            ywl = center + [0,0,.1*bias+returned]
             path_rows.append([time.to_nsec(), *local, *dll])
-            if i >= 46:
-                y_rows.append([time.to_nsec(), *ywl])
-    for filename, keys, rows in [(root/'dll/trajectory.csv',odom_header,path_rows),
-                                  (root/'ywl/pose.csv',list('xyz'),y_rows)]:
-        with filename.open('w') as stream:
-            writer = csv.writer(stream)
-            writer.writerow(['stamp_ns',*keys])
-            writer.writerows(rows)
+    with (root/'dll/trajectory.csv').open('w') as stream:
+        writer = csv.writer(stream)
+        writer.writerow(['stamp_ns',*odom_header])
+        writer.writerows(path_rows)
     seed_pose=dict(translation=TRANSLATION.tolist(), q_xyzw=[0,0,math.sin(ANGLE/2),math.cos(ANGLE/2)])
     result=dict(ok=True,confirmed=True,transform=seed_pose)
     anchor=stamp(5).to_nsec()
     hashes={s:hashlib.sha256((folder/s).read_bytes()).hexdigest() for s in ('map_world.pcd','meta.json')}
-    write_json(root/'ywl_seed.json',dict(anchor_ns=anchor,result=result,map_sha256=hashes,
+    write_json(root/'common_seed.json',dict(anchor_ns=anchor,result=result,map_sha256=hashes,
                map_from_imu=dict(q_xyzw=[0,0,0,1], translation=TRANSLATION.tolist())))
     write_json(root/'dll_seed.json',dict(bag=str(raw),map=str(folder),results=[result],anchor_ns=anchor))
     write_json(root/'dll/applied_seed.json',seed_pose['translation']+seed_pose['q_xyzw'])
     (root/'dll/seed_anchor_ns.txt').write_text(str(anchor))
     (root/'dll/inputs.sha256').write_text(hashlib.sha256(raw.read_bytes()).hexdigest()+'  raw.bag\n'+
                                           hashes['map_world.pcd']+'  map_world.pcd\n')
-    write_json(root/'ywl/run.json',dict(bag=str(raw),map=str(folder),seed=str(root/'ywl_seed.json')))
 
 
 class CheckpointTests(unittest.TestCase):
@@ -125,14 +119,17 @@ class CheckpointTests(unittest.TestCase):
             report=analyze(root,None,None)
             self.assertEqual(report['status'],'complete',report)
             np.testing.assert_allclose(report['b_reference']['pose']['translation'], B, atol=.012)
-            for method, delta in [('fastlio2',[.3,0,0]),('dll',[0,.2,0]),('ywl',[0,0,.1])]:
+            for method, delta in [('fastlio2',[.3,0,0]),('dll',[0,.2,0])]:
                 row=report['readings'][method]
                 for key in ('b_arrival','b_end'):
                     np.testing.assert_allclose(row[key]['xyz_m'], delta, atol=.012)
                 self.assertAlmostEqual(row['a_return']['distance_m'],.03,places=3)
+            self.assertEqual(set(report['readings']), {'fastlio2', 'dll'})
+            (root/'common_seed.json').rename(root/'ywl_seed.json')
+            self.assertEqual(analyze(root,None,None)['status'], 'complete')
             wrong = read_json(root/'ywl_seed.json')
             wrong['anchor_ns'] += 1
-            write_json(root/'ywl_seed.json',wrong)
+            write_json(root/'common_seed.json',wrong)
             with self.assertRaisesRegex(ValueError,'Common confirmed'):
                 analyze(root,None,None)
 

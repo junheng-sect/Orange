@@ -14,7 +14,6 @@ from nav_msgs.msg import Odometry
 from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
 
-from board_tasks import Progress
 from dll_drift import BASE, DLL, EDGE, HEALTH, MODE, NAV_MODE, ODOM, RELOC, RESULT, NS, Comparison
 from monitor import Monitor
 
@@ -124,15 +123,6 @@ class DriftTests(unittest.TestCase):
         tied = [Event(RELOC, invalid, clock), Event(HEALTH, stale, clock), Event(BASE, primary, clock)]
         bag = SimpleNamespace(read_messages=lambda topics: iter(tied))
         self.assertEqual([topic for topic, _, _ in bag_events(bag)], [BASE, HEALTH, RELOC])
-
-    def test_manual_readiness(self):
-        p=Progress();p.manual_ready=True;p.recording='待录包'
-        health=dict(ground=True,armed=False,landed=1,ready=True,observer_tracking=False,observer_note='等待 DLL 状态')
-        self.assertEqual(p.stage(dict(id='test12', manual=True),health,False)[0],'wait_pilot')
-        self.assertEqual(p.stage(dict(id='test12_ywl', manual=True,observer='ywl'),health,False)[0],'preparing')
-        health['ready']=False
-        self.assertEqual(p.stage(dict(id='test12', manual=True),health,False)[0],'preparing')
-
 
 if __name__ == '__main__':
     unittest.main()

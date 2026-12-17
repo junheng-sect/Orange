@@ -353,8 +353,7 @@ export function createScene({onCamera, onTelemetry, onMap}) {
       : result.poseSource === "uav" ? "/uav/odom · " + (result.uav?.state || "等待") +
         (result.target ? (result.target.follow ? " · 随动目标" : " · 固定目标") : "")
       : result.poseSource === "navigation" ? "/drone_nav/odom"
-          : result.poseSource === "ywl" ? "YWL 地图位姿"
-            : result.ywlReason ? `FAST-LIO2 · ${result.ywlReason}` : "/fastlio/odom_world";
+          : "/fastlio/odom_world";
     const drift = dynamic && result?.dllComparison;
     byId("dll-comparison").hidden = !drift;
     if (drift) {

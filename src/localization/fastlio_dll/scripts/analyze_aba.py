@@ -20,7 +20,7 @@ from aba_reference import register, static_cloud
 
 LIDAR = '/livox/lidar'
 IMU = '/livox/imu'
-METHODS = ('fastlio2', 'dll', 'ywl')
+METHODS = ('fastlio2', 'dll')
 
 
 def read_json(path):
@@ -37,12 +37,14 @@ def sha(path):
 
 def replay_inputs(pair):
     dll = read_json(pair / 'dll_seed.json')
-    run = read_json(pair / 'ywl/run.json')
-    seed = read_json(Path(run['seed']))
+    # Old three-way archives stored the same confirmed A seed under a different name.
+    common = pair / 'common_seed.json'
+    seed = read_json(common if common.exists() else pair / 'ywl_seed.json')
     bag, folder = Path(dll['bag']), Path(dll['map'])
-    if (Path(run['bag']).resolve() != bag.resolve() or Path(run['map']).resolve() != folder.resolve()
-            or run.get('requested_seconds') is not None):
-        raise ValueError('DLL and YWL must use the same full bag and tracking map')
+    if dll.get('map_sha256', seed['map_sha256']) != seed['map_sha256']:
+        raise ValueError('Tracking map mismatch')
+    if dll.get('initialization_map_sha256') != seed.get('initialization_map_sha256'):
+        raise ValueError('Initialization map mismatch')
     if not (seed['result'].get('ok') and seed['result'].get('confirmed')
             and seed['result']['transform'] == dll['results'][0]['transform']
             and seed['anchor_ns'] == dll['anchor_ns']):
@@ -160,14 +162,8 @@ def trajectories(pair, seed):
         index = np.searchsorted(health_t, times, side='right')-1
         valid = (index >= 0) & (times-health_t[index] <= 1.) & (states[index] == 'TRACKING')
     poses[~valid] = np.nan
-    ytime, ypose = [], []
-    with (pair / 'ywl/pose.csv').open() as f:
-        for row in csv.DictReader(f):
-            if int(row['stamp_ns']) >= seed['anchor_ns']:
-                ytime.append(int(row['stamp_ns'])*1e-9)
-                ypose.append([float(row[k]) for k in 'xyz'])
     return dict(fastlio2=(times, np.array(local).reshape(-1, 3) @ rotation.T + translation),
-                dll=(times, poses), ywl=(np.array(ytime), np.array(ypose).reshape(-1, 3)))
+                dll=(times, poses))
 
 
 def window_pose(series, window, laser):
