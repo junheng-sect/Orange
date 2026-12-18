@@ -164,8 +164,11 @@ export function createRoutes({rig, focusRoute, redraw}) {
       sync();
     },
     setTask(snapshot, data) {
+      if (catalog?.site?.revision !== data?.site?.revision) preview = null;
       catalog = data;
       active = snapshot?.online === false ? null : snapshot?.board?.active;
+      if (active && (active.siteSignature !== data?.siteSignature ||
+          !data.tasks.some(t => t.id === active.taskId && t.revision === active.revision))) active = null;
       if (active?.scan && active.id !== scanId) {
         scanId = active.id;
         byId("scan-panel").open = true;

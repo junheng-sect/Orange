@@ -148,6 +148,8 @@ class Monitor(LiveTopics):
                        ("/uav/_ego/cloud", PointCloud2, self.on_cloud, {"buff_size": 4 * 1024 * 1024}),
                        ("/uav/_ego/bspline", Bspline, self.on_uav_plan, {})])
         from map_manager.msg import MapStatus, FrameStatus, SiteConfig
+        from ugv_bridge.msg import UGVStatus
+        topics.append(("/ugv/status", UGVStatus, self.receive_live, {"callback_args":"/ugv/status"}))
         topics.append(("/map/site_config", SiteConfig, self.on_site, {}))
         topics.append(("/map/frame_status", FrameStatus, self.receive_live, {"callback_args":"/map/frame_status"}))
         topics.append(("/map/status", MapStatus, self.on_ugv_status, {}))
@@ -289,6 +291,7 @@ class Monitor(LiveTopics):
 
     def on_ugv_status(self, msg):
         status = dict(ready=msg.ready, online=bool(msg.actual_ugv_map_id), map_id=msg.actual_ugv_map_id,
+                      floor_id=msg.actual_ugv_floor_id, actual_uav_map=msg.actual_uav_map,
                       map_ok=msg.actual_ugv_map_id == msg.expected_ugv_map_id and
                              msg.actual_ugv_floor_id == msg.expected_ugv_floor_id,
                       valid=msg.ugv_ready, why=msg.why, uav_map=msg.expected_uav_map,
@@ -451,7 +454,17 @@ class Monitor(LiveTopics):
             rc_bags = int(rc_st.get("bags", "0")) if rc_st else 0
         except ValueError:
             rc_bags = 0
+        # 底座未启动时没有 /map/status，车图只能从常驻车桥回读。
+        ttl = LIMITS["bridge"]["stale_s"]
+        car = self.sample_live("/ugv/status", now, ttl)
+        actual, remaining = None, 0.
+        if car and car.ws_connected and car.map_id and car.floor_id:
+            age = rospy.get_time() - car.header.stamp.to_sec()
+            if -LIMITS["localization"]["future_s"] <= age <= ttl:
+                remaining = ttl - max(age, now - self.live["/ugv/status"][0])
+                actual = dict(mapId=car.map_id, floorId=car.floor_id, generation=car.connection_gen)
         return dict(
+            actualMap=actual, mapFreshFor=remaining,
             fusion=dict(ok=fusion_ok, state="READY" if fusion_ok else "WAITING",
                         detail="里程计新鲜" if fusion_ok else "等待 /fastlio/odom_world"),
             reloc=dict(ok=reloc_ok, state=reloc_state if reloc_fresh else "WAITING",
@@ -461,7 +474,7 @@ class Monitor(LiveTopics):
                                else ("已重定位待对齐" if reloc_fresh and reloc_valid else "等待重定位"))),
             tf_bridge=dict(ok=frame_ok, detail="坐标有效" if frame_ok else
                            (frames.why if frames and frames.why else "等待坐标桥")),
-            map_manager=dict(ok=bool(ugv_st and ugv_st.get("ready")), online=bool(ugv_st),
+            map_manager=dict(status=ugv_st, ok=bool(ugv_st and ugv_st.get("ready")), online=bool(ugv_st),
                             mapOk=bool(ugv_st and ugv_st.get("map_ok")),
                             detail=("车机已对齐" if ugv_st and ugv_st.get("ready")
                                     else (ugv_st.get("why") if ugv_st and ugv_st.get("why") else "等待小车状态"))),

@@ -17,7 +17,7 @@ class BoardConnectionTests(unittest.TestCase):
     def test_status_reuses_the_private_telemetry_socket(self):
         stopped = Event()
         stopped.set()  # No worker connections.
-        dispatch = Dispatch({}, None, "board", ["ssh"], stopped, "~/catkin_ws")
+        dispatch = Dispatch(None, "board", ["ssh"], stopped, "~/catkin_ws")
         telemetry = desktop.Telemetry("board", 8766, 8765, stopped)
         with telemetry.running(dispatch), patch.object(subprocess, "run") as run:
             path = Path(telemetry.control_path)
@@ -137,7 +137,7 @@ class BoardConnectionTests(unittest.TestCase):
                 self.assertEqual(cached.read_bytes(), pcd.read_bytes())
                 for root in ('~/' + workspace.name, workspace.name, str(workspace)):
                     with self.subTest(root=root):
-                        dispatch = Dispatch({}, cache, 'orange', ssh, Event(), root)
+                        dispatch = Dispatch(cache, 'orange', ssh, Event(), root)
                         body = {'map': "Shelf A's"}
                         self.assertEqual(dispatch.update('status', body)['request'], ['status', body])
                         with desktop.tunnel('orange', 8766, 8767, remote_root=root) as process:

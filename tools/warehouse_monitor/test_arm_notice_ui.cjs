@@ -29,7 +29,8 @@ test('解锁提示随回执到期，test7 保持等待标题与底色', async t 
     const active = {id:'mock', taskId:tasks[0].id, phase:'WAIT_ARM', state:'running', message};
     window.reply = {online:true, board:{session:'one', active, armPrompt:true, armFreshMs:650}};
     const data = {
-      '/tasks':{protocol:'orange-console-2', tasks},
+      '/api/sites':{protocol:'orange-console-3', defaultSite:'demo', sites:[{siteId:'demo',title:'示例'}]},
+      '/tasks?siteId=demo':{protocol:'orange-console-3', tasks},
       '/api/stack':{online:true, session:'one', profiles:{ugv:'车载系留'}, readyProfiles:['ugv']},
       '/task':window.reply,
     };

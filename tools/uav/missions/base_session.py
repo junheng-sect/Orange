@@ -60,7 +60,7 @@ def start_ugv():
     own_ugv = True
 
 
-def check_ugv(require_alive=False):
+def check_ugv(require_alive=False, generation=None):
     from ugv_bridge.msg import UGVStatus
     from ugv_bridge.ros_client import check_status
     try:
@@ -69,6 +69,8 @@ def check_ugv(require_alive=False):
                           LIMITS['readiness']['connect_s'])
     except RuntimeError as exc:
         raise RuntimeError('请检查 ugv_bridge.service 和车端 UGV：' + str(exc)) from exc
+    if generation is not None:
+        check_map_link(status, generation)
     check_status(status, site.ugv['map_id'], site.ugv['floor_id'])
     if not status.ugv_alive:
         return False
@@ -169,6 +171,8 @@ def wait_parked(samples, initial, expected):
             check_map_link(msg, initial.connection_gen)
             if (msg.map_id, msg.floor_id) == expected:
                 return False
+            if (msg.map_id, msg.floor_id) != (initial.map_id, initial.floor_id):
+                raise RuntimeError('停车复核期间车图或楼层已变化，请重新确认')
             if not msg.ugv_alive or not msg.odom_fresh:
                 if since is not None or (initial.ugv_alive and not msg.ugv_alive):
                     raise RuntimeError('切图前车端 UGV 或轮速失效')
@@ -215,7 +219,7 @@ def wait_parked(samples, initial, expected):
     raise RuntimeError('ROS 结束，取消切图')
 
 
-def set_map_once():
+def set_map_once(observed=None, report=lambda level, text: None):
     """只在显式指定且确实错图时尝试一次。受理后仍须等同一代连接的加载结果。"""
     from ugv_bridge.msg import UGVStatus
     from ugv_bridge.srv import SetMap
@@ -223,7 +227,10 @@ def set_map_once():
     ready = LIMITS['readiness']
     initial = wait_for('/ugv/status', UGVStatus,
                        lambda m: not m.ws_connected or (m.map_id and m.floor_id), ready['connect_s'])
-    check_map_link(initial)
+    check_map_link(initial, observed["generation"] if observed else None)
+    before = (initial.map_id, initial.floor_id)
+    if observed and before not in (expected, (observed["mapId"], observed["floorId"])):
+        raise RuntimeError('车图或楼层与确认时不一致，请重新确认')
     if (initial.map_id, initial.floor_id) == expected:
         return
     if not initial.ugv_alive:
@@ -243,6 +250,7 @@ def set_map_once():
             subs.append(rospy.Subscriber(topic, kind, receive, topic))
         if not wait_parked(samples, initial, expected):
             return
+        report('phase', '已确认停车和着地上锁，切换车图 %s / 楼层 %s' % expected)
         result = request(*expected, 0)
         if not result.accepted:
             raise RuntimeError(result.reason)
@@ -252,11 +260,15 @@ def set_map_once():
 
     def loaded(msg):
         check_map_link(msg, initial.connection_gen)
+        if msg.map_id and msg.floor_id and (msg.map_id, msg.floor_id) not in (before, expected):
+            raise RuntimeError('回读到未预期的车图或楼层，请重新确认')
         return msg.location_ok and (msg.map_id, msg.floor_id) == expected
+    report('phase', '切图请求已受理，等待车图、楼层和定位回读')
     wait_for('/ugv/status', UGVStatus, loaded, ready['startup_s'])
+    report('ok', '小车已切换至地图 %s / 楼层 %s，定位通过' % expected)
 
 
-def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, uav_only=False):
+def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, uav_only=False, observed=None):
     busy = set(rosnode.get_node_names()).intersection({
         '/laserMapping', '/gravity_bridge', '/rc_bag_recorder', '/uav_reloc',
         '/map_manager', '/tf_bridge', '/ugv_motion', '/offboard_gateway',
@@ -292,15 +304,17 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
                    '--config', site.reloc_config)
             wait_for('/map/status', MapStatus, map_valid, 180)
             return None
+        generation = observed["generation"] if observed else None
         if auto_set_map:
-            set_map_once()
+            report('phase', '复核切图前的车桥、停车和飞控状态')
+            set_map_once(observed, report)
         report('phase', '检查小车地图、定位和 UGV 状态')
-        if check_ugv(require_alive=own_ugv):
+        if check_ugv(require_alive=own_ugv, generation=generation):
             report('ok', '车端 UGV 进程已启动' if own_ugv else '小车定位通过，复用空闲的 UGV')
         else:
             report('phase', '正在启动车端 UGV')
             start_ugv()
-            check_ugv(require_alive=True)
+            check_ugv(require_alive=True, generation=generation)
             report('ok', '车端 UGV 进程已启动')
         report('phase', '正在启动车机坐标桥，等待小车里程计')
         wait_for('/map/status', MapStatus, lambda msg: map_valid(msg, combined=False))
@@ -340,7 +354,7 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
         wait_for('/winch/distance', Float32, lambda m: math.isfinite(m.data))
         detail = '固定锚点'
     else:
-        if not check_ugv():
+        if not check_ugv(generation=generation):
             raise RuntimeError('未收到车端状态')
         report('ok', 'UGV 已连接，小车状态复核通过')
         wait_for('/uav_reloc/status', String, localized)

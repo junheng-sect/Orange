@@ -33,6 +33,9 @@ export function createScene({onCamera, onTelemetry, onMap}) {
   let panel = "monitor", targetMarker;
   let boardOnly = document.documentElement.dataset.mode === "board";
   let catalog, requestedMap = new URLSearchParams(location.search).get("map");
+  const followSite = byId("follow-site"), returnSite = byId("return-site");
+  followSite.checked = !requestedMap;
+  let running, selectedSite, managed, session;
   let loadedMap = null, wantedMap = null, mapError = "", loading, retry;
   let lastResult = null, lastResponse = 0, online = false, offline = false;
   let telemetryTimer, telemetryRequest;
@@ -84,8 +87,20 @@ export function createScene({onCamera, onTelemetry, onMap}) {
   byId("focus-room").onclick = () => setView("room", true, true);
 
   // Only fresh, aligned telemetry for the exact selected revision belongs here.
+  function wrongMap() {
+    return loadedMap && ((running && running.mapKey !== loadedMap.key) ||
+      (online && lastResult?.mapKey && lastResult.mapKey !== loadedMap.key));
+  }
+
+  function sessionMatches() {
+    const s = lastResult?.ugvBridge?.status;
+    return !managed || (running && selectedSite?.cacheOk && running.revision === selectedSite.revision &&
+      s?.session_id === session && s.site_signature === running.siteSignature &&
+      s.site_id === running.siteId && s.uav_map_ok && s.map_ok && s.valid && s.actual_uav_map === running.mapId);
+  }
+
   function visible() {
-    return Boolean(online && lastResult?.aligned && loadedMap && loadedMap.key === lastResult.mapKey);
+    return Boolean(!wrongMap() && sessionMatches() && online && lastResult?.aligned && loadedMap && loadedMap.key === lastResult.mapKey);
   }
 
   function setView(mode, fitMap = false, roomOnly = false) {
@@ -281,9 +296,26 @@ export function createScene({onCamera, onTelemetry, onMap}) {
     }
   }
 
-  mapSelector.onchange = () => {
+  function browse(key) {
+    followSite.checked = false;
+    returnSite.hidden = !running;
     routes.preview(null);
-    selectMap(mapSelector.value);
+    selectMap(key);
+  }
+  followSite.onchange = () => {
+    returnSite.hidden = !running || followSite.checked;
+    if (followSite.checked) {
+      routes.preview(null);
+      onMap?.("");
+      if (running) selectMap(running.mapKey);
+    }
+  };
+  returnSite.onclick = () => {
+    followSite.checked = true;
+    followSite.onchange();
+  };
+  mapSelector.onchange = () => {
+    browse(mapSelector.value);
     onMap?.(mapSelector.value);
   };
 
@@ -337,7 +369,12 @@ export function createScene({onCamera, onTelemetry, onMap}) {
       rig.plan.visible = dynamic && plan.length >= 6;
       rig.cloud.visible = dynamic && cloud.length > 0;
     }
-    follow(tether(loadedMap, result, ugv, config));
+    const blocked = wrongMap() || !sessionMatches();
+    const floor = ugv?.floor;
+    const mismatch = running && floor && (running.ugvMapId !== String(floor.mapId) ||
+      running.floorId !== String(floor.floorId));
+    follow(tether(blocked ? null : loadedMap, blocked ? null : result, mismatch ? null : ugv, config,
+      running ? {...running,running:true} : selectedSite));
     inspection.poseChanged();
     byId("map-id").textContent = result?.mapId ?? "—";
     byId("map-identity").textContent = wantedMap || "—";
@@ -352,7 +389,8 @@ export function createScene({onCamera, onTelemetry, onMap}) {
     const notice = byId("notice");
     notice.textContent = mapError || (catalog && !catalog.length ? "暂无本机地图，请先用 warehouse-monitor --sync 同步。"
       : wantedMap && !loadedMap ? "正在加载地图"
-      : loadedMap && result?.mapKey && loadedMap.key !== result.mapKey ? "所选版本与定位地图不符，未叠加无人机遥测"
+      : wrongMap() ? "所选版本与运行或定位地图不符，已隐藏实时叠加"
+      : managed && !sessionMatches() ? "等待当前场地和车机定位核验"
       : focus.uncalibrated ? "当前地图未标定车图外参"
       : offline ? "" : !online ? "等待 Orange Pi"
       : !result.mapKey ? result.mapError || "等待定位地图"
@@ -499,12 +537,25 @@ export function createScene({onCamera, onTelemetry, onMap}) {
       if (!ugv?.online) paintStatus();
     },
     setConfig(value) { config = value; paintStatus(); },
-    setTask: routes.setTask,
+    setTask(task, data, stack) {
+      selectedSite = data?.site;
+      managed = stack?.profile === "ugv";
+      session = stack?.session;
+      running = managed && stack.online && stack.state === "ready" ? stack.site : null;
+      byId("site-follow").hidden = document.documentElement.dataset.mode !== "online";
+      byId("running-site").textContent = "运行场地 · "+(running?.title ||
+        (managed ? "等待确认" : stack?.profile === "fixed" ? "固定系留" : stack?.online ? "未启动" : "未知"));
+      returnSite.hidden = !running || followSite.checked;
+      if (running && followSite.checked && requestedMap !== running.mapKey) selectMap(running.mapKey);
+      const verified = !managed || (running && selectedSite?.cacheOk && running.revision === selectedSite.revision);
+      routes.setTask(verified ? task : null, data);
+      paintStatus();
+    },
     preview(task, mapKey) {
-      if (task) selectMap(mapKey);
+      if (mapKey) browse(mapKey);
       routes.preview(task, mapKey);
     },
-    selectMap,
+    selectMap: browse,
     showPanel,
   };
 }

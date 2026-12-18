@@ -290,6 +290,26 @@ class MapSwitch(unittest.TestCase):
         # 首条着地回执比连续停稳完成晚 0.75 s，期间仍有新轮速。
         yield '/mavros/extended_state', t, NS(landed_state=1)
 
+    def test_confirmed_map_and_generation(self):
+        seen = dict(mapId='1', floorId='1', generation=3)
+        for field, value in [('generation', 1), ('mapId', '2'), ('floorId', '3')]:
+            with self.subTest(field=field):
+                self.ros.wait_for_message.side_effect = [self.initial]
+                with self.assertRaisesRegex(RuntimeError, '连接已变化|确认时'):
+                    self.base.set_map_once(dict(seen, **{field:value}))
+        self.ros.wait_for_message.side_effect = [self.loaded]
+        self.now = 12.75
+        self.base.set_map_once(seen)
+        self.request.assert_not_called()
+
+    def test_confirmed_switch_requires_localization(self):
+        self.loaded.location_ok = False
+        # 已完成加载但定位无效，模拟等待至原有超时。
+        self.base.time.sleep = lambda _: setattr(self, "now", self.now + self.base.LIMITS["readiness"]["startup_s"] + 1)
+        with self.assertRaisesRegex(RuntimeError, "/ugv/status 未就绪"):
+            self.base.set_map_once(dict(mapId="1", floorId="1", generation=3))
+        self.request.assert_called_once_with("1", "2", 0)
+
     def test_late_ground_evidence_and_reuse(self):
         self.base.set_map_once()
         self.request.assert_called_once_with('1', '2', 0)
@@ -303,6 +323,7 @@ class MapSwitch(unittest.TestCase):
                 (('/ugv/odom', 11.1, self.odom(11.1, .2)), '未停稳'),
                 (('/ugv/odom', 11.1, self.odom(10.)), '时间戳'),
                 (('/ugv/odom', 11.6, self.odom(11.6)), '反馈中断'),
+                (('/ugv/status', 11.1, self.health(11.1, floor_id='3')), '楼层已变化'),
                 (('/ugv/status', 11.1, self.health(11.1, connection_gen=4)), '连接已变化'),
                 (('/ugv/status', 11.1, self.health(11.1, odom_fresh=False)), '轮速失效'),
                 (('/mavros/state', 11.1, NS(connected=True, armed=True)), '上锁'),

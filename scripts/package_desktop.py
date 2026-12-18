@@ -2,6 +2,7 @@
 """按各自的运行清单生成桌面发布目录。保留仓库相对路径，不携带机器配置。"""
 import argparse
 from pathlib import Path
+import re
 from shutil import copy2
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,12 +32,7 @@ RELEASES = {
     """) + files("tools/ugv_web", "index.html app.js maps.js rosbridge.js style.css")
     + files("scripts/flight_archive", """
         __init__.py batch.py board_scan.py legacy.py pairing.py px4_reader.py remote.py storage.py
-    """) + files("src/localization/map_manager/src/map_manager", "__init__.py calib.py site.py validator.py")
-    + files("src/localization/uav_relocalization/config", "indoor.yaml outdoor.yaml")
-    + files("config", """
-        sites/indoor_fly.yaml sites/outdoor.yaml routes/indoor_fly/scan.yaml
-        routes/indoor_fly/test7.json routes/indoor_fly/ugv_grid.json
-    """),
+    """) + files("src/localization/map_manager/src/map_manager", "__init__.py calib.py site.py validator.py"),
     "replay": VIEW + GATES + LEGACY + files("tools/warehouse_replay", """
         warehouse-replay README.md requirements.txt replay_server.py replay_service.py
         replay_archive.py replay_bag.py web/index.html web/replay.js web/replay.css
@@ -57,16 +53,39 @@ RELEASES = {
 }
 
 
+def site_files():
+    """仅带上公开场地和它们引用的路线、重定位参数，不复制私有配置。"""
+    import yaml
+
+    assets = set()
+    for path in sorted((ROOT / "config/sites").glob("*.yaml")):
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", path.stem):
+            continue
+        if path.resolve() != path:
+            raise ValueError(f"场地文件不能是符号链接 · {path.name}")
+        config = yaml.safe_load(path.read_text())
+        assets.add(path.relative_to(ROOT))
+        refs = [(config["uav"]["reloc_config"], "src/localization/uav_relocalization/config")]
+        refs.extend((item, "config/routes") for item in config["routes"].values())
+        for item, parent in refs:
+            if not re.fullmatch(re.escape(parent) + r"/[A-Za-z0-9_/-]+\.(?:yaml|json)", item):
+                raise ValueError(f"场地引用不在发布清单内 · {path.name}")
+            assets.add(Path(item))
+    return sorted(assets)
+
+
 def package(name, destination):
-    for path in RELEASES[name]:
+    paths = RELEASES[name] + (site_files() if name == "monitor" else [])
+    for path in paths:
         source = ROOT / path
         if not source.is_file() or source.resolve() != source:
             raise ValueError(f"发布文件缺失或路径不是普通文件 · {path}")
     destination.mkdir(parents=True, exist_ok=False)
-    for path in RELEASES[name]:
+    for path in paths:
         target = destination / path
         target.parent.mkdir(parents=True, exist_ok=True)
         copy2(ROOT / path, target)
+    return len(paths)
 
 
 if __name__ == "__main__":
@@ -75,7 +94,7 @@ if __name__ == "__main__":
     parser.add_argument("destination", type=Path, help="尚不存在的发布目录")
     args = parser.parse_args()
     try:
-        package(args.tool, args.destination)
+        count = package(args.tool, args.destination)
     except (OSError, ValueError) as error:
         parser.exit(1, f"打包失败 · {error}\n")
-    print(f"{args.tool} · {len(RELEASES[args.tool])} 个文件 · {args.destination}")
+    print(f"{args.tool} · {count} 个文件 · {args.destination}")

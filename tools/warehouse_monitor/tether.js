@@ -15,7 +15,7 @@ const trendLabel = {
 export function createTether(rig, redraw, refresh) {
   const updateOverlay = tetherScene(rig, redraw);
   const estimator = new RadialVelocityEstimator();
-  let result, selected, ugv, config, formPair;
+  let result, selected, ugv, config, formPair, binding;
   let geometryKey = '', sample = '';
   const pair = () => selected && ugv?.floor?.mapId != null ? selected.id + '::' + ugv.floor.mapId : null;
   const current = () => selected && result?.aligned && result.mapKey === selected.key;
@@ -37,8 +37,12 @@ export function createTether(rig, redraw, refresh) {
 
   function alignment() {
     if (!pair() || !config) return null;
-    const site = config.siteCalibrations[pair()],
-      local = config.localAlignments[pair()];
+    const candidates = Object.entries(config.siteCalibrations).filter(([id, item]) =>
+      item.mapKey === selected.key && item.ugvMapId === String(ugv.floor.mapId) &&
+      item.floorId === String(ugv.floor.floorId) && (!binding ||
+        (id === binding.siteId && item.signature === binding.siteSignature)));
+    const site = candidates.length === 1 ? candidates[0][1] : null;
+    const local = config.localAlignments[pair()];
     const bridge = result?.ugvBridge,
       s = bridge?.status;
     let transform, source, height;
@@ -48,11 +52,13 @@ export function createTether(rig, redraw, refresh) {
       transform = matrixToSe2(mulMat4(invertRigid(poseMatrix(bridge.mapFromUavMap)), poseMatrix(bridge.mapFromUgvMap)));
       source = '板端 TF';
       height = s.ugv_base_height;
+    } else if (binding?.running) {
+      return null;
     } else if (site) {
       transform = site.uavFromUgv;
       source = '离线标定';
       height = site.ugvBaseHeight;
-    } else if (local) {
+    } else if (local && !candidates.length) {
       transform = local.uavFromUgv;
       source = '本地校准';
       height = local.ugvBaseHeight;
@@ -84,7 +90,7 @@ export function createTether(rig, redraw, refresh) {
     const geometry = auto && !moving ? null : moving
       ? (boardReady ? boardTetherGeometry(result.tetherEndpoints, bridge.mapFromUavMap,
           vehicle?.yawDeg, uav?.yawDeg) : null)
-      : vehicle && uav ? computeRelativeTether(uav, vehicle, calibration.uavAttachOffset, calibration.ugvAnchorOffset) : null;
+      : vehicle && uav && calibration ? computeRelativeTether(uav, vehicle, calibration.uavAttachOffset, calibration.ugvAnchorOffset) : null;
     const key = JSON.stringify([selected?.key, result?.epoch, ugv?.session, pair(), calibration, moving]);
     if (key !== geometryKey || !geometry) {
       estimator.reset();
@@ -220,7 +226,8 @@ export function createTether(rig, redraw, refresh) {
     delete $('align-form').dataset.solved;
   };
 
-  return function update(map, telemetry, vehicle, options) {
+  return function update(map, telemetry, vehicle, options, site) {
+    binding = site;
     selected = map;
     result = telemetry;
     ugv = vehicle;

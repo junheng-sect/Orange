@@ -28,6 +28,22 @@ class TetherTelemetryTests(unittest.TestCase):
         msg._connection_header = {'callerid': caller}
         self.m.receive_live(msg, '/winch/' + key)
 
+    def test_map_before_base_is_fresh_and_connected(self):
+        car = NS(map_id='17', floor_id='29', connection_gen=4, ws_connected=True,
+                 header=NS(stamp=NS(to_sec=lambda:100.)))
+        with patch("monitor.rospy.get_time", side_effect=lambda:self.now.return_value):
+            self.m.receive_live(car, '/ugv/status')
+            def actual():
+                return self.m.snapshot({})["stackHealth"]["actualMap"]
+            self.assertEqual(actual(), dict(mapId='17', floorId='29', generation=4))
+            car.ws_connected = False
+            self.assertIsNone(actual())
+            car.ws_connected = True
+            self.now.return_value = 110.
+            self.assertIsNone(actual())
+            self.m.receive_live(car, '/ugv/status')
+            self.assertIsNone(actual())
+
     def test_fresh_statuses_optional_tf_and_nonfinite_fields(self):
         m = self.m
 
@@ -39,7 +55,7 @@ class TetherTelemetryTests(unittest.TestCase):
         self.assertIsNone(m.snapshot({})["ugvBridge"]["status"])
         m.on_ugv_status(NS(actual_ugv_map_id='123', expected_ugv_map_id='123',
                            actual_ugv_floor_id='1', expected_ugv_floor_id='1', ugv_ready=True,
-                           why='', expected_uav_map='indoor',uav_ready=True,ready=True,site_id='indoor',
+                           why='', actual_uav_map='indoor', expected_uav_map='indoor',uav_ready=True,ready=True,site_id='indoor',
                            site_signature='x',session_id='s'))
         self.winch('state', 'LOW')
         self.winch('distance', 2.)

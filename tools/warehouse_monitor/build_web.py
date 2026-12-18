@@ -8,7 +8,9 @@ ROOT = Path(__file__).resolve().parent
 def page():
     ugv_page = (ROOT.parent / "ugv_web/index.html").read_text()
     ugv = ugv_page.split("<!-- UGV_BEGIN -->", 1)[1].split("<!-- UGV_END -->", 1)[0]
-    content = (ROOT / "console.html").read_text()
+    from console_protocol import PROTOCOL
+    content = (ROOT / "console.html").read_text().replace(
+        'data-mode="online"', f'data-mode="online" data-protocol="{PROTOCOL}"')
     for section, source in {"scene": (ROOT / "scene.html").read_text(),
                             "stack": (ROOT / "stack.html").read_text(),
                             "ugv": ugv}.items():

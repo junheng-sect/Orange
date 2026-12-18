@@ -9,7 +9,7 @@ import sys
 import time
 import uuid
 
-from console_protocol import ROOT, PROFILES, PROTOCOL, catalog, validate
+from console_protocol import ROOT, PROFILES, PROTOCOL, binding, catalog, validate
 
 BOOT = Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-", "")
 STATE = Path.home() / ".cache/warehouse-monitor/uav" / BOOT
@@ -63,8 +63,12 @@ def idle():
     # 没有控制套接字时，终端记录绝不能将底座置为 ready。
     state = "stopping" if view.get("stopping") else "starting"
     message = logs[-1]["text"] if logs else "等待板端会话"
+    selected = view.get("binding")
+    if not isinstance(selected, dict):
+        selected = {}
     return dict(protocol=PROTOCOL, session=session, profile=view.get("profile") if busy else None,
                 state=state if busy else "stopped",
+                **({k:selected.get(k) for k in ("site", "siteId", "siteSignature", "siteRevision", "switchMap")} if busy else {}),
                 active=None, recent=read(STATE/"recent", []), logs=logs,
                 message=message if busy else read(STATE/"last", "底座未启动"))
 
@@ -83,9 +87,10 @@ def start(body):
         session = uuid.uuid4().hex
         write(STATE/"generation", session)
         write(STATE/"last", "底座启动中断，请核对终端日志")
+        selected = dict(binding(data), switchMap=body.get("switchMap", False))
         first = dict(time=time.strftime("%H:%M:%S"), level="phase", text="开始启动" + PROFILES[body["profile"]] + "底座")
         try:
-            write(STATE/"base.events", dict(session=session, profile=body["profile"], logs=[first]))
+            write(STATE/"base.events", dict(session=session, profile=body["profile"], binding=selected, logs=[first]))
         except OSError:
             pass  # 展示文件不可用时仍沿用原有启动和控制流程。
         log = STATE/"base.log"
@@ -105,7 +110,7 @@ source scripts/ros_net.sh
 {env}
 export RC_RECORD_CONFIG="$PWD/tools/uav/rc_record_simple.yaml"
 export ROS_PACKAGE_PATH="$PWD/tools/uav:$ROS_PACKAGE_PATH"
-exec python3 -uB tools/warehouse_monitor/console_session.py {body['profile']} {session}"""
+exec python3 -uB tools/warehouse_monitor/console_session.py {body['profile']} {session} {shlex.quote(json.dumps(body))}"""
         subprocess.run(["tmux", "new-session", "-d", "-s", SESSION, "bash", "-c", command], check=True)
     return idle()
 

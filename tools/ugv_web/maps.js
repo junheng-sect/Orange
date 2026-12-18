@@ -2,7 +2,7 @@
 
 window.UgvRosbridge.createMapControls = function ({
   $, st, ros, navBusy, relocating, driving, setChip, toast,
-  clearMapContext, displayMap, loadPoints, applyLayerSubs,
+  clearMapContext, displayMap, loadPoints, applyLayerSubs, mapLocked, checkMapSwitch,
 }) {
 
 // /publish_map 没有业务返回值。用车端分别上报的地图身份、加载状态和栅格核对结果。
@@ -27,6 +27,7 @@ function mapLabel(m) {
 }
 
 function switchBlocked() {
+  if (mapLocked()) return '车载底座占用或板端状态待确认，禁止切图';
   if (!ros.isOpen()) return '小车未连接';
   if (!st.floor || !st.map || st.mapMode === null || st.task === null) return '等车端上报地图和任务状态';
   if (st.mapMode !== 0) return '请先结束建图或扩图';
@@ -137,9 +138,17 @@ function initMapControls() {
     refreshMapTopics(['/current_floormap', '/androidmsg_mapstatus', '/map']);
     updateMapPanel();
   };
-  $('map-switch').onclick = () => {
+  $('map-switch').onclick = async () => {
     const target = catalog.find(m => mapKey(m) === $('map-choice').value);
     if (mapChange || !target || mapKey(target) === mapKey(st.floor) || switchBlocked()) return updateMapPanel();
+    if (checkMapSwitch) {
+      const before = mapKey(st.floor);
+      if (!await checkMapSwitch() || mapChange || switchBlocked() || before !== mapKey(st.floor) ||
+          !catalog.includes(target) || $('map-choice').value !== mapKey(target)) {
+        toast('底座或车图状态变化，未发送切图请求');
+        return updateMapPanel();
+      }
+    }
     const change = beginMapChange(target);
     ros.call('/publish_map', { type: 0, floor_id: target.floorId, map_id: target.mapId }, MAP_WAIT_MS)
       .catch(e => { if (mapChange === change) markMapUncertain(e.message); });

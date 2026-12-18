@@ -74,9 +74,10 @@ test('实时态势 · 离线只看图、逐墙和图层联动、完整版本与�
         reads.push(searchParams.get('key'));
         return route.fulfill({json: record});
       }
-      if (pathname === '/tasks') return route.fulfill({json: {tasks: [], maps: {}}});
+      if (pathname === '/api/sites') return route.fulfill({json: {protocol:'orange-console-3', defaultSite:'demo',sites:[]}});
+      if (pathname === '/tasks') return route.fulfill({json: {protocol:'orange-console-3', tasks: [], maps: {}}});
       if (pathname === '/telemetry') return route.fulfill({json: {offline: true}});
-      if (pathname === '/api/stack' || pathname === '/task') return route.fulfill({json: {enabled: false, online: false}});
+      if (pathname === '/api/stack' || pathname === '/task') return route.fulfill({json: {profiles:{},enabled: false, online: false}});
     }
     if (origin === 'http://localhost' && req.method() === 'POST' && ['/inspection', '/preview'].includes(pathname)) {
       const body = req.postDataJSON();

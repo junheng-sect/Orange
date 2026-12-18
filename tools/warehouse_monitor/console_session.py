@@ -10,7 +10,7 @@ import time
 import traceback
 import yaml
 
-from console_protocol import ROOT, PROTOCOL, ID, HOME, catalog, validate
+from console_protocol import ROOT, PROTOCOL, ID, HOME, binding, catalog, validate
 from console_rpc import SOCKET, STATE, read, terminal, write
 from console_events import BaseEvents
 
@@ -51,14 +51,15 @@ class Session:
     def status(self):
         arm = bool(self.active and self.active.get('phase') == 'WAIT_ARM' and self.safe
                    and self.child and self.child.poll() is None and self.hw.arm_ready())
-        return dict(protocol=PROTOCOL, state=self.state, session=self.session, profile=self.profile,
+        return dict(**binding(self.data), protocol=PROTOCOL, state=self.state, session=self.session, profile=self.profile,
                     available=self.available and not self.manual, armPrompt=arm,
                     armFreshMs=int(LIMITS['readiness']['track_age_s']*1000) if arm else 0,
                     message=self.message, recent=self.recent, active=self.active,
                     logs=terminal(STATE, self.session).get('logs', []),
                     manualAllowed=self.safe and not self.active and self.state == 'ready',
                     driveAllowed=self.hw.ground() and not self.active and self.state == 'ready' and not self.manual,
-                    ugv=dict(state=self.hw.ugv_state, pose=self.hw.ugv_pose, mapId=getattr(self.hw,'ugv_map',None)))
+                    ugv=dict(state=self.hw.ugv_state, pose=self.hw.ugv_pose, mapId=getattr(self.hw,'ugv_map',None),
+                             floorId=getattr(self.hw,'ugv_floor',None)))
 
     def phase(self, phase, message):
         self.active.update(phase=phase, message=message)
@@ -81,7 +82,8 @@ class Session:
         self.folder.mkdir(parents=True)
         self.task = task
         self.progress = 0
-        self.active = dict(id=key, taskId=task['id'], mapKey=task['mapKey'], outDir=str(self.folder),
+        self.active = dict(id=key, taskId=task['id'], siteId=task.get('siteId'),
+                           siteSignature=task.get('siteSignature'), revision=task['revision'], mapKey=task['mapKey'], outDir=str(self.folder),
                            bagPrefix=task['id'], expectUgvBag=False, state='preparing', canCancel=True,
                            canStop=False, logs=[], checks={})
         self.flight = dict(test=task['id'], thresholds_sha256=DIGEST, site_id=task.get('siteId'), site_signature=task.get('siteSignature'),
@@ -109,9 +111,9 @@ class Session:
         if verb == 'winch':
             return self.winch(body)
         task = validate(self.data, verb, body)
-        if task and task.get('automatic'):
+        if task and task.get('siteId'):
             current = catalog(site_id=self.data['siteId'])
-            if validate(current,verb,body) != task:
+            if current['site']['revision'] != self.data['site']['revision'] or validate(current,verb,body) != task:
                 raise ValueError('任务或场地已变化，需重新准备')
         key = body['id']
         if verb == 'down':
@@ -306,7 +308,7 @@ class Handler(socketserver.StreamRequestHandler):
         self.wfile.write(json.dumps(reply, allow_nan=False).encode()+b'\n')
 
 
-def run(profile, session, events):
+def run(profile, session, events, request):
     events.report('phase', '正在连接 ROS，加载底座配置')
     import rospy
     from console_hardware import Hardware
@@ -318,7 +320,10 @@ def run(profile, session, events):
     app = Session(hw, profile, session)
     rospy.set_param('~anchor_mode', profile)
     try:
-        hw.start(app.data, events.report)
+        validate(app.data, 'up', request)
+        if request['profile'] != profile:
+            raise ValueError('底座类型已变化')
+        hw.start(app.data, events.report, request.get('observedMap'), request.get('switchMap', False))
     except BaseException as exc:
         events.report('error', '启动失败，等待地面确认并收尾 · ' + str(exc))
         from tools.uav.missions import base_session
@@ -367,9 +372,9 @@ if __name__ == '__main__':
             base_lease = Path('/tmp/orange-uav-base-%d.lock' % os.getuid()).open('a')
             fcntl.flock(base_lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            profile, session = sys.argv[1:]
+            profile, session, payload = sys.argv[1:]
             with BaseEvents(STATE, session, profile, LIMITS['warnings']['print_interval_s']) as events:
-                run(profile, session, events)
+                run(profile, session, events, json.loads(payload))
         except Exception as error:
             write(STATE/'last', '启动失败 · '+str(error))
             raise

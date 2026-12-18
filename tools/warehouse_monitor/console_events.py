@@ -54,8 +54,9 @@ class BaseEvents:
 
     def __init__(self, folder, session, profile, interval):
         self.folder, self.interval = folder, interval
-        self.view = dict(session=session, profile=profile)
-        self.rows = deque(terminal(folder, session).get('logs', []), maxlen=100)
+        prior = terminal(folder, session)
+        self.view = dict(session=session, profile=profile, binding=prior.get("binding", {}))
+        self.rows = deque(prior.get('logs', []), maxlen=100)
         self.pending = SimpleQueue()
         self.done = threading.Event()
         self.thread = threading.Thread(target=self.follow, daemon=True)

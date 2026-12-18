@@ -18,6 +18,23 @@
           <span id="stack-job-badge" class="pill" data-level="">底座空闲</span>
         </div>
 
+        <section class="profile-box site-box" aria-label="运行场地">
+          <div class="profile-row">
+            <label for="site-select">运行场地</label>
+            <select id="site-select"></select>
+          </div>
+          <dl id="site-details">
+            <dt>机图</dt><dd id="site-map"></dd>
+            <dt>车图</dt><dd id="site-ugv"></dd>
+            <dt>配对</dt><dd id="site-pair"></dd>
+            <dt>实车</dt><dd id="site-actual"></dd>
+          </dl>
+          <div class="profile-actions">
+            <span id="site-status" role="status" class="pill"></span>
+            <button id="site-view" type="button" class="quick-btn">查看地图</button>
+            <button id="site-preview" type="button" class="quick-btn">预览路线</button>
+          </div>
+        </section>
         <div class="profile-box">
           <div class="profile-row">
             <label for="profile-select" class="sr-only">底座类型</label>

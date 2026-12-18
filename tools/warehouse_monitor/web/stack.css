@@ -525,3 +525,10 @@
 #mission-auto-dialog #track-canvas { max-width:100%; }
 #mission-confirm-safety { color:var(--amber); line-height:1.65; }
 #stack-console .mission-actions { flex-wrap:wrap; }
+
+.site-box .profile-row label { font-weight: 600; font-size: 14px; }
+#site-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; font-size: 13px; margin: 0; }
+#site-details dt { color: var(--muted); }
+#site-details dd { margin: 0; overflow-wrap: anywhere; }
+#site-details #site-map, #site-ugv, #site-actual { font-family: var(--mono); }
+#site-status { white-space: normal; overflow-wrap: anywhere; margin-right: auto; }

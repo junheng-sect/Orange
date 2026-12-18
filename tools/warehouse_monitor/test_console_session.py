@@ -108,6 +108,8 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(set(TASKS), {'uav_test7','uav_manual_fixed','uav_manual_ugv'})
         self.assertEqual([t['id'] for t in catalog(site_id='outdoor')['tasks']], ['uav_manual_fixed'])
         body = dict(protocol=PROTOCOL, session=self.app.session, id=uuid.uuid4().hex, profile='ugv',
+                    observedMap=dict(mapId=data["site"]["ugvMapId"], floorId=data["site"]["floorId"], generation=1),
+                    switchMap=False, siteRevision=data["site"]["revision"],
                     confirmed=True, siteId=data['siteId'],siteSignature=data['siteSignature'])
         validate(data,'up',body)
         with self.assertRaises(ValueError):
@@ -200,8 +202,9 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(self.sim.starts)
 
     def test_lost_receipt_not_retried(self):
-        d = Dispatch(catalog(),self.root,'mock',[],Event(),'~/catkin_ws')
-        d.board, d.received = self.app.status(),time.monotonic()
+        d = Dispatch(self.root,'mock',[],Event(),'~/catkin_ws')
+        self.app = cs.Session(self.sim, 'fixed', uuid.uuid4().hex)
+        d.board, d.received = self.app.status(), time.monotonic()
         b = self.body('uav_manual_fixed')
         with patch('console_dispatch.subprocess.run', side_effect=OSError()) as send:
             with self.assertRaises(TaskConflict):

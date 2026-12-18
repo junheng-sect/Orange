@@ -102,3 +102,9 @@
 #viewport[data-picking=true] canvas { cursor: crosshair; }
 .legend .preview-key i { color: #8ee1ad; }
 .waypoint-label { color: #bdf3cc; background: #10231ee8; border-radius: 4px; padding: 3px 6px; font-size: 12px; white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+
+#site-follow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; color: var(--muted); }
+#running-site { color: var(--cyan); overflow-wrap: anywhere; }
+#site-follow label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+#follow-site { margin: 0; accent-color: var(--cyan); }
+#return-site { font-size: 12px; padding: 3px 8px; }

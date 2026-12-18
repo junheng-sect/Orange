@@ -390,6 +390,7 @@ async function embeddedPage(t, track) {
     window.showUgv = value => { host.hidden = !value; ui.setVisible(value); };
     window.stopUgv = ui.stop;
     window.setLocked = ui.setLocked;
+    window.setMapLocked = ui.setMapLocked;
     ui.setLocked(false);
   });
   await page.waitForFunction(() => window.ugvStatus?.points.length === 1);
@@ -427,6 +428,22 @@ test('联合控制台共用 M65 连接，隐藏 2D 时只收轻量状态，首�
   assert.deepEqual(result, [1, false, false, 1, false]);
   assert.equal(await page.evaluate(() => stopUgv()), true);
   await page.waitForFunction(() => ugv.log.filter(m => m.topic === '/navi_stop' && m.msg?.data === 5).length === 3);
+});
+
+test('车载底座单独限制切图，绕过按钮仍不发请求，急停保留', async t => {
+  const page = await embeddedPage(t);
+  await page.evaluate(() => { showUgv(true); ugv.emit('/raw_odom', ugv.stopped); });
+  await page.waitForFunction(() => ugv.gridColor === 245);
+  await selectMap(page);
+  await page.waitForSelector('#map-switch:enabled');
+  await page.evaluate(() => setMapLocked(true));
+  assert.ok(await page.isDisabled('#map-switch'));
+  await page.evaluate(() => document.querySelector('#ugv-view').shadowRoot.getElementById('map-switch').onclick());
+  assert.equal(await switchCount(page),0);
+  assert.ok(await page.isEnabled('#b-stop'));
+  assert.equal(await page.evaluate(() => stopUgv()), true);
+  await page.evaluate(() => { setMapLocked(false); ugv.emit('/raw_odom', ugv.stopped); });
+  await page.waitForSelector('#map-switch:enabled');
 });
 
 test('联合控制台离开小车页或失焦即释放摇杆，切图核对留到完成', async t => {

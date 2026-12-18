@@ -47,7 +47,7 @@ class TerminalTests(unittest.TestCase):
                 time.sleep(.02)
             starting = rpc.rpc('status', {})
             self.assertEqual(starting['logs'][-1]['text'], '等待定位')
-            dispatch = Dispatch({}, self.root, 'unused', [], Event(), '~')
+            dispatch = Dispatch(self.root, 'unused', [], Event(), '~')
             dispatch.board, dispatch.received = starting, time.monotonic()
             snapshot = dispatch.stack.snapshot()
             self.assertEqual(snapshot['readyProfiles'], [])
@@ -142,7 +142,7 @@ class TerminalTests(unittest.TestCase):
 
     def test_poll_during_start_and_stop(self):
         for state in ('starting', 'stopping', 'ready'):
-            d = Dispatch({}, self.root, 'unused', [], Event(), '~')
+            d = Dispatch(self.root, 'unused', [], Event(), '~')
             d.board, d.viewed = dict(state=state), time.monotonic()
             with patch.object(d, 'update') as update, patch.object(d.wake, 'wait', side_effect=lambda _: d.stopped.set()) as wait:
                 d.run()

@@ -36,6 +36,25 @@ function notify(text) {
   noticeTimer = setTimeout(() => { el("ugv-message").textContent = ""; }, 5000);
 }
 
+function canSwitchMap(status) {
+  return snapshot?.task?.online && snapshot.task.board?.session === status?.session &&
+    !snapshot.task.request && status?.online && status.state === "stopped" && !status.profile && !status.pending &&
+    !status.active && performance.now() < status.expires;
+}
+
+async function checkMapSwitch() {
+  const status = snapshot?.stack;
+  if (!canSwitchMap(status)) return false;
+  try {
+    const sent = performance.now();
+    const response = await fetch("/api/stack", {cache:"no-store"});
+    if (!response.ok) return false;
+    const current = await response.json();
+    current.expires = sent + current.freshMs;
+    return current.session === status.session && canSwitchMap(current) && canSwitchMap(snapshot?.stack);
+  } catch { return false; }
+}
+
 async function connectDevices() {
   if (devices || !desktop) return;
   devices = true;
@@ -49,7 +68,7 @@ async function connectDevices() {
     const override = new URLSearchParams(location.search).get("ws");
     if (override && !config.ugvWsUrls.includes(override)) throw Error("所选车端地址未配置");
     const urls = override ? [override] : config.ugvWsUrls;
-    ugvUI = window.mountUgv(el("ugv-view"), urls, updateUgv);
+    ugvUI = window.mountUgv(el("ugv-view"), urls, updateUgv, checkMapSwitch);
     ugvUI.setVisible(path === "/ugv");
     updateWinch();
     el("ugv-startup").hidden = true;
@@ -65,7 +84,7 @@ async function connectDevices() {
 function updateDevices({stack: status, task, catalog, summary, checks, canCancel, canStop}) {
   snapshot = {stack: status, task, catalog};
   const ready = status?.online && status.readyProfiles?.length;
-  const active = status?.online && Object.values(status.modules || {}).some(m => m.state !== "STOPPED");
+  const active = status?.online && status.state !== "stopped";
   const up = status?.online || task?.online;
   chip("board-chip", online ? (up ? "板端在线" : "板端离线") : "离线预览", online ? Boolean(up) : null);
   chip("base-chip", ready ? "底座就绪" : active ? "底座未就绪" : status?.online ? "底座停用" : "底座未知",
@@ -81,7 +100,7 @@ function updateDevices({stack: status, task, catalog, summary, checks, canCancel
   }
   el("trip-cancel").hidden = !canCancel;
   el("trip-stop").hidden = !canStop;
-  scene?.setTask(task, catalog);
+  scene?.setTask(task, catalog, status);
   updateWinch();
 }
 
@@ -90,6 +109,10 @@ function updateWinch() {
   const current = path === "/" ? lastTelemetry?.winch : status?.stackHealth?.winch;
   el("auto-warning").hidden = !current?.enabled;
   window.consoleWinch?.telemetry(current, status);
+  ugvUI?.setMapLocked?.(!canSwitchMap(status));
+  const data = snapshot?.catalog;
+  const consistent = !status?.profile || (status.profile === "ugv" && status.siteRevision === data?.site?.revision);
+  ugvUI?.setSiteTrack?.(consistent ? data?.tasks?.find(t => t.ugvTrack)?.ugvTrack ?? null : null);
   ugvUI?.setLocked?.(!status?.online || !!status.active || !!snapshot?.task?.board?.active ||
     status.state === "starting" || status.state === "stopping" ||
     (!status.profile && !!status.stackHealth?.uav) || (status.profile && !status.driveAllowed));
@@ -159,7 +182,7 @@ function route() {
     });
     if (config) scene.setConfig(config);
     if (ugv) scene.setUgv(ugv);
-    if (snapshot) scene.setTask(snapshot.task, snapshot.catalog);
+    if (snapshot) scene.setTask(snapshot.task, snapshot.catalog, snapshot.stack);
   }
   scene?.setVisible(path === "/");
   if (path === "/") {

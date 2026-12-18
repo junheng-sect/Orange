@@ -1,5 +1,10 @@
 <section class="scene" aria-label="三维点云">
   <div class="scene-bar">
+    <div id="site-follow" hidden>
+      <span id="running-site">运行场地 · 未启动</span>
+      <label><input type="checkbox" id="follow-site" checked>跟随运行场地</label>
+      <button type="button" id="return-site" hidden>返回运行地图</button>
+    </div>
     <label class="map-select">显示地图
       <select id="display-map" disabled><option value="">读取本机地图…</option></select>
     </label>

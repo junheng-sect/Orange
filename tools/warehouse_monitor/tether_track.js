@@ -1,6 +1,6 @@
 function ugvPose(track, ugv) {
   const pose = ugv?.pose;
-  return ugv?.online !== false && ugv?.mapId === track.map_id && Array.isArray(pose) && pose.length === 3
+  return ugv?.online !== false && ugv?.mapId === track.map_id && ugv.floorId === track.floor_id && Array.isArray(pose) && pose.length === 3
     && pose.every(Number.isFinite) ? pose : null;
 }
 

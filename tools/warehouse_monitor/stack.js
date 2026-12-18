@@ -23,7 +23,9 @@ async function request(path, body) {
 
 export function createStack({onUpdate, onPreview}) {
   let catalog, stack = {}, task = {}, busy = false, timer, version = 0, page = 0;
-  let requested, stale = false, confirmation;
+  let requested, stale = false, confirmation, index, loaded, chosen;
+  const sites = $("site-select");
+  const protocol = document.documentElement.dataset.protocol;
   const profile = $("profile-select"), choice = $("mission-choice");
   const selected = () => catalog?.tasks.find(t => t.id === choice.value);
   const active = () => task.board?.active;
@@ -70,17 +72,76 @@ export function createStack({onUpdate, onPreview}) {
     }
     if (!items.length) table.insertRow().insertCell().textContent = "尚无派发记录";
   }
+  function paintSite(live) {
+    const site = catalog.site, mobile = !!site?.ugvMapId;
+    const actual = live && stack.actualMap;
+    const mismatch = mobile && actual && (actual.mapId !== site.ugvMapId || actual.floorId !== site.floorId);
+    const conflict = stack.profile === "ugv" && (!site || stack.siteSignature !== site.siteSignature ||
+      stack.siteRevision !== site.revision);
+    const locked = busy || !!stack.profile || !!active() || stack.pending ||
+      (stack.enabled && (!live || stack.state !== "stopped"));
+    sites.disabled = !!locked;
+    put("site-map", site && site.mapId+(stack.actualUavMap && stack.actualUavMap !== site.mapId ?
+      " · 实际 "+stack.actualUavMap : ""));
+    put("site-ugv", mobile ? site.ugvMapId+" / 楼层 "+site.floorId : "无");
+    put("site-pair", mobile ? "已配置联合标定 · "+(site.trackPoints ? "test7 · "+site.trackPoints+" 点" : "无巡检路线")
+      : site ? "仅无人机定位预览" : "不可用");
+    $("site-pair").title = site?.calibration || "";
+    put("site-actual", actual ? actual.mapId+" / 楼层 "+actual.floorId : "等待车桥回读");
+    const status = $("site-status");
+    const message = catalog.siteError || (conflict ? "运行场地与本机版本不符" :
+      !site?.cacheOk ? "机图缓存缺失或版本不符" :
+      !mobile ? "机图缓存匹配" : !actual ? "机图匹配 · 车图待确认" :
+      mismatch ? (stack.mapSwitch === "switching" ? "正在切换车图" : "车图或楼层不匹配") : "机图缓存及车图匹配");
+    put("site-status", message);
+    status.dataset.level = conflict || catalog.siteError ? "bad" :
+      !site?.cacheOk || (mobile && (!actual || mismatch)) ? "warn" : "ok";
+    $("site-view").disabled = !site?.cacheOk || conflict;
+    $("site-preview").hidden = !site?.trackPoints;
+    $("site-preview").disabled = $("site-view").disabled;
+    const needsSwitch = !!mismatch && profile.value === "ugv";
+    put("btn-profile-up", needsSwitch ? "切换车图并启动底座" : "启动底座");
+    return {conflict, canStart:profile.value === "fixed" || (mobile && actual && site.cacheOk && !conflict)};
+  }
+
+  function installCatalog(data, key, id) {
+    if (data.protocol !== protocol) throw Error("请刷新新版主站");
+    if (dialog.open) dialog.close("cancel");
+    confirmation = null;
+    stale = false;
+    const previous = catalog?.siteId === data.siteId ? choice.value : null;
+    catalog = data;
+    loaded = key;
+    sites.value = id;
+    profile.replaceChildren();
+    choice.replaceChildren();
+    for (const [name,label] of Object.entries(stack.profiles)) {
+      if (name === stack.profile || data.tasks.some(t => t.attachProfile === name)) profile.add(new Option(label,name));
+    }
+    for (const t of data.tasks) choice.add(new Option(t.label+" · "+t.title,t.id));
+    if (previous && data.tasks.some(t => t.id === previous)) choice.value = previous;
+    else if (data.tasks.length) choice.value = (data.tasks.find(t =>
+      t.attachProfile === (stack.profile || profile.value)) || data.tasks[0]).id;
+    $("stack-startup").hidden = true;
+    $("stack-console").hidden = false;
+    error("");
+    if (requested) select(requested);
+    requested = null;
+  }
+
   function paint() {
     if (!catalog) return;
     const a = active(), live = online(), health = live ? stack.stackHealth || {} : {};
     const recent = task.board?.recent || [];
     const current = a || recent[0];
-    if (a) choice.value = a.taskId;
+    if (a && catalog.tasks.some(t => t.id === a.taskId)) choice.value = a.taskId;
     if (stack.profile) profile.value = stack.profile;
     const t = selected();
     if (!t) return;
-    const ready = live && stack.readyProfiles?.includes(t.attachProfile) && !stale;
-    const idle = live && stack.canOperate && !busy && !a;
+    const {conflict,canStart} = paintSite(live);
+    const ready = live && stack.readyProfiles?.includes(t.attachProfile) && !stale && !conflict &&
+      (t.attachProfile === "fixed" || catalog.site?.cacheOk);
+    const idle = live && stack.canOperate && !busy && !a && !stack.pending;
     const canStop = !!(live && a?.canStop && !busy);
     const canCancel = !!(live && a?.canCancel && !busy);
     const ugv = task.board?.ugv;
@@ -113,15 +174,16 @@ export function createStack({onUpdate, onPreview}) {
     choice.disabled = !!a || busy;
     put("stack-job-badge",live ? "板端在线" : "仅预览");
     put("profile-state-badge",baseStates[stack.state] || "等待");
-    put("profile-desc",profile.value === "fixed" ? "FAST-LIO · 录包 · 固定锚点自动收线" :
+    put("profile-desc",profile.value === "fixed" ? "无需场地地图 · FAST-LIO · 录包 · 固定锚点自动收线" :
       "定位融合 · 重定位 · 车桥 · UGV · 录包 · 移动锚点自动收线");
-    $("btn-profile-up").disabled = !idle || stack.state !== "stopped";
+    $("btn-profile-up").disabled = !idle || !canStart || stack.state !== "stopped";
     $("btn-profile-down").disabled = !idle || !stack.profile;
     $("btn-mission-prepare").disabled = !idle || !ready;
     $("btn-mission-dispatch").disabled = !ready || a?.state !== "prepared" || busy;
     $("btn-mission-cancel").hidden = !canCancel;
     $("btn-mission-stop").hidden = !canStop;
     $("mission-preview").hidden = !t.points.length;
+    $("mission-preview").disabled = conflict || !catalog.site?.cacheOk;
     const waiting = a?.phase === "WAIT_ARM";
     const homeWait = waiting && !!t.returnBeforeArm;
     const prompt = waiting && live && task.board.armPrompt;
@@ -136,8 +198,9 @@ export function createStack({onUpdate, onPreview}) {
       stack.profile ? stack.message : "先启动"+need+"底座，再准备本趟") : stack.error || "离线预览 · 不能派发";
     put("base-gate-text",a ? summary : hint);
     $("btn-select-profile").hidden = !!stack.profile || t.attachProfile === profile.value;
-    $("stack-alert").hidden = !live || !stack.message || !!stack.profile || stack.message === "底座未启动";
-    put("stack-alert",stack.message);
+    const alert = live ? (!stack.profile && stack.message !== "底座未启动" ? stack.message : "") : stack.error;
+    $("stack-alert").hidden = !alert;
+    put("stack-alert",alert);
     put("mission-phase",a ? phases[a.state] : "待命");
     put("mission-brief",t.route);
     const params = t.automatic ? `相对起飞 ${t.height.toFixed(2)} m · 悬停 ${t.hover} s · 慢降 ${t.landVel.toFixed(2)} m/s`
@@ -165,17 +228,16 @@ export function createStack({onUpdate, onPreview}) {
     const entries = lines => (lines || []).map(text => typeof text === "string" ? {text} : text);
     baseLog.render(entries(stack.logs),"等待启动底座");
     missionLog.render(entries(current?.logs),"等待本趟任务");
-    paintTrackMap(t.ugvTrack, live ? ugv : null);
+    paintTrackMap(conflict ? null : t.ugvTrack, live ? ugv : null);
     onUpdate({task, stack, catalog, summary, checks, canCancel, canStop});
   }
   function select(id) {
-    requested = id;
-    if (!catalog) return;
+    if (!catalog) { requested = id; return; }
     if (active()) { pane("mission"); return; }
     const t = catalog.tasks.find(t => t.id === id);
     stale = !t;
     error(stale ? "旧任务已停用，请重新选择任务。" : catalog.siteError || "");
-    if (t) choice.value = id;
+    if (t) { choice.value = id; if (!stack.profile) profile.value = t.attachProfile; }
     if (t) pane("mission");
     paint();
   }
@@ -187,6 +249,12 @@ export function createStack({onUpdate, onPreview}) {
       const [s,r] = await Promise.all([request("/api/stack"), request("/task")]);
       if (n !== version) return;
       stack = s;
+      if (s.online && Number.isFinite(s.freshMs)) {
+        s.expires = sent + s.freshMs;
+        setTimeout(() => {
+          if (stack === s) { s.online = false; paint(); }
+        }, Math.max(0, s.expires - performance.now()));
+      }
       task = r;
       if (r.board?.armPrompt) {
         const remaining = Math.max(0,r.board.armFreshMs - (performance.now()-sent));
@@ -195,19 +263,36 @@ export function createStack({onUpdate, onPreview}) {
           if (task === r) { r.board.armPrompt = false; paint(); }
         },remaining);
       }
-      if (!catalog) {
-        catalog = await request("/tasks");
-        if (catalog.protocol !== "orange-console-2") throw Error("请刷新新版主站");
-        for (const [key,label] of Object.entries(s.profiles)) profile.add(new Option(label,key));
-        for (const t of catalog.tasks) choice.add(new Option(t.label+" · "+t.title,t.id));
-        $("stack-startup").hidden = true;
-        $("stack-console").hidden = false;
-        if (requested) select(requested);
+      if (!index) {
+        const result = await request("/api/sites");
+        if (n !== version) return;
+        if (result.protocol !== protocol) throw Error("控制台版本已变更，请刷新");
+        index = result;
+        const saved = sessionStorage.getItem("orange-site");
+        chosen = index.sites.some(site => site.siteId === saved) ? saved : index.defaultSite;
+        for (const row of index.sites) {
+          const label = row.title === row.siteId ? row.title : row.title+" · "+row.siteId;
+          sites.add(new Option(label+(row.error ? "（不可用）" : ""),row.siteId));
+        }
+      }
+      const id = s.profile === "ugv" && s.siteId || chosen;
+      const key = JSON.stringify([id,s.session,s.profile,s.siteRevision]);
+      if (key !== loaded) {
+        if (!Array.from(sites.options).some(o => o.value === id)) sites.add(new Option(id+"（板端）",id));
+        let data;
+        try { data = await request("/tasks?siteId="+encodeURIComponent(id)); }
+        catch (e) {
+          data = await request("/tasks?fixedOnly=1");
+          data.siteError = e.message;
+        }
+        if (n !== version) return;
+        installCatalog(data,key,id);
       }
       paint();
     } catch(e) {
       if (n !== version) return;
       stack.online = task.online = false;
+      stack.error = e.message;
       put("stack-startup-detail",e.message);
       paint();
     } finally {
@@ -225,10 +310,37 @@ export function createStack({onUpdate, onPreview}) {
     catch(e) { error(e.message); }
     finally { await poll(); busy = false; paint(); }
   }
-  for (const verb of ["up","down"]) $("btn-profile-"+verb).onclick = () => {
-    if (confirm(verb === "up" ? "启动"+stack.profiles[profile.value]+"底座？检查通过后会自动收线，请保持着地上锁并确认设备周围净空。" :
-      "确认已着地上锁、停车、关包，停止当前底座？"))
-      post("/api/stack/"+verb,{id:token(),profile:profile.value,confirmed:true,...(verb==="up" && profile.value==="ugv" ? {siteId:catalog.siteId,siteSignature:catalog.siteSignature} : {})});
+  sites.onchange = async () => {
+    if (sites.disabled) return;
+    chosen = sites.value;
+    sessionStorage.setItem("orange-site", chosen);
+    busy = true;
+    paint();
+    await poll();
+    busy = false;
+    paint();
+  };
+  $("site-view").onclick = () => onPreview(null,catalog.site.mapKey);
+  $("site-preview").onclick = () => onPreview(catalog.tasks.find(t => t.ugvTrack),catalog.site.mapKey);
+  $("btn-profile-up").onclick = () => {
+    const fields = {id:token(),profile:profile.value,confirmed:true};
+    let message = "启动"+stack.profiles[profile.value]+"底座？";
+    if (profile.value === "ugv") {
+      const site = catalog.site, observedMap = stack.actualMap;
+      if (!observedMap || !site?.ugvMapId || !site.cacheOk) return;
+      const switchMap = observedMap.mapId !== site.ugvMapId || observedMap.floorId !== site.floorId;
+      Object.assign(fields,{siteId:site.siteId,siteSignature:site.siteSignature,siteRevision:site.revision,
+        switchMap,observedMap});
+      message = (switchMap ? "切换车图并启动车载底座？" : message)+"\n场地 "+site.title+" · "+site.siteId+
+        "\n机图 "+site.mapId+"\n当前车图 "+observedMap.mapId+" / 楼层 "+observedMap.floorId+
+        "\n目标车图 "+site.ugvMapId+" / 楼层 "+site.floorId+"\n";
+    }
+    if (confirm(message+"检查通过后会自动收线，请保持着地上锁并确认设备周围净空。"))
+      post("/api/stack/up",fields);
+  };
+  $("btn-profile-down").onclick = () => {
+    if (confirm("确认已着地上锁、停车、关包，停止当前底座？"))
+      post("/api/stack/down",{id:token(),profile:stack.profile,confirmed:true});
   };
   const fields = (t,id) => ({id, taskId:t.id, mapKey:t.mapKey, revision:t.revision, confirmed:true});
   $("btn-mission-prepare").onclick = () => post("/task/prepare",fields(selected(),token()));
@@ -260,7 +372,13 @@ export function createStack({onUpdate, onPreview}) {
   $("btn-mission-cancel").onclick = () => control("cancel");
   $("mission-preview").onclick = () => onPreview(selected(), selected().mapKey);
   choice.onchange = () => select(choice.value);
-  profile.onchange = paint;
+  profile.onchange = () => {
+    if (selected()?.attachProfile !== profile.value) {
+      choice.value = catalog.tasks.find(t => t.attachProfile === profile.value).id;
+      stale = false;
+    }
+    paint();
+  };
   $("btn-select-profile").onclick = () => { profile.value = selected().attachProfile; pane("base"); paint(); };
   $("history-prev").onclick = () => { page--; paint(); };
   $("history-next").onclick = () => { page++; paint(); };

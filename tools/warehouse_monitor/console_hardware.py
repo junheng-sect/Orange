@@ -50,7 +50,7 @@ class Hardware:
         self.record = {}
         self.trip_directory = None
         self.out = None
-        self.ugv_pose = self.ugv_state = self.ugv_map = None
+        self.ugv_pose = self.ugv_state = self.ugv_map = self.ugv_floor = None
         for key, typ in (('/uav/state', String), ('/uav/ready', Bool), ('/uav/_ego/status', String), ('/fastlio/odom_world', Odometry)):
             self.inputs.ttl[key] = FRESH
             self.inputs.subs.append(rospy.Subscriber(key, typ, self.receive, key, queue_size=1))
@@ -75,14 +75,14 @@ class Hardware:
         except ValueError:
             self.record.pop(key, None)
 
-    def start(self, data, report):
+    def start(self, data, report, observed=None, switch=False):
         if not self.fixed:
             report('phase', '正在核对场地地图指纹')
             info = data['maps'][base.mapping.name]
             if fingerprint(base.mapping/'map_world.pcd') != info['sha256']:
                 raise ValueError('场地地图指纹不一致')
             report('ok', '场地地图指纹一致')
-        self.mode = base.start(self.fixed, report)
+        self.mode = base.start(self.fixed, report, observed=observed, auto_set_map=switch)
 
     def module_states(self):
         """仅取已订阅的反馈，不运行飞行门禁或改变停车计时。"""
@@ -140,13 +140,13 @@ class Hardware:
         if self.fixed:
             return True
         from ugv_bridge.ros_client import xyyaw
-        self.ugv_map = self.ugv_pose = self.ugv_state = None
+        self.ugv_map = self.ugv_floor = self.ugv_pose = self.ugv_state = None
         try:
             status = self.inputs.get('/ugv/status')
             if self.ugv_gen != status.connection_gen:
                 self.rest_since = None
                 self.ugv_gen = status.connection_gen
-            self.ugv_map = status.map_id
+            self.ugv_map, self.ugv_floor = status.map_id, status.floor_id
             self.ugv_state = self.inputs.get('/ugv/state').data
             self.ugv_pose = xyyaw(self.inputs.get('/ugv/pose'))
             v = self.inputs.get('/ugv/odom').twist.twist

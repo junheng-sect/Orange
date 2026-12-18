@@ -1,16 +1,17 @@
 """Shared desktop / board contract. No ROS import or device access."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 
 import yaml
 from tether_tracks import load_site
-from map_manager.validator import digest
+from map_manager.validator import digest, read
 
 ROOT = Path(__file__).resolve().parents[2]
 REMOTE = "tools/warehouse_monitor/console_rpc.py"
-PROTOCOL = "orange-console-2"
+PROTOCOL = "orange-console-3"
 ID = re.compile(r"[0-9a-f]{32}")
 PROFILES = {"ugv": "车载系留", "fixed": "固定系留"}
 TASKS = {
@@ -22,21 +23,61 @@ SCAN = {"uav_test7"}
 HOME = {"uav_test7"}
 
 
-def catalog(root=None, cache=None, *, site_id=None, fixed_only=False):
+SITE_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError, yaml.YAMLError)
+
+
+def site_error(exc):
+    if isinstance(exc, yaml.YAMLError):
+        return "场地 YAML 格式错误"
+    if isinstance(exc, OSError):
+        return "无法读取场地文件 " + Path(exc.filename or "").name
+    if isinstance(exc, KeyError):
+        return "场地配置或地图索引缺少 " + str(exc)
+    return str(exc)
+
+
+def cache_matches(cache, version):
+    if cache is None:
+        return False
+    path = cache / "display" / (version["key"] + ".bin")
     try:
-        site = None if fixed_only else load_site(site_id, ROOT)
-    except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
-        if site_id or fixed_only:
-            raise
-        data = catalog(fixed_only=True)
-        data['siteError'] = str(exc)
-        return data
+        return path.is_file() and read(path.with_suffix(".json")).get("sha256") == version["sha256"]
+    except SITE_ERRORS:
+        return False
+
+
+def catalog(root=ROOT, cache=None, *, site_id=None, fixed_only=False):
+    """显式指定场地时禁止降级。无默认场地也能使用固定系留。"""
+    try:
+        return _catalog(root, cache, None if fixed_only else load_site(site_id, root, validate_routes=False))
+    except SITE_ERRORS as exc:
+        if site_id is not None or fixed_only:
+            raise ValueError(site_error(exc)) from exc
+        return dict(_catalog(root, cache, None), siteError=site_error(exc))
+
+
+def map_version(root, site):
+    name = site.uav['map_id']
+    version = read(root / "tools/warehouse_monitor/tasks.json")["maps"][name]
+    if (site.uav["map_sha256"] != version["sha256"] or
+            not re.fullmatch(re.escape(name) + r"-\d{1,24}-\d{1,15}", version["key"])):
+        raise ValueError("任务与地图版本或指纹不一致")
+    return version
+
+
+def _catalog(root, cache, site):
     name = site.uav['map_id'] if site else None
     version = None
+    info = None
     if site:
-        version = json.loads((ROOT / "tools/warehouse_monitor/tasks.json").read_text())["maps"][name]
-        if site.uav["map_sha256"] != version["sha256"]:
-            raise ValueError("任务与地图指纹不一致")
+        version = map_version(root, site)
+        title = read(root / "config/sites" / (site.site_id + ".yaml")).get("title") or site.site_id
+        info = dict(siteId=site.site_id, title=str(title), siteSignature=site.signature,
+                    mapId=name, mapKey=version["key"], mapSha256=version["sha256"],
+                    ugvMapId=site.ugv["map_id"] if site.ugv else None,
+                    floorId=site.ugv["floor_id"] if site.ugv else None,
+                    calibration=site.calibration_sha256 if site.ugv else None,
+                    cacheOk=None if cache is None else cache_matches(cache, version))
     tasks = []
     for key, (label, title, text, script) in TASKS.items():
         fixed = key == "uav_manual_fixed"
@@ -66,8 +107,44 @@ def catalog(root=None, cache=None, *, site_id=None, fixed_only=False):
                 task["stops"].append(dict(index=i, name=p["name"], seconds=3))
         task["revision"] = hashlib.sha256(json.dumps(task, sort_keys=True).encode()).hexdigest()
         tasks.append(task)
-    return dict(protocol=PROTOCOL, tasks=tasks, maps={name: version} if site else {},
+    if info:
+        info.update(taskIds=[t["id"] for t in tasks if t.get("siteId") == site.site_id],
+                    trackPoints=sum(len(t["ugvTrack"]["points"]) for t in tasks if t.get("ugvTrack")),
+                    revision=digest([site.signature, version, [t["revision"] for t in tasks]]))
+    return dict(protocol=PROTOCOL, tasks=tasks, site=info, maps={name: version} if site else {},
                 siteId=site.site_id if site else None, siteSignature=site.signature if site else None)
+
+
+def site_index(root=ROOT, cache=None):
+    default = os.getenv("ORANGE_SITE", "indoor_fly")
+    entries = []
+    for file in sorted((root / "config/sites").glob("*.yaml")):
+        try:
+            entries.append(catalog(root, cache, site_id=file.stem)["site"])
+        except ValueError as exc:
+            entries.append(dict(siteId=file.stem, title=file.stem, error=str(exc)))
+    if not any(row["siteId"] == default for row in entries):
+        entries.append(dict(siteId=default, title=default, error="默认场地未配置"))
+    return dict(protocol=PROTOCOL, defaultSite=default, sites=entries)
+
+
+def binding(data):
+    site = data["site"]
+    return dict(site=site, siteId=data["siteId"], siteSignature=data["siteSignature"],
+                siteRevision=site["revision"] if site else None)
+
+
+def validate_map_confirmation(site, body):
+    observed = body.get("observedMap")
+    if (not site or not site["ugvMapId"] or not isinstance(observed, dict)
+            or set(observed) != {"mapId", "floorId", "generation"}
+            or type(observed["generation"]) is not int or not 0 <= observed["generation"] < 2**32
+            or not all(isinstance(observed[k], str) and re.fullmatch("[1-9][0-9]*", observed[k])
+                       for k in ("mapId", "floorId"))):
+        raise ValueError("车图、楼层或车桥连接代次未确认")
+    mismatch = (observed["mapId"], observed["floorId"]) != (site["ugvMapId"], site["floorId"])
+    if body.get("switchMap") is not mismatch:
+        raise ValueError("请重新确认车图切换")
 
 
 def validate(data, verb, body):
@@ -78,9 +155,11 @@ def validate(data, verb, body):
         raise ValueError("无效请求或底座会话")
     if verb in ("up", "down"):
         if verb == "up" and body.get("profile") == "ugv":
-            common |= {"siteId","siteSignature"}
-            if not data.get("siteId") or any(body.get(k) != data[k] for k in ("siteId","siteSignature")):
+            common |= {"siteId","siteSignature","observedMap","switchMap","siteRevision"}
+            if (not data.get("siteId") or body.get("siteRevision") != data["site"]["revision"]
+                    or any(body.get(k) != data[k] for k in ("siteId","siteSignature"))):
                 raise ValueError("场地版本已变化")
+            validate_map_confirmation(data["site"], body)
         if set(body) != common | {"profile", "confirmed"} or body["confirmed"] is not True or not isinstance(body["profile"], str) or body["profile"] not in PROFILES:
             raise ValueError("请确认底座与收线方式")
     elif verb in ("prepare", "submit"):

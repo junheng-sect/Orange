@@ -41,7 +41,9 @@ def check_catalog():
     for name in ("mixed_map_rooms.json", "wall_profiles.json"):
         json.loads((ROOT.parent / "warehouse_common" / name).read_text())
     tether_config.load_site_calibrations(ROOT.parents[1])
-    return bool(desktop.catalog(ROOT)["tasks"])
+    entries = desktop.site_index()["sites"]
+    return (bool(entries) and all("error" not in row for row in entries)
+            and bool(desktop.catalog(fixed_only=True)["tasks"]))
 
 
 def check_config():

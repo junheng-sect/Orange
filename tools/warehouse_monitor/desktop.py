@@ -29,7 +29,7 @@ from scan_connection import ScanConnection
 from inspection import Conflict, Inspection
 from tether_config import TetherConfig, csp_connect_sources
 from console_dispatch import Dispatch, TaskConflict, TRACK_POLL_S, offline_snapshot
-from console_protocol import catalog
+from console_protocol import catalog, site_index
 import archive_service
 
 
@@ -181,7 +181,6 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
     tether = tether or TetherConfig(cache, temporary_path)
     archive = archive_service.for_console(dispatch) if upstream else None
     inspection = Inspection(cache, MAP_KEY, fingerprint, temporary_path)
-    tasks = dispatch.data if dispatch else catalog(ROOT, cache)
     health_lock = Lock()
     cached_health = {"at": 0.0, "data": None}
 
@@ -201,7 +200,9 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
         with health_lock:
             # Refresh before a cached response would expire between two polls.
             refresh = (cached_health["data"] is None or
-                       now - cached_health["at"] + TRACK_POLL_S + HEALTH_REQUEST_S >= HEALTH_CACHE_S)
+                       now - cached_health["at"] + TRACK_POLL_S + HEALTH_REQUEST_S >= HEALTH_CACHE_S
+                       or now - cached_health["at"] + TRACK_POLL_S >=
+                       (cached_health["data"] or {}).get("mapFreshFor", HEALTH_CACHE_S))
         if refresh and upstream is not None:
             if telemetry is not None:
                 telemetry.watch()
@@ -215,7 +216,9 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
             health = cached_health["data"]
             if age > 3.0 or health is None:
                 return None
-            return health
+        if health.get("actualMap") and health.get("mapFreshFor", 0) <= age:
+            return dict(health, actualMap=None)
+        return health
 
     if stack is not None and stack.health_provider is None:
         stack.health_provider = latest_stack_health
@@ -270,10 +273,19 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
                     if request.path in PAGES and upstream is None:
                         payload = payload.replace(b'data-mode="online"', b'data-mode="offline"', 1)
                     self.reply(payload, kind)
-                elif request.path == "/api/tether-test7":
-                    task_id = request.path.split("/")[-1].replace("-", "_")
-                    track = next((t.get("ugvTrack") for t in tasks["tasks"] if t["id"] == task_id.replace("tether_", "uav_")), None)
-                    self.json_reply(track, 200 if track else 404)
+                elif request.path == "/api/sites":
+                    self.json_reply(site_index(cache=cache))
+                elif request.path in ("/tasks", "/api/tether-test7"):
+                    ids = parse_qs(request.query, keep_blank_values=True).get("siteId", [None])
+                    if len(ids) != 1:
+                        raise ValueError("请指定一个场地")
+                    fixed = parse_qs(request.query).get("fixedOnly") == ["1"]
+                    tasks = catalog(cache=cache, site_id=ids[0], fixed_only=fixed)
+                    if request.path == "/tasks":
+                        self.json_reply(tasks)
+                    else:
+                        track = next((t.get("ugvTrack") for t in tasks["tasks"] if t["id"] == "uav_test7"), None)
+                        self.json_reply(track, 200 if track else 404)
                 elif request.path in UGV_ASSETS:
                     name = UGV_ASSETS[request.path]
                     kind = "text/css" if name.endswith(".css") else "text/javascript"
@@ -335,8 +347,6 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
                     self.reply(payload, "application/octet-stream")
                 elif request.path == "/maps":
                     self.json_reply(inspection.catalog())
-                elif request.path == "/tasks":
-                    self.json_reply(tasks)
                 elif request.path == "/task":
                     self.json_reply(dispatch.snapshot() if dispatch else {"enabled": False})
                 elif request.path == "/api/stack":
@@ -620,7 +630,7 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     upstream = None if args.offline else f"http://127.0.0.1:{args.tunnel_port}"
     telemetry = None if args.offline else Telemetry(args.host, args.tunnel_port, args.board_port, stopped, remote_root)
-    dispatch = None if args.offline else Dispatch(catalog(ROOT, args.cache), args.cache, args.host, SSH, stopped, remote_root)
+    dispatch = None if args.offline else Dispatch(args.cache, args.host, SSH, stopped, remote_root)
     stack = dispatch.stack if dispatch else None
     camera = None if args.offline else Camera(SSH, args.host, stopped, remote_root)
     scans = None if args.offline else ScanConnection(SSH, args.host)

@@ -1,8 +1,9 @@
 'use strict';
 
 // 独立页面和联合控制台共用同一套连接与控车逻辑。只在独立入口自动启动。
-window.mountUgv = function (host, urls, onState = () => {}) {
+window.mountUgv = function (host, urls, onState = () => {}, checkMapSwitch = null) {
 const embedded = host !== document;
+let mapLocked = !!checkMapSwitch;
 let locked = embedded, ugvState = null, ugvAt = -Infinity, ugvPoseAt = -Infinity;
 const ugvFresh = () => performance.now() - ugvAt < POSE_STALE_MS;
 const root = embedded ? host.attachShadow({ mode: 'open' }) : document;
@@ -105,6 +106,7 @@ const ros = new window.UgvRosbridge(urls, onConnState);
 const maps = window.UgvRosbridge.createMapControls({
   $, st, ros, navBusy, relocating, driving: () => Boolean(joyTimer), setChip, toast,
   clearMapContext, displayMap, loadPoints, applyLayerSubs,
+  mapLocked: () => locked || mapLocked, checkMapSwitch,
 });
 
 // 保留系留视图的角度、数据时效与定位约定。只共享轻量状态，不传入 2D 画布和占据栅格。
@@ -557,7 +559,7 @@ function draw() {
 
 // Read-only overlay, independent of goal selection and manufacturer navigation.
 const trackSpecs = { transfer: null };
-if (location.protocol !== 'file:') {
+if (!checkMapSwitch && location.protocol !== 'file:') {
   for (const [name, url] of [['transfer', '/api/tether-test7']]) {
     fetch(url).then(r => r.ok ? r.json() : null).then(track => {
       trackSpecs[name] = track;
@@ -1722,9 +1724,20 @@ function setLocked(value) {
     setPickMode(null);
   }
   locked = value;
+  maps.updateMapPanel();
   for (const b of $('ctl').querySelectorAll('button:not(#b-stop)')) b.disabled = locked || !ugv.online || maps.changing;
 }
-return { setVisible, stop: stopAll, release: joyRelease, setLocked };
+function setMapLocked(value) {
+  mapLocked = value;
+  maps.updateMapPanel();
+}
+function setSiteTrack(track) {
+  if (trackSpecs.transfer === track) return;
+  trackSpecs.transfer = track;
+  verifyTrackGrid();
+  redraw();
+}
+return { setVisible, stop: stopAll, release: joyRelease, setLocked, setMapLocked, setSiteTrack };
 };
 
 if (!document.getElementById('ugv-view')) {

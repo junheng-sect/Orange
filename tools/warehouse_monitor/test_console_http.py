@@ -25,7 +25,7 @@ class ConsoleHttp(unittest.TestCase):
             ctx.enter_context(patch.multiple(cs,STATE=cache,TRIPS=cache/'nav_test'))
             board = cs.Session(Simulator(),'ugv',uuid.uuid4().hex)
             board.tick()
-            dispatch = Dispatch(catalog(),cache,'unused',[],Event(),'~')
+            dispatch = Dispatch(cache,'unused',[],Event(),'~')
             def rpc(verb,body):
                 dispatch.board = board.command(verb,body)
                 dispatch.received = time.monotonic()
