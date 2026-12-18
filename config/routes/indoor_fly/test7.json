@@ -13,7 +13,7 @@
     0,
     30
   ],
-  "grid_source": "tether_test6.json",
+  "grid_source": "ugv_grid.json",
   "grid": {
     "width": 140,
     "height": 83,

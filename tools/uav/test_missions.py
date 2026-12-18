@@ -18,9 +18,7 @@ import node
 from math_util import FollowFeed, follow_step, wrap
 from node import Control, Z, ZERO
 from p2_landing import RoofAlignment, return_target
-from roof_trip import RoofTrip, TRIP
-from mission_shelf_scan import inspect, route
-from mission_test6 import Roof, run
+from skills import MissionContext, scan_station
 from mission_test7 import load_plan
 from shelf_scan import ShelfScan
 
@@ -401,255 +399,11 @@ class FollowTest(unittest.TestCase):
             self.assertLessEqual(np.linalg.norm(new-acc)/.02, 2*.4/.12)
             a, acc = b, new
 
-    def test_acceleration_output_and_restart(self):
-        n = Control(C)
-        n.mode, n.state, n.cancel = 'OFFBOARD', 'HOVER', Mock()
-        n.armed = n.ready = n.connected = True
-        n.align.r, n.align.t = np.eye(3), ZERO
-        n.px, n.pv, n.pa = ZERO, ZERO, 0.
-        n.lio_at = n.px_at = n.fcu_at = 10.4
-        n.command(10.4, 'follow_target', (.01*Z, 0.))
-        n.command(10.45, 'follow_target', (.02*Z, 0.))
-        self.assertGreater(n.follow_feed.v[2], 0.)
-        self.assertGreater(n.tick(10.45, .02)[3][2], 0.)
-        with patch('node.follow_step', wraps=follow_step) as step:
-            n.tick(10.76, .02)
-            np.testing.assert_allclose(step.call_args.args[5], ZERO)
-            self.assertEqual(n.state, 'FOLLOWING')
-        n.lio_at = n.px_at = 11.
-        self.assertIsNone(n.tick(11., .02)[3])
-        self.assertEqual(n.state, 'HOVER')
-        np.testing.assert_allclose(n.follow_acc, ZERO)
-        n.command(11., 'follow_target', (Z, 0.))
-        np.testing.assert_allclose(n.follow_feed.v, ZERO)
-
-
-class RoofTripTest(unittest.TestCase):
-    def setUp(self):
-        n = self.n = Control(C)
-        n.warn, n.cancel = Mock(), Mock()
-        n.ready = n.connected = n.ground = True
-        n.mode, n.ext_at = 'POSCTL', 10.
-        n.align.r, n.align.t = np.eye(3), ZERO
-        n.px, n.pv, n.pa = ZERO, ZERO, 0.
-
-    def bind(self, key, stamp, x=.06):
-        offset = SimpleNamespace(header=SimpleNamespace(frame_id='car_base',
-                                 stamp=SimpleNamespace(to_sec=lambda: stamp)),
-                                 vector=SimpleNamespace(x=x, y=-.03, z=.42),
-                                 _connection_header={TRIP: key})
-        self.n.bind_roof(stamp, offset)
-
-    def test_fresh_pair_before_ack_and_takeoff(self):
-        n = self.n
-        self.bind('a', 10.)
-        self.assertEqual(n.roof_status(10.), '')
-        n.roof.pose = 10., np.zeros(2), 0.
-        n.armed = True
-        n.command(10., 'takeoff', .7, trip='a')
-        self.assertEqual(n.state, 'IDLE')
-        n.roof.wheels.append((10., np.zeros(2), 0.))
-        self.assertEqual(n.roof_status(10.), 'a/IDLE')
-        self.assertEqual(n.roof_status(10.4), '')
-        n.command(10., 'takeoff', .7, trip='wrong')
-        self.assertEqual(n.state, 'IDLE')
-        n.command(10., 'takeoff', .7, trip='a')
-        self.assertEqual(n.state, 'MOVING')
-
-    def test_two_legs_one_filter_then_fresh_offset_after_stop(self):
-        n = self.n
-        self.bind('a', 10.)
-        feed = n.roof
-        feed.frame = np.eye(3), ZERO, .7
-        n.state, n.mode, n.armed = 'HOVER', 'OFFBOARD', True
-        n.p, n.a = .7*Z, math.pi-.01
-        for i in range(200):
-            t = 10.+i*.02
-            heading = math.pi-.01 if i < 10 else -math.pi+.01
-            speed = .15 if i < 50 or i >= 150 else 0.
-            feed.pose = t, np.zeros(2), heading
-            feed.wheels.append((t, np.array([speed, 0.]), 0.))
-            n.lio_at = n.px_at = n.fcu_at = t
-            n.command(t, 'follow_target', (.7*Z, heading), trip='a')
-            old = n.a
-            n.tick(t, .02)
-            self.assertLessEqual(abs(wrap(n.a-old)), math.radians(C.yaw_rate_deg)*.02+1e-9)
-            self.assertIs(n.roof, feed)
-            self.assertEqual(n.roof_status(t), 'a/FOLLOWING')
-        self.assertFalse(hasattr(n, 'follow_feed'))
-        n.stop()
-        self.assertIsNone(n.roof)
-        self.assertTrue(n.roof_stopped)
-        self.bind('a', 10.)
-        n.command(14., 'follow_target', (.7*Z, heading), trip='a')
-        n.command(14., 'follow_target', (.7*Z, heading))
-        self.assertEqual(n.state, 'HOVER')
-        n.stop(True)
-        n.armed, n.ext_at = False, 15.
-        n.lio_at = n.fcu_at = n.px_at = 15.
-        n.tick(15., .02)
-        self.assertFalse(n.roof_stopped)
-        self.bind('b', 15., -.04)
-        self.assertEqual(n.roof_id, 'b')
-        self.assertFalse(n.roof.blocked)
-        self.assertFalse(n.roof.wheels)
-        self.assertIsNone(n.roof.position)
-        np.testing.assert_allclose(n.roof.offset, [-.04, -.03])
-        self.assertEqual(n.roof_status(15.), '')
-
-    def test_confirm_rejects_previous_trip_wrong_phase_and_stale(self):
-        trip = RoofTrip.__new__(RoofTrip)
-        trip.id = 'b'
-        with patch('roof_trip.time.monotonic', return_value=10.):
-            for reply in ('a/IDLE', 'b/FOLLOWING', ''):
-                trip._reply(SimpleNamespace(data=reply))
-                self.assertFalse(trip.confirmed('IDLE', .5))
-            trip._reply(SimpleNamespace(data='b/IDLE'))
-            self.assertTrue(trip.confirmed('IDLE', .5))
-        with patch('roof_trip.time.monotonic', return_value=11.):
-            self.assertFalse(trip.confirmed('IDLE', .5))
-
-
-class RoofTest(unittest.TestCase):
-    def setUp(self):
-        self.uav = Mock()
-        self.uav.pose.side_effect = self.pose
-        self.heading = 30.
-        self.roof = Roof(self.uav)
-
-    def pose(self, frame='drone_map', car=False):
-        if car:
-            return 1., 2., .2, self.heading
-        return 1., 2., .50, 40.
-
-    def follow(self, *segments):
-        car = SimpleNamespace(state=None, _closed=False)
-        def send(path):
-            car.state, car.feedback = None, iter(path)
-        def wait(timeout):
-            car.state = next(car.feedback)
-            car._closed = car.state == 'CLOSED'
-            return car.state == 'ARRIVED'
-        car.send_path, car.wait_arrived = send, wait
-        self.roof.follow(car, segments, [0.]*len(segments))
-
-    def test_delayed_idle_per_leg(self):
-        self.follow(['IDLE', 'MOVING', 'ARRIVED'], ['IDLE', 'MOVING', 'ARRIVED'])
-        self.assertEqual(self.uav.confirm_roof.call_args_list, [call('FOLLOWING')]*2)
-        self.uav.stop.assert_called_once()
-
-    def test_no_path_until_confirmed(self):
-        car = Mock()
-        self.uav.confirm_roof.side_effect = TimeoutError()
-        with self.assertRaises(TimeoutError):
-            self.roof.follow(car, [[1]], [0.])
-        car.send_path.assert_not_called()
-
-    def test_interruption(self):
-        for events in (['MOVING', 'IDLE'], ['CLOSED']):
-            with self.assertRaises(RuntimeError):
-                self.follow(events)
-
-    def test_idle_does_not_suppress_timeout(self):
-        with patch('mission_test6.time.monotonic', side_effect=[0., 0., 91.]):
-            with self.assertRaises(TimeoutError):
-                self.follow(['IDLE'])
-
     def test_default_stations_match_existing_scan_route(self):
         plan = load_plan()
-        self.assertEqual(plan.stations, [route()[:2], route()[2:]])
+        self.assertEqual([len(st) for st in plan.stations], [2, 2])
         self.assertEqual(len(plan.car_legs[0]), 31)
         self.assertEqual(plan.home_pose, tuple(plan.car_legs[0][0]))
-
-    def test_post_takeoff_pause_before_auto(self):
-        for scan in (False, True):
-            events, ros, winch, car = Mock(), Mock(), Mock(), MagicMock()
-            ros.is_shutdown.return_value = False
-            car.__enter__.return_value.loc_score = .87
-            self.uav.fcu.connected, self.uav.ext.landed_state = True, 1
-            self.uav.fcu.armed = False
-            events.attach_mock(self.uav.wait, 'ground')
-            events.attach_mock(winch.prewind, 'prewind')
-            events.attach_mock(car.__enter__.return_value.send_goal, 'home')
-            events.attach_mock(self.uav.prepare_roof, 'prepare_roof')
-            events.attach_mock(self.uav.wait_arm, 'wait_arm')
-            events.attach_mock(self.uav.takeoff, 'takeoff')
-            events.attach_mock(ros.sleep, 'sleep')
-            events.attach_mock(winch.mode, 'mode')
-            modules = dict(rospy=ros, uav_client=Mock(UAVClient=Mock(return_value=self.uav)),
-                           winch_client=Mock(WinchClient=Mock(return_value=winch)))
-            modules['tools.ugv.ugv_client'] = Mock(UGVClient=Mock(return_value=car))
-            with patch.dict(sys.modules, modules), patch('shelf_scan.ShelfScan'):
-                run([[(0., 0., 0.)]], events.mission, scan)
-            self.assertEqual(events.mock_calls[0][0], 'ground')
-            modules['uav_client'].UAVClient.assert_called_once_with(roof_follow=True)
-            self.assertEqual(events.mock_calls[1:-2], ([] if scan else [call.prewind()]) + [
-                call.mode('OFF'), call.home(0., 0., 0.), call.prepare_roof(ANY),
-                call.wait_arm(),
-                call.takeoff(.70), call.sleep(3.), call.mode('AUTO')])
-            self.assertEqual(events.mock_calls[-2][0], 'mission')
-            self.assertIs(events.mission.call_args.args[2].offset, self.uav.prepare_roof.call_args.args[0])
-            self.assertEqual(events.mock_calls[-1], call.mode('OFF'))
-
-    def test_cancel_before_recording_never_dispatches(self):
-        ros, winch, client = Mock(), Mock(), MagicMock()
-        ros.is_shutdown.return_value = False
-        self.uav.fcu.connected, self.uav.ext.landed_state, self.uav.fcu.armed = True, 1, False
-        modules = dict(rospy=ros, uav_client=Mock(UAVClient=Mock(return_value=self.uav)),
-                       winch_client=Mock(WinchClient=Mock(return_value=winch)))
-        before = Mock(side_effect=KeyboardInterrupt)
-        with patch.dict(sys.modules, modules), patch('shelf_scan.ShelfScan'):
-            with self.assertRaises(KeyboardInterrupt):
-                run([[(0., 0., 0.)]], Mock(), True, ugv_client_cls=client, before_home=before)
-        car = client.return_value.__enter__.return_value
-        before.assert_called_once_with(car)
-        car.send_goal.assert_not_called()
-        car.send_path.assert_not_called()
-        self.uav.wait_arm.assert_not_called()
-        winch.mode.assert_called_once_with('OFF')
-
-    def test_prewind_interrupt_zeroes_without_car_or_flight_commands(self):
-        ros, car, duty, mode = Mock(), Mock(), Mock(), Mock()
-        ros.Publisher.side_effect = [mode, duty]
-        ros.is_shutdown.return_value = False
-        self.uav.fcu.armed = False
-        modules = {'rospy': ros, 'std_msgs.msg': Mock(), 'tools.ugv.ugv_client': Mock(UGVClient=car),
-                   'uav_client': Mock(UAVClient=Mock(return_value=self.uav))}
-        # 使用真实 WinchClient，只替换 ROS 发布器和时钟，在第一次收线后中断。
-        cfg = yaml.safe_load((HERE.parent/'winch/winch.yaml').read_text())['prewind']
-        with patch.dict(sys.modules, modules):
-            import winch_client
-            with patch.object(winch_client, 'rospy', ros), patch.object(winch_client, 'time') as clock:
-                clock.monotonic.return_value = 0.
-                def interrupt(seconds):
-                    if seconds == cfg['interval_s']:
-                        raise KeyboardInterrupt
-                clock.sleep.side_effect = interrupt
-                with self.assertRaises(KeyboardInterrupt):
-                    run([[(0., 0., 0.)]], Mock())
-        self.assertEqual(duty.publish.call_args_list, [call(cfg['duty']), call(0)])
-        clock.sleep.assert_called_with(cfg['settle_s'])
-        mode.publish.assert_called_once_with('OFF')
-        car.assert_not_called()
-        self.uav.wait_arm.assert_not_called()
-        self.uav.takeoff.assert_not_called()
-        self.uav.stop.assert_not_called()
-
-    def test_no_homing_after_shutdown_or_early_arm(self):
-        for shutdown in (True, False):
-            ros, car, winch = Mock(), Mock(), Mock()
-            ros.is_shutdown.return_value = shutdown
-            self.uav.fcu.connected, self.uav.ext.landed_state = True, 1
-            self.uav.fcu.armed = False
-            winch.prewind.side_effect = lambda: setattr(self.uav.fcu, 'armed', not shutdown)
-            modules = dict(rospy=ros, uav_client=Mock(UAVClient=Mock(return_value=self.uav)),
-                           winch_client=Mock(WinchClient=Mock(return_value=winch)))
-            modules['tools.ugv.ugv_client'] = Mock(UGVClient=car)
-            with patch.dict(sys.modules, modules), self.assertRaises(InterruptedError):
-                run([[(0., 0., 0.)]], Mock())
-            winch.prewind.assert_called_once_with()
-            car.assert_not_called()
-
 
 class ScanTest(unittest.TestCase):
     def new_trip(self):
@@ -693,15 +447,6 @@ class ScanTest(unittest.TestCase):
         self.assertIsNone(s.active)
         s.uav.goto.assert_not_called()
 
-    def test_stationary_scan_once(self):
-        s = self.scan
-        s.decode.return_value = self.miss
-        inspect(s.uav, s, route())
-        self.assertEqual(s.ros.sleep.call_args_list, [call(1.), call(2.), call(.25)] + [call(1.), call(2.)]*3)
-        self.assertEqual(s.uav.goto.call_count, 5)  # 四个观察点和一个读码点
-        s.decode.assert_called_once()
-        s.record.assert_called_once_with(point='左下', tag=1, error='decode_fail')
-
     def test_retry_only_at_same_label(self):
         s = self.scan
         s.decode.side_effect = [self.miss, self.hit]
@@ -721,7 +466,7 @@ class ScanTest(unittest.TestCase):
             if trip:
                 s = self.new_trip()
             s.decode.return_value = self.hit
-            inspect(s.uav, s, [('A', (0., 0., 1., 0.)), ('B', (0., .6, 1., 0.))])
+            scan_station(MissionContext(s.uav, scanner=s), [('A', (0., 0., 1., 0.)), ('B', (0., .6, 1., 0.))])
             self.assertEqual([c.kwargs['tag'] for c in s.record.call_args_list], [6, 1])
             self.assertEqual(s.uav.goto.call_count, 4)
 

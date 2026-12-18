@@ -13,19 +13,16 @@ PROTOCOL = "orange-console-1"
 ID = re.compile(r"[0-9a-f]{32}")
 PROFILES = {"car": "车载系留", "fixed": "固定系留"}
 TASKS = {
-    "uav_test4": ("test4", "静车四点扫码", "左下 → 左上 → 右上 → 右下，返顶慢降", "mission_shelf_scan"),
-    "uav_test5": ("test5", "直行同步随动", "沿当前车头直行 1 m，停稳对准后慢降", "mission_test5"),
-    "uav_test6": ("test6", "往返随动", "预紧一次，载机归位 P，起飞后 P → Q → P", "mission_test6"),
     "uav_test7": ("test7", "双站扫码", "预紧一次 → CH6 开包确认 → 载机归位 P1，左站扫码 → 随动至 P2 → 右站扫码，精准返顶", "mission_test7"),
     "uav_manual_fixed": ("手飞", "固定系留手飞", "固定锚点自动收线，飞手控制起降", None),
     "uav_manual_car": ("手飞", "车载系留手飞", "移动锚点自动收线，小车驻车，飞手控制起降", None),
 }
-SCAN = {"uav_test4", "uav_test7"}
-HOME = {"uav_test6", "uav_test7"}
+SCAN = {"uav_test7"}
+HOME = {"uav_test7"}
 
 
 def catalog(root=None, cache=None):
-    route = yaml.safe_load((ROOT / "config/indoor3_route.yaml").read_text())
+    route = yaml.safe_load((ROOT / "config/routes/indoor_fly/scan.yaml").read_text())
     name = route["map_id"]
     version = json.loads((ROOT / "tools/warehouse_monitor/tasks.json").read_text())["maps"][name]
     if route["map_sha256"] != version["sha256"]:
@@ -37,9 +34,9 @@ def catalog(root=None, cache=None):
                     manual=not script, attachProfile="fixed" if fixed else "car",
                     mapId=None if fixed else name, mapKey=None if fixed else version["key"],
                     fixed=key in SCAN, points=[], stops=[])
-        task["dllObserver"] = key in {"uav_test4", "uav_test5", "uav_test6", "uav_test7"}
+        task["dllObserver"] = key in {"uav_test7"}
         if script:
-            task.update(height=.5 if key == "uav_test4" else .7, hover=3, landVel=.1,
+            task.update(height=.7, hover=3, landVel=.1,
                         delay=3, prewind=key in HOME, returnBeforeArm=key in HOME)
         if key == "uav_test7":
             task["recordBeforeHome"] = True

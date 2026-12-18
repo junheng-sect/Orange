@@ -13,7 +13,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 LAUNCH = ROOT/'src/localization/fastlio_dll/scripts/start_observer.sh'
-AUTOMATIC = frozenset(('uav_test4', 'uav_test5', 'uav_test6', 'uav_test7'))
+AUTOMATIC = frozenset(('uav_test7',))
 
 
 class Observer:
@@ -38,7 +38,7 @@ class Observer:
             from std_msgs.msg import String
             self.publisher = rospy.Publisher('/nav_test/observer', String, queue_size=1, latch=True)
             self.timer = rospy.Timer(rospy.Duration(1), self.announce)
-            route = yaml.safe_load((ROOT/'config/indoor3_route.yaml').read_text())
+            route = yaml.safe_load((ROOT/'config/routes/indoor_fly/scan.yaml').read_text())
             if mapping.name != route['map_id']:
                 raise ValueError('任务与 DLL 地图不一致')
             self.marker['map_sha256'] = route['map_sha256']
@@ -120,7 +120,7 @@ def cli_observer(task):
     owner = Observer()
     try:
         try:
-            route = yaml.safe_load((ROOT/'config/indoor3_route.yaml').read_text())
+            route = yaml.safe_load((ROOT/'config/routes/indoor_fly/scan.yaml').read_text())
             root = Path.home()/'test_data'
             (root/'nav_test').mkdir(parents=True, exist_ok=True)
             folder = tempfile.mkdtemp(prefix=time.strftime('%Y%m%d_%H%M%S_')+task+'_', dir=root/'nav_test')

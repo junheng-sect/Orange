@@ -19,15 +19,10 @@ def run(client, args):
     if args.goal:
         goal = args.goal
     else:
-        file = "tether_test7.json" if args.test7 else "tether_test6.json"
-        route = json.loads((ROUTES / file).read_text())
+        route = json.loads((ROUTES / "routes/indoor_fly/test7.json").read_text())
         points = route["points"]
         goal = points[0]
-        if args.test7:
-            legs = [("P1 → P2", points)]
-        else:
-            q = route["breaks"][route["labels"].index("Q")]
-            legs = [("P → Q", points[:q+1]), ("Q → P", points[q:])]
+        legs = [("P1 → P2", points)]
     if client.loc_score is not None:
         note = "（偏低，请确认已重定位）" if client.loc_score < 0.6 else ""
         print(f"定位匹配度 {client.loc_score:.2f}{note}", flush=True)
@@ -48,7 +43,6 @@ def main():
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--goal", nargs=3, type=float, metavar=("X", "Y", "YAW"))
     group.add_argument("--test7", action="store_true")
-    group.add_argument("--test6", action="store_true")
     group.add_argument("--stop", action="store_true")
     args = parser.parse_args()
     with UGVClient() as client:

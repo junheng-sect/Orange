@@ -15,8 +15,8 @@ from skills import MissionContext, home_car, land_on_roof, mission_guard, prewin
 from tether_inspection import InspectionPlan, inspect_stations
 from test7_recording import wait_recording
 
-ROUTE = ROOT/'config/indoor3_route.yaml'
-TRACK = ROOT/'config/tether_test7.json'
+ROUTE = ROOT/'config/routes/indoor_fly/scan.yaml'
+TRACK = ROOT/'config/routes/indoor_fly/test7.json'
 
 
 def load_plan(route=ROUTE, track=TRACK, **options):

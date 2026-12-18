@@ -115,10 +115,8 @@ class FollowSession:
 
 
 class UAVClient:
-    def __init__(self, *, roof_follow=False, test6=False, relative_follow=False,
+    def __init__(self, *, relative_follow=False,
                  feedback=report, check_cancel=lambda: None):
-        if relative_follow and (roof_follow or test6):
-            raise ValueError('不能同时使用两种随动协议')
         self.feedback, self.check_cancel = feedback, check_cancel
         self.relative = relative_follow
         self.session = self.receipt = None
@@ -129,10 +127,6 @@ class UAVClient:
         self.listener = tf2_ros.TransformListener(self.buf)
         self.state, self.last, self.ready = None, 0., False
         self.fcu, self.ext, self.current, self.car = State(), ExtendedState(), None, None
-        self.roof_trip = None
-        if roof_follow or test6:  # 兼容旧任务客户端的 test6=True 调用
-            from roof_trip import RoofTrip
-            self.roof_trip = RoofTrip()
         commands = dict(takeoff=Float32, goal=PoseStamped, land=Float32, stop=Empty,
                         align_goal=PoseStamped, align_land=Float32)
         if relative_follow:
@@ -140,12 +134,8 @@ class UAVClient:
             commands['follow'] = FollowCommand
             self.follow_sub = rospy.Subscriber('/uav/follow_status', FollowStatus,
                 lambda m: setattr(self, 'receipt', m), queue_size=1, tcp_nodelay=True)
-        else:
-            commands['follow_target'] = PoseStamped
-        self.pub = {k: rospy.Publisher('/uav/'+k, typ, queue_size=1, tcp_nodelay=True,
-                    headers=self.roof_trip.headers if self.roof_trip and k in ('takeoff', 'follow_target') else None)
-                    for k, typ in commands.items()}
-        for topic, typ, attr in [('/uav/pose', PoseStamped, 'current'), ('/car/pose', PoseStamped, 'car'),
+        self.pub = {k: rospy.Publisher('/uav/'+k, typ, queue_size=1) for k, typ in commands.items()}
+        for topic, typ, attr in [('/uav/pose', PoseStamped, 'current'), ('/ugv/pose_map', PoseStamped, 'car'),
                                  ('/mavros/state', State, 'fcu'), ('/mavros/extended_state', ExtendedState, 'ext')]:
             rospy.Subscriber(topic, typ, lambda m, k=attr: setattr(self, k, m), queue_size=1)
         rospy.Subscriber('/uav/ready', Bool, lambda m: setattr(self, 'ready', m.data), queue_size=1)
@@ -172,8 +162,6 @@ class UAVClient:
         if (not self.ready or self.state != state or time.monotonic()-self.last > self.c.odom_timeout_s
                 or (state in ('HOVER', 'FOLLOWING') and self.fcu.mode != 'OFFBOARD')):
             raise RuntimeError('控制未就绪或任务已中止，当前状态 '+str(self.state))
-        if state == 'IDLE' and self.roof_trip and not self.roof_trip.confirmed(state, self.c.odom_timeout_s):
-            raise RuntimeError('本趟车顶随动就绪确认已失效')
 
         if self.relative and state == 'IDLE' and not self.follow_idle():
             raise RuntimeError('随动就绪回执失效')
@@ -259,21 +247,6 @@ class UAVClient:
         self.goto(*goal, frame='drone_odom', precision=precision)
         return goal
 
-    def prepare_roof(self, offset):
-        if self.fcu.armed or not self.fcu.connected or self.ext.landed_state != 1:
-            raise RuntimeError('确认车顶偏置前请保持着地上锁')
-        self.roof_trip.bind(offset)
-        self.confirm_roof('IDLE')
-
-    def confirm_roof(self, state):
-        if self.roof_trip:
-            try:
-                self.wait(lambda: self.roof_trip.confirmed(state, self.c.odom_timeout_s),
-                          FOLLOW['handoff_timeout_s'])
-            except TimeoutError as exc:
-                raise TimeoutError(f'本趟 shaped-pva 未确认 ({state})，请检查控制节点、车姿和轮速') from exc
-            self.guard(state)
-
     def wait_ready(self):
         self.wait(lambda: self.ready and self.state == 'IDLE' and self.current is not None
                   and all(p.get_num_connections() for p in self.pub.values()))
@@ -333,9 +306,6 @@ class UAVClient:
         self.guard('HOVER')
         self.wait(lambda: time.monotonic() >= end, during='HOVER')
         self.guard('HOVER')
-
-    def send_follow(self, x, y, z, yaw_deg, frame='map'):
-        self.pub['follow_target'].publish(target(x, y, z, yaw_deg, frame))
 
     def land(self, vel=.10, *, precision=False):
         self.guard('HOVER')

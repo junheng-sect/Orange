@@ -38,7 +38,7 @@ from ugv_bridge.ros_client import UGVRosClient
 from test7_recording import wait_recording
 from uav_follow_fixture import Preview
 
-track = json.loads(Path('config/tether_test7.json').read_text())
+track = json.loads(Path('config/routes/indoor_fly/test7.json').read_text())
 pnc = yaml.safe_load(Path('tools/ugv/pnc.yaml').read_text())
 zero = dict(x=0., y=0., z=0.)
 position = dict(position=zero, orientation=dict(zero, w=1.))

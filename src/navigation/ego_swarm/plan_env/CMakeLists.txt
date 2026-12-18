@@ -57,9 +57,6 @@ target_link_libraries( plan_env
     ${OpenCV_LIBS}
     )  
 
-add_executable(tether_trip_grid src/tether_trip_grid.cpp)
-add_dependencies(tether_trip_grid ${catkin_EXPORTED_TARGETS})
-target_link_libraries(tether_trip_grid plan_env ${catkin_LIBRARIES})
 
 add_executable(obj_generator
     src/obj_generator.cpp 

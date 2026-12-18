@@ -3,7 +3,6 @@
 # 地面检查通过后自动切换绕线器至 AUTO。再次执行只接回同名会话。
 case "${1-}" in
     "") session=hand_car ;;
-    --test5) session=test5 ;;
     *) exit 2 ;;
 esac
 # shellcheck disable=SC2016  # 在 tmux 内部的 bash 展开参数。

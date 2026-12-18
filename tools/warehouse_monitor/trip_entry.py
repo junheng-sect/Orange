@@ -8,27 +8,11 @@ sys.path[:0] = [str(ROOT/"tools/uav/missions"), str(ROOT/"tools/uav"), str(ROOT)
 
 
 def main(task):
-    import importlib
-    import rospy
-    from std_msgs.msg import String
-    from tools.uav.missions import base_session as base
-
-    script = TASKS[task][-1]
-    mission = importlib.import_module(script)
-    sys.argv = [script]
-    if task != "uav_test5":
-        mission.main()
-        return
-
-    rospy.init_node("test5_session", disable_signals=True)
-    mode = rospy.Publisher("/winch/mode", String, queue_size=1)
-    parent = os.getppid()
-
-    def check():
-        if parent != os.getppid():
-            raise InterruptedError("底座会话已退出")
-
-    mission.run_test5(base.mapping, base.site, None, check, print, mode, attached=True)
+    from mission_test7 import main as run
+    if task != "uav_test7":
+        raise ValueError("未知自动任务")
+    sys.argv = [TASKS[task][-1]]
+    run()
 
 
 if __name__ == "__main__":

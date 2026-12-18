@@ -10,7 +10,6 @@ from orange_gates import LIMITS
 from car_bridge.calib import load
 
 session = sys.argv[1] if __name__ == '__main__' else 'warehouse-uav'
-test5 = session == 'test5'
 frames = Path('src/localization/car_bridge/config/map_frame_indoor_fly.yaml')
 site = load(frames)
 mapping = Path.home() / 'test_data/mapping' / site['drone_map']
@@ -112,7 +111,7 @@ def start(fixed=False, report=lambda level, text: None):
         '/car_bridge', '/car_bridge_simple', '/car_motion', '/offboard_gateway',
         '/uav', '/uav_ego', '/winch', '/tether_winch_control',
         '/uav_simple', '/winch_simple',  # 改名前的节点也占用同一套设备。
-        '/manual_car_session' if test5 else '/test5_session'})
+        '/manual_car_session'})
     if busy:
         raise RuntimeError('已有节点占用：' + ', '.join(sorted(busy)))
     required = [winch, Path(os.environ['RC_RECORD_CONFIG'])]
@@ -120,9 +119,6 @@ def start(fixed=False, report=lambda level, text: None):
         required.append(mapping/'map_world.pcd')
     if not all(f.is_file() for f in required):
         raise RuntimeError('请检查地图、绕线器和录包配置')
-    if test5:
-        from tools.uav.missions.mission_test5 import preflight
-        preflight(mapping)
     report('phase', '检查飞控连接、着地和上锁状态')
     ground()
     report('ok', '飞控已连接，已着地上锁')
@@ -151,7 +147,7 @@ def start(fixed=False, report=lambda level, text: None):
     banner('OFF | 等待定位和录包器就绪，检查通过后自动切换 AUTO')
     report('phase', '正在启动雷达、FAST-LIO、重力桥和 CH6 录包器，等待首帧里程计')
     launch('手飞定位', 'tools/uav/missions/manual_flight.sh', '--no-winch', '--bag-prefix',
-           'manual' if fixed else ('simple_test5' if test5 else 'manual_car'))
+           'manual' if fixed else 'manual_car')
     wait_for('/fastlio/odom_world', Odometry, timeout=180)
     report('ok', '定位融合已输出里程计')
     if not fixed:
@@ -190,11 +186,6 @@ def start(fixed=False, report=lambda level, text: None):
 
 def standalone():
     mode = start()
-    if test5:
-        from tools.uav.missions.mission_test5 import run_test5
-        from tools.uav.dll_observer import cli_observer
-        with cli_observer('uav_test5'):
-            return run_test5(mapping, site, launch, check_children, banner, mode)
     rospy.loginfo('车载自动收线已开启。CH6 拨高录包。着地上锁并关包后按 Ctrl+C 结束。')
     # 只展示上一秒收到的数据，断流后不沿用旧值。显示不参与控制。
     latest = {}
@@ -222,7 +213,7 @@ def cleanup():
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, signal.SIG_IGN)
     banner(session + ' | 正在关包并回收本次启动的进程')
-    # 所有子进程都是独立会话。先通知全部，包括 test5 的 uav.launch，再统一回收。
+    # 所有子进程都是独立会话。先通知全部，再统一回收。
     # 与 fusion.sh 的 stop_leader 一致，给 roslaunch 30 s 和 TERM 后 5 s。
     def finish(pending, sig, seconds):
         for name, p in pending.items():
@@ -261,10 +252,7 @@ if __name__ == '__main__':
     # This process owns the base, not the separate CLI mission running on top.
     lease = Path('/tmp/orange-uav-base-%d.lock' % os.getuid()).open('a')
     fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    if test5:
-        from tools.uav.trip_progress import standalone_lease
-        trip_lease = standalone_lease()
-    rospy.init_node('test5_session' if test5 else 'manual_car_session', disable_signals=True)
+    rospy.init_node('manual_car_session', disable_signals=True)
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, signal.default_int_handler)
     try:

@@ -106,8 +106,7 @@ class FlightTest(unittest.TestCase):
     def test_loss(self):
         n = self.fly()
         for loss in ('bounds', 'stale', 'future'):
-            n.command(17., 'follow_target', (Z, 0))
-            self.assertEqual(n.state, 'FOLLOWING')
+            n.state = 'FOLLOWING'
             n.measured = Z*(3 if loss == 'bounds' else .5)
             n.lio_at = dict(bounds=17., stale=16.49, future=17.051)[loss]
             self.assertIsNotNone(n.tick(17., .02))
@@ -160,7 +159,7 @@ class Loopback(unittest.TestCase):
                   '/mavros/local_position/odom': Odometry, '/cloud_registered': PointCloud2,
                   '/mavros/state': State, '/mavros/extended_state': ExtendedState,
                   '/uav/takeoff': Float32, '/uav/land': Float32, '/uav/stop': Empty,
-                  '/uav/goal': PoseStamped, '/uav/follow_target': PoseStamped}
+                  '/uav/goal': PoseStamped}
         pub = {k: rospy.Publisher(k, v, queue_size=3) for k, v in topics.items()}
         last = {}
         for key, typ in [('state', String), ('ready', Bool), ('setpoint_preview', PositionTarget),
@@ -221,14 +220,6 @@ class Loopback(unittest.TestCase):
         self.assertIn('_ego/bspline', last.keys())
         self.assertLess(np.linalg.norm(pos-[1.7,0,.5]), .04)
         self.assertGreater(min(np.linalg.norm(p[:2]-[.84,0.]) for p in trace), .4)
-        goal.header.stamp, goal.pose.position.x = rospy.Time.now(), 1.9
-        pub['/uav/follow_target'].publish(goal)
-        state('FOLLOWING')
-        until(lambda: last['setpoint_preview'].acceleration_or_force.x > 0., .5)
-        sp = last['setpoint_preview']
-        self.assertFalse(sp.type_mask & (sp.IGNORE_AFX | sp.IGNORE_AFY | sp.IGNORE_AFZ))
-        state('HOVER')
-        self.assertGreaterEqual(rospy.get_time()-goal.header.stamp.to_sec(), .5)
         for inject_overspeed in (True, False):
             pub['/uav/land'].publish(.1)
             state('LANDING')

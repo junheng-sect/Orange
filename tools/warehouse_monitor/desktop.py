@@ -271,7 +271,7 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
                 elif request.path.startswith("/api/replay/"):
                     if self.tether_origin():
                         replay.get(self, request)
-                elif request.path in ("/api/tether-test6", "/api/tether-test7"):
+                elif request.path == "/api/tether-test7":
                     task_id = request.path.split("/")[-1].replace("-", "_")
                     track = next((t.get("carTrack") for t in tasks["tasks"] if t["id"] == task_id.replace("tether_", "uav_")), None)
                     self.json_reply(track, 200 if track else 404)

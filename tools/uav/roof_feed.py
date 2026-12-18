@@ -1,25 +1,22 @@
-"""车顶随动。car_bridge_simple 的车姿、线速度和转轴均在 map，戳为板端接收时刻。"""
+"""车顶随动。tf_bridge 的车姿、线速度和转轴均在 map，戳为板端接收时刻。"""
 from collections import deque
 from math import expm1
 
 import numpy as np
 
 from math_util import rotation, rz, xyz, yaw
-from roof_trip import OFFSET as TEST6_OFFSET
 from orange_gates import LIMITS
 from trip_progress import WarningLog
 
 FOLLOW = LIMITS['follow']
-OFFSET_TOPIC = '/uav/_test5/roof_offset'
 
 
 class RoofFeed:
     def __init__(self, warn):
         self.warnings = WarningLog(warn)
-        self.offset = self.pose = self.frame = self.car_z = None
+        self.pose = self.car_z = None
         self.wheels = deque(maxlen=64)
         self.skew_since = None
-        self.blocked = False
         self.reset()
 
     def reset(self):
@@ -29,19 +26,15 @@ class RoofFeed:
     def receive(self, msg, key, now):
         stamp = msg.header.stamp.to_sec()
         try:
-            if key in (OFFSET_TOPIC, TEST6_OFFSET):
-                if msg.header.frame_id == 'car_base' and self.offset is None:
-                    self.offset = xyz(msg.vector)[:2]
-                return
             if msg.header.frame_id != 'map' or not self.fresh(now, stamp):
                 return
-            if key == '/car/pose':
+            if key == '/ugv/pose_map':
                 if self.pose is None or stamp > self.pose[0]:
                     position = xyz(msg.pose.position)
                     self.pose = stamp, position[:2], yaw(rotation(msg.pose.orientation))
                     self.car_z = position[2]
-            elif msg.child_frame_id == 'map' and (not self.wheels or stamp > self.wheels[-1][0]):
-                twist = msg.twist.twist
+            elif key == '/ugv/twist_map' and (not self.wheels or stamp > self.wheels[-1][0]):
+                twist = msg.twist
                 self.wheels.append((stamp, xyz(twist.linear)[:2], xyz(twist.angular)[2]))
             if self.pose and self.wheels:
                 if abs(self.pose[0]-self.wheels[-1][0]) <= FOLLOW['head_skew_s']:
@@ -88,10 +81,6 @@ class RoofFeed:
     def ready(self, now):
         return self.car_z is not None and self._pair(now, warn=False) is not None
 
-    def predict(self, now, offset_xy=None):
-        live = self._prediction(now, self.offset if offset_xy is None else offset_xy)
-        return None if live is None else live[:3]
-
     def _prediction(self, now, offset):
         paired = self._pair(now, warn=True) if offset is not None else None
         if paired is None:
@@ -113,14 +102,6 @@ class RoofFeed:
         arm = rz(heading)[:2, :2] @ offset
         # 基座速度已经在 map，只有车体系偏置需要旋转。
         return stamp, xy+arm, velocity + omega*np.array([-arm[1], arm[0]]), heading
-
-    def sample(self, now, dt):
-        live = self.predict(now)
-        if live is None or self.frame is None:
-            self.reset()
-            return None
-        sample = self._sample(dt, *live, *self.frame)
-        return None if sample is None else sample[:2]
 
     def sample_relative(self, now, dt, offset_xyz, odom_from_map):
         live = self._prediction(now, offset_xyz[:2])

@@ -19,7 +19,7 @@ from geometry_msgs.msg import PoseStamped
 from drone_mapping.prior_grid import verify
 from orange_gates import LIMITS
 from tools.uav.missions import base_session as base
-from mission_test5 import Inputs, preflight
+from base_inputs import Inputs
 from tools.uav.dll_observer import Observer
 from tools.uav.camera_scan_health import CameraScanTelemetry, SERVICES
 from board_connection import fingerprint
@@ -112,7 +112,7 @@ class Hardware:
             except (RuntimeError, ValueError, AttributeError):
                 localized = False
             states['重定位'] = health(localized, '等待地图对齐')
-            states['车机坐标桥'] = health(get('/car/odom') is not None and get('/car/pose') is not None)
+            states['车机坐标桥'] = health(get('/ugv/twist_map') is not None and get('/ugv/pose_map') is not None)
             status, state = get('/ugv/status'), get('/ugv/state')
             if not status:
                 car = '等待 ugv_bridge.service 反馈'
@@ -214,8 +214,8 @@ class Hardware:
             check_status(self.inputs.get('/ugv/status'), base.site['car_map_id'])
             if not self.inputs.localized():
                 raise ValueError('等待机端重定位')
-            self.inputs.get('/car/odom')
-            self.inputs.get('/car/pose')
+            self.inputs.get('/ugv/twist_map')
+            self.inputs.get('/ugv/pose_map')
             if task and task.get('carTrack'):
                 self.check_track(task)
         if task:
@@ -254,8 +254,8 @@ class Hardware:
     def prepare(self, task, folder):
         self.ready()
         names = set(rosnode.get_node_names())
-        busy = names & {'/uav', '/uav_simple', '/uav_ego', '/offboard_gateway', '/mission_shelf_scan',
-                        '/test5_session', '/mission_test6', '/mission_test7', '/ov13855_cam',
+        busy = names & {'/uav', '/uav_simple', '/uav_ego', '/offboard_gateway',
+                        '/mission_test7', '/ov13855_cam',
                         '/ov13855_full_cam', '/barcode_reader_camera', '/ov13855_apriltag_vision_node'}
         if busy or dict(rosgraph.Master('/warehouse_base').getSystemState()[0]).get('/mavros/setpoint_raw/local'):
             raise ValueError('外部节点占用，请先结束外部会话')
@@ -263,10 +263,7 @@ class Hardware:
         self.trip_directory = folder
         if not task['automatic']:
             return
-        if task['id'] == 'uav_test5':
-            preflight(base.mapping)
-        else:
-            verify(base.mapping)
+        verify(base.mapping)
         if task.get('carTrack'):
             self.check_track(task)
         self.observer.start(task['id'], folder, base.mapping)
@@ -278,7 +275,6 @@ class Hardware:
             self.camera = CameraScanTelemetry()
             launch('tether_scan_camera', 'pose_topic:=/uav/_scan/pose')
         launch('uav', 'map_dir:='+str(base.mapping), 'enable_output:=true',
-               'roof_follow:='+('true' if task['id'] == 'uav_test5' else 'false'),
                'relative_follow:='+('true' if task['id'] == 'uav_test7' else 'false'))
 
     def execute(self, task, folder):
