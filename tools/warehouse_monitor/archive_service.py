@@ -5,10 +5,8 @@ import os
 from pathlib import Path
 import re
 import shlex
-import subprocess
 from threading import Event, Lock, Thread
 import time
-from urllib.request import build_opener, ProxyHandler
 import uuid
 
 import sys
@@ -63,42 +61,10 @@ def archive_path():
     return Path(value).expanduser().resolve()
 
 
-def review_ready():
-    try:
-        client = build_opener(ProxyHandler({}))
-        with client.open("http://127.0.0.1:8769/api/health", timeout=.6) as response:
-            return json.loads(response.read(4096)).get("service") == "orange-bag-review"
-    except (OSError, ValueError, AttributeError):
-        return False
-
-
-def ensure_review(root):
-    if review_ready():
-        return True
-    launcher = Path.home() / ".local/bin/bag-review"
-    if not launcher.is_file():
-        launcher = ROOT / "tools/bag_review/bag-review"
-    try:
-        proc = subprocess.Popen([str(launcher), "--no-browser", "--archive", str(root)],
-                                cwd=launcher.resolve().parent, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                start_new_session=True)
-    except OSError:
-        return False
-    Thread(target=proc.wait, daemon=True).start()
-    for _ in range(24):
-        if review_ready():
-            return True
-        if proc.poll() is not None:
-            break
-        time.sleep(.2)
-    return False
-
-
 def initial():
     return dict(state="idle", job="", mode="", rows=[], message="等待手动开始", root="", free=None,
                 board="待连接", px4="待检查", ulog_transport="", usb_note="",
-                progress=0, done=0, total=0, review=False)
+                progress=0, done=0, total=0)
 
 
 class ArchiveService:
@@ -152,7 +118,6 @@ class ArchiveService:
             return self.status.copy()
 
     def run(self, mode, options):
-        review = False
         try:
             root = archive_path()
             self.update(root=str(root / "log"))
@@ -162,12 +127,6 @@ class ArchiveService:
             batch = Batch(lib, board, self.update, self.check)
             with lib.lock() if mode != "history" else nullcontext():
                 state, message = batch.run(mode, options.get("id", ""), options.get("raw", False))
-            self.check()
-            if mode == "history":
-                review = review_ready()
-            elif any(row["archived"] for row in batch.rows):
-                self.update(message="正在连接本机 Bag Review…")
-                review = ensure_review(root)
             self.check()
         except Cancelled as exc:
             state, message = "cancelled", str(exc)
@@ -182,7 +141,7 @@ class ArchiveService:
                     for r in self.status["rows"]]
             else:
                 self.status["progress"] = 100
-            self.status.update(state=state, message=message, review=review, done=0, total=0)
+            self.status.update(state=state, message=message, done=0, total=0)
 
     def close(self):
         self.stop.set()

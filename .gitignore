@@ -31,7 +31,12 @@ AGENTS.local.md
 /tools/ugv_web/config.local.js
 /tools/ugv_web/winch.local.json
 /tools/warehouse_monitor/node_modules
+/tools/node_modules
+/tools/warehouse_replay/node_modules
 
 # Protect private settings left by a previous installation.
 /tools/car_web/config.local.js
 /tools/car_web/winch.local.json
+
+# 独立桌面发布目录
+/dist/

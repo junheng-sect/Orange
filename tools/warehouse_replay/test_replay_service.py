@@ -7,12 +7,12 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from rosbags.rosbag1 import Writer
 from rosbags.typesys import Stores, get_typestore
 
-import desktop
+import replay_server
 from replay_service import archive_root
 
 
@@ -26,10 +26,7 @@ class TestPlayback(unittest.TestCase):
         self.folder = self.root / "log" / self.run
         self.folder.mkdir(parents=True)
         self.bag = self.folder / "main.bag"
-        self.telemetry = Mock()
-        self.tether = Mock()
-        with patch("desktop.archive_root", return_value=self.root):
-            self.http = desktop.serve(0, self.cache, None, telemetry=self.telemetry, tether=self.tether)
+        self.http = replay_server.serve(0, self.cache, self.root)
         Thread(target=self.http.serve_forever, args=(.02,), daemon=True).start()
         self.addCleanup(self.http.server_close)
         self.addCleanup(self.http.shutdown)
@@ -67,7 +64,7 @@ class TestPlayback(unittest.TestCase):
             r = h.getresponse()
             data = r.read()
             self.assertEqual(r.status, status, data[:100])
-            if path == "/replay":
+            if path in ("/", "/replay"):
                 self.assertIn("connect-src 'self';", r.getheader("Content-Security-Policy"))
             return json.loads(data) if r.getheader("Content-Type", "").startswith("application/json") else data
         finally:
@@ -92,11 +89,14 @@ class TestPlayback(unittest.TestCase):
         return self.request("/api/replay/data" + key)
 
     def test_local_document_and_origin(self):
-        with patch.object(desktop.HTTP, "open") as fetch:
-            self.request("/uav-status", status=503)
-            fetch.assert_not_called()
-            self.telemetry.watch.assert_not_called()
-        html = self.request("/replay").decode()
+        html = self.request("/").decode()
+        self.assertEqual(html, self.request("/replay").decode())
+        self.assertNotIn("<nav", html)
+        self.assertTrue(self.request("/view.css"))
+        for path in ("/uav-status", "/telemetry", "/api/stack", "/api/archive/status", "/ugv"):
+            self.request(path, status=404)
+        for path in ("/task/submit", "/api/stack/up", "/api/archive/start", "/api/winch/auto"):
+            self.request(path, {}, status=404)
         self.assertIn('/replay.js', html)
         for script in ("/winch.js", "/monitor.js", "/app.js", "/rosbridge.js"):
             self.assertNotIn(script, html)
@@ -104,7 +104,6 @@ class TestPlayback(unittest.TestCase):
         self.request("/api/replay/catalog", status=403, origin="http://wrong.test")
         self.request("/api/replay/status?job=missing", status=404)
         self.request("/api/replay/upload?name=x.bag", b"x"*32, 400)
-        self.assertFalse(self.telemetry.mock_calls or self.tether.mock_calls)
 
     def test_archive_match_cache_and_changed_extras(self):
         self.create_bag()
@@ -122,7 +121,6 @@ class TestPlayback(unittest.TestCase):
         self.assertIn("悬停", changed["events"][0]["label"])
         self.bag.write_bytes(b"changed")
         self.assertIn("SHA-256", self.load(failed=True))
-        self.assertFalse(self.telemetry.mock_calls or self.tether.mock_calls)
 
     def test_solo_upload_and_unreadable_index(self):
         self.create_bag()

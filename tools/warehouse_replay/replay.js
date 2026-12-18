@@ -1,5 +1,5 @@
 import {createReplayScene} from "./replay_scene.js";
-import {decodeMap, mapNames} from "./map_layers.js";
+import {decodeMap, mapNames} from "../warehouse_common/map_layers.js";
 import {library, request, reportError, pager, runTitle} from "./replay_library.js";
 import {clock, sample, stepTime, poseStats, relative} from "./replay_time.mjs";
 

@@ -1,7 +1,7 @@
 import { Group } from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
-import { ugvModel, tetherCurvePoints, wideLine } from './scene_parts.js';
+import { ugvModel, tetherCurvePoints, wideLine } from '../warehouse_common/scene_parts.js';
 import { ugvPoseToUavMap } from './tether_math.js';
 const $ = id => document.getElementById(id);
 function setLine(line, coords) {

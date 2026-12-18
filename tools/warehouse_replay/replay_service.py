@@ -12,7 +12,6 @@ from threading import BoundedSemaphore, Lock, Thread
 from typing import Optional
 from urllib.parse import parse_qs
 
-from board_connection import fingerprint
 import replay_archive
 
 
@@ -152,7 +151,7 @@ class Replay:
                 if not entry:
                     raise ValueError("实验不存在，请刷新列表并检查实验盘")
                 job.progress(4, "校验主包")
-                digest = fingerprint(entry.path)
+                digest = replay_archive.fingerprint(entry.path)
                 if digest != entry.sha:
                     raise ValueError("主包 SHA-256 与归档不一致")
                 name = entry.path.name
@@ -190,7 +189,7 @@ class Replay:
                              warnings=notes + data.get("warnings", []), **maps)
             status = dict(state="ready", percent=100)
         except ImportError:
-            status = dict(state="error", error="缺少回放依赖，请安装桌面版 requirements.txt")
+            status = dict(state="error", error="缺少回放依赖，请安装 warehouse_replay 的 requirements.txt")
         except ValueError as exc:
             status = dict(state="error", error=str(exc)[:220] or "无效录包")
         except OSError:

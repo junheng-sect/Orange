@@ -19,21 +19,22 @@ from urllib.error import URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
-from replay_service import Replay, archive_root
-from board_connection import DEFAULT_ROOT, fingerprint, in_checkout, remote_path, settings
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.warehouse_common import fingerprint
+from tools.warehouse_common.map_cloud import display_map
+from tools.warehouse_common.viewer_walls import pack_display, viewer_payload
+from board_connection import DEFAULT_ROOT, in_checkout, remote_path, settings
 from camera_view import Camera, MODES
-from map_cloud import display_map
 from scan_connection import ScanConnection
-from viewer_walls import pack_display, viewer_payload
 from inspection import Conflict, Inspection
 from tether_config import TetherConfig, csp_connect_sources
 from console_dispatch import Dispatch, TaskConflict, TRACK_POLL_S, offline_snapshot
 from console_protocol import catalog
-WINCH_ACTIONS = {"off", "auto", "hold", "zero"}
 import archive_service
 
 
 ROOT = Path(__file__).resolve().parent
+WINCH_ACTIONS = {"off", "auto", "hold", "zero"}
 DEFAULT_CACHE = Path.home() / ".cache/warehouse-monitor"
 REMOTE_MONITOR = "./tools/warehouse_monitor/serve.sh"
 REMOTE_MAPS = "test_data/mapping"
@@ -47,12 +48,11 @@ PAGES = {"/", "/stack", "/ugv"}
 STATIC = {
     **archive_service.STATIC,
     **{path: ("index.html", "text/html; charset=utf-8") for path in PAGES},
-    "/replay": ("replay.html", "text/html; charset=utf-8"),
-    "/replay.js": ("replay.js", "text/javascript; charset=utf-8"),
+    "/view.css": (ROOT.parent / "warehouse_common/view.css", "text/css; charset=utf-8"),
     "/winch.js": ("winch.js", "text/javascript; charset=utf-8"),
     "/monitor.js": ("monitor.js", "text/javascript; charset=utf-8"),
     **{f"/{name}.css": (f"{name}.css", "text/css; charset=utf-8")
-       for name in ("monitor", "stack", "scene", "console", "log_pages", "replay")},
+       for name in ("monitor", "stack", "scene", "console", "log_pages")},
 }
 UGV_ASSETS = {"/ugv.css": "style.css", "/rosbridge.js": "rosbridge.js",
               "/maps.js": "maps.js", "/app.js": "app.js"}
@@ -180,7 +180,6 @@ class Telemetry:
 def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, scans=None, tether=None, stack=None):
     tether = tether or TetherConfig(cache, temporary_path)
     archive = archive_service.for_console(dispatch) if upstream else None
-    replay = Replay(cache, archive_root(ROOT.parents[1] / ".env"))
     inspection = Inspection(cache, MAP_KEY, fingerprint, temporary_path)
     tasks = dispatch.data if dispatch else catalog(ROOT, cache)
     health_lock = Lock()
@@ -255,7 +254,10 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
                     self.send_header("Location", redirect)
                     self.end_headers()
                     return
-                if request.path == "/api/archive/status":
+                if request.path == "/replay":
+                    self.reply(("离线回放已独立。请在仓库根目录运行 tools/warehouse_replay/warehouse-replay，"
+                                "再打开 http://127.0.0.1:8768/ 。").encode(), "text/plain; charset=utf-8", 410)
+                elif request.path == "/api/archive/status":
                     if self.tether_origin():
                         self.json_reply(archive.snapshot() if archive else archive_service.initial())
                 elif request.path in STATIC:
@@ -268,9 +270,6 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
                     if request.path in PAGES and upstream is None:
                         payload = payload.replace(b'data-mode="online"', b'data-mode="offline"', 1)
                     self.reply(payload, kind)
-                elif request.path.startswith("/api/replay/"):
-                    if self.tether_origin():
-                        replay.get(self, request)
                 elif request.path == "/api/tether-test7":
                     task_id = request.path.split("/")[-1].replace("-", "_")
                     track = next((t.get("ugvTrack") for t in tasks["tasks"] if t["id"] == task_id.replace("tether_", "uav_")), None)
@@ -420,16 +419,6 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
                 return
             if self.path.startswith("/api/archive/"):
                 archive_service.post(self, archive)
-                return
-            if self.path.startswith("/api/replay/"):
-                if not self.tether_origin(require=True):
-                    return
-                try:
-                    replay.post(self, urlsplit(self.path))
-                except (ValueError, RecursionError) as error:
-                    self.json_reply({"error": str(error)}, 400)
-                except OSError:
-                    self.json_reply({"error": "无法读取录包或写入本机缓存"}, 500)
                 return
             if (archive and archive.snapshot().get("state") == "running" and
                     self.path in ("/api/stack/up", "/task/prepare", "/task/submit")):
@@ -595,7 +584,7 @@ def main():
     parser.add_argument("--tunnel-port", type=int, default=8766)
     parser.add_argument("--board-port", type=int, default=8767 if sys.platform == "darwin" else 8765)
     parser.add_argument("--sync", metavar="MAP_ID", nargs="+")
-    parser.add_argument("--offline", action="store_true", help="只打开本地地图、路线预览和录包回放")
+    parser.add_argument("--offline", action="store_true", help="只打开本地地图和路线预览")
     parser.add_argument("--board-status", action="store_true",
                         help="兼容旧命令，在线模式始终从板端遥测隧道读取飞控状态")
     parser.add_argument("--ugv-ws", action="append", help="小车 WebSocket 地址，可重复或以逗号分隔")

@@ -1,6 +1,6 @@
 import { ConeGeometry, Group, Mesh, MeshBasicMaterial, SphereGeometry, Vector3 } from "three";
 import { CSS2DObject } from "three/addons/renderers/CSS2DRenderer.js";
-import { wideLine } from "./scene_parts.js";
+import { wideLine } from "../warehouse_common/scene_parts.js";
 
 const byId = id => document.getElementById(id);
 const purple = "#dabdff";

@@ -26,8 +26,13 @@ test('回放只访问本机历史接口，切包、拖动、倍速、分页和�
     const req = route.request();
     const url = new URL(req.url());
     const p = url.pathname;
-    if (['/replay','/replay.js','/replay.css','/monitor.css','/console.css'].includes(p)) {
-      return route.fulfill({path:path.join(__dirname,'web', p === '/replay' ? 'replay.html' : p.slice(1))});
+    if (url.origin !== 'http://localhost') {
+      errors.push(req.url());
+      return route.abort();
+    }
+    if (p === '/view.css') return route.fulfill({path:path.join(__dirname,'../warehouse_common/view.css')});
+    if (['/','/replay.js','/replay.css'].includes(p)) {
+      return route.fulfill({path:path.join(__dirname,'web', p === '/' ? 'index.html' : p.slice(1))});
     }
     if (p === '/api/replay/catalog') return route.fulfill({json:{runs}});
     if (p === '/api/replay/open') {
@@ -55,13 +60,13 @@ test('回放只访问本机历史接口，切包、拖动、倍速、分页和�
     errors.push(p);
     return route.abort();
   });
-  await page.goto('http://localhost/replay');
+  await page.goto('http://localhost/');
   await page.click('#drop [data-catalog]');
   await page.click('#library [data-next]');
   await page.fill('#search','test17');
   await page.click('#runs .run');
   await page.waitForSelector('#player');
-  assert.equal(await page.locator('#tabs a').count(),4);
+  assert.equal(await page.locator('nav, a').count(), 0);
   assert.match(await page.innerText('#source'),/23:04:17/);
   assert.equal(await page.isVisible('#render-error'),false);
   await page.selectOption('#map','room-1-2');
@@ -102,7 +107,7 @@ test('回放只访问本机历史接口，切包、拖动、倍速、分页和�
       await page.click('[data-panel='+tab+']');
       await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
       const overflow = await page.evaluate(()=>[...document.querySelectorAll(
-        'html,body,#console,#player,#stage,#inspector,#info,#layers,#events,#event-list,#transport,#tabs',
+        'html,body,#console,#player,#stage,#inspector,#info,#layers,#events,#event-list,#transport,.masthead',
       )].filter(e=>e.offsetWidth && (e.scrollHeight-e.clientHeight > 1 || e.scrollWidth-e.clientWidth > 1 ||
         e.getBoundingClientRect().bottom > innerHeight+1)).map(e=>e.id || e.tagName));
       assert.deepEqual(overflow, [], [width,height,tab,overflow].join(' '));

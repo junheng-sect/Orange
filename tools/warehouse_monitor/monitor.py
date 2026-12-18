@@ -27,10 +27,10 @@ from traj_utils.msg import Bspline
 
 from orange_gates import LIMITS
 
-from map_cloud import display_map, sample
 from recording_status import module_quality
 # serve.sh 以脚本路径运行，从当前检出加载与任务一致的 UAV 工具。
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.warehouse_common.map_cloud import display_map, sample
 from tools.uav.camera_scan_health import CameraScanTelemetry, SERVICES as SCAN_SERVICES
 from tools.uav.math_util import Spline, rotation
 from live_topics import LiveTopics
@@ -601,6 +601,7 @@ def server(port, monitor, frontend, telemetry_only=False):
                       "/monitor.js": ("monitor.js", "text/javascript; charset=utf-8"),
                       "/console.css": ("console.css", "text/css; charset=utf-8"),
                       "/scene.css": ("scene.css", "text/css; charset=utf-8"),
+                      "/view.css": (frontend.parents[1] / "warehouse_common/view.css", "text/css; charset=utf-8"),
                       "/monitor.css": ("monitor.css", "text/css; charset=utf-8")}
             try:
                 if not telemetry_only and url.path in static:

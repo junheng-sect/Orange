@@ -236,7 +236,7 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   await page.route('**/task', r=>r.fulfill({json:{online:true,board:{}}}));
   await page.goto(base + '/tether');
   assert.equal(new URL(page.url()).pathname, '/');
-  assert.equal(await page.locator('#tabs a').count(), 4);
+  assert.deepEqual(await page.locator('#tabs a').allTextContents(), ['实时态势', '底座与任务', '小车控制台']);
   assert.equal(ws, undefined);
   assert.deepEqual(frames, []);
   await page.click('#connect-devices');

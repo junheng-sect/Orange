@@ -4,11 +4,11 @@ import {
 } from "three";
 import { CSS2DObject } from "three/addons/renderers/CSS2DRenderer.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
-import { createMapScene } from "./map_scene.js";
-import { createLayers } from "./map_viewer.js";
+import { createMapScene } from "../warehouse_common/map_scene.js";
+import { createLayers } from "../warehouse_common/map_viewer.js";
 import { sample, upperBound } from "./replay_time.mjs";
-import { ugvModel, tetherCurvePoints, wideLine } from "./scene_parts.js";
-import mixedMapRooms from "./mixed_map_rooms.json";
+import { ugvModel, tetherCurvePoints, wideLine } from "../warehouse_common/scene_parts.js";
+import mixedMapRooms from "../warehouse_common/mixed_map_rooms.json";
 
 const colors = {
   trail: "#4fdfec", ugv: "#ffad69", tether: "#9ae8b7", plan: "#ffd182",

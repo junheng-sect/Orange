@@ -17,6 +17,7 @@ test('解锁提示随回执到期，test7 保持等待标题与底色', async t 
   await page.route('**/*', route => {
     const name = path.basename(new URL(route.request().url()).pathname);
     if (name === 'stack') return route.fulfill({contentType:'text/html', body:html});
+    if (name === 'view.css') return route.fulfill({path:path.join(__dirname,'../warehouse_common/view.css')});
     if (name === 'monitor.js' || name.endsWith('.css')) return route.fulfill({path:path.join(web,name)});
     return route.fulfill({contentType:'text/javascript', body:''});
   });

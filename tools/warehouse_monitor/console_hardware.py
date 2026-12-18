@@ -22,7 +22,7 @@ from tools.uav.missions import base_session as base
 from base_inputs import Inputs
 from tools.uav.dll_observer import Observer
 from tools.uav.camera_scan_health import CameraScanTelemetry, SERVICES
-from board_connection import fingerprint
+from tools.warehouse_common import fingerprint
 from console_protocol import ROOT, SCAN
 from recording_status import recorder_snapshot, inspect_trip_bags
 

@@ -1,4 +1,6 @@
-/* The offline document shares the console masthead and point-cloud theme. */
+#console { display:flex; flex-direction:column; height:100vh; height:100dvh; gap:9px; padding:0 14px 12px; }
+.masthead { margin:0 -14px; padding:11px 15px; background:#101a24; border-bottom:1px solid var(--border); }
+.masthead h1 { font-size:17px; font-weight:650; }
 .row, .pager, #rate label, .checks label { display:flex; align-items:center; gap:8px; }
 .row > *, #player, #stage, #stage > * { min-width:0; min-height:0; }
 input { accent-color:var(--cyan); margin:0; }
@@ -149,7 +151,6 @@ progress { width:100%; height:10px; margin-top:12px; accent-color:var(--cyan); }
   #drop svg { width:70px; }
   #recent { padding:0; }
   #recents { min-height:0; }
-  .masthead .history-badge { display:none; }
   #source-row { flex-wrap:wrap; gap:4px; }
   #source { order:5; flex-basis:100%; font-size:12px; color:var(--muted); margin:1px; }
   #notes { margin-left:auto; }
@@ -160,8 +161,9 @@ progress { width:100%; height:10px; margin-top:12px; accent-color:var(--cyan); }
   #rate { gap:7px; }
 }
 @media (max-width:575px) {
-  .masthead h1 { display:none; }
-  #tabs a { font-size:12px; }
+  #console { padding:0 8px 8px; }
+  .masthead { margin:0 -8px; padding:8px; }
+  .masthead h1 { font-size:15px; }
   #view-bar { padding:5px; gap:5px; }
   #view-bar > :first-child { flex-basis:100%; }
   #view-bar > :last-child { width:100%; }

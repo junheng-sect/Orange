@@ -42,7 +42,10 @@ flowchart LR
 - **定位与导航**　`livox_ros_driver2` 提供点云和 IMU。FAST-LIO2 输出 `/Odometry` 和配准点云，重力桥输出 `/fastlio/odom_world`。重定位用先验地图确认一次 `uav_map → uav_odom` 变换，导航据此把地图航点转换到局部规划坐标系。导航默认发布到 `/uav/setpoint_preview`。[建图说明](src/localization/uav_mapping/README.md) · [重定位说明](src/localization/uav_relocalization/README.md) · [UAV 接口](tools/uav/uav_client.py)
 - **视觉巡检**　OV13855 的一路图像用于估计 AprilTag 位姿，另一路全分辨率图像用于读码。双车位巡检使用[扫码相机入口](tools/uav/tether_scan_camera.launch)与[相机外参](config/ov13855_camera_tf.yaml)。[相机驱动](src/drivers/ov13855_cam/README.md) · [相机读码](src/perception/barcode_reader_camera/README.md)
 - **板端与地面端**　板端开机启动 `roscore.service`、`mavros.service` 和 [`ugv_bridge.service`](src/drivers/ugv_bridge/README.md)，定位、采集和巡检入口位于 `scripts/`。Ubuntu 和 macOS 通过 SSH 遥测隧道在网页查看地图、点云、轨迹和飞控状态。板端的网络与设备参数按本机配置填写。[板端配置](AGENTS.md#入口与本机配置) · [仓库监控](tools/warehouse_monitor/README.md)
+- **离线轨迹回放**　手动运行 `tools/warehouse_replay/warehouse-replay`，在[本机 8768](http://127.0.0.1:8768/) 选择历史实验或拖入主包查看三维轨迹。[回放说明](tools/warehouse_replay/README.md)
 - **离线飞行复盘**　运行 `tools/bag_review/bag-review`，在本机上传 ROS1 bag 或选择归档实验，查看位置速度跟踪、FAST-LIO 退化、PX4 控制响应与车机协同图表。[Orange Bag Review](tools/bag_review/README.md)
+
+用 [桌面发布脚本](scripts/package_desktop.py) 分别生成独立运行目录。例如在仓库根执行 `python3 -B scripts/package_desktop.py monitor dist/monitor`。回放和 Bag Review 分别使用 `replay dist/replay`、`review dist/review`。输出目录须尚不存在。各包自行配置依赖和私有环境，主站归档时无需启动离线工具。安装三个工具的依赖后，执行 `python3 -B -m unittest scripts.test_desktop_packages` 可用临时端口和合成录包验证三份发布包能独立启停。
 
 ## 多场地运行
 
@@ -88,7 +91,7 @@ python3 -B tools/uav/missions/mission_test7.py --site indoor_fly --dry-run
 
 ### 4. 准备、派发与归档
 
-从[底座与任务](tools/warehouse_monitor/README.md#底座与任务双栏控制台)选择固定或车载系留手飞，或在车载底座准备 test7。准备和派发分开确认。test7 在人工解锁前有载机归位动作。[test7](tools/uav/README.md) 每次正式派发先预紧，保持 CH6 低位，等归零和开包提示后再拨高 CH6，确认开包后自动归位 P1。着地上锁并关包后，按控制台说明归档，旧实验仍可通过离线回放和 Bag Review 读取。
+从[底座与任务](tools/warehouse_monitor/README.md#底座与任务双栏控制台)选择固定或车载系留手飞，或在车载底座准备 test7。准备和派发分开确认。test7 在人工解锁前有载机归位动作。[test7](tools/uav/README.md) 每次正式派发先预紧，保持 CH6 低位，等归零和开包提示后再拨高 CH6，确认开包后自动归位 P1。着地上锁并关包后，按控制台说明归档，归档完成后停留在结果页。需要查看历史数据时单独启动离线回放或 Bag Review。
 
 ## 编译与测试
 
@@ -130,7 +133,7 @@ source devel/setup.bash
 | `src/perception/` | AprilTag 位姿估计与相机读码 |
 | `config/` | 统一门限、OV13855 机体外参、室内四点航线及 M65 的 test7 路线与栅格 |
 | `scripts/` | 构建入口（`build.sh`）、板端常驻服务、室内外导航采集与归档脚本 |
-| `tools/` | [无人机控制与任务](tools/uav/)、[小车控制](tools/ugv/)、[绕线器](tools/winch/)、仓库巡检监控（`warehouse_monitor`）、小车网页控制台（`ugv_web`）与分析脚本 |
+| `tools/` | [无人机控制与任务](tools/uav/)、[小车控制](tools/ugv/)、[绕线器](tools/winch/)、实时控制台（`warehouse_monitor`）、小车网页（`ugv_web`）、离线回放（`warehouse_replay`）、共享地图组件（`warehouse_common`）与分析工具（`bag_review`） |
 | `docker/` | Ubuntu / CI 构建测试镜像（`noetic-build`） |
 | `third_party/` | 构建期编译并安装到 `.deps/` 的上游依赖（Livox-SDK2、GTSAM 4.0.3） |
 

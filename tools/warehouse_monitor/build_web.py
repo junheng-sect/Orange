@@ -1,6 +1,6 @@
 """Assemble the same ugv controls in both consoles, then bundle the desktop scripts."""
 from pathlib import Path
-import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parent
 
@@ -16,22 +16,9 @@ def page():
     return content
 
 
-def replay_page():
-    # Keep navigation in sync without importing any device scripts into replay.
-    console = (ROOT / "console.html").read_text()
-    nav = console[console.index("<h1>"):console.index("</nav>") + 6]
-    nav = nav.replace(" data-route", "").replace('href="/replay"', 'href="/replay" aria-current="page"')
-    return (ROOT / "replay.html").read_text().replace("<!-- nav -->", nav)
-
-
-def bundle(entry):
-    subprocess.run(["./node_modules/.bin/esbuild", entry, "--bundle", "--format=iife",
-                    "--minify", "--target=es2020", "--supported:template-literal=false",
-                    f"--outfile=web/{entry}"], check=True, cwd=ROOT)
-
-
 if __name__ == "__main__":
-    bundle("monitor.js")
-    bundle("replay.js")
+    sys.path.insert(0, str(ROOT.parents[1]))
+    from tools.warehouse_common.bundle import bundle
+
+    bundle(ROOT / "monitor.js")
     (ROOT / "web/index.html").write_text(page())
-    (ROOT / "web/replay.html").write_text(replay_page())

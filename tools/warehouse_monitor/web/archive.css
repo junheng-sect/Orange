@@ -58,11 +58,11 @@ progress::-moz-progress-bar { background: var(--tone, var(--cyan)); }
 dl { padding: 16px 24px; display: grid; grid-template-columns: 1fr 1fr 2fr 1fr; gap: 16px; background: #101923; border-top: 1px solid var(--border); }
 dt { font-size: 12px; }
 dd { margin-top: 3px; overflow-wrap: anywhere; }
-#error, .notice { padding: 10px 16px; margin-top: 14px; border-radius: 8px; overflow-wrap: anywhere; }
-#error { color: #ffc8bd; background: #342126; border: 1px solid #854847; }
-.notice { background: #13292f; border: 1px solid #31656e; }
-#stay, .retry { padding: 4px 10px; font-size: 13px; }
-#stay { background: transparent; border-color: #416670; }
+#error {
+  padding: 10px 16px; margin-top: 14px; border-radius: 8px; overflow-wrap: anywhere;
+  color: #ffc8bd; background: #342126; border: 1px solid #854847;
+}
+.retry { padding: 4px 10px; font-size: 13px; }
 .tools { margin: 26px 0 13px; }
 h2 { font-size: 17px; }
 #count, .hint { font-size: 13px; }
@@ -100,7 +100,7 @@ small:empty { display: none; }
   .controls::before { display: none; }
   .controls label { margin: 0; }
   .controls .row { margin-left: auto; }
-  .retry, #stay { padding: 6px 12px; }
+  .retry { padding: 6px 12px; }
 }
 @media (max-width: 700px) {
   .bar { gap: 6px; font-size: 13px; }
@@ -115,5 +115,4 @@ small:empty { display: none; }
   dd { font-size: 13px; }
   #query { flex: 1 1 130px; }
   #date { max-width: 100%; }
-  .notice .push { margin-left: 0; }
 }

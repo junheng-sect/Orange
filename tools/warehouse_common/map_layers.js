@@ -22,19 +22,6 @@ export const styles = {
   rear: [0x9baeba, 2.1, .66],
 };
 
-let catalogRequest;
-export function getMapCatalog() {
-  // Both the scene and task console need exactly the same list of cached versions.
-  return catalogRequest ??= fetch("/maps").then(response => {
-    if (response.status === 404) return null; // standalone monitor.py
-    if (!response.ok) throw new Error(`地图列表读取失败（HTTP ${response.status}）`);
-    return response.json();
-  }).catch(error => {
-    catalogRequest = null;
-    throw error;
-  });
-}
-
 export function asFloats(encoded) {
   const raw = atob(encoded);
   const buffer = Uint8Array.from(raw, ch => ch.charCodeAt(0));

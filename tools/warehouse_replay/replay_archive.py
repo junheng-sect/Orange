@@ -8,12 +8,13 @@ import re
 import sys
 import tempfile
 
-from board_connection import fingerprint
-from map_cloud import display_map
-from viewer_walls import pack_display, viewer_payload
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/navigation/orange_gates/src"))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/localization/uav_relocalization/src"))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src/navigation/orange_gates/src"))
+sys.path.insert(0, str(ROOT / "src/localization/uav_relocalization/src"))
+from tools.warehouse_common import fingerprint
+from tools.warehouse_common.map_cloud import display_map
+from tools.warehouse_common.viewer_walls import pack_display, viewer_payload
 from uav_relocalization.cache import cache_key
 from uav_relocalization.settings import load
 

@@ -120,8 +120,7 @@ class ServiceTest(unittest.TestCase):
     @patch.object(api, "Library")
     @patch.object(api, "Board")
     @patch.object(api, "archive_path")
-    @patch.object(api, "review_ready", return_value=True)
-    def test_history_does_not_write(self, review, root, board, library):
+    def test_history_does_not_write(self, root, board, library):
         self.server()
         root.return_value = self.cache
         library.return_value.catalog.return_value = {}
@@ -134,7 +133,39 @@ class ServiceTest(unittest.TestCase):
         library.return_value.lock.assert_not_called()
         board.return_value.fetch.assert_not_called()
         board.return_value.ulogs.assert_not_called()
-        self.assertTrue(result["review"])
+        self.assertNotIn("review", result)
+
+    @patch.object(api, "Library")
+    @patch.object(api, "Board")
+    @patch.object(api, "Batch")
+    def test_archive_result_does_not_start_or_probe_other_services(self, batch, board, library):
+        service = api.ArchiveService("mock")
+        batch.return_value.rows = [{"archived": True}]
+        with patch("socket.socket.connect") as connect, patch("subprocess.Popen") as start:
+            for mode, state in (("start", "done"), ("retry", "partial"), ("history", "done")):
+                batch.return_value.run.return_value = state, "本机归档结果"
+                service.run(mode, {})
+                self.assertEqual(service.snapshot()["state"], state)
+                self.assertNotIn("review", service.snapshot())
+            connect.assert_not_called()
+            start.assert_not_called()
+
+    def test_monitor_has_no_replay_routes(self):
+        self.server(online=False)
+        self.assertNotIn("/replay", self.fetch("/"))
+        with self.assertRaises(HTTPError) as err:
+            self.fetch("/replay")
+        with err.exception as response:
+            self.assertEqual(response.code, 410)
+            self.assertIn("warehouse-replay", response.read().decode())
+            self.assertIsNone(response.headers.get("Location"))
+        self.rejected(404, "/api/replay/catalog")
+        self.rejected(404, "/api/replay/open", {"run": "test"})
+        self.rejected(404, "/replay.js")
+        self.rejected(404, "/replay.css")
+        with self.client.open(self.origin + "/map-viewer?map=test", timeout=3) as page:
+            self.assertEqual(page.url, self.origin + "/?panel=layers&map=test")
+            self.assertIn("显示地图", page.read().decode())
 
 
 if __name__ == "__main__":

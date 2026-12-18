@@ -1,14 +1,26 @@
 import { Mesh, MeshBasicMaterial, SphereGeometry, BufferGeometry, Float32BufferAttribute, Quaternion, Vector3 } from "three";
 import { LineGeometry } from "three/addons/lines/LineGeometry.js";
-import { createMapScene } from "./map_scene.js";
-import { decodeMap, asFloats, getMapCatalog, indoorMap, previousIndoorMap, mapNames } from "./map_layers.js";
-import { createLayers } from "./map_viewer.js";
+import { createMapScene } from "../warehouse_common/map_scene.js";
+import { decodeMap, asFloats, indoorMap, previousIndoorMap, mapNames } from "../warehouse_common/map_layers.js";
+import { createLayers } from "../warehouse_common/map_viewer.js";
 import { createInspection } from "./inspection.js";
 import { createRoutes } from "./tasks.js";
 import { createTether } from "./tether.js";
-import mixedMapRooms from "./mixed_map_rooms.json";
+import mixedMapRooms from "../warehouse_common/mixed_map_rooms.json";
 
 const byId = id => document.getElementById(id);
+
+let catalogRequest;
+function getMapCatalog() {
+  return catalogRequest ??= fetch("/maps").then(response => {
+    if (response.status === 404) return null; // standalone monitor.py
+    if (!response.ok) throw new Error(`地图列表读取失败（HTTP ${response.status}）`);
+    return response.json();
+  }).catch(error => {
+    catalogRequest = null;
+    throw error;
+  });
+}
 
 export function createScene({onCamera, onTelemetry, onMap}) {
   const root = byId("scene-view");

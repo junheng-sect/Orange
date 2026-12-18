@@ -7,6 +7,10 @@ import math
 from pathlib import Path
 import re
 from statistics import median
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.flight_archive import legacy
 
 BODY_POSE = "/uav/pose_map"
 UAV = "/uav/odom"
@@ -145,10 +149,6 @@ def _decode(topic, msg):
 
 
 def _read(path, progress, warn):
-    # Keep rosbags optional for users who only open the live console.
-    import sys
-    sys.path.append(str(Path(__file__).resolve().parents[2]))
-    from scripts.flight_archive import legacy
     from rosbags.highlevel import AnyReader
     from rosbags.typesys import Stores, get_typestore
 

@@ -2,7 +2,7 @@
 
 const $ = selector => document.querySelector(selector);
 const entry = location.hash.slice(1);
-// Consume the launch action once. Reloading or returning from review only reads status.
+// Consume the launch action once. Reloading only reads status.
 if (entry) history.replaceState(null, '', location.pathname + location.search);
 
 const labels = {
@@ -15,7 +15,7 @@ const rowLabels = {
 const transports = {usb: '本机 USB', mavros: '板端 MAVROS', board_copy: '板端副本'};
 const selectedRaw = new Set();
 let snapshot = {state: 'idle', rows: []};
-let poll, countdown, owner, requestNumber = 0, sending = false;
+let poll, requestNumber = 0, sending = false;
 
 function size(n) {
   if (!Number.isFinite(n) || n < 0) return '—';
@@ -23,44 +23,6 @@ function size(n) {
   let i = 0;
   while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
   return n.toLocaleString('zh-CN', {maximumFractionDigits: 1}) + ' ' + units[i];
-}
-
-function reviewLink(runs) {
-  const url = new URL('/', location.origin);
-  url.port = '8769';
-  url.hash = 'library/' + runs.map(encodeURIComponent).join(',');
-  return url.href;
-}
-
-function stay() {
-  clearInterval(countdown);
-  owner = null;
-  $('#stay').hidden = true;
-  $('#review-note').textContent = '打开实验库后，可勾选分析范围。';
-}
-
-function showReview() {
-  const runs = [...new Set(snapshot.rows.filter(r => r.archived && r.run).map(r => r.run))];
-  const available = runs.length && snapshot.state !== 'running' && snapshot.mode !== 'history';
-  $('#review').hidden = !available;
-  if (!available) return;
-  $('#batch').hidden = !snapshot.review;
-  if (!snapshot.review) {
-    $('#review-note').textContent = '已保存归档。Bag Review 暂不可用，可在本机启动 bag-review 后刷新页面。';
-    return;
-  }
-  const href = reviewLink(runs);
-  $('#batch').href = href;
-  $('#review-note').textContent = '本批可复盘 ' + runs.length + ' 趟。';
-  if (!owner || owner !== snapshot.job || snapshot.state !== 'done') return;
-  let seconds = 3;
-  const tick = () => {
-    $('#review-note').textContent = seconds + ' 秒后打开 Bag Review，可在实验库勾选分析范围。';
-    if (seconds-- === 0) { stay(); location.assign(href); }
-  };
-  $('#stay').hidden = false;
-  countdown = setInterval(tick, 1000);
-  tick();
 }
 
 function lockControls() {
@@ -73,7 +35,7 @@ function lockControls() {
 }
 
 function drawRows() {
-  const {rows, state, mode, review} = snapshot;
+  const {rows, state, mode} = snapshot;
   const filter = $('#query').value.trim().toLowerCase();
   const date = $('#date').value;
   const matches = rows.filter(r => (!date || r.run?.startsWith(date + '/')) &&
@@ -116,10 +78,6 @@ function drawRows() {
     retry.hidden = !r.id || !r.run;
     retry.textContent = r.archived ? '补取' : mode === 'history' ? '归档' : '重试';
     retry.onclick = () => request('retry', {id: r.id, raw: raw.checked});
-    if (r.archived && review && r.run && state !== 'running') {
-      cell('.open').hidden = false;
-      cell('.open').href = reviewLink([r.run]);
-    }
     fragment.append(row);
   }
   $('tbody').replaceChildren(fragment);
@@ -144,7 +102,6 @@ function render() {
   $('#px4').textContent = px4;
   $('#transport').textContent = [transports[snapshot.ulog_transport], snapshot.usb_note].filter(Boolean).join(' · ');
   drawRows();
-  showReview();
 }
 
 function clearFilters() {
@@ -157,8 +114,6 @@ async function request(action = 'status', data = {}) {
   clearTimeout(poll);
   const post = action !== 'status';
   if (post) {
-    stay();
-    $('#review').hidden = true;
     sending = true;
     lockControls();
     $('#error').hidden = true;
@@ -175,7 +130,6 @@ async function request(action = 'status', data = {}) {
       clearFilters();
       selectedRaw.clear();
     }
-    if ((action === 'start' || action === 'retry') && result.mode === action) owner = result.job;
     snapshot = result;
     if (snapshot.state === 'running') poll = setTimeout(() => request(), 900);
     if (post || $('#error').dataset.kind === 'status') $('#error').hidden = true;
@@ -194,10 +148,8 @@ async function request(action = 'status', data = {}) {
 
 $('#query').oninput = $('#date').oninput = drawRows;
 $('#clear').onclick = () => { clearFilters(); drawRows(); };
-$('#stay').onclick = stay;
 $('#start').onclick = () => request('start');
 $('#history').onclick = () => request('history');
 $('#cancel').onclick = () => request('cancel');
-window.addEventListener('pagehide', stay);
 window.addEventListener('pageshow', event => { if (event.persisted) request(); });
 request(['start', 'history'].includes(entry) ? entry : 'status');
