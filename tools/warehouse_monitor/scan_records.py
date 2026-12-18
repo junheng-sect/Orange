@@ -55,9 +55,12 @@ def frame_number(folder, scan):
     """Both QR text and the producing frame's timestamp must match uniquely."""
     if not scan.get("frame_ns") or not scan.get("session_dir"):
         return None
-    session = folder / "barcode" / Path(scan["session_dir"]).name
+    # Resolve the run prefix once (e.g. /var -> /private/var on macOS).
+    # Keep the expected paths below it literal when checking linked files.
+    barcode = folder.resolve() / "barcode"
+    session = barcode / Path(scan["session_dir"]).name
     attempts = session / "attempts.csv"
-    if not attempts.is_file() or attempts.resolve().parent.parent != folder.resolve() / "barcode":
+    if not attempts.is_file() or attempts.resolve().parent.parent != barcode:
         return None
     matches = []
     for row in load_file(attempts):

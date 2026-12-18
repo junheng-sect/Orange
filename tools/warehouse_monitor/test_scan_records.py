@@ -37,6 +37,24 @@ class ScanRecordsTest(unittest.TestCase):
             csv.writer(f).writerow(["1795747628.083533", "ok", "QRCode:BOX-01", 1, 0, "another"])
         self.assertIsNone(frame_number(self.folder, scan))
 
+    def test_retry_accepts_linked_run_root_but_rejects_external_metadata(self):
+        scan = dict(frame_ns=1000000000, qr="BOX", session_dir="/board/barcode/session")
+        (self.session / "attempts.csv").write_text(
+            "stamp,result,codes,frames,result_frame,dir\n0,ok,QRCode:BOX,2,1,attempt\n"
+        )
+        attempt = self.session / "attempt"
+        attempt.mkdir()
+        meta = attempt / "meta.yaml"
+        meta.write_text("retries: [{index: 1, stamp: 1}]")
+        with tempfile.TemporaryDirectory() as tmp:
+            alias = Path(tmp) / "runs"
+            alias.symlink_to(self.root.resolve(), target_is_directory=True)
+            self.assertEqual(frame_number(alias / self.run, scan), 2)
+            external = self.root / "other.yaml"
+            meta.rename(external)
+            meta.symlink_to(external)
+            self.assertIsNone(frame_number(alias / self.run, scan))
+
     def test_legacy_counts_and_running_task_updates(self):
         name = "20261120_164738_test_indoor4"
         folder = self.root / name
