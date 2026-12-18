@@ -278,7 +278,8 @@ class Hardware:
             self.camera = CameraScanTelemetry()
             launch('tether_scan_camera', 'pose_topic:=/uav/_scan/pose')
         launch('uav', 'map_dir:='+str(base.mapping), 'enable_output:=true',
-               'roof_follow:='+('true' if task['id'] == 'uav_test5' else 'false'))
+               'roof_follow:='+('true' if task['id'] == 'uav_test5' else 'false'),
+               'relative_follow:='+('true' if task['id'] == 'uav_test7' else 'false'))
 
     def execute(self, task, folder):
         if not task['automatic']:

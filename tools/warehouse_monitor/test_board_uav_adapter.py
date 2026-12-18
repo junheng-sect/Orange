@@ -167,6 +167,7 @@ class BoardAdapter(unittest.TestCase):
                     hw.observer.announce()
                     self.assertIn('note', hw.observer.marker)
                 self.assertEqual(hw.observer.marker['run'], str(hw.trip_directory))
+                self.assertIn('relative_follow:='+('true' if t['id']=='uav_test7' else 'false'),launched[-1])
                 self.assertIn('roof_follow:='+('true' if t['id']=='uav_test5' else 'false'),launched[-1])
                 self.assertEqual(hw.record['rc_session'][1]['bag_prefix'],t['id'])
                 master.return_value.getSystemState.return_value = [[('/mavros/setpoint_raw/local',['/uav'])],[],[]]

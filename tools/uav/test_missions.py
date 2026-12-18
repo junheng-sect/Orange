@@ -21,7 +21,7 @@ from p2_landing import RoofAlignment, return_target
 from roof_trip import RoofTrip, TRIP
 from mission_shelf_scan import inspect, route
 from mission_test6 import Roof, run
-from mission_test7 import scan_stations
+from mission_test7 import load_plan
 from shelf_scan import ShelfScan
 
 C = SimpleNamespace(**yaml.safe_load((HERE/'uav.yaml').read_text()))
@@ -128,7 +128,7 @@ class P2LandingTest(unittest.TestCase):
         n.lock, n.tf = threading.RLock(), Mock(return_value=(np.eye(3), ZERO))
         n.px, n.pv, n.actual = Z, ZERO, (Z, ZERO, 0.)
         n.measured, n.speed = Z, ZERO
-        self.header = {'callerid': '/mission_test7'}
+        self.header = {'callerid': '/other_site/inspection'}
 
     def send(self, key, now, frame='drone_odom', header=None):
         m = SimpleNamespace(_connection_header=self.header if header is None else header, data=.1,
@@ -140,17 +140,17 @@ class P2LandingTest(unittest.TestCase):
 
     def start(self):
         n = self.n
-        self.send('goal', 10.)
+        self.send('align_goal', 10.)
         n.ext_at = 11.
         n.move(11., .02)
         n.move(12., .02)
-        self.assertEqual((n.state, n.phase), ('MOVING', 'p2_align'))
+        self.assertEqual((n.state, n.phase), ('MOVING', 'align_wait'))
 
     def sample(self, t, x=.04, speed=0., angle=0.):
         n = self.n
         n.ext_at = n.px_at = n.fcu_at = n.lio_at = t
         n.measured, n.speed, n.heading = np.array([x, 0., 1.]), Z*speed, math.radians(angle)
-        n.observe_p2(t)
+        n.observe_alignment(t)
         return n.tick(t, .02)
 
     def align(self):
@@ -164,22 +164,22 @@ class P2LandingTest(unittest.TestCase):
         self.start()
         for i in range(10):
             self.sample(12.1+i/10, .05, .10, 5.)
-        self.send('land', 13.)
+        self.send('align_land', 13.)
         self.assertEqual(self.n.state, 'MOVING')
         before = self.sample(13.1, .05, .10, 5.)
-        self.assertEqual(self.n.phase, 'p2_ready')
-        self.send('land', 13.11, header={})
+        self.assertEqual(self.n.phase, 'align_ready')
+        self.send('land', 13.11, header={'callerid': '/mission_test7'})
         self.assertEqual(self.n.state, 'HOVER')
-        self.send('land', 13.12)
+        self.send('align_land', 13.12)
         self.assertEqual(self.n.state, 'LANDING')
         for i in range(8):
             after = self.sample(13.2+i/10, .12)
             np.testing.assert_array_equal(after[0][:2], before[0][:2])
             self.assertEqual(self.n.state, 'LANDING')
-        self.send('land', 14.)
+        self.send('align_land', 14.)
         self.assertLess(self.n.p[2], 1.)
         self.n.stop()
-        self.send('land', 14.01)
+        self.send('align_land', 14.01)
         self.assertEqual((self.n.state, self.n.phase), ('HOVER', 'brake'))
 
     def test_out_of_bounds_restarts_window(self):
@@ -189,7 +189,7 @@ class P2LandingTest(unittest.TestCase):
             for j in range(9):
                 self.sample(t-.9+j/10)
             self.sample(t, **bad)
-            self.assertIsNone(self.n.p2.since)
+            self.assertIsNone(self.n.alignment.since)
         for i in range(10):
             self.sample(15.1+i/10)
         self.assertEqual(self.n.state, 'MOVING')
@@ -206,31 +206,39 @@ class P2LandingTest(unittest.TestCase):
 
     def test_drift_or_stale_during_handoff(self):
         self.align()
-        self.send('land', 13.7)
+        self.send('align_land', 13.7)
         self.assertEqual(self.n.state, 'HOVER')
         self.sample(13.75, .06)
-        self.send('land', 13.76)
+        self.send('align_land', 13.76)
         self.assertEqual(self.n.state, 'HOVER')
 
     def test_takeover_and_normal_goals(self):
         self.send('goal', 8., frame='map')
-        self.assertIsNone(self.n.p2)
+        self.assertIsNone(self.n.alignment)
         self.n.stop()
-        self.send('goal', 9., header={'callerid': '/mission_shelf_scan'})
-        self.assertIsNone(self.n.p2)
+        self.send('goal', 9., header={'callerid': '/mission_test7'})
+        self.assertIsNone(self.n.alignment)
         self.n.stop()
         self.align()
         self.n.heartbeat(13.11, 'POSCTL', True, True)
-        self.send('land', 13.12)
-        self.assertIsNone(self.n.p2)
+        self.send('align_land', 13.12)
+        self.assertIsNone(self.n.alignment)
         self.assertEqual(self.n.state, 'IDLE')
+
+    def test_explicit_alignment_in_all_frames(self):
+        for frame in ('map', 'drone_map', 'drone_odom'):
+            self.send('align_land', 9., header={})
+            self.assertEqual(self.n.state, 'HOVER')
+            self.send('align_goal', 10., frame=frame, header={})
+            self.assertIsNotNone(self.n.alignment)
+            self.n.stop()
 
     def test_invalid_p2_reference(self):
         car = (1., 2., .2, 90.)
         identity = (np.eye(3), ZERO)
         with self.assertRaisesRegex(ValueError, '竖直方向不一致'):
             return_target(car, ZERO, 0., identity, (np.diag([1., -1., -1.]), ZERO), 1.35)
-        with self.assertRaisesRegex(ValueError, 'P2 车顶目标无效'):
+        with self.assertRaisesRegex(ValueError, '车顶目标无效'):
             return_target(car, ZERO, 0., identity, identity, math.nan)
 
     def test_tilt_and_car_offset(self):
@@ -547,27 +555,11 @@ class RoofTest(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 self.follow(['IDLE'])
 
-    def test_p2_heading(self):
-        def arrive(*args):
-            self.heading = 175.
-        self.roof.follow = arrive
-        scanner = Mock()
-        scanner.scan_here.return_value = True
-        tf = SimpleNamespace(translation=SimpleNamespace(x=.2, y=.1, z=-.15), rotation=(0., 0., 1., 0.))
-        identity = SimpleNamespace(translation=SimpleNamespace(x=0., y=0., z=0.), rotation=(0., 0., 0., 1.))
-        self.uav.buf.lookup_transform.side_effect = [SimpleNamespace(transform=x) for x in (tf, identity, tf)]
-        with patch.dict(sys.modules, rospy=Mock()):
-            scan_stations(self.uav, Mock(), self.roof, [], scanner)
-        self.assertEqual([item.kwargs for item in scanner.scan_here.call_args_list], [{'retry': True}]*4)
-        self.uav.buf.lookup_transform.assert_has_calls([call('drone_map', 'map', ANY),
-            call('drone_odom', 'map', ANY), call('drone_map', 'drone_odom', ANY)])
-        points = [p for _, p in route()]
-        np.testing.assert_allclose([item.args[2] for item in scanner.scan_here.call_args_list],
-                                   [points[1][:3], [-.8, -1.9, 1.2], points[3][:3], points[3][:3]])
-        self.assertEqual([c.args for c in self.uav.goto.call_args_list if not c.kwargs], points+[points[-1]])
-        returns = [c for c in self.uav.goto.call_args_list if c.kwargs]
-        self.assertEqual([c.kwargs['frame'] for c in returns], ['map', 'drone_odom'])
-        np.testing.assert_allclose([c.args for c in returns], [[1., 2., 1.35, -89.5], [1., 2., 1.50, -175.]])
+    def test_default_stations_match_existing_scan_route(self):
+        plan = load_plan()
+        self.assertEqual(plan.stations, [route()[:2], route()[2:]])
+        self.assertEqual(len(plan.car_legs[0]), 31)
+        self.assertEqual(plan.home_pose, tuple(plan.car_legs[0][0]))
 
     def test_post_takeoff_pause_before_auto(self):
         for scan in (False, True):
@@ -692,6 +684,14 @@ class ScanTest(unittest.TestCase):
             self.assertEqual(delay, .25)
             self.assertFalse(s.frames)
             s.frames.append((s.active[2], 4., None))
+
+    def test_trigger_decode_without_motion(self):
+        s = self.scan
+        s.decode.return_value = self.hit
+        self.assertIs(s.decode_once(tag_id=1, yaw_deg=0.), self.hit)
+        self.assertEqual(s.frames[-1][0], 1)
+        self.assertIsNone(s.active)
+        s.uav.goto.assert_not_called()
 
     def test_stationary_scan_once(self):
         s = self.scan

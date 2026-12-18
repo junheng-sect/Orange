@@ -147,7 +147,7 @@ export function createStack({onUpdate, onPreview}) {
     put("mission-map",t.mapId || "固定锚点 · 无需先验地图");
     put("mission-route",t.route+" · "+params);
     put("mission-finish","着地上锁、停车、关包、绞盘 OFF 并写零，保留底座");
-    const opening = a?.phase === "WAIT_RECORD";
+    const opening = a?.phase === "WAIT_RECORD" || (t.recordBeforeHome && a?.phase === "PREWIND");
     notice.hidden = !waiting && !opening;
     if (homeWait) {
       notice.dataset.level = "waiting";
@@ -240,7 +240,7 @@ export function createStack({onUpdate, onPreview}) {
     put("mission-confirm-summary",t.route);
     put("mission-confirm-safety",(t.returnBeforeArm ? "注意！人工解锁前小车将自动发车归位。请确认全程净空与现场急停监护，保持上锁，等归位后再解锁。" : "")+
       (t.automatic ? "请等解锁提示，在 POSCTL 人工解锁，3 秒后自动起飞。" : "手飞由飞手负责起降。")+
-      (t.recordBeforeHome ? " 派发后等开包提示再拨高 CH6。开包确认后自动归位 P1。" : " 请用 CH6 录包。"));
+      (t.recordBeforeHome ? " 派发后绞盘先预紧一次，请保持 CH6 低位。等预紧归零、出现开包提示后再拨高 CH6。开包确认后自动归位 P1。" : " 请用 CH6 录包。"));
     if (t.carTrack) dialog.querySelector("form").insertBefore($("track-map"),dialog.querySelector(".group"));
     dialog.returnValue = "";
     dialog.showModal();

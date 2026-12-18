@@ -24,7 +24,7 @@ test('解锁提示随回执到期，test6、test7 保持等待标题与底色，
   await page.clock.install({time: new Date('2026-01-01T00:00:00Z')});
   await page.clock.pauseAt(new Date('2026-01-01T00:00:10Z'));
   await page.addInitScript(message => {
-    const tasks = [4,5,6,7].map(n => ({id:'uav_test'+n, returnBeforeArm:n >= 6, points:[], attachProfile:'car'}));
+    const tasks = [4,5,6,7].map(n => ({id:'uav_test'+n, returnBeforeArm:n >= 6, recordBeforeHome:n === 7, points:[], attachProfile:'car'}));
     const active = {id:'mock', taskId:tasks[2].id, phase:'WAIT_ARM', state:'running', message};
     window.reply = {online:true, board:{session:'one', active, armPrompt:true, armFreshMs:650}};
     const data = {
@@ -53,6 +53,11 @@ test('解锁提示随回执到期，test6、test7 保持等待标题与底色，
   for (const n of [6,7]) {
     if (n === 7) {
       await page.setViewportSize({width:390, height:844});
+      for (const [phase, message] of [['PREWIND','系留线预紧，请保持上锁和 CH6 低位'],
+                                      ['WAIT_RECORD','请保持上锁，确认净空后拨高 CH6']]) {
+        await poll(n,0,{phase, message});
+        assert.equal(await notice.innerText(),message);
+      }
       await poll(n,650);
     }
     const initial = await appearance();

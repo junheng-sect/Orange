@@ -18,7 +18,7 @@ def recording_open(session, status, expected):
             and str(Path(path).parent) == expected[0] and (' last='+path+' rc_valid=') in status)
 
 
-def wait_recording(car):
+def wait_recording(car, *, feedback=report, check_cancel=lambda: None):
     import rospy
     from mavros_msgs.msg import State, ExtendedState
     from std_msgs.msg import String
@@ -33,6 +33,7 @@ def wait_recording(car):
         expected = None
         start = time.monotonic()
         while not rospy.is_shutdown():
+            check_cancel()
             snapshot = latest.copy()
             now = time.monotonic()
             if len(snapshot) != len(kinds):
@@ -61,7 +62,7 @@ def wait_recording(car):
                 recording_open(session, status, expected)
                 message = '请保持上锁，确认净空后拨高 CH6，开包确认后小车自动归位 P1'
                 print(message, flush=True)
-                report('WAIT_RECORD', message)
+                feedback('WAIT_RECORD', message)
             elif recording_open(session, status, expected):
                 print('已确认本趟录包', session['active_bag_path'], flush=True)
                 return
