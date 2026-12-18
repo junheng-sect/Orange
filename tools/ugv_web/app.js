@@ -3,7 +3,7 @@
 // 独立页面和联合控制台共用同一套连接与控车逻辑。只在独立入口自动启动。
 window.mountUgv = function (host, urls, onState = () => {}) {
 const embedded = host !== document;
-let locked = embedded, ugv = null, ugvAt = -Infinity, ugvPoseAt = -Infinity;
+let locked = embedded, ugvState = null, ugvAt = -Infinity, ugvPoseAt = -Infinity;
 const ugvFresh = () => performance.now() - ugvAt < POSE_STALE_MS;
 const root = embedded ? host.attachShadow({ mode: 'open' }) : document;
 if (embedded) {
@@ -78,7 +78,6 @@ const LAYERS = {
   scan:      { label: '激光', def: true },
   path:      { label: '规划路径', def: true },
   trail:     { label: '轨迹', def: true },
-  track:     { label: '系流 test6 跑道', def: true },
   transfer:  { label: '系留 test7 双站扫码', def: true },
   points:    { label: '导航点', def: true },
   costmap:   { label: '局部代价图', def: false },
@@ -129,12 +128,12 @@ if (embedded) {
     if (Number.isFinite(m.data)) onScore({data:[0,m.data]});
   });
   ros.subscribe('/ugv/state', 'std_msgs/String', m => {
-    ugv = m.data;
+    ugvState = m.data;
     ugvAt = performance.now();
-    if (ugv === 'MOVING') {
+    if (ugvState === 'MOVING') {
       if (st.active) st.active.moving = true;
       st.stopped = false;
-    } else if (st.active?.moving && (ugv === 'IDLE' || ugv === 'ARRIVED')) {
+    } else if (st.active?.moving && (ugvState === 'IDLE' || ugvState === 'ARRIVED')) {
       st.active = null;
       st.path = [];
     }
@@ -219,7 +218,7 @@ function onConnState(s, host) {
   for (const btn of $('ctl').querySelectorAll('button:not(#b-stop)')) btn.disabled = !ugv.online || maps.changing;
   if (s === 'closed') {
     ugvAt = ugvPoseAt = -Infinity;
-    ugv = null;
+    ugvState = null;
     ugv.session++;
     ugv.battery = ugv.charge = ugv.floor = ugv.speed = st.charge = null;
     setChip('c-batt', '—');
@@ -298,7 +297,7 @@ function updateNavChip() {
     return setChip('c-nav', '回充·' + (v === null ? '已下发' : TASK_TEXT[v] || '状态 ' + v), v === 87 ? 'bad' : 'warn');
   }
   if (st.stopped) return setChip('c-nav', '已叫停', 'bad');
-  if (embedded && ugvFresh()) return setChip('c-nav', 'UGV · ' + ugv, ugv === 'MOVING' ? 'warn' : 'ok');
+  if (embedded && ugvFresh()) return setChip('c-nav', 'UGV · ' + ugvState, ugvState === 'MOVING' ? 'warn' : 'ok');
   if (!st.nav) return setChip('c-nav', '—');
   const s = st.nav.status;
   setChip('c-nav', { 1: '进行中', 2: '已到达' }[s] || '状态 ' + s, s === 1 ? 'warn' : s === 2 ? 'ok' : '');
@@ -557,9 +556,9 @@ function draw() {
 }
 
 // Read-only overlay, independent of goal selection and manufacturer navigation.
-const trackSpecs = { track: null, transfer: null };
+const trackSpecs = { transfer: null };
 if (location.protocol !== 'file:') {
-  for (const [name, url] of [['track', '/api/tether-test6'], ['transfer', '/api/tether-test7']]) {
+  for (const [name, url] of [['transfer', '/api/tether-test7']]) {
     fetch(url).then(r => r.ok ? r.json() : null).then(track => {
       trackSpecs[name] = track;
       verifyTrackGrid();
@@ -1038,7 +1037,7 @@ function stopAll() {
 }
 
 function navBusy() {
-  if (embedded && (locked || ugv === 'MOVING')) return true;
+  if (embedded && (locked || ugvState === 'MOVING')) return true;
   if (st.charging) return true;
   if (st.stopped) return false;
   if (st.active) return true;
@@ -1282,7 +1281,7 @@ function go() {
   }
   if (embedded && (locked || navBusy() || ugv.session !== t.session)) return closeConfirm();
   if (embedded && t.kind !== 'charge') {
-    if (!ugvFresh() || !['IDLE','ARRIVED'].includes(ugv) ||
+    if (!ugvFresh() || !['IDLE','ARRIVED'].includes(ugvState) ||
         performance.now() - ugvPoseAt >= POSE_STALE_MS || !ugv.localized()) {
       return toast('等待 UGV 空闲及车图定位，请检查车载底座');
     }

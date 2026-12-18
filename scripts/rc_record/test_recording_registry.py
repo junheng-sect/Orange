@@ -42,6 +42,15 @@ sections:
         self.assertTrue({'/tether_test6/status', '/tether_test7/status'}.isdisjoint(defaults))
         self.assertFalse(set(registry.recording_topics()) & registry.CLOUDS)
 
+    def test_phase3_roles(self):
+        def required(prefix):
+            return {k for k,v in registry.quality_rules(prefix).items() if v['required']}
+        self.assertLessEqual({'/map/site_config','/map/status','/map/frame_status','/ugv/pose_map',
+                              '/ugv/twist_map','/uav/pose_map','/winch/endpoints'},required('uav_test7'))
+        self.assertNotIn('/tether_winch_control/endpoints',required('uav_test7'))
+        self.assertFalse(any(k.startswith(('/ugv/','/map/')) for k in required('uav_manual_fixed')))
+        self.assertFalse(any(k.startswith('/ugv/') for k in required('uav_only')))
+
     def test_simple_manual_topics_cover_recording_and_archive(self):
         path = Path(__file__).resolve().parents[2] / 'tools/uav/rc_record_simple.yaml'
         cfg = yaml.safe_load(path.read_text())['rc_bag_recorder']

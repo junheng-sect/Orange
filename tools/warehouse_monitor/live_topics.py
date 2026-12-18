@@ -27,14 +27,14 @@ def now_expired(sample):
 class LiveTopics:
     def live_subscriptions(self):
         from mavros_msgs.msg import PositionTarget
-        from geometry_msgs.msg import PoseStamped, PoseArray
+        from geometry_msgs.msg import PoseStamped, PoseArray, TwistStamped
         from nav_msgs.msg import Odometry
         from std_msgs.msg import Bool, String, Int32, Float32
         types = {'/uav/pose': PoseStamped, '/uav/state': String, '/uav/ready': Bool,
                  '/uav/goal': PoseStamped, '/uav/align_goal': PoseStamped,
-                 '/uav/follow_target': PoseStamped, '/uav/follow_pose': PoseStamped,
+                 '/uav/follow_pose': PoseStamped,
                  '/uav/setpoint_preview': PositionTarget, '/uav/_ego/status': String,
-                 '/ugv/pose_map': PoseStamped, '/ugv/twist_map': Odometry, '/ugv/loc_score': Float32,
+                 '/ugv/pose_map': PoseStamped, '/ugv/twist_map': TwistStamped, '/ugv/state': String, '/uav/pose_map': PoseStamped, '/ugv/loc_score': Float32,
                  '/winch/state': String, '/winch/duty': Int32, '/winch/distance': Float32,
                  '/winch/endpoints': PoseArray, '/winch/mode': String, '/winch/manual_duty': Int32}
         return [(name, kind, self.receive_live, {'callback_args':name}) for name,kind in types.items()]
@@ -51,7 +51,7 @@ class LiveTopics:
                     for topic in ('/uav/goal', '/uav/align_goal', 'spline'):
                         self.live.pop(topic, None)
                 if expired or value != 'FOLLOWING':
-                    for topic in ('/uav/follow_target', '/uav/follow_pose'):
+                    for topic in ('/uav/follow_pose',):
                         self.live.pop(topic, None)
             if key in ('/uav/goal', '/uav/align_goal'):
                 self.live.pop('spline', None)
@@ -96,7 +96,7 @@ class LiveTopics:
         ugv = self.sample_live('/ugv/pose_map', now)
         odom = self.sample_live('/ugv/twist_map', now)
         score = self.sample_live('/ugv/loc_score', now, LIMITS['bridge']['stale_s'])
-        speed = math.hypot(odom.twist.twist.linear.x, odom.twist.twist.linear.y) if odom else None
+        speed = math.hypot(odom.twist.linear.x, odom.twist.linear.y) if odom else None
         if speed is not None and not math.isfinite(speed):
             speed = None
         bridge = result['ugvBridge'] or {}
@@ -114,7 +114,7 @@ class LiveTopics:
                 x,y,z = inverse_site(p, bridge['mapFromUavMap'])
                 yaw = math.degrees(math.atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z)))
                 result['ugv']['pose'] = dict(x=x,y=y,z=z,yawDeg=yaw - bridge['mapFromUavMap']['yawDeg'])
-        result['ugvState'] = status.get('ugv_state')
+        result['ugvState'] = self.sample_live('/ugv/state', now)
         state = self.sample_live('/uav/state', now)
         ready = self.sample_live('/uav/ready', now)
         ego = self.sample_live('/uav/_ego/status', now)
@@ -132,7 +132,7 @@ class LiveTopics:
             return
         follow = state == 'FOLLOWING'
         if follow:
-            target = self.sample_live('/uav/follow_pose', now) or self.sample_live('/uav/follow_target', now)
+            target = self.sample_live('/uav/follow_pose', now)
         else:
             goals = (self.live[k] for k in ('/uav/goal', '/uav/align_goal') if k in self.live)
             latest = max(goals, key=lambda row: (row[1].header.stamp.to_nsec(), row[0]), default=None)

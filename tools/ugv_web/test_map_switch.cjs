@@ -373,7 +373,6 @@ async function embeddedPage(t, track) {
       <!doctype html><meta charset="utf-8"><div id="viewport">主图</div>
       <section id="ugv-view" hidden><template>${panel}</template></section>
       <script src="/rosbridge.js"></script><script src="/maps.js"></script><script src="/app.js"></script>`});
-    if (pathname === '/api/tether-test6' && track) return route.fulfill({json: track});
     if (pathname === '/api/tether-test7' && track) return route.fulfill({json: {
       ...track, points: [[.08, .02], [.04, .02], [0, .02]], breaks: [0, 2],
     }});
@@ -512,7 +511,7 @@ test('切换页签撤销待确认的点位预览，已发的导航既不取消�
   assert.ok(await page.isEnabled('#b-stop'));
 });
 
-test('统一版 M65 匹配地图时只读显示 test6、test7，同尺寸错误栅格不显示', async t => {
+test('统一版 M65 匹配地图时只读显示 test7，同尺寸错误栅格不显示', async t => {
   const track = {floor_id: '100', map_id: '10001',
     points: [[.03, 0], [.08, 0], [.08, .08], [.05, .08], [0, .08], [0, 0], [.03, 0]], breaks: [0, 1, 2, 3, 4, 5, 6],
     grid: {width: 2, height: 2, resolution: .05, origin: [0, 0], data: [0, 0, 0, 0]}};
@@ -530,7 +529,8 @@ test('统一版 M65 匹配地图时只读显示 test6、test7，同尺寸错误�
   });
   await page.waitForFunction(() => ugv.gridColor === 245);
   await page.evaluate(() => ugv.emit('/map', {...ugv.grid(0), header: {frame_id: ''}}));
-  await page.waitForFunction(() => ugv.drewStart && ugv.drewQ && ugv.drewLeft && ugv.drewRight);
+  await page.waitForFunction(() => ugv.drewLeft && ugv.drewRight);
+  assert.equal(await page.evaluate(() => !!(ugv.drewStart || ugv.drewQ)),false);
   await page.evaluate(() => {
     ugv.drewStart = ugv.drewQ = ugv.drewLeft = ugv.drewRight = false;
     ugv.emit('/map', {...ugv.grid(100), header: {frame_id: 'map'}});

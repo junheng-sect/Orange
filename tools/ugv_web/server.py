@@ -75,7 +75,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
-        if url.path in ("/api/tether-test6", "/api/tether-test7"):
+        if url.path == "/api/tether-test7":
             try:
                 task_id = url.path.split("/")[-1].replace("-", "_")
                 self.reply(200, load_track(DIRECTORY.parents[1], task_id))

@@ -17,7 +17,7 @@ for args in ([], ['save_dir:=/tmp/scan', 'save_frames:=failed', 'pose_topic:=/ua
     new = camera('tools/uav/tether_scan_camera.launch', args)
     assert new[0] and any(node[0] == 'barcode_reader_camera' for node in new[0])
     assert new[1]['/barcode_reader_camera/pose_topic'] == (
-        '/uav/_scan/pose' if args else '/tether_test4/target_tag_pose')
+        '/uav/_scan/pose')
 
 # A full devel overlay can conceal stale imports, including optional message imports.
 class RejectLegacy:
@@ -58,14 +58,14 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cp -a --parents config tools/uav tools/ugv tools/winch/winch.yaml \
     scripts/{fusion.sh,flight_profile.py,preflight_probe.py} \
-    src/navigation/orange_gates src/localization/ugv_bridge \
+    src/navigation/orange_gates src/drivers/ugv_bridge src/localization/map_manager src/localization/uav_relocalization/config \
     src/perception/barcode_reader_camera/config/layouts/qr_top_tag_bottom.yaml "$work"
 cd "$work"
 export PYTHONPATH="/opt/ros/noetic/lib/python3/dist-packages:$work/src/drivers/ugv_bridge/src"
 export ROS_PACKAGE_PATH=/opt/ros/noetic/share
 bash -n tools/uav/missions/manual_ugv.sh
 bash tools/uav/missions/manual_flight.sh --dry-run
-for mission in shelf_scan test5 test6 test7; do
+for mission in test7; do
     python3 -B "tools/uav/missions/mission_$mission.py" --dry-run
 done
 python3 -B tools/ugv/deploy.py --help
@@ -79,33 +79,16 @@ import rospy
 
 sys.path[:0] = ['scripts', 'tools/uav/missions']
 import preflight_probe as probe
-import mission_test5 as straight
-from mission_test6 import legs
+from mission_test7 import load_plan
 from tools.ugv.clearance import check_corridor
 from tools.ugv.robot_ssh import RobotSshClient, parse_ugv_endpoint
 from tools.ugv.ugv_client import UGVClient
 
-assert straight.UGVClient is UGVClient
+assert len(load_plan().ugv_legs[0]) == 31
 assert parse_ugv_endpoint('ws://example.org:9091/') == ('example.org', 9091)
 assert RobotSshClient('example.org').url == 'ws://example.org:9090'
-out, back = legs(6)
-assert len(out) == len(back) == 70 and out[-1] == back[0]
-assert len(legs(7)[0]) == 31
 assert check_corridor((0, 0, 0), (1, 0, 0), 1) == 1
 
-# Run the worker's deferred ROS message import and one real path conversion.
-grid = straight.Corridor()
-check = Mock(return_value=SimpleNamespace(valid=True, reason=''))
-grid.calls = {'entry': check}
-grid.request = 'entry', [(0, 0, 1), (1, 0, 1)]
-with patch.object(rospy.Time, 'now', return_value=rospy.Time(1)), \
-        patch.object(grid.done, 'wait', side_effect=lambda _: grid.done.set()):
-    grid.worker()
-assert grid.result[2], grid.result
-path = check.call_args.args[0]
-assert path.header.frame_id == 'uav_odom'
-assert [p.pose.position.x for p in path.poses] == [0, 1]
-assert all(p.header == path.header and p.pose.orientation.w == 1 for p in path.poses)
 
 assert '"$DIR/preflight_probe.py" fusion' in Path('scripts/fusion.sh').read_text()
 argv = ['probe', 'fusion', '--no-mavros', '--roscore-active', '--roscore-unit', 'core',

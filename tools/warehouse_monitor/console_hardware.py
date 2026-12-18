@@ -32,9 +32,14 @@ AUTOMATIC = ('LOW', 'MID', 'HIGH')
 
 
 class Hardware:
-    def __init__(self, profile):
+    def __init__(self, profile, session):
+        base.owner = session
         self.fixed = profile == 'fixed'
-        self.inputs = Inputs(base.mapping)
+        if not self.fixed:
+            site = base.select_site()
+            if not site.ugv or site.signature != os.environ.get('ORANGE_SITE_SIGNATURE', site.signature):
+                raise ValueError('场地签名已变化或无车图')
+        self.inputs = Inputs(None if self.fixed else base.mapping)
         self.camera = None
         self.ugv_gen = None
         self.rest_since = None
@@ -51,9 +56,10 @@ class Hardware:
             self.inputs.subs.append(rospy.Subscriber(key, typ, self.receive, key, queue_size=1))
         if not self.fixed:
             from ugv_bridge.msg import UGVStatus
-            for key, typ in (('/ugv/status', UGVStatus), ('/ugv/state', String),
+            from map_manager.msg import MapStatus
+            for key, typ in (('/map/status', MapStatus), ('/ugv/status', UGVStatus), ('/ugv/state', String),
                              ('/ugv/pose', PoseStamped), ('/ugv/odom', Odometry)):
-                self.inputs.ttl[key] = LIMITS['bridge']['stale_s'] if key == '/ugv/status' else FRESH
+                self.inputs.ttl[key] = LIMITS['bridge']['stale_s'] if key in ('/ugv/status','/map/status') else FRESH
                 self.inputs.subs.append(rospy.Subscriber(key, typ, self.receive, key, queue_size=1))
         for key, topic in [('rc_session', 'session'), ('rc_health', 'health'), ('rc_path', 'bag_path'),
                            ('rc_status', 'status')]:
@@ -71,11 +77,11 @@ class Hardware:
 
     def start(self, data, report):
         if not self.fixed:
-            report('phase', '正在核对室内地图指纹')
+            report('phase', '正在核对场地地图指纹')
             info = data['maps'][base.mapping.name]
             if fingerprint(base.mapping/'map_world.pcd') != info['sha256']:
-                raise ValueError('室内地图指纹不一致')
-            report('ok', '室内地图指纹一致')
+                raise ValueError('场地地图指纹不一致')
+            report('ok', '场地地图指纹一致')
         self.mode = base.start(self.fixed, report)
 
     def module_states(self):
@@ -112,6 +118,8 @@ class Hardware:
             except (RuntimeError, ValueError, AttributeError):
                 localized = False
             states['重定位'] = health(localized, '等待地图对齐')
+            ms = get('/map/status')
+            states['场地管理'] = health(ms and base.map_valid(ms), getattr(ms,'why','等待场地状态'))
             states['车机坐标桥'] = health(get('/ugv/twist_map') is not None and get('/ugv/pose_map') is not None)
             status, state = get('/ugv/status'), get('/ugv/state')
             if not status:
@@ -189,6 +197,7 @@ class Hardware:
         try:
             base.check_children()
             return (self.ground() and self.parked() and self.inputs.localized()
+                    and base.map_valid(self.inputs.get('/map/status'))
                     and self.inputs.get('/mavros/state').mode == 'POSCTL'
                     and self.inputs.get('/uav/state').data == 'IDLE'
                     and self.inputs.get('/uav/ready').data and self.winch()[1] >= 0
@@ -211,7 +220,9 @@ class Hardware:
             raise ValueError('请核对绕线器及端点')
         if not self.fixed:
             from ugv_bridge.ros_client import check_status
-            check_status(self.inputs.get('/ugv/status'), base.site['ugv_map_id'])
+            check_status(self.inputs.get('/ugv/status'), base.site.ugv['map_id'], base.site.ugv['floor_id'])
+            if not base.map_valid(self.inputs.get('/map/status')):
+                raise ValueError('场地管理失效或版本不符')
             if not self.inputs.localized():
                 raise ValueError('等待机端重定位')
             self.inputs.get('/ugv/twist_map')
@@ -263,10 +274,11 @@ class Hardware:
         self.trip_directory = folder
         if not task['automatic']:
             return
-        verify(base.mapping)
+        prior = base.site.verify_map(base.mapping)
+        verify(base.mapping, prior)
         if task.get('ugvTrack'):
             self.check_track(task)
-        self.observer.start(task['id'], folder, base.mapping)
+        self.observer.start(task['id'], folder, base.mapping, site=base.site)
         self.out = (folder/'modules.log').open('ab')
         def launch(name, *args):
             self.aux[name] = subprocess.Popen(['roslaunch', '--wait', 'tools/uav/'+name+'.launch', *args],
@@ -274,7 +286,7 @@ class Hardware:
         if task['id'] in SCAN:
             self.camera = CameraScanTelemetry()
             launch('tether_scan_camera', 'pose_topic:=/uav/_scan/pose')
-        launch('uav', 'map_dir:='+str(base.mapping), 'enable_output:=true',
+        launch('uav', 'map_dir:='+str(base.mapping), 'prior_grid_file:='+str(prior), 'enable_output:=true',
                'relative_follow:='+('true' if task['id'] == 'uav_test7' else 'false'))
 
     def execute(self, task, folder):
@@ -282,7 +294,8 @@ class Hardware:
             return None
         with (folder/'nav_test.log').open('ab') as log:
             return subprocess.Popen([sys.executable, '-uB', str(ROOT/'tools/warehouse_monitor/trip_entry.py'), task['id']],
-                env=dict(os.environ, ORANGE_TRIP_FOLDER=str(folder)), stdin=subprocess.DEVNULL,
+                env=dict(os.environ, ORANGE_TRIP_FOLDER=str(folder), ORANGE_BASE_SESSION=base.owner,
+                         ORANGE_SITE=base.site.site_id, ORANGE_ROUTE_REVISION=task['routeRevision']), stdin=subprocess.DEVNULL,
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
     def evidence(self, folder, task):

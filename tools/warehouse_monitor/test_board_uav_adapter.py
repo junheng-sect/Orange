@@ -20,8 +20,9 @@ class BoardAdapter(unittest.TestCase):
     def test_ugv_recheck_exits_on_disconnect(self):
         import console_session  # Load the board's Python search paths.
         from console_hardware import base
-        status = NS(ws_connected=True, ugv_alive=True, location_ok=True,
-                    map_id=str(base.site['ugv_map_id']), connection_gen=1)
+        base.select_site()
+        status = NS(ws_connected=True, ugv_alive=True, location_ok=True, floor_id=base.site.ugv["floor_id"],
+                    map_id=str(base.site.ugv['map_id']), connection_gen=1)
         lost = NS(ws_connected=False, pose_fresh=False, odom_fresh=False)
         with patch.object(rospy, 'wait_for_message', side_effect=[status, NS(data='IDLE'), lost]) as read:
             with self.assertRaisesRegex(RuntimeError, '车桥未连接'):
@@ -32,6 +33,7 @@ class BoardAdapter(unittest.TestCase):
         import console_session  # Load the board's Python search paths.
         import console_hardware as h
         base = h.base
+        base.select_site()
         for fixed, reuse in ((True, False), (False, True), (False, False)):
             with self.subTest(fixed=fixed, reuse=reuse), ExitStack() as ctx:
                 ctx.enter_context(patch.dict(h.os.environ, RC_RECORD_CONFIG='mock', UGV_HOST='localhost'))
@@ -87,19 +89,20 @@ class BoardAdapter(unittest.TestCase):
             ctx.enter_context(patch.object(rospy,'Timer'))
             ctx.enter_context(patch.object(h.rosnode,'get_node_names',return_value=[]))
             ctx.enter_context(patch.object(h.rosservice,'get_service_list',return_value=list(h.SERVICES)))
-            ctx.enter_context(patch.object(h,'preflight'))
+            ctx.enter_context(patch('map_manager.site.Site.verify_map', return_value=Path('prior_grid.bin')))
+            ctx.enter_context(patch.object(h.base,'map_valid', return_value=True))
             ctx.enter_context(patch.object(h,'verify'))
             cam = ctx.enter_context(patch.object(h,'CameraScanTelemetry'))
             cam.return_value.snapshot.return_value = {'ok':True}
             master = ctx.enter_context(patch.object(h.rosgraph,'Master'))
             proc = ctx.enter_context(patch.object(h.subprocess,'Popen'))
             killpg = ctx.enter_context(patch('tools.uav.dll_observer.os.killpg'))
-            hw = h.Hardware('ugv')
+            hw = h.Hardware('ugv',uuid.uuid4().hex)
             hw.mode = Mock()
             hw.ugv_gen = 1
             status = NS(connection_gen=1, ws_connected=True, ugv_alive=True, location_ok=True,
-                        pose_fresh=True, odom_fresh=True, map_id=str(h.base.site['ugv_map_id']),
-                        floor_id='', why='')
+                        pose_fresh=True, odom_fresh=True, map_id=str(h.base.site.ugv['map_id']),
+                        floor_id=h.base.site.ugv['floor_id'], why='')
             bridge = {'/ugv/status':status, '/ugv/state':NS(data='IDLE'),
                       '/ugv/odom':NS(twist=NS(twist=NS(linear=NS(x=0.,y=0.),angular=NS(z=0.)))),
                       '/ugv/pose':NS(pose=NS(position=NS(x=0.,y=0.,z=0.),orientation=NS(x=0.,y=0.,z=0.,w=1.)))}
@@ -144,7 +147,7 @@ class BoardAdapter(unittest.TestCase):
             self.assertEqual(hw.module_states()['绞盘'][0], 'error')
             hw.inputs.latest.pop('/fastlio/odom_world')
             self.assertEqual(hw.module_states()['定位融合'][0], 'warn')
-            for task_id in ('uav_test5', 'uav_test6', 'uav_test4', 'uav_test7'):
+            for task_id in ('uav_test7',)*2:
                 t = tasks[task_id]
                 signals()
                 launched.clear()
@@ -161,14 +164,14 @@ class BoardAdapter(unittest.TestCase):
                 self.assertTrue(t['dllObserver'])
                 self.assertIn('start_observer.sh', launched[0][4])
                 observer = hw.observer.process
-                exited = task_id in ('uav_test5', 'uav_test6')
+                exited = cam.call_count == 1
                 if exited:
                     observer.poll.return_value = 1  # Optional process can exit before READY.
                     hw.observer.announce()
                     self.assertIn('note', hw.observer.marker)
                 self.assertEqual(hw.observer.marker['run'], str(hw.trip_directory))
                 self.assertIn('relative_follow:='+('true' if t['id']=='uav_test7' else 'false'),launched[-1])
-                self.assertIn('roof_follow:='+('true' if t['id']=='uav_test5' else 'false'),launched[-1])
+                self.assertFalse(any(a.startswith('roof_follow:') for a in launched[-1]))
                 self.assertEqual(hw.record['rc_session'][1]['bag_prefix'],t['id'])
                 master.return_value.getSystemState.return_value = [[('/mavros/setpoint_raw/local',['/uav'])],[],[]]
                 app.tick()

@@ -24,7 +24,7 @@
     <nav aria-label="控制台视图" id="tabs">
       <a href="/" data-route>实时态势</a>
       <a href="/stack" data-route>底座与任务</a>
-      <a href="/car" data-route>小车控制台</a>
+      <a href="/ugv" data-route>小车控制台</a>
       <a href="/replay">离线回放</a>
     </nav>
     <div id="device-bar">
@@ -33,7 +33,7 @@
         <summary title="查看飞控检查项">飞控 <span id="flight-lamp" data-level="warn">读取中</span> <span id="flight-battery"></span></summary>
         <div id="flight-checks"></div>
       </details>
-      <span id="car-chip" class="device">M65 待连接</span>
+      <span id="ugv-chip" class="device">M65 待连接</span>
       <span id="base-chip" class="device">底座未知</span>
       <button id="c-winch" aria-controls="winch-drawer" aria-expanded="false"><b>绕线器</b> <span>待探测</span></button>
     </div>
@@ -49,9 +49,9 @@
       <button id="trip-stop" hidden>结束本趟</button>
       <a href="/stack" data-route>查看任务 →</a>
     </div>
-    <span id="car-message" role="status"></span>
+    <span id="ugv-message" role="status"></span>
     <button id="connect-devices" hidden>连接小车</button>
-    <button id="car-stop" class="stop-car" disabled>小车紧急停止</button>
+    <button id="ugv-stop" class="stop-ugv" disabled>小车紧急停止</button>
   </div>
   <p id="track-notice" role="status" hidden></p>
   <section id="scene-view" hidden aria-label="实时态势">
@@ -82,7 +82,7 @@
       <span class="task-key" hidden><i></i>任务航线</span>
       <span class="preview-key" hidden><i></i>巡检路线预览</span>
       <span class="scan-key" hidden><i></i>扫码顺序</span>
-      <span class="car-key" hidden><i></i>车迹</span>
+      <span class="ugv-key" hidden><i></i>车迹</span>
       <span class="line-key" hidden><i></i>系留连线</span>
       <span class="live"><i></i>实时点云</span>
     </div>
@@ -127,7 +127,7 @@
         <div><dt>航向 / °</dt><dd id="cyaw">—</dd></div>
         <div><dt>速度 / m/s</dt><dd id="cspeed">—</dd></div>
       </dl>
-      <p class="dim" id="car-native"></p>
+      <p class="dim" id="ugv-native"></p>
     </section>
     <section class="scene-card">
       <div class="pose-title"><h2 title="无人机挂线点相对小车出线点">空地相对位姿</h2><span id="trend">等待数据</span></div>
@@ -138,7 +138,7 @@
         <div><dt>径向速度 / m/s</dt><dd id="vr">—</dd></div>
       </dl>
       <p class="dim" id="deltas"></p>
-      <p class="dim" id="car-frame"></p>
+      <p class="dim" id="ugv-frame"></p>
       <p class="dim" id="auto-state"></p>
       <p class="dim" id="auto-detail"></p>
     </section>
@@ -379,7 +379,7 @@
             <div class="check-head"><strong>绕线器</strong><span class="check-badge">待命</span></div>
             <p class="check-detail">等待绞盘</p>
           </article>
-          <article class="check-card" id="check-carstop" data-state="pending">
+          <article class="check-card" id="check-ugvstop" data-state="pending">
             <div class="check-head"><strong>UGV 状态</strong><span class="check-badge">待命</span></div>
             <p class="check-detail">等待 M65 停车复核状态</p>
           </article>
@@ -456,10 +456,10 @@
   </dialog>
 </div>
   </section>
-  <section id="car-view" hidden aria-label="小车控制台">
+  <section id="ugv-view" hidden aria-label="小车控制台">
     <template><main>
 <header>
-  <h1><i class="car-mark" aria-hidden="true"></i>M65 小车控制台</h1>
+  <h1><i class="ugv-mark" aria-hidden="true"></i>M65 小车控制台</h1>
   <button class="chip" id="c-map" aria-controls="maps" aria-expanded="false" title="切换地图"><b>当前地图</b>—</button>
 </header>
 <div class="status-bar" id="bar" aria-label="设备状态">
@@ -527,7 +527,7 @@
   </aside>
 </div>
 </main></template>
-    <p id="car-startup" role="status">正在读取 M65 配置…</p>
+    <p id="ugv-startup" role="status">正在读取 M65 配置…</p>
   </section>
 </main>
 <aside id="winch-drawer" hidden aria-label="绕线器手动控制">
@@ -547,7 +547,7 @@
       <p class="hint">仅空闲、着地上锁时可点动。松手后保持 OFF。板端写出无设备执行回执，请勿同时使用独立车页。</p>
       <p id="winch-msg" role="status"></p>
     </section>
-  <button id="drawer-car-stop" class="stop-car" disabled>小车紧急停止</button>
+  <button id="drawer-ugv-stop" class="stop-ugv" disabled>小车紧急停止</button>
 </aside>
 </body>
 </html>

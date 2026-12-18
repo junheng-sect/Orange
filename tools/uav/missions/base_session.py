@@ -2,22 +2,16 @@
 import json, math, os, signal, subprocess, sys, time, uuid
 from pathlib import Path
 import rosnode, rospy
-from geometry_msgs.msg import PoseArray
+from geometry_msgs.msg import PoseArray, TwistStamped
 from mavros_msgs.msg import State, ExtendedState
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Float32, Int32, String
-from orange_gates import LIMITS
-from ugv_bridge.calib import load
+from orange_gates import DIGEST, LIMITS
 
-session = sys.argv[1] if __name__ == '__main__' else 'warehouse-uav'
-frames = Path('src/localization/ugv_bridge/config/map_frame_indoor_fly.yaml')
-site = load(frames)
-mapping = Path.home() / 'test_data/mapping' / site['uav_map']
-# 使用板端独立发布的节点及其同目录设备配置，兼容改名前的安装。
-share = Path.home() / '.local/share'
-winch = share / 'winch/current/tools/winch/node.py'
-if not (share / 'winch').exists():
-    winch = share / 'winch_simple/current/tools/winch_simple/node.py'
+session = 'warehouse-uav'
+site = mapping = None
+# 旧独立绞盘包不识别新坐标契约，禁止回落到旧安装。
+winch = Path.home()/'.local/share/winch/current/tools/winch/node.py'
 owner = uuid.uuid4().hex
 children = {}
 own_ugv = False
@@ -68,7 +62,7 @@ def check_ugv(require_alive=False):
                           LIMITS['readiness']['connect_s'])
     except RuntimeError as exc:
         raise RuntimeError('请检查 ugv_bridge.service 和车端 UGV：' + str(exc)) from exc
-    check_status(status, site['ugv_map_id'])
+    check_status(status, site.ugv['map_id'], site.ugv['floor_id'])
     if not status.ugv_alive:
         return False
     state = wait_for('/ugv/state', String)
@@ -77,7 +71,7 @@ def check_ugv(require_alive=False):
     latest = wait_for('/ugv/status', UGVStatus,
                       lambda m: not m.ws_connected or m.connection_gen != status.connection_gen
                       or (m.pose_fresh and m.odom_fresh))
-    check_status(latest, site['ugv_map_id'])
+    check_status(latest, site.ugv['map_id'], site.ugv['floor_id'])
     if latest.connection_gen != status.connection_gen:
         raise RuntimeError('复核期间车桥连接已变化')
     return True
@@ -104,17 +98,95 @@ def show_pair():
     print('车端到机端（map）', detail)
     return detail
 
-def start(fixed=False, report=lambda level, text: None):
+def select_site(name=None):
+    global site, mapping
+    from map_manager.site import load_site
+    site = load_site(name)
+    mapping = site.mapping
+    return site
+
+
+def map_valid(msg, *, combined=True):
+    return (msg.session_id == owner and msg.site_signature == site.signature
+            and msg.thresholds_sha256 == DIGEST
+            and -LIMITS['localization']['future_s'] <= rospy.get_time()-msg.header.stamp.to_sec()
+            <= LIMITS['bridge']['stale_s']
+            and (msg.ready if combined else msg.ugv_ready))
+
+
+def start_frames():
+    from map_manager.msg import SiteConfig, FrameStatus
+    launch('场地管理', 'rosrun', 'map_manager', 'map_manager_node', '--site', site.site_id,
+           '--session', owner, '--signature', site.signature, '--mapping', str(mapping))
+    def bound(msg):
+        return (msg.session_id == owner and msg.site_signature == site.signature
+                and msg.thresholds_sha256 == DIGEST)
+    wait_for('/map/site_config', SiteConfig, bound, LIMITS['readiness']['startup_s'])
+    launch('坐标桥', 'rosrun', 'tf_bridge', 'tf_bridge_node', '_session:='+owner)
+    wait_for('/map/frame_status', FrameStatus, lambda m: bound(m) and m.configured)
+
+
+def set_map_once():
+    """显式请求一次。无停车证据、任务占用或连接换代时禁止调用。"""
+    from ugv_bridge.msg import UGVStatus
+    from ugv_bridge.srv import SetMap
+    expected = site.ugv['map_id'], site.ugv['floor_id']
+    status = wait_for('/ugv/status', UGVStatus)
+    if (status.map_id, status.floor_id) == expected:
+        return
+    limits = LIMITS['ugv']
+    start = time.monotonic()
+    last = start
+    while True:
+        state = wait_for('/ugv/state', String)
+        od = wait_for('/ugv/odom', Odometry)
+        health = wait_for('/ugv/status', UGVStatus)
+        v = od.twist.twist
+        now = time.monotonic()
+        if not (now-last <= LIMITS['bridge']['stale_s']
+                and health.connection_gen == status.connection_gen and health.ws_connected
+                and health.ugv_alive and health.odom_fresh and state.data in ('IDLE','ARRIVED')
+                and -LIMITS['localization']['future_s'] <= rospy.get_time()-od.header.stamp.to_sec()
+                <= LIMITS['localization']['odom_timeout_s']
+                and math.hypot(v.linear.x,v.linear.y) <= limits['rest_speed_mps']
+                and abs(v.angular.z) <= limits['rest_yaw_rate_radps']):
+            raise RuntimeError('切图前无法确认车辆持续静止或连接发生变化')
+        last = now
+        if now-start >= limits['stopped_s']:
+            break
+    name = '/ugv/set_map'
+    rospy.wait_for_service(name, timeout=LIMITS['readiness']['service_wait_s'])
+    ground()
+    if time.monotonic()-last > LIMITS['localization']['odom_timeout_s']:
+        raise RuntimeError('地面复核期间停车证据已过期')
+    result = rospy.ServiceProxy(name, SetMap)(*expected, 0)
+    if not result.accepted:
+        raise RuntimeError(result.reason)
+    wait_for('/ugv/status', UGVStatus, lambda h: h.connection_gen == status.connection_gen
+             and h.ws_connected and h.location_ok and (h.map_id,h.floor_id) == expected,
+             LIMITS['readiness']['startup_s'])
+
+
+def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, uav_only=False):
     global own_ugv
     busy = set(rosnode.get_node_names()).intersection({
         '/laserMapping', '/gravity_bridge', '/rc_bag_recorder', '/uav_reloc',
-        '/ugv_bridge', '/ugv_bridge_simple', '/ugv_motion', '/offboard_gateway',
+        '/map_manager', '/tf_bridge', '/ugv_motion', '/offboard_gateway',
         '/uav', '/uav_ego', '/winch', '/tether_winch_control',
         '/uav_simple', '/winch_simple',  # 改名前的节点也占用同一套设备。
-        '/manual_ugv_session'})
+        '/manual_ugv_session'}) - {rospy.get_name()}
     if busy:
         raise RuntimeError('已有节点占用：' + ', '.join(sorted(busy)))
-    required = [winch, Path(os.environ['RC_RECORD_CONFIG'])]
+    required = [Path(os.environ['RC_RECORD_CONFIG'])]
+    if not uav_only:
+        required.append(winch)
+    if not fixed:
+        if site is None:
+            select_site()
+        if uav_only != (site.ugv is None) or (auto_set_map and uav_only):
+            raise RuntimeError('底座模式与场地不匹配')
+    elif auto_set_map or uav_only:
+        raise RuntimeError('固定系留不支持切图')
     if not fixed:
         required.append(mapping/'map_world.pcd')
     if not all(f.is_file() for f in required):
@@ -123,6 +195,17 @@ def start(fixed=False, report=lambda level, text: None):
     ground()
     report('ok', '飞控已连接，已着地上锁')
     if not fixed:
+        from map_manager.msg import MapStatus
+        start_frames()
+        if uav_only:
+            launch('手飞定位', 'tools/uav/missions/manual_flight.sh', '--no-winch', '--bag-prefix', 'uav_only')
+            wait_for('/fastlio/odom_world', Odometry, timeout=180)
+            launch('重定位', sys.executable, '-u', 'scripts/uav_reloc.py', '--map', mapping,
+                   '--config', site.reloc_config)
+            wait_for('/map/status', MapStatus, map_valid, 180)
+            return None
+        if auto_set_map:
+            set_map_once()
         report('phase', '检查小车地图、定位和 UGV 状态')
         if check_ugv():
             report('ok', '小车定位通过，复用空闲的 UGV')
@@ -133,13 +216,14 @@ def start(fixed=False, report=lambda level, text: None):
             check_ugv(require_alive=True)
             report('ok', '车端 UGV 进程已启动')
         report('phase', '正在启动车机坐标桥，等待小车里程计')
-        launch('车桥', sys.executable, '-u', 'tools/uav/ugv_bridge_simple.py', '--frames', frames)
-        wait_for('/ugv/twist_map', Odometry)
+        wait_for('/map/status', MapStatus, lambda msg: map_valid(msg, combined=False))
+        wait_for('/ugv/twist_map', TwistStamped)
         report('ok', '车机坐标桥已收到小车里程计')
     # 机端重定位尚未启动，没有成对输入。确认写零并切 OFF 后才启动机端定位。
     report('phase', '正在启动绞盘，等待写零和 OFF 确认')
     mode = rospy.Publisher('/winch/mode', String, queue_size=1)
-    launch('绕线器', sys.executable, '-u', winch, '--mode', 'fixed' if fixed else 'ugv', '__name:=winch')
+    options = ['--mode', 'fixed'] if fixed else ['--mode','ugv','--session',owner]
+    launch('绕线器', sys.executable, '-u', winch, *options, '__name:=winch')
     wait_for('/winch/duty', Int32, lambda m: m.data == 0 and mode.get_num_connections())
     mode.publish('OFF')
     wait_for('/winch/state', String, lambda m: m.data == 'OFF')
@@ -152,7 +236,7 @@ def start(fixed=False, report=lambda level, text: None):
     report('ok', '定位融合已输出里程计')
     if not fixed:
         report('phase', '正在进行室内重定位，等待地图对齐')
-        launch('重定位', sys.executable, '-u', 'scripts/uav_reloc.py', '--map', mapping)
+        launch('重定位', sys.executable, '-u', 'scripts/uav_reloc.py', '--map', mapping, '--config', site.reloc_config)
         def localized(m):
             s = json.loads(m.data)
             return s.get('valid') and s.get('state') == 'LOCALIZED' and s.get('map') == mapping.name
@@ -173,6 +257,7 @@ def start(fixed=False, report=lambda level, text: None):
             raise RuntimeError('未收到车端状态')
         report('ok', 'UGV 已连接，小车状态复核通过')
         wait_for('/uav_reloc/status', String, localized)
+        wait_for('/map/status', MapStatus, map_valid)
         detail = show_pair()
     wait_for('/winch/duty', Int32, lambda m: m.data == 0 and mode.get_num_connections())
     rospy.loginfo('车机检查通过，自动切换绕线器至 AUTO。%s', detail)
@@ -184,8 +269,15 @@ def start(fixed=False, report=lambda level, text: None):
     return mode
 
 
-def standalone():
-    mode = start()
+def standalone(args):
+    select_site(args.site)
+    mode = start(auto_set_map=args.auto_set_map, uav_only=args.uav_only)
+    if args.uav_only:
+        print('UAV 定位验证就绪，未启动绞盘和飞行控制')
+        while not rospy.is_shutdown():
+            check_children()
+            time.sleep(1)
+        return
     rospy.loginfo('车载自动收线已开启。CH6 拨高录包。着地上锁并关包后按 Ctrl+C 结束。')
     # 只展示上一秒收到的数据，断流后不沿用旧值。显示不参与控制。
     latest = {}
@@ -248,15 +340,26 @@ def cleanup():
     return not left
 
 if __name__ == '__main__':
-    import fcntl
+    import argparse, fcntl
+    parser = argparse.ArgumentParser()
+    parser.add_argument('session', nargs='?', default='hand_ugv')
+    parser.add_argument('--site')
+    parser.add_argument('--auto-set-map', action='store_true')
+    parser.add_argument('--uav-only', action='store_true')
+    args = parser.parse_args(rospy.myargv()[1:])
+    session = args.session
+    os.environ.setdefault('RC_RECORD_CONFIG', 'tools/uav/rc_record_simple.yaml')
     # This process owns the base, not the separate CLI mission running on top.
     lease = Path('/tmp/orange-uav-base-%d.lock' % os.getuid()).open('a')
     fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if args.auto_set_map:
+        from tools.uav.trip_progress import standalone_lease
+        trip_lease = standalone_lease()
     rospy.init_node('manual_ugv_session', disable_signals=True)
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, signal.default_int_handler)
     try:
-        standalone()
+        standalone(args)
     except KeyboardInterrupt:
         print('结束本次会话', session)
     except Exception as exc:

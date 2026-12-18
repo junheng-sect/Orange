@@ -35,9 +35,12 @@ class TetherTelemetryTests(unittest.TestCase):
             return NS(header=NS(frame_id="map"), child_frame_id=child,
                       transform=NS(translation=NS(x=1,y=2,z=3), rotation=NS(x=0,y=0,z=0,w=1)))
 
-        m.on_mount(NS(transforms=[edge("ugv_map"),edge("uav_map")], _connection_header={"callerid":"bridge"}))
+        m.on_mount(NS(transforms=[edge("ugv_map"),edge("uav_map")], _connection_header={"callerid":"/tf_bridge"}))
         self.assertIsNone(m.snapshot({})["ugvBridge"]["status"])
-        m.on_ugv_status(NS(data='{"valid":true,"map_id":123,"score":NaN}', _connection_header={"callerid":"bridge"}))
+        m.on_ugv_status(NS(actual_ugv_map_id='123', expected_ugv_map_id='123',
+                           actual_ugv_floor_id='1', expected_ugv_floor_id='1', ugv_ready=True,
+                           why='', expected_uav_map='indoor',uav_ready=True,ready=True,site_id='indoor',
+                           site_signature='x',session_id='s'))
         self.winch('state', 'LOW')
         self.winch('distance', 2.)
         self.winch('endpoints', NS(header=NS(frame_id="map"), poses=[
@@ -54,7 +57,7 @@ class TetherTelemetryTests(unittest.TestCase):
         self.assertFalse(m.snapshot({})['stackHealth']['winch']['ok'])
         self.winch('distance', math.nan)
         self.assertIsNone(m.snapshot({})['tetherEndpoints'])
-        self.now.return_value = 102.
+        self.now.return_value = 100.8
         self.assertTrue(m.snapshot({})["ugvBridge"]["status"]["valid"])
         self.now.return_value = 104.
         self.assertIsNone(m.snapshot({})["ugvBridge"]["status"])

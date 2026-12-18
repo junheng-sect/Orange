@@ -103,8 +103,18 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(app.active['state'],'running')
         return body
 
+    def test_site_contract(self):
+        data = catalog()
+        self.assertEqual(set(TASKS), {'uav_test7','uav_manual_fixed','uav_manual_ugv'})
+        self.assertEqual([t['id'] for t in catalog(site_id='outdoor')['tasks']], ['uav_manual_fixed'])
+        body = dict(protocol=PROTOCOL, session=self.app.session, id=uuid.uuid4().hex, profile='ugv',
+                    confirmed=True, siteId=data['siteId'],siteSignature=data['siteSignature'])
+        validate(data,'up',body)
+        with self.assertRaises(ValueError):
+            validate(data,'up',dict(body, siteSignature='different'))
+
     def test_four_trips_same_session(self):
-        expected = list(TASKS)[:4]
+        expected = ['uav_test7'] * 4
         for task in expected:
             body = self.dispatch(task)
             self.sim.landed = False
@@ -133,7 +143,7 @@ class SessionTests(unittest.TestCase):
             self.assertTrue(all({'phase', 'wall', 'message'} <= p.keys() for p in doc['phases']))
 
     def test_cancel_unknown_ground_ugv_and_winch(self):
-        body = self.dispatch('uav_test6')
+        body = self.dispatch('uav_test7')
         self.sim.landed = self.sim.still = self.sim.written = False
         self.app.command('cancel',{k:body[k] for k in ('session','protocol','id')})
         self.app.child.send_signal.assert_called_once()

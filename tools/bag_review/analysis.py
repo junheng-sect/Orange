@@ -8,6 +8,7 @@ import numpy as np
 from rosbags.highlevel import AnyReader
 from rosbags.typesys import Stores, get_typestore
 
+from scripts.flight_archive import legacy
 from scripts.flight_archive.pairing import LOCAL_TZ
 from scripts.rc_record.recording_registry import FINGERPRINT
 
@@ -31,7 +32,8 @@ def read_bag(path, topics, report, progress, role='主包', offset=0):
         elif (reader.end_time + offset <= report.start_ns or
               reader.start_time + offset > report.start_ns + report.duration * 1e9):
             raise ValueError('与主包时间无交集')
-        conns = [c for c in reader.connections if c.topic in topics]
+        mapping = legacy.sources(reader.connections)
+        conns = [c for c in reader.connections if mapping.get(c.topic) in topics]
         total = sum(c.msgcount for c in conns)
         failed = set()
         if conns:
@@ -41,17 +43,19 @@ def read_bag(path, topics, report, progress, role='主包', offset=0):
                 if conn.topic in failed:
                     continue
                 try:
-                    msg = reader.deserialize(raw, conn.msgtype)
+                    msg = legacy.normalize(conn.topic,reader.deserialize(raw, conn.msgtype),report.warn)
+                    if msg is None:
+                        continue
                     stamp = getattr(getattr(msg, 'header', None), 'stamp', None)
                     ns = (stamp.sec * 10**9 + stamp.nanosec) if stamp else 0
                     t = ((ns or record_ns) + offset - report.start_ns) / 1e9
-                    rows[conn.topic].append((t, msg))
+                    rows[mapping[conn.topic]].append((t, msg))
                 except Exception as exc:
                     report.warn(f'{role} {conn.topic} 消息定义不兼容，跳过该话题。{exc}')
                     failed.add(conn.topic)
-                    rows.pop(conn.topic, None)
+                    rows.pop(mapping[conn.topic], None)
         for key, info in reader.topics.items():
-            seq = rows.get(key, [])
+            seq = rows.get(mapping.get(key), [])
             stats = dict(topic=key, role=role, type=info.msgtype, count=info.msgcount, decoded=bool(seq))
             if len(seq) > 1:
                 times = np.fromiter((t for t, _ in seq), dtype=float)

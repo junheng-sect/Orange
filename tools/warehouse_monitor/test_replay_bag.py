@@ -87,6 +87,20 @@ class ReplayBagTests(unittest.TestCase):
         json.dumps(data, allow_nan=False)
         return data
 
+    def test_legacy_tf_and_vehicle(self):
+        self.tf()
+        self.samples[-1][2].transforms[0].child_frame_id = "drone_map"
+        self.emit(0., "/car/status", dict(valid=True,online=True,map_ok=True,drone_map_ok=True))
+        for t in (.1,.2):
+            self.emit(t, "/car/pose", self.cls["geometry_msgs/msg/PoseStamped"](
+                self.header(t, "map"), self.pose((5.,2.,.4))))
+            self.emit(t, "/drone_reloc/pose", self.cls["geometry_msgs/msg/PoseStamped"](
+                self.header(t, "drone_map"), self.pose((2.,0.,.7))))
+        result = self.parse()
+        self.assertEqual(result["frame"], "uav_map")
+        self.assertEqual(len(result["ugv"]),2)
+        np.testing.assert_allclose(result["ugv"][0][1:4],[1,0,.2],atol=1e-12)
+
     def test_uav_mixed_frames_and_winch_repeated_pair(self):
         self.tf()
         self.tf(.01, (2.,1.,.5), static=False)

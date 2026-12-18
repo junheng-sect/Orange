@@ -7,7 +7,7 @@ const put = (id,text) => { $(id).textContent = text || "—"; };
 const token = () => crypto.randomUUID().replaceAll("-", "");
 const phases = {preparing:"准备中", prepared:"待确认", starting:"启动中", running:"执行中",
   finishing:"收尾中", done:"完成", failed:"异常", cancelled:"已取消"};
-const modules = {fusion:"定位融合", reloc:"重定位", ugv_bridge:"车机坐标桥", ugv:"小车 UGV",
+const modules = {fusion:"定位融合", reloc:"重定位", map_manager:"场地管理", tf_bridge:"车机坐标桥", ugv:"小车 UGV",
   winch:"系留绞盘", recorder:"CH6 录包", uav:"无人机 UAV", ego_planner:"EGO 规划", camera_scan:"相机与扫码"};
 const badges = {pending:"等待", ok:"正常", live:"进行中", warn:"待核对", bad:"异常", recording:"录制中", na:"未启用"};
 const baseStates = {ready:"已启动", starting:"启动中", stopping:"正在停止", stopped:"未启动", offline:"离线预览"};
@@ -99,7 +99,7 @@ export function createStack({onUpdate, onPreview}) {
       if (key === "recorder") paintRecorderModule(card.firstElementChild,{ros:v,detail},live);
       if (["winch","uav","ugv"].includes(key)) checks[key] = {state,detail};
     }
-    for (const [key,id] of Object.entries({uav:"configure",winch:"prewind",ugv:"carstop",recording:"recording"})) {
+    for (const [key,id] of Object.entries({uav:"configure",winch:"prewind",ugv:"ugvstop",recording:"recording"})) {
       const card = $("check-"+id), value = checks[key];
       card.dataset.state = value?.state || "pending";
       card.querySelector(".check-badge").textContent = badges[card.dataset.state] || "等待";
@@ -174,7 +174,7 @@ export function createStack({onUpdate, onPreview}) {
     if (active()) { pane("mission"); return; }
     const t = catalog.tasks.find(t => t.id === id);
     stale = !t;
-    error(stale ? "旧任务已停用，请重新选择任务。" : "");
+    error(stale ? "旧任务已停用，请重新选择任务。" : catalog.siteError || "");
     if (t) choice.value = id;
     if (t) pane("mission");
     paint();
@@ -197,7 +197,7 @@ export function createStack({onUpdate, onPreview}) {
       }
       if (!catalog) {
         catalog = await request("/tasks");
-        if (catalog.protocol !== "orange-console-1") throw Error("请刷新新版主站");
+        if (catalog.protocol !== "orange-console-2") throw Error("请刷新新版主站");
         for (const [key,label] of Object.entries(s.profiles)) profile.add(new Option(label,key));
         for (const t of catalog.tasks) choice.add(new Option(t.label+" · "+t.title,t.id));
         $("stack-startup").hidden = true;
@@ -228,7 +228,7 @@ export function createStack({onUpdate, onPreview}) {
   for (const verb of ["up","down"]) $("btn-profile-"+verb).onclick = () => {
     if (confirm(verb === "up" ? "启动"+stack.profiles[profile.value]+"底座？检查通过后会自动收线，请保持着地上锁并确认设备周围净空。" :
       "确认已着地上锁、停车、关包，停止当前底座？"))
-      post("/api/stack/"+verb,{id:token(),profile:profile.value,confirmed:true});
+      post("/api/stack/"+verb,{id:token(),profile:profile.value,confirmed:true,...(verb==="up" && profile.value==="ugv" ? {siteId:catalog.siteId,siteSignature:catalog.siteSignature} : {})});
   };
   const fields = (t,id) => ({id, taskId:t.id, mapKey:t.mapKey, revision:t.revision, confirmed:true});
   $("btn-mission-prepare").onclick = () => post("/task/prepare",fields(selected(),token()));

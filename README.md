@@ -20,22 +20,35 @@ flowchart LR
     bridge --> dll
     reloc -->|确认初值| dll
     dll --> view["网页对照与 CH6 轻量录包"]
-    trip["test4～7"] --> nav
+    trip["test7"] --> nav
     trip -->|按趟启停| dll
-    trip -->|test5、test6| ugv["tools/ugv"]
-    trip -->|test7 · /ugv/*| carbridge["ugv_bridge.service"]
-    carbridge <-->|rosbridge| ugv
+    sites["config/sites"] --> mm["map_manager"]
+    mm -->|场地快照| tf["tf_bridge"]
+    reloc --> tf
+    tf -->|车姿与车速| nav
+    tf -->|车机位姿| winch
+    tf -->|转换状态| mm
+    mm -->|场地就绪| trip
+    ugvbridge --> tf
+    trip -->|test7 · /ugv/*| ugvbridge["ugv_bridge.service"]
+    ugvbridge <-->|rosbridge| ugv["M65"]
     trip --> winch["tools/winch"]
     nav --> preview["设定值预览"]
     nav -->|启用实机输出后| mavros
 ```
 
 - **任务与安全**　[新版任务](tools/uav/missions/)配合 [UGV](tools/ugv/) 和 [winch](tools/winch/) 使用。运行日志直接说明原因，重复告警按阶段和指标汇总。参见[统一门限](config/thresholds.yaml)。修改门限后需在地面重载相关进程。
-- **漂移对照**　test4～7 按趟异步启动 [fastlio_dll](src/localization/fastlio_dll/README.md)，固定和车载手飞均关闭。仅重定位节点发布地图 TF。DLL 失锁、地图不匹配或进程退出时，网页提示不可用，主定位和安全检查照常运行。
+- **漂移对照**　test7 按趟异步启动 [fastlio_dll](src/localization/fastlio_dll/README.md)，固定和车载手飞均关闭。重定位节点独占 uav_map → uav_odom，联合标定由 tf_bridge 发布。DLL 失锁、地图不匹配或进程退出时，网页提示不可用，主定位和安全检查照常运行。
 - **定位与导航**　`livox_ros_driver2` 提供点云和 IMU。FAST-LIO2 输出 `/Odometry` 和配准点云，重力桥输出 `/fastlio/odom_world`。重定位用先验地图确认一次 `uav_map → uav_odom` 变换，导航据此把地图航点转换到局部规划坐标系。导航默认发布到 `/uav/setpoint_preview`。[建图说明](src/localization/uav_mapping/README.md) · [重定位说明](src/localization/uav_relocalization/README.md) · [UAV 接口](tools/uav/uav_client.py)
-- **视觉巡检**　OV13855 的一路图像用于估计 AprilTag 位姿，另一路全分辨率图像用于读码。新版静车四点和双车位巡检共用[扫码相机入口](tools/uav/tether_scan_camera.launch)与[相机外参](config/ov13855_camera_tf.yaml)。[相机驱动](src/drivers/ov13855_cam/README.md) · [相机读码](src/perception/barcode_reader_camera/README.md)
+- **视觉巡检**　OV13855 的一路图像用于估计 AprilTag 位姿，另一路全分辨率图像用于读码。双车位巡检使用[扫码相机入口](tools/uav/tether_scan_camera.launch)与[相机外参](config/ov13855_camera_tf.yaml)。[相机驱动](src/drivers/ov13855_cam/README.md) · [相机读码](src/perception/barcode_reader_camera/README.md)
 - **板端与地面端**　板端开机启动 `roscore.service`、`mavros.service` 和 [`ugv_bridge.service`](src/drivers/ugv_bridge/README.md)，定位、采集和巡检入口位于 `scripts/`。Ubuntu 和 macOS 通过 SSH 遥测隧道在网页查看地图、点云、轨迹和飞控状态。板端的网络与设备参数按本机配置填写。[板端配置](AGENTS.md#入口与本机配置) · [仓库监控](tools/warehouse_monitor/README.md)
 - **离线飞行复盘**　运行 `tools/bag_review/bag-review`，在本机上传 ROS1 bag 或选择归档实验，查看位置速度跟踪、FAST-LIO 退化、PX4 控制响应与车机协同图表。[Orange Bag Review](tools/bag_review/README.md)
+
+## 多场地运行
+
+[场地库与迁移说明](src/localization/map_manager/README.md) · [坐标变换与失效规则](src/localization/tf_bridge/README.md)
+
+固定手飞、车载手飞与 test7 为当前入口。标定、地图和任务在底座启动时绑定。历史任务只存于 archive，不参与在线运行。
 
 ## 使用流程：从建图到巡检
 
@@ -63,21 +76,19 @@ tools/warehouse_monitor/warehouse-monitor --host orange --sync <地图目录名>
 tools/warehouse_monitor/warehouse-monitor --host orange
 ```
 
-在网页「巡检点与路线」中选择观察点 XY、填写高度 Z、机头朝向和停留时间，生成路线检查静态净空与连通性。编辑结果不会改写自动任务。当前任务仍绑定[已标定室内路线](config/indoor3_route.yaml)，还不支持直接执行任意新地图上的航点列表。
+在网页「巡检点与路线」中选择观察点 XY、填写高度 Z、机头朝向和停留时间，生成路线检查静态净空与连通性。编辑结果不会改写自动任务。当前任务仍绑定[已标定室内路线](config/routes/indoor_fly/scan.yaml)，还不支持直接执行任意新地图上的航点列表。
 
 ### 3. 离线预览（板端或 Noetic 容器）
 
 以下命令只打印既有任务的计划，不启动飞控输出。预览不代替地面设备检查。
 
 ```bash
-for mission in shelf_scan test5 test6 test7; do
-  python3 -B "tools/uav/missions/mission_${mission}.py" --dry-run
-done
+python3 -B tools/uav/missions/mission_test7.py --site indoor_fly --dry-run
 ```
 
 ### 4. 准备、派发与归档
 
-从[底座与任务](tools/warehouse_monitor/README.md#底座与任务双栏控制台)选择固定或车载系留手飞，或在车载底座准备 test4～7。准备和派发分开确认。test6、test7 在人工解锁前有载机归位动作。[test7](tools/uav/README.md) 每次正式派发先预紧，保持 CH6 低位，等归零和开包提示后再拨高 CH6，确认开包后自动归位 P1。着地上锁并关包后，按控制台说明归档，旧实验仍可通过离线回放和 Bag Review 读取。
+从[底座与任务](tools/warehouse_monitor/README.md#底座与任务双栏控制台)选择固定或车载系留手飞，或在车载底座准备 test7。准备和派发分开确认。test7 在人工解锁前有载机归位动作。[test7](tools/uav/README.md) 每次正式派发先预紧，保持 CH6 低位，等归零和开包提示后再拨高 CH6，确认开包后自动归位 P1。着地上锁并关包后，按控制台说明归档，旧实验仍可通过离线回放和 Bag Review 读取。
 
 ## 编译与测试
 
@@ -117,7 +128,7 @@ source devel/setup.bash
 | `src/localization/` | FAST-LIO2、重力对齐桥、离线先验建图（Voxel-SLAM）、重定位、漂移观测与车机坐标桥 |
 | `src/navigation/` | 统一门限与历史记录解码、实机 EGO 规划（`ego_swarm/`） |
 | `src/perception/` | AprilTag 位姿估计与相机读码 |
-| `config/` | 统一门限、OV13855 机体外参、室内四点航线及 M65 的 test6、test7 路线与栅格 |
+| `config/` | 统一门限、OV13855 机体外参、室内四点航线及 M65 的 test7 路线与栅格 |
 | `scripts/` | 构建入口（`build.sh`）、板端常驻服务、室内外导航采集与归档脚本 |
 | `tools/` | [无人机控制与任务](tools/uav/)、[小车控制](tools/ugv/)、[绕线器](tools/winch/)、仓库巡检监控（`warehouse_monitor`）、小车网页控制台（`ugv_web`）与分析脚本 |
 | `docker/` | Ubuntu / CI 构建测试镜像（`noetic-build`） |

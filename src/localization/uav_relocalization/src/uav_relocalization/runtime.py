@@ -52,7 +52,7 @@ class RosNode:
         self.pipeline = getattr(args, "pipeline", False)
         controller = BufferedStartupController if self.pipeline else StartupController
         self.ctl=controller(M.cfg,getattr(args,'startup_started',time.monotonic()))
-        self.tf={};self.legacy_warned=False;self.clouds=[];self.worker=None;self.exit_code=0;self.last_status=None;self.status_time=0.;self.last_row=None
+        self.tf={};self.clouds=[];self.worker=None;self.exit_code=0;self.last_status=None;self.status_time=0.;self.last_row=None
         self.pub_pose=rospy.Publisher('/uav_reloc/pose',PoseStamped,queue_size=10)
         self.pub_result=rospy.Publisher('/uav_reloc/result',String,queue_size=1,latch=True)
         self.pub_status=rospy.Publisher('/uav_reloc/status',String,queue_size=1,latch=True)
@@ -75,8 +75,6 @@ class RosNode:
             for tr in msg.transforms:
                 raw=tr.header.frame_id.strip('/'),tr.child_frame_id.strip('/');key=init_edge(*raw)
                 if key is None:continue
-                if key!=raw and not self.legacy_warned:
-                    self.legacy_warned=True;self.rospy.logwarn('旧帧名 %s->%s（10-21 改名前），按 %s->%s 读',*raw,*key)
                 q,p=tr.transform.rotation,tr.transform.translation
                 try:R=quat_R([q.x,q.y,q.z,q.w]);t=np.array([p.x,p.y,p.z])
                 except ValueError:self.ctl.invalidate('初始化TF旋转非法',True);continue

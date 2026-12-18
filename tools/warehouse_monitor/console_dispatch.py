@@ -141,7 +141,9 @@ class Stack:
         health = self.health_provider() if self.health_provider else None
         online = task["online"]
         ready = online and board.get("state") == "ready" and (board.get("available") or board.get("active"))
-        return dict(board, enabled=True, profiles=PROFILES, online=online, stackHealth=health,
+        profiles = {k:v for k,v in PROFILES.items() if any(
+            t['attachProfile'] == k for t in self.dispatch.data.get('tasks', [])) or k == board.get('profile')}
+        return dict(board, enabled=True, profiles=profiles, online=online, stackHealth=health,
                     error=task["error"], readyProfiles=[board["profile"]] if ready else [],
                     canOperate=online and not board.get("active") and board.get("state") in ("ready", "stopped"))
 

@@ -44,7 +44,12 @@ void Bridge::run() {
 void Bridge::configure(const Config::ConstPtr& m) {
   if (conflict_ || m->session_id!=session_) return;
   if (config_ || m->site_signature!=signature_ || m->thresholds_sha256!=digest_) {
-    if (config_ && *config_ == *m) return;
+    // 重发时 ROS 会重写 Header 序号，只比较快照内容。
+    if (config_) {
+      Config repeat=*m;
+      repeat.header.seq=config_->header.seq;
+      if (*config_==repeat) return;
+    }
     conflict_=true;
     status(true);
     ROS_ERROR("场地或门限冲突，需停止底座后重启");
@@ -110,6 +115,7 @@ void Bridge::status(bool force) {
 
 void Bridge::health(const Health::ConstPtr& h) {
   status();
+  if (!health_.header.stamp.isZero() && h->header.stamp<health_.header.stamp) return;
   const bool ok=!conflict_ && limits_.fresh(h->header.stamp,limits_.status) &&
     h->ws_connected && h->location_ok && h->pose_fresh &&
     h->map_id==config_->ugv_map_id && h->floor_id==config_->ugv_floor_id;

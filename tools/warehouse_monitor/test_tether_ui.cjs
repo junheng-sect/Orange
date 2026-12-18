@@ -363,7 +363,8 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
     data: 3
   });
   ugvPose();
-  await page.waitForFunction(() => document.querySelector('#align-open').textContent.includes('离线标定'));
+  // 旧 10 月地图已下线，不能套用 indoor_fly 的离线标定。
+  await page.waitForFunction(() => document.querySelector('#align-open').textContent.includes('未标定'));
   assert.equal(await page.textContent('#dist'), '—');
   await page.selectOption('#display-map', key(indoor));
   publish('/current_floormap', floor);

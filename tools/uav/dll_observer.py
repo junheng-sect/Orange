@@ -10,8 +10,11 @@ import threading
 import time
 
 import yaml
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.append(str(ROOT/'src/localization/map_manager/src'))
+from map_manager.site import load_site
 LAUNCH = ROOT/'src/localization/fastlio_dll/scripts/start_observer.sh'
 AUTOMATIC = frozenset(('uav_test7',))
 
@@ -22,15 +25,15 @@ class Observer:
         self.lock = threading.Lock()
         self.marker = {}
 
-    def start(self, task, folder, mapping, *, cli=False):
+    def start(self, task, folder, mapping, *, cli=False, site=None):
         if task not in AUTOMATIC:
             return
         # A concurrent cancellation must see the child as soon as Popen returns.
         with self.lock:
-            self._start(task, folder, mapping, cli)
+            self._start(task, folder, mapping, cli, site)
         self.announce()
 
-    def _start(self, task, folder, mapping, cli):
+    def _start(self, task, folder, mapping, cli, site):
         self.folder = Path(folder)
         self.marker = dict(mode='dll', task=task, run=str(folder), cli=cli, map=str(mapping), pending=True)
         try:
@@ -38,14 +41,15 @@ class Observer:
             from std_msgs.msg import String
             self.publisher = rospy.Publisher('/nav_test/observer', String, queue_size=1, latch=True)
             self.timer = rospy.Timer(rospy.Duration(1), self.announce)
-            route = yaml.safe_load((ROOT/'config/routes/indoor_fly/scan.yaml').read_text())
+            site = site or load_site()
+            route = site.uav
             if mapping.name != route['map_id']:
                 raise ValueError('任务与 DLL 地图不一致')
             self.marker['map_sha256'] = route['map_sha256']
             with (self.folder/'dll.log').open('ab') as log:
                 self.process = subprocess.Popen(
                     ['nice', '-n', '10', 'bash', str(LAUNCH), str(mapping),
-                     str(ROOT/'src/localization/uav_relocalization/config/indoor.yaml'),
+                     str(site.reloc_config),
                      str(self.folder), route['map_sha256']],
                     start_new_session=True, stdin=subprocess.DEVNULL, stdout=log,
                     stderr=subprocess.STDOUT, env=dict(os.environ, OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1'))
@@ -115,16 +119,17 @@ class Observer:
 
 
 @contextmanager
-def cli_observer(task):
+def cli_observer(task, site=None):
     """Only called by standalone entry points after rospy.init_node."""
     owner = Observer()
     try:
         try:
-            route = yaml.safe_load((ROOT/'config/routes/indoor_fly/scan.yaml').read_text())
+            site = site or load_site()
+            route = site.uav
             root = Path.home()/'test_data'
             (root/'nav_test').mkdir(parents=True, exist_ok=True)
             folder = tempfile.mkdtemp(prefix=time.strftime('%Y%m%d_%H%M%S_')+task+'_', dir=root/'nav_test')
-            owner.start(task, folder, root/'mapping'/route['map_id'], cli=True)
+            owner.start(task, folder, root/'mapping'/route['map_id'], cli=True, site=site)
         except Exception as exc:
             print('DLL 旁路启动失败，主任务继续', exc, flush=True)
         yield

@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const {chromium} = require('playwright');
 
-test('解锁提示随回执到期，test6、test7 保持等待标题与底色，test4、test5 保留原提示', async t => {
+test('解锁提示随回执到期，test7 保持等待标题与底色', async t => {
   const browser = await chromium.launch({channel:'chrome', chromiumSandbox:true});
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -24,17 +24,17 @@ test('解锁提示随回执到期，test6、test7 保持等待标题与底色，
   await page.clock.install({time: new Date('2026-01-01T00:00:00Z')});
   await page.clock.pauseAt(new Date('2026-01-01T00:00:10Z'));
   await page.addInitScript(message => {
-    const tasks = [4,5,6,7].map(n => ({id:'uav_test'+n, returnBeforeArm:n >= 6, recordBeforeHome:n === 7, points:[], attachProfile:'ugv'}));
-    const active = {id:'mock', taskId:tasks[2].id, phase:'WAIT_ARM', state:'running', message};
+    const tasks = [7].map(n => ({id:'uav_test'+n, returnBeforeArm:n >= 6, recordBeforeHome:n === 7, points:[], attachProfile:'ugv'}));
+    const active = {id:'mock', taskId:tasks[0].id, phase:'WAIT_ARM', state:'running', message};
     window.reply = {online:true, board:{session:'one', active, armPrompt:true, armFreshMs:650}};
     const data = {
-      '/tasks':{protocol:'orange-console-1', tasks},
+      '/tasks':{protocol:'orange-console-2', tasks},
       '/api/stack':{online:true, session:'one', profiles:{ugv:'车载系留'}, readyProfiles:['ugv']},
       '/task':window.reply,
     };
     window.fetch = async url => ({ok:true, json:async () => structuredClone(data[url])});
   }, go);
-  await page.goto('http://localhost/stack?task=uav_test6');
+  await page.goto('http://localhost/stack?task=uav_test7');
   const notice = page.locator('#track-notice'), gate = page.locator('#base-gate');
   const appearance = () => page.evaluate(() => ['track-notice','base-gate'].map(id => {
     const el = document.getElementById(id), css = getComputedStyle(el);
@@ -50,7 +50,7 @@ test('解锁提示随回执到期，test6、test7 保持等待标题与底色，
     }, {n,budget,online,phase,message});
     await page.clock.runFor(advance);
   };
-  for (const n of [6,7]) {
+  for (const n of [7]) {
     if (n === 7) {
       await page.setViewportSize({width:390, height:844});
       for (const [phase, message] of [['PREWIND','系留线预紧，请保持上锁和 CH6 低位'],
@@ -82,16 +82,6 @@ test('解锁提示随回执到期，test6、test7 保持等待标题与底色，
     assert.ok(await notice.isHidden());
     assert.equal(await gate.innerText(), '人工解锁，起飞倒计时');
     assert.ok(await page.isVisible('#mission-finish-hint'));
-  }
-  for (const n of [4,5]) {
-    const message = n === 5 ? '走廊通过 | CH6 拨高录包 | POSCTL 人工解锁' : go;
-    for (const [budget,level,text] of [[650,'ok',message],[0,'warn',hold]]) {
-      await poll(n,budget,{message});
-      assert.equal(await notice.getAttribute('data-level'), level);
-      assert.equal(await notice.innerText(), text);
-      assert.equal(await gate.innerText(), text);
-      assert.equal(await page.innerText('#mission-finish-hint'), text);
-    }
   }
   assert.deepEqual(errors, []);
 });

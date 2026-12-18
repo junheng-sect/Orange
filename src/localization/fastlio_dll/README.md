@@ -6,7 +6,7 @@
 
 ## 新版自动任务
 
-test4～7 使用[同一个观察进程管理器](../../../tools/uav/dll_observer.py)，经主定位确认后以低优先级启动。固定和车载手飞关闭。室内沿用 `config/indoor.yaml`。网页任务在本趟目录写入 `dll.log`、地图与配置指纹 `dll_observer.json`，启动失败时检查 `dll_unavailable.txt`。终端独立任务的观察目录位于 `~/test_data/nav_test/`，由标记的 `run` 字段定位。
+test7 使用[同一个观察进程管理器](../../../tools/uav/dll_observer.py)，经主定位确认后以低优先级启动。固定和车载手飞关闭。室内沿用 `config/indoor.yaml`。网页任务在本趟目录写入 `dll.log`、地图与配置指纹 `dll_observer.json`，启动失败时检查 `dll_unavailable.txt`。终端独立任务的观察目录位于 `~/test_data/nav_test/`，由标记的 `run` 字段定位。
 
 原重定位节点独占 `uav_map → uav_odom`。DLL 不修改外部定位、EGO 输入、READY 或中止条件。监控按同一帧比较主定位与 DLL，切换趟次时仅复用同图已确认初值。失锁和退出时对照值不可用，CH6 主录包继续。轻量包增加 `/dll_localization/pose`、`/dll_localization/correction`、`/dll_localization/status` 和 `/nav_test/observer`。原始点云需独立采集。
 

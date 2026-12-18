@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 from statistics import median
 
+BODY_POSE = "/uav/pose_map"
 UAV = "/uav/odom"
 POSE = "/uav/pose"
 GOAL = "/uav/goal"
@@ -27,7 +28,7 @@ UGV_STATUS = "/map/status"
 ENDS = "/tether_winch_control/endpoints"
 EXTENDED = "/mavros/extended_state"
 STATE = "/mavros/state"
-TOPICS = CHANNELS | {UAV, POSE, GOAL, ALIGN_GOAL, FOLLOW, FOLLOW_POSE, CABLE, NAV, ODOM, RELOC_POSE, RESULT, STATUS, TARGET, UGV, UGV_STATUS, ENDS,
+TOPICS = CHANNELS | {BODY_POSE, UAV, POSE, GOAL, ALIGN_GOAL, FOLLOW, FOLLOW_POSE, CABLE, NAV, ODOM, RELOC_POSE, RESULT, STATUS, TARGET, UGV, UGV_STATUS, ENDS,
           EXTENDED, STATE, "/tf_static", "/tf"}
 NS = 1_000_000_000
 BAD_DATA = (ValueError, TypeError, AttributeError, IndexError, KeyError, OverflowError)
@@ -110,7 +111,7 @@ def _decode(topic, msg):
         if topic.endswith("state"):
             return str(msg.data)
         return msg.data if math.isfinite(msg.data) else None
-    if topic in (UAV, POSE, GOAL, ALIGN_GOAL, FOLLOW, FOLLOW_POSE, NAV, ODOM, UGV, RELOC_POSE):
+    if topic in (BODY_POSE, UAV, POSE, GOAL, ALIGN_GOAL, FOLLOW, FOLLOW_POSE, NAV, ODOM, UGV, RELOC_POSE):
         pose = msg.pose.pose if topic in (NAV, ODOM, UAV) else msg.pose
         return _frame(msg.header), (_point(pose.position), _quat(pose.orientation))
     if topic == TARGET:
@@ -123,9 +124,11 @@ def _decode(topic, msg):
         return int(msg.landed_state)
     if topic == STATE:
         return (bool(msg.armed), str(msg.mode)) if msg.connected else None
+    if topic == UGV_STATUS and hasattr(msg, "ugv_ready"):
+        return bool(msg.ugv_ready)
     value = json.loads(msg.data)
     if topic == UGV_STATUS:
-        return all(value.get(key) is not False for key in ("valid", "map_ok", "uav_map_ok", "online"))
+        return all(value.get(key) is not False for key in ("valid", "map_ok", "uav_map_ok", "drone_map_ok", "online"))
     if topic == STATUS:
         valid = value.get("valid") is True and value.get("state") == "LOCALIZED"
     else:
@@ -143,6 +146,9 @@ def _decode(topic, msg):
 
 def _read(path, progress, warn):
     # Keep rosbags optional for users who only open the live console.
+    import sys
+    sys.path.append(str(Path(__file__).resolve().parents[2]))
+    from scripts.flight_archive import legacy
     from rosbags.highlevel import AnyReader
     from rosbags.typesys import Stores, get_typestore
 
@@ -151,7 +157,8 @@ def _read(path, progress, warn):
             raise ValueError("请选择已封包的 ROS1 bag v2 文件")
     rows = defaultdict(list)
     with AnyReader([path], default_typestore=get_typestore(Stores.ROS1_NOETIC)) as reader:
-        connections = [c for c in reader.connections if c.topic in TOPICS]
+        mapping = legacy.sources(reader.connections)
+        connections = [c for c in reader.connections if mapping.get(c.topic) in TOPICS]
         if not connections or not reader.message_count:
             raise ValueError("录包没有支持的无人机或小车位姿话题")
         start, end = int(reader.start_time), int(reader.end_time)
@@ -159,9 +166,11 @@ def _read(path, progress, warn):
         for i, (conn, record, raw) in enumerate(reader.messages(connections=connections)):
             if i % 5000 == 0:
                 progress(5 + int(70*i / max(1, total)), "解析位姿、系留与飞行状态")
-            topic, stamp = conn.topic, record
+            topic, stamp = mapping[conn.topic], record
             try:
-                msg = reader.deserialize(raw, conn.msgtype)
+                msg = legacy.normalize(conn.topic, reader.deserialize(raw, conn.msgtype), warn)
+                if msg is None:
+                    continue
             except Exception:
                 warn(f"{topic} 消息解码失败，已跳过损坏的样本")
                 rows[topic].append(((record - start) / NS, None))
@@ -379,6 +388,11 @@ def _coordinates(rows, consistent, warn):
                 frame, source = "uav_odom", topic
                 warn("缺少可信的地图重定位，按 uav_odom 显示无人机本地轨迹")
                 break
+    if not uav and rows.get(BODY_POSE) and consistent:
+        frame = "uav_map" if world_to_map else "map"
+        uav = _track(rows, BODY_POSE, "map", (lambda _: (world_to_map, 0)) if world_to_map else raw)
+        if uav:
+            source = BODY_POSE
     if not uav and not world_to_map:
         frame = "map"
 

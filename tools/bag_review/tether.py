@@ -485,7 +485,11 @@ def _ugv_status(r, rows):
                          ('pose_age_at_receive_s', '接收时位姿年龄', 'ms')]),
         ('/ugv_motion/status', [('stopped', '已停车', ''), ('stop_confirmed', '确认停稳', ''),
                                 ('allow_landing', '允许降落', ''), ('lease_age_s', '租约年龄', 'ms')])]:
-        items = list(_json_rows(rows, topic))
+        if topic == '/map/status' and any(hasattr(m,'ugv_ready') for _,m in rows.get(topic,())):
+            items = [(t,dict(online=bool(m.actual_ugv_map_id),valid=m.ugv_ready))
+                     for t,m in rows[topic] if hasattr(m,'ugv_ready')]
+        else:
+            items = list(_json_rows(rows, topic))
         if not items:
             continue
         _transitions(r, items, '小车', 'state')

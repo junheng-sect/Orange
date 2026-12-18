@@ -106,13 +106,14 @@ class Library:
             if not RUN.fullmatch(run) or path.resolve() != path:
                 continue
             try:
-                doc = read_doc(path)
+                from .legacy import manifest
+                doc = manifest(read_doc(path))
                 if doc.get("run_id", run) != run:
                     continue
                 main = doc.get("bag_reference") or next(
                     (f for f in doc.get("files", []) if isinstance(f, dict)
                      and f.get("name") == run.split("/")[1][7:] + ".bag"), None)
-                if (not main or not HEX.fullmatch(main["sha256"]) or run[18:].startswith("ugv_")
+                if (not main or not HEX.fullmatch(main["sha256"]) or run[18:].startswith(("ugv_","car_"))
                         or not isinstance(doc.get("window", {}), dict)
                         or not isinstance(doc.get("pairing", {}), dict)
                         or not isinstance(doc.get("ugv_pairing", {}), dict)):

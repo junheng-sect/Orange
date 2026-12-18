@@ -7,8 +7,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/navigation/ora
 from orange_gates import LIMITS
 
 LAND, TK = LIMITS['landing'], LIMITS['takeoff']
-TETHER_SYNC_VALUES = dict(height=.70, hover=3., delay=TK['delay_s'], land_vel=LAND['default_velocity_mps'], distance=1.)
-MAP = '20261114_101654_indoor_fly_raw_000001'
 PARAMETERS = {
     'height': dict(default=.50, min=TK['min_height_m'], max=TK['max_height_m'], label='起飞高度', unit='m'),
     'hover': dict(default=3., min=0., max=30., label='额外悬停', unit='s'),

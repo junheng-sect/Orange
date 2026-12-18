@@ -158,15 +158,16 @@ class TopicTests(unittest.TestCase):
         self.assertIn('/Odometry', subscribed)
 
     def test_ugv_status_is_recorded_once_in_both_topic_lists(self):
+        from map_manager.msg import MapStatus
         topic = '/map/status'
         cfg = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']
-        self.assertIs(topic_type_registry()[topic], String)
+        self.assertIs(topic_type_registry()[topic], MapStatus)
         for topics in (DEFAULT_TOPICS, cfg['topics']):
             node, subscribed = self.recorder(topics=topics)
             self.assertEqual(subscribed.count(topic), 1)
             node._bag = Mock()
             node._session.bag_opened()
-            msg = String(data='{"online":true,"valid":true}')
+            msg = MapStatus(ready=True,ugv_ready=True)
             with patch.object(rospy.Time, 'now', return_value=rospy.Time(10)):
                 node._data_callback(msg, topic)
             node._bag.write.assert_called_once_with(topic, msg, t=rospy.Time(10))
@@ -177,7 +178,8 @@ class TopicTests(unittest.TestCase):
                     '/tf', '/tf_static'}
         self.assertTrue(required.issubset(cfg['topics']))
         self.assertIs(topic_type_registry()['/winch/endpoints'], PoseArray)
-        self.assertIn('/map/status', cfg['latched_topics'])
+        self.assertIn('/map/site_config', cfg['latched_topics'])
+        self.assertNotIn('/map/status', cfg['latched_topics'])
         node, _ = self.recorder(topics=cfg['topics'])
         for child in ('uav_base','uav_map','ugv_map'):
             edge = TransformStamped(child_frame_id=child)
@@ -200,7 +202,7 @@ class TopicTests(unittest.TestCase):
         for topic in DLL_TOPICS:
             self.assertEqual(topics.count(topic), 1)
         with tempfile.TemporaryDirectory() as folder:
-            for task in ('uav_test4', 'uav_test7', 'uav_manual_ugv', 'uav_manual_fixed'):
+            for task in ('uav_test7', 'uav_manual_ugv', 'uav_manual_fixed'):
                 self.assertTrue(node.set_session(folder, task)[0])
                 self.assertFalse(node._bag_settings()['dll_observer'])
                 for run in (folder+'-stale', folder):
@@ -210,7 +212,7 @@ class TopicTests(unittest.TestCase):
                     self.assertEqual(node._bag_settings()['dll_observer'], expected)
                     self.assertEqual(node._latched[DLL_MODE] is not None, expected)
             node.set_session(folder, 'manual_ugv')
-            msg = String(data=json.dumps(dict(task='uav_test4', run=folder, mode='dll', cli=True)))
+            msg = String(data=json.dumps(dict(task='uav_test7', run=folder, mode='dll', cli=True)))
             node._data_callback(msg, DLL_MODE)
             self.assertTrue(node._observing())
             node._observer_at -= 10.
@@ -219,11 +221,11 @@ class TopicTests(unittest.TestCase):
     def test_unavailable_observer_does_not_record_another_publishers_data(self):
         node, _ = self.recorder(topics=['/uav/state'])
         with tempfile.TemporaryDirectory() as folder, patch.object(rospy.Time, 'now', return_value=rospy.Time(10)):
-            node.set_session(folder, 'uav_test4')
+            node.set_session(folder, 'uav_test7')
             node._bag = Mock()
             node._session.bag_opened()
             for fields in (dict(pending=True), dict(note='已有其他 DLL 节点')):
-                marker = dict(mode='dll', task='uav_test4', run=folder, **fields)
+                marker = dict(mode='dll', task='uav_test7', run=folder, **fields)
                 node._data_callback(String(data=json.dumps(marker)), DLL_MODE)
                 node._data_callback(TransformStamped(), '/dll_localization/correction')
                 node._data_callback(String(data='IDLE'), '/uav/state')
@@ -236,7 +238,7 @@ class TopicTests(unittest.TestCase):
         registry = topic_type_registry(DLL_TOPICS)
         with tempfile.TemporaryDirectory() as root, patch('recording_health.AuditJob'), \
                 patch.object(rospy.Time, 'now', return_value=rospy.Time(10)):
-            for task in ('uav_test4', 'uav_test7', 'uav_manual_ugv'):
+            for task in ('uav_test7', 'uav_manual_ugv'):
                 folder = Path(root)/task
                 folder.mkdir()
                 self.assertTrue(node.set_session(str(folder), task)[0])

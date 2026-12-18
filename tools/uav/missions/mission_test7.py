@@ -15,13 +15,18 @@ from skills import MissionContext, home_ugv, land_on_roof, mission_guard, prewin
 from tether_inspection import InspectionPlan, inspect_stations
 from test7_recording import wait_recording
 
-ROUTE = ROOT/'config/routes/indoor_fly/scan.yaml'
-TRACK = ROOT/'config/routes/indoor_fly/test7.json'
+sys.path.append(str(ROOT/'src/localization/map_manager/src'))
+from map_manager.site import load_site
+from map_manager.validator import digest
 
 
-def load_plan(route=ROUTE, track=TRACK, **options):
-    cfg = yaml.safe_load(route.read_text())
-    data = json.loads(track.read_text())
+def load_plan(route=None, track=None, *, site=None, **options):
+    site = site or load_site()
+    cfg, data = site.route(route, track)
+    return build_plan(cfg, data, **options)
+
+
+def build_plan(cfg, data, **options):
     if data.get('uav_map_sha256') and data['uav_map_sha256'] != cfg.get('map_sha256'):
         raise ValueError('车轨与无人机地图指纹不匹配')
     if 'stations' in cfg:
@@ -47,13 +52,14 @@ def run_test7(ctx, plan):
     with mission_guard(ctx):
         prewind(ctx)
         wait_recording(ctx.ugv, feedback=ctx.feedback, check_cancel=ctx.check_cancel)
+        ctx.uav.require_site()
         home_ugv(ctx, plan.home_pose)
         roof = takeoff_from_ugv(ctx, height=plan.takeoff_z, hover_s=3.)
         inspect_stations(ctx, plan, roof)
         land_on_roof(ctx, roof, height=plan.return_z, land_vel=plan.land_vel, precision=True)
 
 
-def fly(plan):
+def fly(plan, site):
     import rospy
     from shelf_scan import ShelfScan
     from uav_client import UAVClient
@@ -61,6 +67,7 @@ def fly(plan):
     from winch_client import WinchClient
     pnc = yaml.safe_load((ROOT/'tools/ugv/pnc.yaml').read_text())
     uav, winch = UAVClient(relative_follow=True), WinchClient()
+    uav.bind_site(site)
     scanner = ShelfScan(uav)
     with UGVRosClient(plan.track_meta, pnc) as ugv:
         run_test7(MissionContext(uav, ugv, winch, scanner, cancelled=rospy.is_shutdown), plan)
@@ -69,13 +76,21 @@ def fly(plan):
 def main(*, standalone=False):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dry-run', action='store_true')
-    parser.add_argument('--route', type=Path, default=ROUTE)
-    parser.add_argument('--track', type=Path, default=TRACK)
+    parser.add_argument('--site')
+    parser.add_argument('--route', type=Path)
+    parser.add_argument('--track', type=Path)
     parser.add_argument('--takeoff-z', type=float, default=.70)
     parser.add_argument('--transfer-z', type=float, default=1.35)
     parser.add_argument('--return-z', type=float, default=1.35)
     args = parser.parse_args()
-    plan = load_plan(args.route, args.track, takeoff_z=args.takeoff_z, transfer_z=args.transfer_z,
+    import os
+    site = load_site(args.site)
+    cfg, data = site.route(args.route, args.track)
+    revision = digest([site.signature, cfg, data])
+    if not args.dry_run and os.environ.get('ORANGE_ROUTE_REVISION', revision) != revision:
+        raise RuntimeError('任务准备后配置已变化，拒绝派发')
+    print('场地',site.site_id,site.signature,'路线',revision)
+    plan = build_plan(cfg, data, takeoff_z=args.takeoff_z, transfer_z=args.transfer_z,
                      return_z=args.return_z)
     print('定位就绪、着地上锁 → 每趟预紧一次 → 归零静置 OFF → CH6 开包确认 → P1 归位 → 确认 shaped-pva → '
           f'人工解锁 → 起飞 {plan.takeoff_z:.2f} m → 悬停 3 s → AUTO')
@@ -94,9 +109,9 @@ def main(*, standalone=False):
     rospy.init_node('mission_test7', disable_signals=True)
     if standalone:
         from dll_observer import cli_observer
-        with cli_observer('uav_test7'):
-            return fly(plan)
-    return fly(plan)
+        with cli_observer('uav_test7', site):
+            return fly(plan, site)
+    return fly(plan, site)
 
 
 if __name__ == '__main__':

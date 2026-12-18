@@ -49,7 +49,7 @@ class ConsoleHttp(unittest.TestCase):
                     return json.loads(value) if expected == 202 else None
 
             data = json.load(client.open(base+'/tasks'))
-            self.assertEqual(len(data['tasks']),6)
+            self.assertEqual(len(data['tasks']),3)
             (cache/'display').mkdir()
             for version in data['maps'].values():
                 (cache/'display'/(version['key']+'.bin')).touch()
@@ -57,7 +57,7 @@ class ConsoleHttp(unittest.TestCase):
             post('/task/submit',{'taskId':'tether_test6'},400)
             post('/api/stack/pnc',{},400)
             post('/task/prepare',{},403,origin='https://example.org')
-            for task in data['tasks'][:4]:
+            for task in data['tasks'][:1]*4:
                 fields = dict(id=uuid.uuid4().hex,protocol=PROTOCOL,taskId=task['id'],mapKey=task['mapKey'],
                               revision=task['revision'],confirmed=True,session=board.session)
                 self.assertEqual(post('/task/prepare',fields)['board']['active']['state'],'preparing')

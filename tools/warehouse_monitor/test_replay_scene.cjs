@@ -109,7 +109,7 @@ test('离线回放 3D · 分段、拖动、固定航点与动态目标、切包�
 
   assert.deepEqual(errors, []);
   assert.deepEqual(result.start, {
-    labels:['air','ugv','goal','goal','goal','landing','takeoff','target','tether'],
+    labels:['air','goal','goal','goal','landing','takeoff','target','tether','ugv'],
     count:'地图 1 点', past:1, tip:true, future:4, dashed:true, target:1,
   });
   assert.deepEqual(result.end, {same:true, past:4, target:1, future:false});

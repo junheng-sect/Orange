@@ -43,6 +43,8 @@ class Inputs:
                 ('/winch/state', String, LIMITS['winch']['status_s']),
                 ('/winch/duty', Int32, LIMITS['winch']['status_s']),
                 ('/winch/distance', Float32, LIMITS['winch']['status_s'])):
+            if mapping is None and name.startswith(('/ugv/', '/uav_reloc/')):
+                continue
             self.ttl[name] = ttl
             self.subs.append(rospy.Subscriber(name, kind, save, callback_args=name, queue_size=1))
 

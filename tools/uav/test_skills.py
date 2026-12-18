@@ -214,7 +214,7 @@ class SkillsTest(unittest.TestCase):
                 data = dict(map_id='x', floor_id='y', breaks=list(range(count)),
                             points=[[i,0.,0.] for i in range(count)])
                 track.write_text(json.dumps(data))
-                plan = mission.load_plan(route, track, transfer_pause_s=0.)
+                plan = mission.build_plan(cfg, data, transfer_pause_s=0.)
                 self.assertEqual(len(plan.ugv_legs), count-1)
                 inspect_stations(self.ctx, plan, self.roof)
                 self.assertEqual(self.ugv.send_path.call_count, count-1)
@@ -223,4 +223,4 @@ class SkillsTest(unittest.TestCase):
             for bad in (dict(breaks=[0,2]),dict(breaks=[0,0,2]),dict(uav_map_sha256='mismatch')):
                 track.write_text(json.dumps(dict(data,**bad)))
                 with self.assertRaises(ValueError):
-                    mission.load_plan(route, track)
+                    mission.build_plan(cfg, dict(data,**bad))

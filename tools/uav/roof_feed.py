@@ -14,6 +14,9 @@ FOLLOW = LIMITS['follow']
 class RoofFeed:
     def __init__(self, warn):
         self.warnings = WarningLog(warn)
+        self.clear()
+
+    def clear(self):
         self.pose = self.ugv_z = None
         self.wheels = deque(maxlen=64)
         self.skew_since = None

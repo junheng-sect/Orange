@@ -70,7 +70,10 @@ def idle():
 
 
 def start(body):
-    validate(catalog(), "up", body)
+    data = catalog(site_id=body.get("siteId"), fixed_only=body.get("profile")=="fixed")
+    validate(data, "up", body)
+    if not any(t["attachProfile"] == body["profile"] for t in data["tasks"]):
+        raise ValueError("当前场地不支持所选底座")
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     import fcntl
     with (STATE/"start.lock").open("a") as lock:
@@ -88,7 +91,8 @@ def start(body):
         log = STATE/"base.log"
         env = ""
         if body["profile"] == "ugv":
-            env = """ugv=~/.local/share/ugv/env.sh
+            env = "export ORANGE_SITE=" + shlex.quote(body['siteId']) + "\nexport ORANGE_SITE_SIGNATURE=" + shlex.quote(body['siteSignature']) + "\n"
+            env += """ugv=~/.local/share/ugv/env.sh
 [[ -f "$ugv" ]] || ugv=~/.local/share/ugv_pnc/env.sh
 if [[ -f "$ugv" ]]; then source "$ugv"; fi
 """
@@ -109,8 +113,7 @@ exec python3 -uB tools/warehouse_monitor/console_session.py {body['profile']} {s
 def rpc(verb, body):
     if verb == "up":
         return start(body)
-    if verb not in ("status", "winch"):
-        validate(catalog(), verb, body)
+    # 存活底座用冻结的目录校验请求，停止和取消不依赖磁盘配置。
     try:
         return exchange(verb, body)
     except (ConnectionRefusedError, FileNotFoundError):

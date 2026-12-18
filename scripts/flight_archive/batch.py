@@ -100,6 +100,9 @@ def enrich(exp, main, details, notes):
     if expected is None:
         expected = bool(re.match(r"tether_test[2-7]$|continuous_follow$|inspection_shuttle$", prefix))
     ugv = "ugv_m65_" + stem.rsplit("_", 1)[-1] + ".bag"
+    old = ugv.replace('ugv_m65_', 'car_m65_')
+    if ugv not in exp.files and old in exp.files:
+        ugv = old
     doc["ugv_pairing"] = dict(expected=expected, name=None, present=ugv in exp.files)
     if ugv in exp.files:
         try:

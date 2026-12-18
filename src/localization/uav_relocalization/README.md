@@ -39,7 +39,7 @@ roslaunch uav_relocalization relocalize.launch map_dir:=$HOME/test_data/mapping/
 双确认成功时终端打印一行 `定位成功，当前位置（地图系，原点=建图起点的雷达 IMU）：x=… y=… z=… m，航向 …°，离地图地面 … m`，
 和 `/uav_reloc/pose` 同一条变换链（取最新一帧里程计）：位置是雷达 IMU，航向是机体（uav_base）航向。
 雷达相对机体约有 1.6° 安装偏航，所以按建图时的姿势放回起点，航向约 −1.4°（10-21 回放），不是 0°。之后的位置看 `/uav_reloc/pose`。
-launch 起重定位节点，默认带上 `ugv_bridge`（`ugv:=false` 关闭），把车位姿和统一 map 接进板端真实 TF，见 [ugv_bridge](../ugv_bridge/README.md)。
+launch 只启动重定位。车载场景由底座启动 [场地管理](../map_manager/README.md) 和 [坐标桥](../tf_bridge/README.md)。
 
 ## 网页对照显示
 
@@ -47,8 +47,8 @@ launch 起重定位节点，默认带上 `ugv_bridge`（`ugv:=false` 关闭）�
 定位、TF 和数据时效检查通过后，网页叠加无人机位姿和轨迹。实时点云来自 `/uav/_ego/cloud`，需要对应发布者在线。
 仅启动重定位时，可通过 `/uav_reloc/status` 和 `/uav_reloc/pose` 核对结果。
 
-- `map` 原点为车 App 的充电桩点，x 沿车在桩上时的车头方向，y 朝左，地面 z=0。
-- `ugv_base` 使用车端 Cartographer 的 `/tracked_pose` 位置和航向，车激光高度为 0.2 m。
+- `map` 由场地外参定义，具体以当前 site 快照为准。
+- `ugv_base` 使用车桥的 `/ugv/pose` 位置和航向，车激光高度为 0.2 m。
 - `uav_base` 在统一地图中的位姿由一次性重定位得到的 `uav_map←uav_odom`、FAST-LIO 里程计及相应的坐标变换确定。锁定后不再对地图修正，FAST-LIO 漂移会保留。
 
 同等 rosrun 入口：
@@ -120,11 +120,11 @@ M=~/test_data/mapping/20261105_114605_outdoor
 rosrun uav_relocalization relocalize --map $M --config $(rospack find uav_relocalization)/config/outdoor.yaml --bag $M/raw.bag --at 1 --save ""
 ```
 
-只起重定位节点（传感器链路另外起好、室外没有车所以关掉 ugv_bridge）：
+只起重定位节点（传感器链路另外起好）：
 
 ```bash
 roslaunch uav_relocalization relocalize.launch map_dir:=$HOME/test_data/mapping/20261105_114605_outdoor \
-  config:=$(rospack find uav_relocalization)/config/outdoor.yaml ugv:=false
+  config:=$(rospack find uav_relocalization)/config/outdoor.yaml
 ```
 
 ## 输入、输出与失效

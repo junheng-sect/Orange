@@ -384,6 +384,11 @@ class Node(Control):
         self.relative = args.relative_follow
         if self.relative:
             from uav_msgs.msg import FollowCommand, FollowStatus
+            from map_manager.msg import FrameStatus
+            self.frame_binding = None
+            self.frame_ok = False
+            self.frame_status = rospy.Subscriber('/map/frame_status', FrameStatus,
+                                                 self.frame_health, queue_size=8)
             self.pub['follow_status'] = rospy.Publisher('/uav/follow_status', FollowStatus, queue_size=1)
             self.pub['follow_pose'] = rospy.Publisher('/uav/follow_pose', PoseStamped, queue_size=2)
             self.follow_request = rospy.Subscriber('/uav/follow', FollowCommand, self.recv, 'follow',
@@ -402,9 +407,18 @@ class Node(Control):
         message_filters.TimeSynchronizer([od, vel], 20).registerCallback(self.lio)
         message_filters.TimeSynchronizer([od, cloud], 10).registerCallback(self.cloud)
 
+    def frame_health(self, msg):
+        with self.lock:
+            key = (msg.session_id, msg.site_signature, msg.connection_gen)
+            self.frame_ok = msg.configured and msg.ugv_pose_valid and msg.ugv_twist_valid
+            if not self.frame_ok or self.frame_binding != key:
+                self.rel_feed.clear()
+                self.frame_binding = key
+
     def roof_input(self, msg, topic):
         with self.lock:
-            self.rel_feed.receive(msg, topic, rospy.get_time())
+            if self.frame_ok:
+                self.rel_feed.receive(msg, topic, rospy.get_time())
 
     def tf(self, parent, child):
         tf = self.buf.lookup_transform(parent, child, rospy.Time()).transform

@@ -21,6 +21,7 @@ class Loopback(unittest.TestCase):
         from std_msgs.msg import String, Bool, Int32
         from tf2_msgs.msg import TFMessage
         from monitor import Monitor
+        from map_manager.msg import MapStatus, FrameStatus
         from console_protocol import ROOT
 
         frames = []
@@ -68,12 +69,14 @@ class Loopback(unittest.TestCase):
             return m
 
         src = {'/ugv/pose_map':pose('map',.2), '/uav_reloc/pose':pose('uav_map',1.4),
-               '/map/status':String(json.dumps(dict(valid=True,map_ok=True,uav_map_ok=True,
-                    uav_map='indoor',map_id=1,ugv_state='IDLE'))),
+               '/map/status':MapStatus(actual_ugv_map_id='1',expected_ugv_map_id='1',ugv_ready=True,
+                                        uav_ready=True,ready=True,expected_uav_map='indoor'),
+               '/map/frame_status':FrameStatus(configured=True,ugv_pose_valid=True,uav_pose_valid=True),
+               '/ugv/state':String('IDLE'), '/uav/pose_map':pose('map',1.4),
                '/uav/state':String('FOLLOWING'), '/uav/ready':Bool(True),
                '/uav/odom':odom('uav_control'), '/fastlio/odom_world':odom('uav_base'),
                '/uav_reloc/status':String(json.dumps(dict(valid=True,state='LOCALIZED',map='indoor',stamp=rospy.get_time()))),
-               '/uav/follow_target':pose('map',1.4),
+               '/uav/follow_pose':pose('map',1.4),
                '/tf':TFMessage([edge('uav_map','uav_odom')])}
         static = TFMessage([edge('map','uav_map'),edge('map','ugv_map')])
         solution = String(json.dumps(dict(ok=True,confirmed=True,stamp=rospy.get_time(),map=str(folder),
@@ -106,12 +109,10 @@ class Loopback(unittest.TestCase):
         self.assertAlmostEqual(view['winch']['distanceM'],1.)
         self.assertTrue(view['uav']['ready'])
         self.assertEqual(view['ugvState'],'IDLE')
-        # 新随动优先，停更后旧协议仍可显示。两种固定目标按消息时间而非到达次序显示。
         src['/uav/follow_pose'] = pose('map', 1.6)
-        pubs['/uav/follow_pose'] = rospy.Publisher('/uav/follow_pose',PoseStamped,queue_size=1)
         until(lambda v: (v.get('target') or {}).get('xyz') == [0.,0.,1.6])
         del src['/uav/follow_pose']
-        until(lambda v: (v.get('target') or {}).get('xyz') == [0.,0.,1.4])
+        until(lambda v: not v.get('target'))
         src['/uav/state'] = String('MOVING')
         until(lambda v: not v.get('target') and v['uav']['state'] == 'MOVING')
         for key, z in [('/uav/goal',.8),('/uav/align_goal',1.35)]:

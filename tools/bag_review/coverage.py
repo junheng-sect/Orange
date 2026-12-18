@@ -2,6 +2,7 @@
 import numpy as np
 from rosbags.rosbag1 import Reader
 
+from scripts.flight_archive import legacy
 from scripts.rc_record.recording_registry import SOURCES, TOPICS, alternatives
 
 from .archive import child
@@ -57,13 +58,16 @@ def preview(entry, solo=False):
     """Never hash, deserialize, load ULog or run an extension during preview."""
     try:
         with Reader(entry.bag) as bag:
-            available = {c.topic for c in bag.connections if c.msgcount and c.topic in TOPICS
-                         and c.msgtype.replace('/msg/', '/') == TOPICS[c.topic]['type']}
+            mapping = legacy.sources(bag.connections)
+            available = {mapping[c.topic] for c in bag.connections if mapping.get(c.topic) in TOPICS
+                         and c.msgtype.replace('/msg/', '/') ==
+                         {'/car/status':'std_msgs/String','/car/odom':'nav_msgs/Odometry'}.get(
+                             c.topic,TOPICS[mapping[c.topic]]['type'])}
     except Exception as exc:
         raise ValueError('主包索引不可读，请检查是否已正常封包。') from exc
     pending = set()
     if not solo:
-        doc = entry.doc
+        doc = legacy.manifest(entry.doc)
         files = set()
         for record in doc.get('files', []):
             try:
@@ -76,8 +80,8 @@ def preview(entry, solo=False):
             if sum(name.startswith(key+'_') and name.endswith('.json') for name in files) == 1:
                 pending.add('@'+key)
         ugv = doc.get('ugv_pairing') or {}
-        if ugv.get('method') and any(f.startswith('ugv_') and f.endswith('_meta.json') for f in files):
-            if any(f.startswith('ugv_') and f.endswith('.bag') for f in files):
+        if ugv.get('method') and any(f.startswith(('ugv_','car_')) and f.endswith('_meta.json') for f in files):
+            if any(f.startswith(('ugv_','car_')) and f.endswith('.bag') for f in files):
                 pending.add('@ugv')
         if doc.get('status') == 'paired' and '/mavros/timesync_status' in available:
             name = (doc.get('pairing') or {}).get('ulog') or doc.get('ulog')

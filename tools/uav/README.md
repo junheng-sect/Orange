@@ -1,6 +1,6 @@
 # 车顶巡检动作与相对随动
 
-仅 `test7` 已切换到相对随动。网页准备本趟时用 `relative_follow:=true` 启动控制节点，正式派发才执行任务。旧任务继续使用各自的启动模式。运行新版底座前须已编译 `uav_msgs` 并加载工作区环境。
+自动任务只保留 `test7`。网页准备本趟时用 `relative_follow:=true` 启动控制节点，正式派发才执行任务。运行新版底座前须已编译 `map_manager`、`tf_bridge`、`uav_msgs` 并加载工作区环境。
 
 ## 执行顺序
 
@@ -24,7 +24,7 @@
 在仓库根目录执行下列命令。预览不启动 ROS、不创建设备连接。
 
 ```bash
-python3 -B tools/uav/missions/mission_test7.py --dry-run
+python3 -B tools/uav/missions/mission_test7.py --site indoor_fly --dry-run
 ```
 
 可用 `--route`、`--track`、`--takeoff-z`、`--transfer-z`、`--return-z` 覆盖任务数据。旧四点路线保留原飞行高度，标签高度不作飞行目标。新路线 YAML 的 `stations` 是分站列表，每站是若干 `{name, xyz, yaw_deg}`。xyz 为 uav_map 飞行坐标（米），航向为度，可继承路线的 yaw_deg。车轨 JSON 的 points 为车图下 [x, y, yaw_rad]，breaks 为各站在 points 中的索引，相邻段共享端点，单站只需一个归位点。保留 map_id 和 floor_id，车轨声明的 uav_map_sha256 必须与路线 map_sha256 匹配。替换路线不会切换底座地图或标定。
@@ -33,4 +33,4 @@ python3 -B tools/uav/missions/mission_test7.py --dry-run
 
 `UAVClient(relative_follow=True)` 使用 `/uav/follow` 和 `/uav/follow_status`。每段新建租约，前台持续调用 `guard('FOLLOWING')`，发送线程以 10 Hz 取最新授权，每次授权只用一次。失去授权后不再续租。控制节点按现有 0.30 s 与 0.50 s 分别停止前馈和制动，断连时制动，旧租约不能重新激活。`/uav/follow_pose` 只发布 map 目标供监控和回放。
 
-`goto(..., precision=True)` 与 `land(..., precision=True)` 分别使用 `/uav/align_goal` 和 `/uav/align_land`，不依赖任务节点名称。所有新话题都进入简化主包，旧包仍支持 `/uav/follow_target`。
+`goto(..., precision=True)` 与 `land(..., precision=True)` 分别使用 `/uav/align_goal` 和 `/uav/align_land`，不依赖任务节点名称。所有新话题都进入简化主包，离线仍可读取 `/uav/follow_target`。

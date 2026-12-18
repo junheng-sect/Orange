@@ -4,6 +4,7 @@ from pathlib import Path
 import time
 import threading
 import uuid
+import os
 from trip_progress import report
 from types import SimpleNamespace
 import numpy as np
@@ -143,6 +144,30 @@ class UAVClient:
         rospy.Subscriber('/uav/ready', Bool, lambda m: setattr(self, 'ready', m.data), queue_size=1)
         rospy.Subscriber('/uav/state', String, self.status, queue_size=1)
 
+    def bind_site(self, site):
+        from map_manager.msg import MapStatus
+        from orange_gates import DIGEST
+        self.site = site
+        self.site_session = os.environ.get('ORANGE_BASE_SESSION')
+        self.site_hash = DIGEST
+        self.site_status = None
+        self.site_sub = rospy.Subscriber('/map/status', MapStatus, self._map_feedback, queue_size=1)
+        self.wait(lambda: self.site_status is not None, LIMITS['readiness']['connect_s'])
+        self.require_site()
+        self.site_session = self.site_status.session_id
+
+    def _map_feedback(self, msg):
+        self.site_status = msg
+
+    def require_site(self):
+        msg = self.site_status
+        if (not msg or not msg.ready or msg.site_signature != self.site.signature
+                or msg.thresholds_sha256 != self.site_hash or msg.site_id != self.site.site_id
+                or (self.site_session and msg.session_id != self.site_session)
+                or not -LIMITS['localization']['future_s'] <= rospy.get_time()-msg.header.stamp.to_sec()
+                   <= LIMITS['bridge']['stale_s']):
+            raise RuntimeError('本趟场地身份或就绪证据失效')
+
     def status(self, msg):
         self.state, self.last = msg.data, time.monotonic()
 
@@ -161,6 +186,8 @@ class UAVClient:
 
     def guard(self, state):
         self.check_cancel()
+        if state == 'IDLE' and hasattr(self, 'site'):
+            self.require_site()
         if (not self.ready or self.state != state or time.monotonic()-self.last > self.c.odom_timeout_s
                 or (state in ('HOVER', 'FOLLOWING') and self.fcu.mode != 'OFFBOARD')):
             raise RuntimeError('控制未就绪或任务已中止，当前状态 '+str(self.state))
@@ -184,6 +211,8 @@ class UAVClient:
         return bool(status and status.feed_ready and not status.active)
 
     def wait_follow_ready(self, timeout=None):
+        if hasattr(self, 'site'):
+            self.require_site()
         self.wait(self.follow_idle, timeout or FOLLOW['handoff_timeout_s'])
 
     def measure_roof_offset(self):

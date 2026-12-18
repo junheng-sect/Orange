@@ -152,7 +152,7 @@ def _primary(key):
     if not all(NAME.fullmatch(p) for p in parts):
         return False
     name = parts[-1]
-    if (not name.endswith('.bag') or name.startswith('ugv_')
+    if (not name.endswith('.bag') or name.startswith(('ugv_','car_'))
             or name.endswith(('.part.bag', '.tmp.bag', '.orig.bag', '.active.bag'))):
         return False
     return ((len(parts) == 3 and parts[0] == 'nav_test')
@@ -263,7 +263,7 @@ class _Trip:
     def mission(self):
         if self.folder.parent != self.root / 'nav_test':
             return
-        for pattern in ('nav_test.log', 'dll_observer.json', 'uav_reloc_*.json'):
+        for pattern in ('nav_test.log', 'dll_observer.json', 'uav_reloc_*.json', 'drone_reloc_*.json'):
             for path in _children(self.folder, pattern):
                 if path.name.casefold() not in self.files:
                     self.optional(path)
@@ -321,6 +321,8 @@ class _Trip:
                             or doc.get('id') != path.stem):
                         continue
                     self.add(path, name='diagnostics/' + path.name, sha=sha)
+                    if 'expectCarBag' in doc:
+                        doc.setdefault('expectUgvBag',doc['expectCarBag'])
                     if isinstance(doc.get('expectUgvBag'), bool):
                         self.expect_ugv = doc['expectUgvBag']
                 except READ_ERRORS:
@@ -330,6 +332,9 @@ class _Trip:
         if not self.seq or self.expect_ugv is False:
             return
         ugv = self.folder / ('ugv_m65_' + self.seq + '.bag')
+        old = self.folder / ('car_m65_' + self.seq + '.bag')
+        if old.exists() and not ugv.exists():
+            ugv = old
         meta = ugv.with_name(ugv.stem + '_meta.json')
         if not (ugv.exists() or meta.exists() or ugv.with_suffix('.bag.active').exists()):
             return
@@ -371,7 +376,7 @@ class _Trip:
                 name = item.get('name')
                 # Attachments with independent identity checks above may not
                 # be reintroduced by a stale manifest.
-                if (not isinstance(name, str) or name == self.bag.name or name.startswith(('ugv_', 'flight_'))
+                if (not isinstance(name, str) or name == self.bag.name or name.startswith(('ugv_', 'car_', 'flight_'))
                         or name.endswith(('.bag', '.active', '.recording_quality.json', '.experiment_config.json'))
                         or (name.startswith('goal_') and name.endswith('.json'))):
                     continue

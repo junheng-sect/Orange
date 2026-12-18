@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from scripts.flight_archive.legacy import manifest
 from scripts.flight_archive.pairing import bag_window, digest, verify_pair
 
 from .sections import ALL, ANALYSIS_HASH, ULOG_SECTIONS, normalize, section_inputs
@@ -34,7 +35,7 @@ def load(path):
     data = json.loads(path.read_text(encoding='utf8'))
     if not isinstance(data, dict):
         raise ValueError('无效的 JSON 记录')
-    return data
+    return manifest(data)
 
 
 @dataclass
@@ -198,8 +199,8 @@ def prepare(items, *, run='', path=None, name='', sha='', solo=False, replay='',
     dependencies = section_inputs(sections)
     rules = {
         'ulog': ('ULog', pairing.get('ulog') or doc.get('ulog'), ('', '.ulg')),
-        'ugv': ('M65', ugv.get('name'), ('ugv_', '.bag')),
-        'ugv_meta': ('车端对时', None, ('ugv_', '_meta.json')),
+        'ugv': ('M65', ugv.get('name'), (('ugv_', 'car_'), '.bag')),
+        'ugv_meta': ('车端对时', None, (('ugv_', 'car_'), '_meta.json')),
         'flight': ('任务记录', None, ('flight_', '.json')),
         'goal': ('航点记录', None, ('goal_', '.json')),
     }

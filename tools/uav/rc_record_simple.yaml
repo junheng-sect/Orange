@@ -10,6 +10,14 @@ rc_bag_recorder:
   record_registered_cloud: false
   latched_topics: [/tf_static, /map/site_config, /uav_reloc/result]
   topics:
+    - /map/site_config
+    - /map/frame_status
+    - /map/status
+    - /ugv/pose_map
+    - /ugv/twist_map
+    - /uav/pose_map
+    - /ugv/pose
+    - /ugv/odom
     - /mavros/rc/in
     - /mavros/state
     - /mavros/extended_state

@@ -28,3 +28,8 @@ TEST(Map, SE3) {
   p.position.x=NAN;
   EXPECT_THROW(apply(t,p),std::invalid_argument);
 }
+
+int main(int argc, char** argv) {
+  testing::InitGoogleTest(&argc, argv);
+  return RUN_ALL_TESTS();
+}

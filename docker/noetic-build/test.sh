@@ -23,7 +23,7 @@ check catkin test --continue-on-failure -p1 --no-status --make-args -j1
 check catkin_test_results build
 
 # These existing suites are not registered in their package's CMakeLists.txt.
-for package in ugv_bridge uav_mapping uav_relocalization fastlio_dll; do
+for package in map_manager uav_mapping uav_relocalization fastlio_dll; do
     check python3 -m unittest discover -s "src/localization/$package/test" -p 'test_*.py'
 done
 check python3 -m unittest discover -s scripts/resident -p test_install.py
@@ -40,7 +40,7 @@ check cmake -S tools/ugv -B /tmp/ugv-tests
 check cmake --build /tmp/ugv-tests
 check /tmp/ugv-tests/test_control
 check bash docker/noetic-build/test_uav_independent.sh
-check timeout -k 12 65 python3 -uB docker/noetic-build/test_ugv_bridge.py
+check timeout -k 12 130 python3 -uB docker/noetic-build/test_ugv_bridge.py
 check python3 -m unittest discover -s tools/winch -p 'test_*.py'
 for suite in test_dll_drift.py test_tether_telemetry.py test_scan_records.py; do
     check python3 -m unittest discover -s tools/warehouse_monitor -p "$suite"

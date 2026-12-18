@@ -115,7 +115,7 @@ class Monitor(LiveTopics):
         self.subs = []
         self.ugv_status = None
         self.ugv_status_at = 0.
-        self.ugv_source = None
+        self.site_snapshot = None
         self.bridge_tf = {}
         self.rc_status = None
         self.rc_status_at = 0.
@@ -147,7 +147,10 @@ class Monitor(LiveTopics):
         topics.extend([("/uav/odom", Odometry, self.on_pose, {"callback_args":"uav"}),
                        ("/uav/_ego/cloud", PointCloud2, self.on_cloud, {"buff_size": 4 * 1024 * 1024}),
                        ("/uav/_ego/bspline", Bspline, self.on_uav_plan, {})])
-        topics.append(("/map/status", String, self.on_ugv_status, {}))
+        from map_manager.msg import MapStatus, FrameStatus, SiteConfig
+        topics.append(("/map/site_config", SiteConfig, self.on_site, {}))
+        topics.append(("/map/frame_status", FrameStatus, self.receive_live, {"callback_args":"/map/frame_status"}))
+        topics.append(("/map/status", MapStatus, self.on_ugv_status, {}))
         topics.append(("/rc_record/status", String, self.on_rc_status, {}))
         topics.append(("/rc_record/health", String, self.on_rc_health, {}))
         topics.append(("/rc_record/bag_path", String, self.on_rc_bag_path, {}))
@@ -207,7 +210,7 @@ class Monitor(LiveTopics):
         self.epoch = uuid.uuid4().hex
         self.pose = self.cloud = None
         self.trail.clear()
-        for key in ('spline', '/uav/goal', '/uav/align_goal', '/uav/follow_target', '/uav/follow_pose'):
+        for key in ('spline', '/uav/goal', '/uav/align_goal', '/uav/follow_pose'):
             self.live.pop(key, None)
         self.source = None
         self.aligned = False
@@ -277,20 +280,28 @@ class Monitor(LiveTopics):
         return (valid and now - when <= 2.5 and now - tf_when <= MAP_FRESH
                 and abs(q @ tf_q) >= 1 - 1e-8 and float(np.max(np.abs(offset - tf_offset))) <= 1e-4)
 
-    def on_ugv_status(self, msg):
-        try:
-            data = json.loads(msg.data)
-            if not isinstance(data, dict):
-                return
-            # The bridge can include NaN in an optional score. Only forward fields used here.
-            status = {k: data[k] for k in ("online", "map_id", "map_name", "map_ok", "valid", "why",
-                      "uav_map", "uav_map_ok", "ugv_base_height", "ugv_state") if k in data}
-            json.dumps(status, allow_nan=False)
-        except (ValueError, TypeError):
-            return
+    def on_site(self, msg):
         with self.lock:
+            if self.site_snapshot is not None and self.site_snapshot.session_id != msg.session_id:
+                self.ugv_status = None
+                self.live.clear()
+            self.site_snapshot = msg
+
+    def on_ugv_status(self, msg):
+        status = dict(ready=msg.ready, online=bool(msg.actual_ugv_map_id), map_id=msg.actual_ugv_map_id,
+                      map_ok=msg.actual_ugv_map_id == msg.expected_ugv_map_id and
+                             msg.actual_ugv_floor_id == msg.expected_ugv_floor_id,
+                      valid=msg.ugv_ready, why=msg.why, uav_map=msg.expected_uav_map,
+                      uav_map_ok=msg.uav_ready, site_id=msg.site_id,
+                      site_signature=msg.site_signature, session_id=msg.session_id)
+        with self.lock:
+            if self.site_snapshot is not None:
+                if (msg.session_id != self.site_snapshot.session_id or
+                        msg.site_signature != self.site_snapshot.site_signature):
+                    return
+                if self.site_snapshot.has_ugv_map:
+                    status['ugv_base_height'] = self.site_snapshot.ugv_base_height
             self.ugv_status, self.ugv_status_at = status, time.monotonic()
-            self.ugv_source = (getattr(msg, "_connection_header", None) or {}).get("callerid")
 
     def on_mount(self, msg):
         edges = {}
@@ -415,8 +426,12 @@ class Monitor(LiveTopics):
         reloc_at, reloc_valid, reloc_state = self.relocation
         reloc_fresh = now - reloc_at <= 2.5
         reloc_ok = bool(reloc_fresh and reloc_valid and aligned)
-        ugv_st = self.ugv_status if now - self.ugv_status_at <= 3.0 else None
-        ugv_bridge_ok = bool(ugv_st and ugv_st.get("online") and ugv_st.get("map_ok") and ugv_st.get("valid"))
+        ugv_st = self.ugv_status if now - self.ugv_status_at <= LIMITS['bridge']['stale_s'] else None
+        frames = self.sample_live('/map/frame_status', now, LIMITS['bridge']['stale_s'])
+        frame_ok = bool(frames and frames.configured and frames.uav_pose_valid and
+                        (not self.site_snapshot or (frames.session_id == self.site_snapshot.session_id
+                         and frames.site_signature == self.site_snapshot.site_signature and
+                         (not self.site_snapshot.has_ugv_map or (frames.ugv_pose_valid and frames.ugv_twist_valid)))))
         rc_st = self.rc_status if now - self.rc_status_at <= 3.0 else None
         rc_sess = self.rc_session if self.rc_session is not None else {}
         rc_healthy = None if rc_st is None else (rc_st.get("healthy") == "True")
@@ -444,9 +459,11 @@ class Monitor(LiveTopics):
                        confirmed=bool(self.solution is not None),
                        detail=(f"已对齐 {self.map_path.parent.name}" if reloc_ok and self.map_path
                                else ("已重定位待对齐" if reloc_fresh and reloc_valid else "等待重定位"))),
-            ugv_bridge=dict(ok=ugv_bridge_ok, online=bool(ugv_st and ugv_st.get("online")),
+            tf_bridge=dict(ok=frame_ok, detail="坐标有效" if frame_ok else
+                           (frames.why if frames and frames.why else "等待坐标桥")),
+            map_manager=dict(ok=bool(ugv_st and ugv_st.get("ready")), online=bool(ugv_st),
                             mapOk=bool(ugv_st and ugv_st.get("map_ok")),
-                            detail=("车机已对齐" if ugv_bridge_ok
+                            detail=("车机已对齐" if ugv_st and ugv_st.get("ready")
                                     else (ugv_st.get("why") if ugv_st and ugv_st.get("why") else "等待小车状态"))),
             recorder=dict(ok=bool(rc_st and rc_healthy is True),
                           state=rc_state or "WAITING",
@@ -507,9 +524,9 @@ class Monitor(LiveTopics):
             state = self.sample_live("/uav/state", now) or ""
             plan = self.sample_live("spline", now, math.inf) if aligned and state == "MOVING" else None
             trail_reset = bool(trail_id and self.trail and trail_id < self.trail[0][0])
-            status = self.ugv_status if now - self.ugv_status_at <= 3 else None
-            edges = self.bridge_tf.get(self.ugv_source, {})
-            if not self.ugv_status and len(self.bridge_tf) == 1:
+            status = self.ugv_status if now - self.ugv_status_at <= LIMITS['bridge']['stale_s'] else None
+            edges = self.bridge_tf.get('/tf_bridge', {})
+            if not edges and len(self.bridge_tf) == 1:
                 edges = next(iter(self.bridge_tf.values()))
             bridge = dict(status=status, mapFromUavMap=edges.get("uav_map"), mapFromUgvMap=edges.get("ugv_map")) if self.ugv_status or self.bridge_tf else None
             result = dict(

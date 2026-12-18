@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """M65 空车测试，单次执行。目标使用小车 map 坐标，yaw 为弧度。"""
 import argparse
-import json
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.ugv.ugv_client import UGVClient
 
-ROUTES = Path(__file__).resolve().parents[2] / "config"
+sys.path.append(str(Path(__file__).resolve().parents[2]/"src/localization/map_manager/src"))
+from map_manager.site import load_site
 
 
 def run(client, args):
@@ -19,7 +19,7 @@ def run(client, args):
     if args.goal:
         goal = args.goal
     else:
-        route = json.loads((ROUTES / "routes/indoor_fly/test7.json").read_text())
+        route = load_site(args.site).route()[1]
         points = route["points"]
         goal = points[0]
         legs = [("P1 → P2", points)]
@@ -40,6 +40,7 @@ def run(client, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--site')
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--goal", nargs=3, type=float, metavar=("X", "Y", "YAW"))
     group.add_argument("--test7", action="store_true")

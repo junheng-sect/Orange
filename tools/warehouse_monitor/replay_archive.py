@@ -122,14 +122,14 @@ def catalog(root):
             else:
                 candidates = [s for s in doc["files"] if isinstance(s, dict)
                               and isinstance(s.get("name"), str) and "/" not in s["name"]
-                              and s["name"].endswith(".bag") and not s["name"].startswith("ugv_")]
+                              and s["name"].endswith(".bag") and not s["name"].startswith(("ugv_","car_"))]
                 if doc.get("bag"):
                     candidates = [s for s in candidates if s["name"] == doc["bag"]]
                 if len(candidates) != 1:
                     continue
                 spec = candidates[0]
                 bag = _child(manifest.parent, spec["name"])
-            if (bag.suffix != ".bag" or bag.name.startswith("ugv_") or not bag.is_file()
+            if (bag.suffix != ".bag" or bag.name.startswith(("ugv_","car_")) or not bag.is_file()
                     or not SHA.fullmatch(spec["sha256"])):
                 continue
             result[run] = Entry(run, bag, spec["sha256"].lower(), manifest.parent, doc, bag.stat().st_size)

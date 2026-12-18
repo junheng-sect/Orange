@@ -94,12 +94,12 @@ rostopic echo -n 1 /rc_record/health # 实时接收、写入计数和封包验�
 
 ## 按分析专题录包
 
-新版任务使用 [rc_record_simple.yaml](../../tools/uav/rc_record_simple.yaml)。精简主包选取 `/ugv/goal`、`/ugv/path`、`/ugv/stop`、`/ugv/state`、`/ugv/loc_score`、`/ugv/status` 和 `/ugv/motor_lock`。位姿和里程计沿用 `/ugv/pose_map` 与 `/ugv/twist_map`。命令只在实际发布时写入，test7 等待本趟开包后再归位。默认录包和专题选择均不会订阅旧控制节点的话题。历史消息类型和诊断规则保留在 profiles，供 Bag Review 与归档分析读取。
+新版任务使用 [rc_record_simple.yaml](../../tools/uav/rc_record_simple.yaml)。精简主包选取 `/ugv/goal`、`/ugv/path`、`/ugv/stop`、`/ugv/state`、`/ugv/loc_score`、`/ugv/status` 和 `/ugv/motor_lock`。主包补录 /map/site_config、/map/status、/map/frame_status、/uav/pose_map、/ugv/pose、/ugv/odom。车端变换结果为 `/ugv/pose_map` 与 `/ugv/twist_map`。命令只在实际发布时写入，test7 等待本趟开包后再归位。默认录包和专题选择均不会订阅旧控制节点的话题。历史消息类型和诊断规则保留在 profiles，供 Bag Review 与归档分析读取。
 
 默认不设置 `RC_RECORD_SECTIONS`，保持完整的日常轻量清单。需要收窄时，可在 Bag Review 勾选专题，点「录包清单」复制变量。在仓库根目录可先运行以下**离线预览**，不需要 ROS 或板端。
 
 ```bash
-python3 scripts/rc_record/recording_registry.py --prefix uav_test5 --sections position velocity lambda
+python3 scripts/rc_record/recording_registry.py --prefix uav_test7 --sections position velocity lambda
 python3 scripts/rc_record/recording_registry.py --sections lambda --json
 ```
 

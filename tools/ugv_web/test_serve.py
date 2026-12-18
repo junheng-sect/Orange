@@ -59,12 +59,9 @@ class ServeScriptTests(unittest.TestCase):
                 self.assertIsNotNone(body, 'timed out waiting for serve.sh to answer')
                 self.assertEqual(body, (SCRIPT.parent / 'index.html').read_bytes())
                 self.assertEqual(cache_control, 'no-cache')
-                with HTTP.open(f'http://127.0.0.1:{port}/api/tether-test6', timeout=.5) as response:
-                    lap = json.load(response)
-                    self.assertEqual(lap, json.loads(
-                        (SCRIPT.parents[2] / 'config/tether_test6.json').read_text()))
+                lap = json.loads((SCRIPT.parents[2] / 'config/routes/indoor_fly/ugv_grid.json').read_text())
                 with HTTP.open(f'http://127.0.0.1:{port}/api/tether-test7', timeout=.5) as response:
-                    spec = json.loads((SCRIPT.parents[2] / 'config/tether_test7.json').read_text())
+                    spec = json.loads((SCRIPT.parents[2] / 'config/routes/indoor_fly/test7.json').read_text())
                     self.assertEqual(json.load(response), dict(spec, grid=lap['grid']))
                 with self.assertRaises(HTTPError) as ctx:
                     HTTP.open(f'http://127.0.0.1:{port}/secret.env', timeout=0.5)

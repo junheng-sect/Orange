@@ -10,8 +10,6 @@ from geometry_msgs.msg import Point, Pose, PoseArray, PoseStamped, Quaternion
 from nav_msgs.msg import Odometry
 import rospy
 from std_msgs.msg import Float32, Header, Int32, String
-import tf2_ros
-from tf2_msgs.msg import TFMessage
 import yaml
 
 from control import Controller, endpoint, pose_remaining
@@ -26,7 +24,8 @@ def point(p, q, offset):
 
 
 class Node:
-    def __init__(self, cfg, mode):
+    def __init__(self, cfg, mode, session=None):
+        self.session = session
         self.cfg, self.ugv = cfg, mode == "ugv"
         self.control = Controller(cfg, mode)
         self.lock, self.changed = threading.Lock(), threading.Event()
@@ -36,9 +35,10 @@ class Node:
         self.duty = rospy.Publisher("/winch/duty", Int32, queue_size=1)
         self.distance = rospy.Publisher("/winch/distance", Float32, queue_size=1)
         if self.ugv:
-            # 只接静态标定，避免默认监听器的动态 TF 订阅及缓冲区的调试服务。
-            self.tf = tf2_ros.Buffer(debug=False)
-            rospy.Subscriber("/tf_static", TFMessage, self.static)
+            from map_manager.msg import FrameStatus
+            self.binding = None
+            self.accept = False
+            rospy.Subscriber("/map/frame_status", FrameStatus, self.validity, queue_size=8)
             self.ends = rospy.Publisher("/winch/endpoints", PoseArray, queue_size=1)
             rospy.Subscriber(cfg["ugv_topic"], PoseStamped, self.pose, "ugv", queue_size=1)
             rospy.Subscriber(cfg["uav_topic"], PoseStamped, self.pose, "uav", queue_size=1)
@@ -47,10 +47,17 @@ class Node:
         rospy.Subscriber("/winch/mode", String, self.command, queue_size=1)
         rospy.Subscriber("/winch/manual_duty", Int32, self.command, queue_size=1)
 
-    def static(self, msg):
-        for t in msg.transforms:
-            if (t.header.frame_id.lstrip("/"), t.child_frame_id.lstrip("/")) == ("map", "uav_map"):
-                self.tf.set_transform_static(t, "ugv_bridge")
+    def validity(self, msg):
+        with self.lock:
+            binding = msg.session_id, msg.site_signature, msg.connection_gen
+            self.accept = ((not self.session or msg.session_id == self.session)
+                           and msg.configured and msg.ugv_pose_valid and msg.uav_pose_valid)
+            if binding != self.binding or not self.accept:
+                self.binding = binding
+                self.deadlines.clear()
+                self.pair = None
+                self.control.reset()
+                self.changed.set()
 
     def command(self, msg):
         with self.lock:
@@ -80,17 +87,14 @@ class Node:
                 offset = self.cfg["ugv_anchor_offset" if side == "ugv" else "attachment_offset"]
                 xyz = point(pose.position, pose.orientation, offset)
                 frame = msg.header.frame_id.lstrip("/")
-                if self.ugv and side == "uav" and frame == "uav_map":
-                    tf = self.tf.lookup_transform("map", frame, rospy.Time(0)).transform
-                    xyz = point(tf.translation, tf.rotation, xyz)
-                elif self.ugv and frame != "map":
+                if self.ugv and (frame != "map" or not self.accept):
                     raise ValueError("定位坐标系不匹配")
                 if side == "ugv":
                     self.anchor = xyz
                 elif not self.ugv or "ugv" in self.deadlines:
                     self.control.update(stamp, self.anchor, xyz, now)
                     self.pair = (msg.header.stamp, self.anchor, xyz)
-            except (ValueError, tf2_ros.TransformException):
+            except ValueError:
                 self.deadlines.pop(side, None)
                 self.control.reset()
                 self.pair = None
@@ -131,10 +135,11 @@ if __name__ == "__main__":
     cfg = yaml.safe_load(Path(__file__).with_name("winch.yaml").read_text())
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("fixed", "ugv"), default=cfg["anchor_mode"])
+    parser.add_argument("--session")
     tcp_options(parser, cfg)
     args = parser.parse_args(rospy.myargv()[1:])
     if not args.host.strip() or not 1 <= args.port <= 65535:
         parser.error("主机不能为空，端口范围为 1～65535")
     cfg.update(host=args.host.strip(), port=args.port)
     rospy.init_node("winch", disable_rosout=True)
-    Node(cfg, args.mode).run()
+    Node(cfg, args.mode, args.session).run()

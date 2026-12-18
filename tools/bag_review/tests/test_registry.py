@@ -83,6 +83,7 @@ class CoverageTests(unittest.TestCase):
             shutil.copy(registry.__file__, profiles.parent)
             shutil.copy(app/'examples/tether_tension.yaml', profiles)
             (root/'scripts/flight_archive').mkdir()
+            shutil.copy(archive.ROOT/'scripts/flight_archive/legacy.py', root/'scripts/flight_archive')
             shutil.copy(archive.ROOT/'scripts/flight_archive/pairing.py', root/'scripts/flight_archive')
             shutil.copy(archive.ROOT/'tools/lio_degeneracy_analysis.py', root/'tools')
             name = 'std_msgs/msg/Float32'

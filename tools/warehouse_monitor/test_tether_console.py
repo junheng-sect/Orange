@@ -23,9 +23,9 @@ def sample():
 class TetherConfigTests(unittest.TestCase):
     def test_calibration_and_ws_sources(self):
         sites = load_site_calibrations(ROOT.parents[1])
-        tf = sites["20261021_110311_indoor::1792549441088"]["uavFromUgv"]
-        self.assertAlmostEqual(tf["yawDeg"], 1.81519, places=4)
-        self.assertAlmostEqual(tf["z"], -.1589)
+        tf = sites["20261114_101654_indoor_fly_raw_000001::1792549441088"]["uavFromUgv"]
+        self.assertAlmostEqual(tf["yawDeg"], 1.254076, places=4)
+        self.assertAlmostEqual(tf["z"], -.156832916873914)
         self.assertFalse(any("outdoor" in key for key in sites))
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
             root = Path(tmp)

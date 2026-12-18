@@ -15,9 +15,10 @@ import time
 from urllib.parse import urlsplit
 
 import numpy as np
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "src/localization/map_manager/src"))
+sys.path.append(str(ROOT / "src/localization/map_manager/src"))
 from map_manager import calib
 from map_manager.site import load_site
 
@@ -86,7 +87,10 @@ def pair_key(uav, ugv):
 def load_site_calibrations(repo_root):
     sites = {}
     for path in sorted((Path(repo_root) / "config/sites").glob("*.yaml")):
-        site = load_site(path.stem, Path(repo_root), validate_routes=False)
+        try:
+            site = load_site(path.stem, Path(repo_root), validate_routes=False)
+        except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError):
+            continue
         if not site.ugv:
             continue
         m = np.linalg.inv(calib.se2(**site.uav['map_from_uav_map'])) @ calib.se2(**site.ugv['map_from_ugv_map'])

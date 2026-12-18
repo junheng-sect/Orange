@@ -16,6 +16,7 @@ from console_events import BaseEvents
 
 sys.path[:0] = [str(ROOT), str(ROOT/'tools/uav'), str(ROOT/'tools/uav/missions')]
 from scripts.flight_profile import LIMITS
+from orange_gates import DIGEST
 
 MANUAL_TIMEOUT = yaml.safe_load((ROOT/'tools/winch/winch.yaml').read_text())['manual_timeout_s']
 TRIPS = Path.home()/'test_data/nav_test'
@@ -33,7 +34,7 @@ def tail(path):
 class Session:
     def __init__(self, hw, profile, session):
         self.hw, self.profile, self.session = hw, profile, session
-        self.data = catalog()
+        self.data = catalog(fixed_only=profile=='fixed', site_id=None if profile=='fixed' else os.getenv('ORANGE_SITE'))
         self.state = 'ready'
         self.message = '等待底座反馈'
         self.active = self.child = self.manual = None
@@ -83,14 +84,16 @@ class Session:
         self.active = dict(id=key, taskId=task['id'], mapKey=task['mapKey'], outDir=str(self.folder),
                            bagPrefix=task['id'], expectUgvBag=False, state='preparing', canCancel=True,
                            canStop=False, logs=[], checks={})
-        self.flight = dict(test=task['id'], request_id=key, start_wall=time.time(), phases=[], end='RUNNING',
+        self.flight = dict(test=task['id'], thresholds_sha256=DIGEST, site_id=task.get('siteId'), site_signature=task.get('siteSignature'),
+                           session_id=self.session, revision=task['revision'], route_revision=task.get('routeRevision'), request_id=key, start_wall=time.time(), phases=[], end='RUNNING',
                            map_id=task['mapId'], map_sha256=self.data['maps'].get(task['mapId'], {}).get('sha256'),
                            dll_observer=task['dllObserver'],
                            parameters={k: task[k] for k in ('height','hover','landVel','delay') if k in task})
         if task.get('ugvTrack'):
             track = task['ugvTrack']
             self.flight['track'] = dict(track_id=track['track_id'], ugv_map_id=track['map_id'],
-                                        grid_sha256=track['grid']['sha256'])
+                                        grid_sha256=track['grid']['sha256'], floor_id=track['floor_id'],
+                                        calibration_sha256=track['calibration_sha256'])
         self.phase('PREPARE', '准备本趟资源，保持上锁')
         try:
             self.hw.prepare(task, self.folder)
@@ -106,6 +109,10 @@ class Session:
         if verb == 'winch':
             return self.winch(body)
         task = validate(self.data, verb, body)
+        if task and task.get('automatic'):
+            current = catalog(site_id=self.data['siteId'])
+            if validate(current,verb,body) != task:
+                raise ValueError('任务或场地已变化，需重新准备')
         key = body['id']
         if verb == 'down':
             if self.active or body['profile'] != self.profile or self.manual or self.release_requested:
@@ -307,7 +314,7 @@ def run(profile, session, events):
     # A terminal closing must not tear down localization or a flying controller.
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: print("请通过控制台在着地上锁后收尾", flush=True))
-    hw = Hardware(profile)
+    hw = Hardware(profile, session)
     app = Session(hw, profile, session)
     rospy.set_param('~anchor_mode', profile)
     try:

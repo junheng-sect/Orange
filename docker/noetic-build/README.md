@@ -26,9 +26,9 @@ docker run --rm --pull=never --network none --cap-drop=ALL \
 
 ## 验收范围
 
-默认发现 21 个包。catkin 在干净构建中另生成内部包 `catkin_tools_prebuild`。
+默认发现 22 个包。catkin 在干净构建中另生成内部包 `catkin_tools_prebuild`。
 
-`test_uav_independent.sh` 先解析新版扫码相机入口并核对参数。它在禁止导入旧导航、绞盘和 nav_test 模块的条件下加载网页遥测和底座，检查实时订阅、录包 launch 与旧参数拒绝行为，再使用模拟进程验证四趟任务的准备和释放。随后在临时目录中仅保留新版车机所需的脚本、工具、配置及基础依赖，执行手飞与四项任务预览、UAV 单测、净空路径构造和模拟的 fusion 预检。
+`test_uav_independent.sh` 先解析新版扫码相机入口并核对参数。它在禁止导入旧导航、绞盘和 nav_test 模块的条件下加载网页遥测和底座，检查实时订阅、录包 launch 与旧参数拒绝行为，再使用模拟进程验证同底座多趟任务的准备和释放。随后在临时目录中仅保留新版车机所需的脚本、工具、配置及基础依赖，执行手飞与test7 预览、UAV 单测、净空路径构造和模拟的 fusion 预检。
 
 `test_ugv_bridge.py` 仅在没有外部网络的容器内运行，使用独立 Master、模拟 M65 和 CH6 验证 test7 控车、重连、相对随动租约、精准返顶与主包。
 
