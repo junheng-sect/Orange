@@ -1,4 +1,4 @@
-"""test7 末段专用。用起飞参考点在车体系的偏置，落在 P2 车顶同一位置。"""
+"""用起飞参考点在车体系的偏置，返回车顶同一位置。"""
 from importlib.util import find_spec
 from math import degrees, radians
 from pathlib import Path
@@ -25,7 +25,7 @@ def return_target(car, offset, yaw_offset, odom_from_map, drone_map_from_odom, h
     point[2] += (height - (map_r @ point + map_t)[2]) / map_r[2, 2]
     heading = yaw(r @ rz(radians(car[3] + yaw_offset)))
     if not np.isfinite(point).all() or not np.isfinite(heading):
-        raise ValueError('P2 车顶目标无效')
+        raise ValueError('车顶目标无效')
     return (*point, degrees(heading))
 
 

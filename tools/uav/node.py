@@ -9,9 +9,10 @@ from types import SimpleNamespace
 import numpy as np
 import yaml
 from math_util import (Alignment, FollowFeed, Spline, brake_step, cloud_xyz, follow_step, line_step,
-                       reference, rotation, turn, wrap, xyz, yaw, validate)
+                       reference, rotation, rz, turn, wrap, xyz, yaw, validate)
 from roof_trip import OFFSET, READY, trip_id
 from p2_landing import RoofAlignment
+from roof_feed import OFFSET_TOPIC, RoofFeed
 
 Z = np.array([0., 0., 1.])
 ZERO = np.zeros(3)
@@ -34,9 +35,14 @@ class Control:
         self.pre = self.touch = self.map_tf = self.ground_z = None
         self.p = self.v = self.measured = self.speed = self.follow_acc = ZERO
         self.roof = None
+        self.rel_feed = RoofFeed(lambda text: self.warn(text))
+        self.follow_lease, self.follow_why = '', ''
+        self.revoked_leases = set()
+        self.rel_tf = self.follow_pose = None
+        self.follow_cutoff = 0.
         self.roof_id, self.roof_stamp = '', 0.
         self.roof_stopped = False
-        self.p2 = None
+        self.alignment = None
         self.settled_at = None
         self.a = self.heading = 0.
 
@@ -64,7 +70,6 @@ class Control:
                 or self.armed or not self.on_ground(now) or not self.ready or self.state != 'IDLE'
                 or msg.header.frame_id != 'car_base' or (self.roof and not self.roof_id)):
             return
-        from roof_feed import RoofFeed
         feed = RoofFeed(self.warn)
         feed.receive(msg, OFFSET, now)
         if feed.offset is None:
@@ -89,8 +94,13 @@ class Control:
     def stop(self, release=False, *, warning=None):
         if warning:
             self.warn(warning)
+        if self.follow_lease:
+            self.revoked_leases.add(self.follow_lease)
+            self.follow_lease, self.follow_why = '', warning or '随动已停止'
+            self.rel_tf = self.follow_pose = None
+            self.rel_feed.reset()
         self.clear_roof()
-        self.p2 = None
+        self.alignment = None
         if self.roof and self.state == 'FOLLOWING':
             # test5 单趟只交接一次。停车或异常后的在途目标不能再次接管。
             self.roof.blocked = True
@@ -106,12 +116,13 @@ class Control:
             self.state, self.phase, self.press = 'HOVER', 'brake', None
         self.acc, self.follow_acc, self.settled_at = None, ZERO, None
 
-    def command(self, now, cmd, value=None, *, trip='', p2=False):
+    def command(self, now, cmd, value=None, *, trip='', align=False):
         if cmd == 'stop':
+            self.follow_cutoff = now
             return self.stop()
         if cmd in ('takeoff', 'follow_target') and trip != self.roof_id:
             return
-        if cmd == 'follow_target' and self.roof_stopped:
+        if cmd == 'follow_target' and (self.roof_stopped or self.follow_lease):
             return
         if not self.ready or not self.armed or not self.connected:
             return
@@ -131,20 +142,20 @@ class Control:
                 return self.warn('未记录本次起飞参考高度，拒绝降落')
             if not self.fresh(now, self.ext_at, c.fcu_timeout_s):
                 return
-            # test7 只允许从本次对准完成的悬停交接，禁止失配时走普通降落。
-            if p2 != (self.p2 is not None):
+            # 精准降落只允许从本次对准完成的悬停交接，禁止失配时走普通降落。
+            if align != (self.alignment is not None):
                 return
-            if p2 and (self.phase != 'p2_ready' or not self.p2.aligned()
-                       or self.p2.last != self.lio_at or not self.fresh(now, self.lio_at)):
+            if align and (self.phase != 'align_ready' or not self.alignment.aligned()
+                          or self.alignment.last != self.lio_at or not self.fresh(now, self.lio_at)):
                 return
             self.state, self.phase, self.saw_descent = 'LANDING', 'down', False
             self.fast_low = self.slow_low = self.press = None
             self.descent = min(value, c.max_vel_z) if value > 0 else c.land_vel
-            if p2:
-                self.p = self.p2.target.copy()
+            if align:
+                self.p = self.alignment.target.copy()
                 self.p[2] = self.measured[2]
                 self.v, self.a = ZERO, self.heading
-                self.p2 = None
+                self.alignment = None
             else:
                 self.p, self.v, self.a = self.measured, ZERO, self.heading
         elif cmd in ('goal', 'follow_target') and self.inside(value[0]):
@@ -169,9 +180,9 @@ class Control:
             else:
                 return
             self.target, self.yaw_target, self.begin = *value, now
-            self.p2 = None
-            if p2 and cmd == 'goal':
-                self.p2 = RoofAlignment(self.target, self.yaw_target, c.odom_timeout_s)
+            self.alignment = None
+            if align and cmd == 'goal':
+                self.alignment = RoofAlignment(self.target, self.yaw_target, c.odom_timeout_s)
 
     def on_ground(self, now):
         return self.ground and self.fresh(now, self.ext_at, self.c.fcu_timeout_s)
@@ -200,10 +211,10 @@ class Control:
 
     def move(self, now, dt):
         c, elapsed = self.c, now-self.begin
-        if self.phase == 'p2_align':
+        if self.phase == 'align_wait':
             # 保持返顶的完整目标，继续闭环纠偏。只有新的定位帧可以推进对准。
-            if self.p2.aligned() and self.fresh(now, self.p2.last):
-                self.state, self.phase = 'HOVER', 'p2_ready'
+            if self.alignment.aligned() and self.fresh(now, self.alignment.last):
+                self.state, self.phase = 'HOVER', 'align_ready'
             return
         if self.phase == 'ego':
             if not self.fresh(now, self.status_at, c.planner_timeout_s):
@@ -232,18 +243,18 @@ class Control:
         self.settled_at = held_since(self.settled_at, arrived, now)
         if self.settled_at is not None and now >= self.settled_at+c.settle_s:
             self.settled_at = None
-            if self.p2 is not None:
-                self.phase = 'p2_align'
+            if self.alignment is not None:
+                self.phase = 'align_wait'
             else:
                 self.state, self.phase = 'HOVER', ''
 
-    def observe_p2(self, now):
-        if self.phase not in ('p2_align', 'p2_ready'):
+    def observe_alignment(self, now):
+        if self.phase not in ('align_wait', 'align_ready'):
             return
         if not self.air or not self.fresh(now, self.ext_at, self.c.fcu_timeout_s):
-            self.p2.since = None
+            self.alignment.since = None
             return
-        self.p2.observe(self.lio_at, self.measured, self.speed, self.heading)
+        self.alignment.observe(self.lio_at, self.measured, self.speed, self.heading)
 
     def land(self, now, dt):
         c = self.c
@@ -283,12 +294,85 @@ class Control:
             self.next_try = now+1.
             self.request('disarm')
 
+    def relative_command(self, now, msg, odom_from_map):
+        lease, at = msg.lease_id, stamp(msg)
+        if (not lease.strip() or lease in self.revoked_leases or at <= self.follow_cutoff
+                or msg.header.frame_id != 'car_base' or not self.fresh(now, at, self.c.follow_timeout_s)
+                or msg.yaw_mode not in (0, 1) or not np.isfinite(msg.yaw_rad)
+                or not (self.ready and self.armed and self.connected and self.mode == 'OFFBOARD')
+                or self.roof or self.roof_stopped or odom_from_map is None):
+            return
+        try:
+            offset = xyz(msg.offset)
+        except ValueError:
+            return
+        if self.follow_lease:
+            if now-self.begin > self.c.follow_timeout_s:
+                return self.stop(warning='相对随动保活超时，已制动')
+            if lease != self.follow_lease or at <= self.rel_stamp:
+                return
+        elif self.state != 'HOVER':
+            return
+        if not self.rel_feed.ready(now):
+            return
+        # 在发布激活回执前校验未经滤波的目标，不能用小步滤波掩盖越界指令。
+        _, xy, _ = self.rel_feed.predict(now, offset[:2])
+        r, t = odom_from_map
+        if not self.inside(r @ np.array([*xy, self.rel_feed.car_z+offset[2]]) + t):
+            self.revoked_leases.add(lease)
+            self.follow_why = '相对随动目标越界'
+            if self.follow_lease:
+                self.stop(warning=self.follow_why)
+            return
+        if not self.follow_lease:
+            self.follow_acc, self.roof_at, self.yaw_target = ZERO, now, self.a
+            self.alignment = None
+            self.rel_feed.reset()
+        elif not np.array_equal(self.rel_offset[:2], offset[:2]):
+            self.rel_feed.reset()
+        self.follow_lease, self.follow_why = lease, ''
+        self.rel_offset, self.rel_tf, self.rel_stamp = offset, odom_from_map, at
+        self.rel_yaw_mode, self.rel_yaw = msg.yaw_mode, msg.yaw_rad
+        self.state, self.phase, self.begin = 'FOLLOWING', 'follow_rel', min(at, now)
+
+    def relative_inputs(self, connected, odom_from_map):
+        if not connected:
+            self.stop(warning='相对随动发布者已断开，已制动')
+        elif odom_from_map is None:
+            self.stop(warning='相对随动坐标变换失效，已制动')
+        else:
+            self.rel_tf = odom_from_map
+
+    def relative_sample(self, now, dt, active):
+        self.follow_pose = None
+        live = self.rel_feed.sample_relative(now, dt, self.rel_offset, self.rel_tf) if active else None
+        if live is None:
+            self.rel_feed.reset()
+            if now-self.roof_at > self.c.follow_timeout_s:
+                self.stop(warning='相对随动车姿或轮速不可用，已制动')
+                return None
+            return self.p, ZERO
+        target, feed, target_map, heading = live
+        if not self.inside(target):
+            self.stop(warning='相对随动目标越界，已制动')
+            return None
+        yaw_map = wrap(heading+self.rel_yaw) if self.rel_yaw_mode == 0 else self.rel_yaw
+        self.yaw_target = yaw(self.rel_tf[0] @ rz(yaw_map))
+        self.follow_pose = target_map, yaw_map
+        self.roof_at = now
+        return target, feed
+
     def follow(self, now, dt):
         c = self.c
         if now-self.begin > c.follow_timeout_s:
-            return self.stop()
+            return self.stop(warning='相对随动保活超时，已制动' if self.follow_lease else None)
         active = now <= self.begin + c.follow_feed_gap_s
-        if self.roof:
+        if self.follow_lease:
+            sample = self.relative_sample(now, dt, active)
+            if sample is None:
+                return
+            target, feed = sample
+        elif self.roof:
             live = self.roof.sample(now, dt) if active else None
             if live is None:
                 # 缺少可配对的车桥输入时收敛到零速，禁止退回目标差分或沿用旧速度。
@@ -353,12 +437,6 @@ def stamp(m):
     return m.header.stamp.to_sec()
 
 
-def from_test7(msg):
-    # TCPROS 自带的发布节点名。test7 只有 P2 最终返顶使用 drone_odom 目标。
-    caller = (getattr(msg, '_connection_header', None) or {}).get('callerid', '')
-    return caller.rsplit('/', 1)[-1] == 'mission_test7'
-
-
 class Node(Control):
     def __init__(self, args):
         super().__init__(SimpleNamespace(**yaml.safe_load(args.config.read_text())))
@@ -373,8 +451,14 @@ class Node(Control):
         self.out = rospy.Publisher('/mavros/setpoint_raw/local', PositionTarget, queue_size=1) if args.enable_output else None
         self.warn = rospy.logwarn
         self.cancel = lambda: self.pub['_ego/cancel'].publish(Empty())
-        if args.roof_follow:
-            from roof_feed import OFFSET_TOPIC, RoofFeed
+        self.relative = args.relative_follow
+        if self.relative:
+            from uav_msgs.msg import FollowCommand, FollowStatus
+            self.pub['follow_status'] = rospy.Publisher('/uav/follow_status', FollowStatus, queue_size=1)
+            self.pub['follow_pose'] = rospy.Publisher('/uav/follow_pose', PoseStamped, queue_size=2)
+            self.follow_request = rospy.Subscriber('/uav/follow', FollowCommand, self.recv, 'follow',
+                                                   queue_size=1, tcp_nodelay=True)
+        elif args.roof_follow:
             self.roof = RoofFeed(self.warn)
             rospy.Subscriber(OFFSET_TOPIC, Vector3Stamped, self.roof_input, OFFSET_TOPIC, queue_size=1)
         else:
@@ -383,9 +467,11 @@ class Node(Control):
                                                   queue_size=1, tcp_nodelay=True)
         for topic, typ in (('/car/pose', PoseStamped), ('/car/odom', Odometry)):
             rospy.Subscriber(topic, typ, self.roof_input, topic, queue_size=10, tcp_nodelay=True)
-        for key, typ in [('takeoff', Float32), ('goal', PoseStamped), ('follow_target', PoseStamped),
+        for key, typ in [('takeoff', Float32), ('goal', PoseStamped), ('align_goal', PoseStamped),
+                         ('align_land', Float32), ('follow_target', PoseStamped),
                          ('land', Float32), ('stop', Empty), ('_ego/status', String), ('_ego/bspline', Bspline)]:
-            rospy.Subscriber('/uav/'+key, typ, self.recv, key, queue_size=1)
+            if not (self.relative and key == 'follow_target'):
+                rospy.Subscriber('/uav/'+key, typ, self.recv, key, queue_size=1)
         for key, typ in [('state', State), ('extended_state', ExtendedState), ('local_position/odom', Odometry)]:
             rospy.Subscriber('/mavros/'+key, typ, self.recv, key, queue_size=5)
         od = message_filters.Subscriber('/fastlio/odom_world', Odometry)
@@ -396,7 +482,9 @@ class Node(Control):
 
     def roof_input(self, msg, topic):
         with self.lock:
-            if topic == OFFSET:
+            if self.relative:
+                self.rel_feed.receive(msg, topic, rospy.get_time())
+            elif topic == OFFSET:
                 self.bind_roof(rospy.get_time(), msg)
             elif self.roof:
                 self.roof.receive(msg, topic, rospy.get_time())
@@ -436,8 +524,8 @@ class Node(Control):
                               and self.on_ground(rospy.get_time()) and max(norm(v), norm(speed)) <= self.c.settled_mps)
                 self.align.add(s, p, yaw(r), pos, angle, stationary)
                 self.lio_at, self.measured, self.speed, self.heading, self.map_tf = s, p, v, yaw(r), transform
-                if self.p2 is not None:
-                    self.observe_p2(rospy.get_time())
+                if self.alignment is not None:
+                    self.observe_alignment(rospy.get_time())
             self.pub['odom'].publish(nav)
             self.pub['pose'].publish(pose)
         except (ValueError, tf2_ros.TransformException) as e:
@@ -494,7 +582,7 @@ class Node(Control):
                             return self.stop()
                         self.spline = Spline([xyz(p) for p in m.pos_pts], m.knots)
                         self.spline_at = start
-                elif key in ('goal', 'follow_target'):
+                elif key in ('goal', 'align_goal', 'follow_target'):
                     if key == 'follow_target' and trip_id(m) != self.roof_id:
                         return
                     if m.header.frame_id not in ('drone_odom', 'drone_map', 'map'):
@@ -507,11 +595,13 @@ class Node(Control):
                         if m.header.frame_id != 'map' or not self.inside(value[0]):
                             return
                         self.roof.frame = r, t, m.pose.position.z
-                    p2 = key == 'goal' and m.header.frame_id == 'drone_odom' and from_test7(m)
-                    self.command(now, key, value, trip=trip_id(m), p2=p2)
+                    self.command(now, 'goal' if key == 'align_goal' else key, value,
+                                 trip=trip_id(m), align=key == 'align_goal')
+                elif key == 'follow':
+                    self.relative_command(now, m, self.tf('drone_odom', 'map'))
                 else:
-                    self.command(now, key, getattr(m, 'data', None), trip=trip_id(m),
-                                 p2=key == 'land' and from_test7(m))
+                    self.command(now, 'land' if key == 'align_land' else key, getattr(m, 'data', None),
+                                 trip=trip_id(m), align=key == 'align_land')
             except (ValueError, tf2_ros.TransformException) as e:
                 rospy.logwarn_throttle(1., str(e))
                 if key == '_ego/bspline':
@@ -552,17 +642,40 @@ class Node(Control):
         if self.out is not None:
             self.out.publish(m)
 
+    def refresh_relative(self):
+        connected = self.follow_request.get_num_connections() > 0
+        try:
+            transform = self.tf('drone_odom', 'map')
+        except (ValueError, tf2_ros.TransformException):
+            transform = None
+        self.relative_inputs(connected, transform)
+
+    def publish_relative(self, now):
+        ready = self.rel_feed.ready(now)
+        why = self.follow_why if ready else '等待新鲜且可配对的车姿与轮速'
+        self.pub['follow_status'].publish(header=Header(stamp=rospy.Time.from_sec(now)),
+                                          feed_ready=ready, active=bool(self.follow_lease),
+                                          lease_id=self.follow_lease, why=why)
+        if self.follow_pose is not None:
+            p, a = self.follow_pose
+            self.pub['follow_pose'].publish(Header(stamp=rospy.Time.from_sec(now), frame_id='map'),
+                                            Pose(Point(*p), Quaternion(0, 0, np.sin(a/2), np.cos(a/2))))
+
     def run(self):
         rate, last, i = rospy.Rate(50), rospy.get_time(), 0
         while not rospy.is_shutdown():
             with self.lock:
                 now = rospy.get_time()
+                if self.follow_lease:
+                    self.refresh_relative()
                 target = self.tick(now, max(1e-6, min(now-last, .05)))
                 if target:
                     self.publish(*target)
                 if i % 5 == 0:
                     self.pub['state'].publish(self.state)
                     self.pub['ready'].publish(self.ready)
+                    if self.relative:
+                        self.publish_relative(now)
                     if self.roof_id:
                         if self.state == 'IDLE' and not self.roof_request.get_num_connections():
                             self.clear_roof()
@@ -585,6 +698,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', type=Path, default=Path(__file__).with_name('uav.yaml'))
     parser.add_argument('--enable-output', action='store_true')
-    parser.add_argument('--roof-follow', action='store_true')
+    follow_mode = parser.add_mutually_exclusive_group()
+    follow_mode.add_argument('--roof-follow', action='store_true')
+    follow_mode.add_argument('--relative-follow', action='store_true')
     rospy.init_node('uav')
     Node(parser.parse_args(rospy.myargv()[1:])).run()
