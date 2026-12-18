@@ -1,5 +1,6 @@
 """Docker-only integration: private ROS master, simulated M65, real recorder and client."""
 import asyncio
+from copy import deepcopy
 import hashlib
 import socketserver
 from map_manager.msg import MapStatus, SiteConfig, FrameStatus
@@ -46,11 +47,12 @@ track = json.loads(Path('config/routes/indoor_fly/test7.json').read_text())
 pnc = yaml.safe_load(Path('tools/ugv/pnc.yaml').read_text())
 zero = dict(x=0., y=0., z=0.)
 position = dict(position=zero, orientation=dict(zero, w=1.))
-odom = dict(header=dict(frame_id='odom'), child_frame_id='base',
+odom = dict(header=dict(frame_id='odom'), child_frame_id='base_footprint',
             pose=dict(pose=position, covariance=[0.]*36),
             twist=dict(twist=dict(linear=zero, angular=zero), covariance=[0.]*36))
 commands, calls, links = [], [], []
-floor = track['floor_id']
+floor = 'wrong'
+ugv_running = False
 loop = asyncio.get_event_loop()
 
 
@@ -69,16 +71,21 @@ class M65(WebSocketServerProtocol):
                           ('/location_status', dict(data=3)), ('/ugv/state', dict(data=state)),
                           ('/ugv/pose', dict(pose=position)), ('/ugv/odom', odom),
                           ('/ugv/loc_score', dict(data=.86))]:
-            if name in self.topics:
+            if name in self.topics and (ugv_running or not name.startswith('/ugv/')):
                 self.sendMessage(json.dumps(dict(op='publish', topic=name, msg=msg)).encode())
         loop.call_later(.04, self.stream)
 
     def onMessage(self, payload, binary):
+        global floor, ugv_running
         req = json.loads(payload)
         if req['op'] == 'subscribe':
             self.topics.add(req['topic'])
         if req['op'] == 'call_service':
             calls.append(req)
+            if req['service'] == '/robot_ssh':
+                ugv_running = True
+            elif req['service'] == '/publish_map':
+                floor = str(req['args']['floor_id'])
             self.sendMessage(json.dumps(dict(op='service_response', id=req['id'], result=True,
                                              values=dict(status=0, data='UGV_OK'))).encode())
         if req['op'] == 'publish':
@@ -93,6 +100,58 @@ def wait(check, timeout=15):
             return
         time.sleep(.05)
     raise AssertionError('等待失败：' + str(check))
+
+
+def cold_switch():
+    import base_session as base
+    base.select_site('indoor_fly')
+    wait(lambda: rospy.wait_for_message('/ugv/status', UGVStatus, timeout=3).floor_id == 'wrong')
+    fcu = rospy.Publisher('/mavros/state', State, queue_size=1)
+    ext = rospy.Publisher('/mavros/extended_state', ExtendedState, queue_size=1)
+    def ground(event):
+        fcu.publish(State(connected=True))
+        ext.publish(ExtendedState(landed_state=ExtendedState.LANDED_STATE_ON_GROUND))
+    timer = rospy.Timer(rospy.Duration(1.), ground)
+    try:
+        base.set_map_once()
+        assert base.own_ugv and base.check_ugv(require_alive=True)
+        base.set_map_once()  # 已匹配时不重复切图或再启动
+        assert [c['service'] for c in calls] == ['/robot_ssh', '/publish_map'] and not commands
+        assert calls[1]['args']['map_id'] == int(track['map_id'])
+        calls.clear()
+    finally:
+        timer.shutdown()
+        timer.join(timeout=2)
+        fcu.unregister()
+        ext.unregister()
+    print('错图冷启动、1 Hz 地面反馈、单次切图和同图复用通过')
+
+
+def reject_bad_config(binding):
+    source = rospy.Publisher('/test/bad_site', SiteConfig, queue_size=1, latch=True)
+    for reason in ('场地身份', '无效四元数'):
+        bad = deepcopy(binding)
+        if reason == '场地身份':
+            bad.uav_map_id = ''
+        else:
+            bad.map_from_ugv_map.rotation.z = bad.map_from_ugv_map.rotation.w = 0.
+        source.publish(bad)
+        proc = start('rosrun', 'tf_bridge', 'tf_bridge_node', '_session:=loop',
+                     '/map/site_config:=/test/bad_site', '/map/frame_status:=/test/fault')
+        def fault():
+            msg = rospy.wait_for_message('/test/fault', FrameStatus, timeout=5)
+            assert not msg.configured and msg.session_id == 'loop' and reason in msg.why
+            assert not (msg.ugv_pose_valid or msg.ugv_twist_valid or msg.uav_pose_valid)
+            return msg.header.stamp
+        first = fault()
+        source.publish(binding)
+        assert fault() > first and proc.poll() is None
+        services = dict(rosgraph.Master(rospy.get_name()).getSystemState()[2])
+        assert '/map/to_ugv' not in services and '/map/to_uav' not in services
+        os.killpg(proc.pid, signal.SIGINT)
+        proc.wait(timeout=8)
+    source.unregister()
+    print('非法场地首帧持续报错，重发正确配置也不会解锁')
 
 
 def exercise():
@@ -123,6 +182,7 @@ def exercise():
         loop.run_forever()
     threading.Thread(target=serve, daemon=True).start()
     global floor
+    cold_switch()
     cfg = yaml.safe_load(Path('config/sites/indoor_fly.yaml').read_text())
     cfg.update(site_id='loopback',routes={})
     cfg['uav']['map_sha256'] = hashlib.sha256(b'fixture').hexdigest()
@@ -134,6 +194,7 @@ def exercise():
                     '--mapping',str(folder_map))
     binding = rospy.wait_for_message('/map/site_config', SiteConfig, timeout=10)
     assert binding.session_id == 'loop'
+    reject_bad_config(binding)
     bridge = start('rosrun','tf_bridge','tf_bridge_node','_session:=loop')
     class Sink(socketserver.StreamRequestHandler):
         def handle(self):
@@ -185,6 +246,19 @@ def exercise():
     assert reply.ok and reply.poses[0].header.frame_id=='uav_map' and reply.poses[0].header.stamp == test.header.stamp
     assert not convert([test,PoseStamped()]).ok
     assert rospy.ServiceProxy('/map/to_ugv',ToUGV)([test]).ok
+    odom['child_frame_id'] = 'map'
+    def bad_twist():
+        frame = rospy.wait_for_message('/map/frame_status', FrameStatus, timeout=3)
+        return frame.ugv_pose_valid and not frame.ugv_twist_valid and 'base_footprint' in frame.why
+    wait(bad_twist)
+    try:
+        rospy.wait_for_message('/ugv/twist_map', TwistStamped, timeout=.3)
+        raise AssertionError('错误轮速坐标系仍在输出')
+    except rospy.ROSException:
+        pass
+    odom['child_frame_id'] = 'base_footprint'
+    wait(lambda: rospy.wait_for_message('/map/frame_status', FrameStatus, timeout=3).ugv_twist_valid)
+    print('地图系轮速拒绝和车体系轮速恢复通过')
     floor = 'wrong'
     wait(lambda: not rospy.wait_for_message('/map/frame_status', FrameStatus, timeout=3).ugv_pose_valid)
     assert not rospy.wait_for_message('/map/status',MapStatus,timeout=3).ready

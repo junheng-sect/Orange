@@ -90,7 +90,8 @@ class Preview:
         print('强杀任务后观察到 HOVER，含状态发布与轮询延迟 %.3f s' % (time.monotonic()-killed),
               self.latest['follow_status'].why)
         uav = UAVClient(relative_follow=True)
-        wait(lambda: uav.state == 'HOVER' and uav.ready and uav.current and uav.ugv and uav.follow_idle()
+        wait(lambda: uav.state == 'HOVER' and uav.fcu.mode == 'OFFBOARD' and uav.ready
+             and uav.current and uav.ugv and uav.follow_idle()
              and uav.buf.can_transform('uav_odom', 'map', rospy.Time()))
         # 此处合成车姿、机姿恒定于同一 XY，测试使用静态车桥输入。
         offset, angle = uav.measure_roof_offset()
@@ -116,7 +117,7 @@ class Preview:
 if __name__ == '__main__':
     rospy.init_node('independent_follow_client')
     uav = UAVClient(relative_follow=True)
-    uav.wait(lambda: uav.state == 'HOVER' and uav.ready and uav.current and uav.ugv and
+    uav.wait(lambda: uav.state == 'HOVER' and uav.fcu.mode == 'OFFBOARD' and uav.ready and uav.current and uav.ugv and
              uav.buf.can_transform('uav_odom', 'map', rospy.Time()) and uav.follow_idle(), 10)
     offset, angle = uav.measure_roof_offset()
     with uav.follow_ugv(offset, .5, height_frame='uav_map', yaw_deg=angle):

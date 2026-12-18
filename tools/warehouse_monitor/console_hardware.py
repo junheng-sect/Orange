@@ -196,8 +196,8 @@ class Hardware:
     def arm_ready(self):
         try:
             base.check_children()
-            return (self.ground() and self.parked() and self.inputs.localized()
-                    and base.map_valid(self.inputs.get('/map/status'))
+            return (self.ground() and self.parked()
+                    and (self.fixed or (self.inputs.localized() and base.map_valid(self.inputs.get('/map/status'))))
                     and self.inputs.get('/mavros/state').mode == 'POSCTL'
                     and self.inputs.get('/uav/state').data == 'IDLE'
                     and self.inputs.get('/uav/ready').data and self.winch()[1] >= 0

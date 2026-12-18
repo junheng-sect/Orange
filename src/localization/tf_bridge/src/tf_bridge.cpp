@@ -31,8 +31,12 @@ Bridge::Bridge() {
   for (double x : {limits_.pose,limits_.status,limits_.future,limits_.reloc})
     if (!std::isfinite(x) || x<=0) throw std::runtime_error("门限无效");
   slow_.setCallbackQueue(&services_);
+  out_.session_id=session_;
+  out_.site_signature=signature_;
+  out_.thresholds_sha256=digest_;
   status_pub_=nh_.advertise<map_manager::FrameStatus>("/map/frame_status",2);
   config_sub_=nh_.subscribe("/map/site_config",1,&Bridge::configure,this);
+  heartbeat_=nh_.createTimer(ros::Duration(.5),[this](const ros::TimerEvent&){status(true);});
 }
 
 void Bridge::run() {
@@ -43,31 +47,37 @@ void Bridge::run() {
 
 void Bridge::configure(const Config::ConstPtr& m) {
   if (conflict_ || m->session_id!=session_) return;
-  if (config_ || m->site_signature!=signature_ || m->thresholds_sha256!=digest_) {
-    // 重发时 ROS 会重写 Header 序号，只比较快照内容。
+  if (!config_) out_.site_id=m->site_id;
+  try {
     if (config_) {
+      // 重发时 ROS 会重写 Header 序号，只比较快照内容。
       Config repeat=*m;
       repeat.header.seq=config_->header.seq;
       if (*config_==repeat) return;
+      throw std::invalid_argument("场地配置冲突");
     }
+    if (m->site_signature!=signature_ || m->thresholds_sha256!=digest_)
+      throw std::invalid_argument("场地签名或门限冲突");
+    if (m->site_id.empty() || m->uav_map_id.empty() || m->uav_map_sha256.empty() ||
+        m->header.frame_id!="map" ||
+        (m->has_ugv_map && (m->ugv_map_id.empty() || m->ugv_floor_id.empty() ||
+                            !std::isfinite(m->ugv_base_height))))
+      throw std::invalid_argument("无效场地身份或车体高度");
+    // 两端外参均通过校验后才能注册服务、订阅数据或发布静态边。
+    uav_=fromTransform(m->map_from_uav_map);
+    if (m->has_ugv_map) ugv_=fromTransform(m->map_from_ugv_map);
+  } catch (const std::invalid_argument& e) {
     conflict_=true;
+    out_.why=std::string("场地配置失效，需停止底座后重启：")+e.what();
     status(true);
-    ROS_ERROR("场地或门限冲突，需停止底座后重启");
+    ROS_ERROR_STREAM(out_.why);
     return;
   }
-  if (m->site_id.empty() || m->uav_map_id.empty() || m->header.frame_id!="map" ||
-      (m->has_ugv_map && (m->ugv_map_id.empty() || m->ugv_floor_id.empty() ||
-                          !std::isfinite(m->ugv_base_height))))
-    throw std::invalid_argument("无效场地身份");
   config_=m;
-  out_.session_id=session_; out_.site_id=m->site_id;
-  out_.site_signature=signature_; out_.thresholds_sha256=digest_;
-  uav_=fromTransform(m->map_from_uav_map);
   std::vector<geometry_msgs::TransformStamped> edges{
     edge("map","uav_map",m->header.stamp,m->map_from_uav_map)};
   const auto tcp = ros::TransportHints().tcpNoDelay();
   if (m->has_ugv_map) {
-    ugv_=fromTransform(m->map_from_ugv_map);
     edges.push_back(edge("map","ugv_map",m->header.stamp,m->map_from_ugv_map));
     ugv_pub_=nh_.advertise<Pose>("/ugv/pose_map",2);
     twist_pub_=nh_.advertise<geometry_msgs::TwistStamped>("/ugv/twist_map",2);
@@ -82,12 +92,11 @@ void Bridge::configure(const Config::ConstPtr& m) {
   // 注册服务后，两个矩阵及配置均为只读。服务线程不访问实时缓存。
   to_ugv_=slow_.advertiseService("/map/to_ugv",&Bridge::toUGV,this);
   to_uav_=slow_.advertiseService("/map/to_uav",&Bridge::toUAV,this);
-  heartbeat_=nh_.createTimer(ros::Duration(.5),[this](const ros::TimerEvent&){status(true);});
   status(true);
 }
 
 void Bridge::status(bool force) {
-  if (!config_) return;
+  if (!config_ && !conflict_) return;
   out_.configured=!conflict_;
   if (!limits_.fresh(health_.header.stamp,limits_.status) || conflict_) ugv_ok_=false;
   if (!limits_.fresh(reloc_stamp_,limits_.reloc) || conflict_) uav_ok_=false;
@@ -98,10 +107,13 @@ void Bridge::status(bool force) {
   if (!out_.ugv_pose_valid) out_.ugv_pose_stamp=ros::Time();
   if (!out_.ugv_twist_valid) out_.ugv_twist_stamp=ros::Time();
   if (!out_.uav_pose_valid) out_.uav_pose_stamp=ros::Time();
-  out_.why=conflict_ ? "场地配置冲突" :
-           config_->has_ugv_map && !out_.ugv_pose_valid ? "等待有效车图、定位和车姿" :
-           config_->has_ugv_map && !out_.ugv_twist_valid ? "等待有效轮速" :
-           !out_.uav_pose_valid ? "等待有效机图、定位和机姿" : "";
+  if (!out_.ugv_pose_valid || !health_.odom_fresh) twist_error_.clear();
+  if (!conflict_) {
+    out_.why=config_->has_ugv_map && !out_.ugv_pose_valid ? "等待有效车图、定位和车姿" :
+             !twist_error_.empty() ? twist_error_ :
+             config_->has_ugv_map && !out_.ugv_twist_valid ? "等待有效轮速" :
+             !out_.uav_pose_valid ? "等待有效机图、定位和机姿" : "";
+  }
   const std::string key=std::to_string(out_.connection_gen)+
     (out_.ugv_pose_valid?"P":"-")+(out_.ugv_twist_valid?"V":"-")+
     (out_.uav_pose_valid?"A":"-")+out_.why;
@@ -176,6 +188,8 @@ void Bridge::velocity(const nav_msgs::Odometry::ConstPtr& m) {
   const auto stamp=m->header.stamp;
   if (!out_.ugv_pose_valid || !health_.odom_fresh || stamp<=ugv_after_ || stamp<=out_.ugv_twist_stamp) return;
   try {
+    if (m->child_frame_id!="base_footprint")
+      throw std::invalid_argument("轮速必须在 base_footprint 车体系");
     if (!limits_.fresh(stamp,limits_.pose) ||
         std::abs((stamp-out_.ugv_pose_stamp).toSec())>limits_.pose)
       throw std::invalid_argument("轮速与车姿不同步");
@@ -184,7 +198,11 @@ void Bridge::velocity(const nav_msgs::Odometry::ConstPtr& m) {
     msg.twist=rotate(heading_,m->twist.twist);
     twist_pub_.publish(msg);
     out_.ugv_twist_stamp=stamp;
-  } catch (const std::invalid_argument&) { out_.ugv_twist_stamp=ros::Time(); }
+    twist_error_.clear();
+  } catch (const std::invalid_argument& e) {
+    out_.ugv_twist_stamp=ros::Time();
+    twist_error_=e.what();
+  }
   status();
 }
 

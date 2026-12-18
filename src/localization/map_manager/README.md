@@ -28,6 +28,8 @@ rosrun uav_mapping build_prior_grid "$HOME/test_data/migrated/$id" --verify
 
 底座先启动 map_manager，待 /map/site_config 锁存后，再以同一 session 启动 [tf_bridge](../tf_bridge/README.md)。/map/status 汇总 /map/frame_status、/ugv/status 和 /uav_reloc/status。先等待 ugv_ready 及轮速，再等待重定位与联合 ready。任务还须核对独立的上锁、停车、录包、飞控和随动反馈。管理进程失联后不派发新任务。
 
+车载底座默认只核对车图和楼层。仅在地面启动时显式传入 `--auto-set-map`，确认错图后才尝试切换。若车端 UGV 未运行，底座先启动它以取得反馈，退出时只回收本会话启动的进程。切图前并行检查车桥、运动状态、轮速及飞控连接、着地和上锁状态。连接换代、车辆运动或停车反馈中断均取消切图。每次启动最多请求一次，受理后仍须核对实际车图、楼层和定位，失败不自动重试。
+
 室内校准使用 `rosrun map_manager calibrate_ugv_map --site indoor_fly`，默认只采样预览。先确保静止、同位、楼层与地图身份正确。只有显式传入 `--write` 才写入场地标定，写入后需要独立复核车轨与标定的一致性。不能通过直接更换哈希来代替现场复核。
 
 ## 部署顺序

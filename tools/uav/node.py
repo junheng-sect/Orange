@@ -12,6 +12,7 @@ from math_util import (Alignment, Spline, brake_step, cloud_xyz, follow_step, li
                        reference, rotation, rz, turn, wrap, xyz, yaw, validate)
 from p2_landing import RoofAlignment
 from roof_feed import RoofFeed
+from orange_gates import LIMITS
 
 Z = np.array([0., 0., 1.])
 ZERO = np.zeros(3)
@@ -386,7 +387,7 @@ class Node(Control):
             from uav_msgs.msg import FollowCommand, FollowStatus
             from map_manager.msg import FrameStatus
             self.frame_binding = None
-            self.frame_ok = False
+            self.frame_stamp = None
             self.frame_status = rospy.Subscriber('/map/frame_status', FrameStatus,
                                                  self.frame_health, queue_size=8)
             self.pub['follow_status'] = rospy.Publisher('/uav/follow_status', FollowStatus, queue_size=1)
@@ -410,15 +411,28 @@ class Node(Control):
     def frame_health(self, msg):
         with self.lock:
             key = (msg.session_id, msg.site_signature, msg.connection_gen)
-            self.frame_ok = msg.configured and msg.ugv_pose_valid and msg.ugv_twist_valid
-            if not self.frame_ok or self.frame_binding != key:
+            valid = msg.configured and msg.ugv_pose_valid and msg.ugv_twist_valid
+            if self.frame_binding != key:
                 self.rel_feed.clear()
                 self.frame_binding = key
+            self.frame_stamp = stamp(msg) if valid else 0.
+            self.frames_current(rospy.get_time())
+
+    def frames_current(self, now):
+        if self.frame_stamp is None:
+            return False
+        if not (self.frame_stamp > 0 and -LIMITS['localization']['future_s']
+                <= now-self.frame_stamp <= LIMITS['bridge']['stale_s']):
+            self.frame_stamp = None
+            self.rel_feed.clear()
+            return False
+        return True
 
     def roof_input(self, msg, topic):
         with self.lock:
-            if self.frame_ok:
-                self.rel_feed.receive(msg, topic, rospy.get_time())
+            now = rospy.get_time()
+            if self.frames_current(now):
+                self.rel_feed.receive(msg, topic, now)
 
     def tf(self, parent, child):
         tf = self.buf.lookup_transform(parent, child, rospy.Time()).transform
@@ -521,7 +535,8 @@ class Node(Control):
                     self.command(now, 'goal' if key == 'align_goal' else key, value,
                                  align=key == 'align_goal')
                 elif key == 'follow':
-                    self.relative_command(now, m, self.tf('uav_odom', 'map'))
+                    if self.frames_current(now):
+                        self.relative_command(now, m, self.tf('uav_odom', 'map'))
                 else:
                     self.command(now, 'land' if key == 'align_land' else key, getattr(m, 'data', None),
                                  align=key == 'align_land')
@@ -589,6 +604,8 @@ class Node(Control):
         while not rospy.is_shutdown():
             with self.lock:
                 now = rospy.get_time()
+                if self.relative:
+                    self.frames_current(now)
                 if self.follow_lease:
                     self.refresh_relative()
                 target = self.tick(now, max(1e-6, min(now-last, .05)))

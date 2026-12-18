@@ -1,6 +1,7 @@
 """Shared ugv/fixed session. Only the owner stops children it launched."""
 import json, math, os, signal, subprocess, sys, time, uuid
 from pathlib import Path
+from queue import Empty, Queue
 import rosnode, rospy
 from geometry_msgs.msg import PoseArray, TwistStamped
 from mavros_msgs.msg import State, ExtendedState
@@ -51,6 +52,12 @@ def manage_ugv(operation):
     reply = rospy.ServiceProxy(name, ManageNode)(operation, owner)
     if not reply.success:
         raise RuntimeError(reply.reason)
+
+
+def start_ugv():
+    global own_ugv
+    manage_ugv('start')
+    own_ugv = True
 
 
 def check_ugv(require_alive=False):
@@ -123,52 +130,133 @@ def start_frames():
                 and msg.thresholds_sha256 == DIGEST)
     wait_for('/map/site_config', SiteConfig, bound, LIMITS['readiness']['startup_s'])
     launch('坐标桥', 'rosrun', 'tf_bridge', 'tf_bridge_node', '_session:='+owner)
-    wait_for('/map/frame_status', FrameStatus, lambda m: bound(m) and m.configured)
+    frames = wait_for('/map/frame_status', FrameStatus, bound)
+    if not frames.configured:
+        raise RuntimeError(frames.why or '坐标桥未绑定场地')
+
+
+def check_map_link(msg, generation=None):
+    from map_manager.manager import current
+    if not msg.ws_connected or (generation is not None and msg.connection_gen != generation):
+        raise RuntimeError('切图期间车桥断开或连接已变化')
+    if not current(msg.header.stamp.to_sec(), rospy.get_time(), LIMITS['bridge']['stale_s'],
+                   LIMITS['localization']['future_s']):
+        raise RuntimeError('切图期间车桥状态时间戳无效')
+
+
+def wait_parked(samples, initial, expected):
+    """逐帧复核停车和地面状态。若等待期间车图已匹配，则无需再请求切图。"""
+    from map_manager.manager import current
+    loc, limits = LIMITS['localization'], LIMITS['ugv']
+    fresh = loc['odom_timeout_s']
+    ttl = {'/ugv/status': LIMITS['bridge']['stale_s'], '/ugv/state': fresh, '/ugv/odom': fresh}
+    deadline = time.monotonic() + LIMITS['readiness']['connect_s']
+    at = {}
+    since = health = odom = None
+    while not rospy.is_shutdown():
+        check_children()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError('切图前等待连续停车和飞控着地上锁超时')
+        try:
+            topic, received, msg = samples.get(timeout=min(remaining, fresh))
+        except Empty:
+            continue
+        if since is not None and topic in ttl and received-at[topic] > ttl[topic]:
+            raise RuntimeError('切图前停车反馈中断：' + topic)
+        at[topic] = received
+        if topic == '/ugv/status':
+            check_map_link(msg, initial.connection_gen)
+            if (msg.map_id, msg.floor_id) == expected:
+                return False
+            if not msg.ugv_alive or not msg.odom_fresh:
+                if since is not None or (initial.ugv_alive and not msg.ugv_alive):
+                    raise RuntimeError('切图前车端 UGV 或轮速失效')
+                del at[topic]  # 冷启动时等待车端首帧轮速
+                continue
+            health = msg
+        elif topic == '/ugv/state':
+            if msg.data not in ('IDLE', 'ARRIVED'):
+                raise RuntimeError('切图前小车未空闲：' + msg.data)
+        elif topic == '/ugv/odom':
+            v = msg.twist.twist
+            if not current(msg.header.stamp.to_sec(), rospy.get_time(), fresh, loc['future_s']):
+                raise RuntimeError('切图前轮速时间戳无效')
+            speed, yaw_rate = math.hypot(v.linear.x, v.linear.y), abs(v.angular.z)
+            if not (math.isfinite(speed) and math.isfinite(yaw_rate)):
+                raise RuntimeError('切图前轮速非有限')
+            if speed > limits['rest_speed_mps'] or yaw_rate > limits['rest_yaw_rate_radps']:
+                raise RuntimeError(f"切图前车辆未停稳，线速度 {speed:.4g} m/s，门限 {limits['rest_speed_mps']:g} m/s，"
+                                   f"角速度 {yaw_rate:.4g} rad/s，门限 {limits['rest_yaw_rate_radps']:g} rad/s")
+            if since is None and '/ugv/status' in at and '/ugv/state' in at:
+                since = received
+            odom = msg
+        elif topic == '/mavros/state':
+            if not msg.connected or msg.armed:
+                raise RuntimeError('切图前需确认飞控已连接、上锁')
+        elif topic == '/mavros/extended_state' and msg.landed_state != ExtendedState.LANDED_STATE_ON_GROUND:
+            raise RuntimeError('切图前需确认飞控已着地')
+
+        if since is None:
+            continue
+        now = time.monotonic()
+        for key, limit in ttl.items():
+            if now-at[key] > limit:
+                raise RuntimeError('切图前停车反馈过期：' + key)
+        # 只用实收的轮速样本跨度计时，等待低频飞控反馈时继续处理每一帧车况。
+        if (at['/ugv/odom']-since < limits['stopped_s'] or not samples.empty()
+                or now-at.get('/mavros/state', -math.inf) > LIMITS['navigation']['fcu_timeout_s']
+                or now-at.get('/mavros/extended_state', -math.inf) > LIMITS['landing']['feedback_age_s']):
+            continue
+        check_map_link(health, initial.connection_gen)
+        if not current(odom.header.stamp.to_sec(), rospy.get_time(), fresh, loc['future_s']):
+            raise RuntimeError('切图前停车证据已过期')
+        return True
+    raise RuntimeError('ROS 结束，取消切图')
 
 
 def set_map_once():
-    """显式请求一次。无停车证据、任务占用或连接换代时禁止调用。"""
+    """只在显式指定且确实错图时尝试一次。受理后仍须等同一代连接的加载结果。"""
     from ugv_bridge.msg import UGVStatus
     from ugv_bridge.srv import SetMap
     expected = site.ugv['map_id'], site.ugv['floor_id']
-    status = wait_for('/ugv/status', UGVStatus)
-    if (status.map_id, status.floor_id) == expected:
+    ready = LIMITS['readiness']
+    initial = wait_for('/ugv/status', UGVStatus,
+                       lambda m: not m.ws_connected or (m.map_id and m.floor_id), ready['connect_s'])
+    check_map_link(initial)
+    if (initial.map_id, initial.floor_id) == expected:
         return
-    limits = LIMITS['ugv']
-    start = time.monotonic()
-    last = start
-    while True:
-        state = wait_for('/ugv/state', String)
-        od = wait_for('/ugv/odom', Odometry)
-        health = wait_for('/ugv/status', UGVStatus)
-        v = od.twist.twist
-        now = time.monotonic()
-        if not (now-last <= LIMITS['bridge']['stale_s']
-                and health.connection_gen == status.connection_gen and health.ws_connected
-                and health.ugv_alive and health.odom_fresh and state.data in ('IDLE','ARRIVED')
-                and -LIMITS['localization']['future_s'] <= rospy.get_time()-od.header.stamp.to_sec()
-                <= LIMITS['localization']['odom_timeout_s']
-                and math.hypot(v.linear.x,v.linear.y) <= limits['rest_speed_mps']
-                and abs(v.angular.z) <= limits['rest_yaw_rate_radps']):
-            raise RuntimeError('切图前无法确认车辆持续静止或连接发生变化')
-        last = now
-        if now-start >= limits['stopped_s']:
-            break
+    if not initial.ugv_alive:
+        start_ugv()
+
     name = '/ugv/set_map'
-    rospy.wait_for_service(name, timeout=LIMITS['readiness']['service_wait_s'])
-    ground()
-    if time.monotonic()-last > LIMITS['localization']['odom_timeout_s']:
-        raise RuntimeError('地面复核期间停车证据已过期')
-    result = rospy.ServiceProxy(name, SetMap)(*expected, 0)
-    if not result.accepted:
-        raise RuntimeError(result.reason)
-    wait_for('/ugv/status', UGVStatus, lambda h: h.connection_gen == status.connection_gen
-             and h.ws_connected and h.location_ok and (h.map_id,h.floor_id) == expected,
-             LIMITS['readiness']['startup_s'])
+    rospy.wait_for_service(name, timeout=ready['service_wait_s'])
+    request = rospy.ServiceProxy(name, SetMap)
+    samples = Queue()
+    def receive(msg, topic):
+        samples.put((topic, time.monotonic(), msg))
+
+    subs = []
+    try:
+        for topic, kind in (('/ugv/status', UGVStatus), ('/ugv/state', String), ('/ugv/odom', Odometry),
+                            ('/mavros/state', State), ('/mavros/extended_state', ExtendedState)):
+            subs.append(rospy.Subscriber(topic, kind, receive, topic))
+        if not wait_parked(samples, initial, expected):
+            return
+        result = request(*expected, 0)
+        if not result.accepted:
+            raise RuntimeError(result.reason)
+    finally:
+        for sub in subs:
+            sub.unregister()
+
+    def loaded(msg):
+        check_map_link(msg, initial.connection_gen)
+        return msg.location_ok and (msg.map_id, msg.floor_id) == expected
+    wait_for('/ugv/status', UGVStatus, loaded, ready['startup_s'])
 
 
 def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, uav_only=False):
-    global own_ugv
     busy = set(rosnode.get_node_names()).intersection({
         '/laserMapping', '/gravity_bridge', '/rc_bag_recorder', '/uav_reloc',
         '/map_manager', '/tf_bridge', '/ugv_motion', '/offboard_gateway',
@@ -207,12 +295,11 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
         if auto_set_map:
             set_map_once()
         report('phase', '检查小车地图、定位和 UGV 状态')
-        if check_ugv():
-            report('ok', '小车定位通过，复用空闲的 UGV')
+        if check_ugv(require_alive=own_ugv):
+            report('ok', '车端 UGV 进程已启动' if own_ugv else '小车定位通过，复用空闲的 UGV')
         else:
             report('phase', '正在启动车端 UGV')
-            manage_ugv('start')
-            own_ugv = True
+            start_ugv()
             check_ugv(require_alive=True)
             report('ok', '车端 UGV 进程已启动')
         report('phase', '正在启动车机坐标桥，等待小车里程计')

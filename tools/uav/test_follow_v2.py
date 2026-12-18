@@ -2,6 +2,7 @@
 import math
 from pathlib import Path
 import sys
+import threading
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
@@ -57,6 +58,41 @@ class RelativeTest(unittest.TestCase):
         self.assertFalse(f.ready(10.))
         f.wheels.append((10.18, ZERO[:2], 0.))
         self.assertFalse(f.ready(10.18))
+
+    def test_frame_status_must_stay_fresh(self):
+        n = node.Node.__new__(node.Node)
+        n.lock, n.rel_feed, n.frame_binding = threading.RLock(), self.n.rel_feed, None
+        def status(t, gen=1, valid=True):
+            n.frame_health(message(t, session_id='one', site_signature='site', connection_gen=gen,
+                                   configured=True, ugv_pose_valid=True, ugv_twist_valid=valid))
+        with patch.object(node, 'rospy', create=True) as ros:
+            ros.get_time.return_value = 10.
+            for bad in (0., 8., 10.2, math.nan):
+                status(10.)
+                feed(n.rel_feed, 10.)
+                status(bad)
+                self.assertFalse(n.frames_current(10.))
+                self.assertFalse(n.rel_feed.ready(10.))
+            status(10.)
+            feed(n.rel_feed, 10.)
+            status(10., gen=2)
+            self.assertFalse(n.rel_feed.ready(10.))
+            feed(n.rel_feed, 10.)
+            status(10., gen=2, valid=False)
+            self.assertFalse(n.rel_feed.ready(10.))
+            status(10., gen=2)
+            feed(n.rel_feed, 10.9)
+            self.assertTrue(n.frames_current(10.9))
+            self.assertTrue(n.rel_feed.ready(11.01))
+            # 车姿和轮速尚新，坐标桥心跳中断时仍须清空，并等新配对。
+            self.assertFalse(n.frames_current(11.01))
+            ros.get_time.return_value = 11.01
+            n.roof_input(message(11.01, twist=NS(linear=vector(), angular=vector())), '/ugv/twist_map')
+            self.assertFalse(n.rel_feed.wheels)
+            status(11.01, gen=2)
+            self.assertFalse(n.rel_feed.ready(11.01))
+            feed(n.rel_feed, 11.01)
+            self.assertTrue(n.rel_feed.ready(11.01))
 
     def test_equivalent_target_and_feed(self):
         f, old = self.n.rel_feed, RoofFeed(Mock())

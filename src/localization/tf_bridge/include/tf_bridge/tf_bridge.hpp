@@ -56,6 +56,6 @@ class Bridge {
   geometry_msgs::Quaternion heading_;
   map_manager::FrameStatus out_;
   bool ugv_ok_=false, uav_ok_=false;
-  std::string previous_;
+  std::string previous_, twist_error_;
 };
 }
