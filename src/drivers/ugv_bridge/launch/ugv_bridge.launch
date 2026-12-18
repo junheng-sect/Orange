@@ -1,5 +1,5 @@
 <launch>
-  <arg name="ugv_host" default="$(eval optenv('UGV_HOST', '') or optenv('UGV_ROSBRIDGE_URL', 'spirit.local:9090'))"/>
+  <arg name="ugv_host" default="$(eval optenv('UGV_ROSBRIDGE_URLS', '') or optenv('UGV_HOST', '') or optenv('UGV_ROSBRIDGE_URL', 'spirit.local:9090'))"/>
   <arg name="status_hz" default="2.0"/>
   <arg name="trust_driver_info" default="false"/>
   <node pkg="ugv_bridge" type="ugv_bridge_node" name="ugv_bridge" output="screen" required="true">

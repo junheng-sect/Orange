@@ -1,6 +1,7 @@
 """单条 rosbridge 连接。接收、发送及 RPC 等待互不占用线程。"""
 from collections import deque
 import json
+import logging
 import math
 import secrets
 import threading
@@ -15,8 +16,11 @@ TOPICS = STREAMS + ('/current_floormap', '/androidmsg_mapstatus', '/location_sta
 
 
 def endpoint(host):
+    if not host or any(c.isspace() for c in host):
+        raise ValueError('小车 rosbridge 地址为空或含空白')
     value = urlsplit(host if '://' in host else 'ws://' + host)
-    if value.scheme not in ('ws', 'wss') or not value.hostname or value.username or value.port == 0:
+    if (value.scheme not in ('ws', 'wss') or not value.hostname or value.username is not None
+            or value.port == 0 or value.fragment):
         raise ValueError('小车 rosbridge 地址无效')
     return value._replace(netloc=value.netloc if value.port else value.netloc + ':9090').geturl()
 
@@ -34,7 +38,8 @@ def encode(packet):
 class Protocol:
     def __init__(self, host, stale, publish, warn, changed, *, trust_driver=False,
                  clock=time.monotonic, stamp=time.time_ns):
-        self.url, self.stale = endpoint(host), stale
+        self.urls = tuple(dict.fromkeys(endpoint(item.strip()) for item in host.split(',')))
+        self.stale = stale
         self.publish, self.warn, self.changed = publish, warn, changed
         self.trust_driver, self.clock, self.stamp = trust_driver, clock, stamp
         self.cv = threading.Condition()
@@ -201,13 +206,54 @@ class Protocol:
                 self.warn('车桥发送失败，指令不重发：%s' % exc)
                 return
 
+    def _dial(self, create_connection):
+        """每轮只交付一个套接字。慢地址握手结束后自行关闭，不能进入下一轮。"""
+        def open_ws(url):
+            return create_connection(url, timeout=5, enable_multithread=True)
+
+        if len(self.urls) == 1:
+            return self.urls[0], open_ws(self.urls[0])
+
+        winner = None
+        errors = []
+
+        def attempt(url):
+            nonlocal winner
+            try:
+                ws = open_ws(url)
+            except Exception as exc:
+                with self.cv:
+                    errors.append(str(exc))
+                    self.cv.notify_all()
+                return
+            with self.cv:
+                if winner is None and not self.quit.is_set():
+                    winner = (url, ws)
+                    self.cv.notify_all()
+                    return
+            self._shutdown(ws)
+
+        with self.cv:
+            for url in self.urls:
+                threading.Thread(target=attempt, args=(url,), daemon=True).start()
+            self.cv.wait_for(lambda: winner or self.quit.is_set() or len(errors) == len(self.urls))
+            if winner:
+                return winner
+            if self.quit.is_set():
+                raise InterruptedError('车桥已关闭')
+            raise ConnectionError('所有小车地址连接失败：' + '；'.join(errors))
+
     def run(self):
         import websocket
         while not self.quit.is_set():
             ws = None
             try:
-                ws = websocket.create_connection(self.url, timeout=5, enable_multithread=True)
+                url, ws = self._dial(websocket.create_connection)
+                if self.quit.is_set():
+                    self._shutdown(ws)
+                    return
                 self.connect(ws)
+                logging.getLogger('rosout').info('UGV 车桥已连接 %s', urlsplit(url).netloc)
                 threading.Thread(target=self.write_loop, args=(ws,), daemon=True).start()
                 waiting = False
                 while not self.quit.is_set() and self.ws is ws:
@@ -239,4 +285,5 @@ class Protocol:
         self.quit.set()
         with self.cv:
             ws = self.ws
+            self.cv.notify_all()
         self.disconnect(ws)

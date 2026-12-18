@@ -102,3 +102,8 @@ timeout() { printf '/mavros\\n/ugv_bridge\\n'; }
         self.assertEqual(resolve(), 'ws://vehicle:9000')
         config.write_text("UGV_HOST = 'workspace' # 当前地址\nUGV_ROSBRIDGE_URL=ws://other\n")
         self.assertEqual(resolve(), 'workspace')
+        urls = 'ws://vehicle-a.local:9090,ws://vehicle-b.local:9090'
+        config.write_text('UGV_HOST=single\nUGV_ROSBRIDGE_URLS="' + urls + '" # 双网\n')
+        self.assertEqual(resolve(), urls)
+        self.assertEqual(resolve(UGV_HOST='override'), 'override')
+        self.assertEqual(resolve(UGV_ROSBRIDGE_URLS=urls, UGV_HOST='override'), urls)

@@ -20,7 +20,19 @@ rostopic echo -n 2 /ugv/status
 journalctl -u ugv_bridge -n 50
 ```
 
-只调整车端地址时可在地面重启 `ugv_bridge.service`。地址按进程环境、工作空间 `.env`、`~/.local/share/ugv/env.sh`、兼容目录 `~/.local/share/ugv_pnc/env.sh` 依次查找，每处优先 `UGV_HOST`，其次 `UGV_ROSBRIDGE_URL`，默认 `spirit.local:9090`。支持主机名、主机与端口、WebSocket URL。
+## 同一辆车使用多个 Wi-Fi
+
+在板端工作空间私有 `.env` 中用英文逗号分隔同一辆 M65 的地址。保留原有的单地址供独立工具使用。
+
+```dotenv
+UGV_ROSBRIDGE_URLS=ws://ugv-a.local:9090,ws://ugv-b.local:9090
+```
+
+常驻服务依次读取进程环境、工作空间 `.env`、`~/.local/share/ugv/env.sh`、兼容目录 `~/.local/share/ugv_pnc/env.sh`。每处优先使用 `UGV_ROSBRIDGE_URLS`，其次是 `UGV_HOST`、`UGV_ROSBRIDGE_URL`，全部缺省时使用 `spirit.local:9090`。支持主机名、主机与端口、WebSocket URL。手动启动也可通过 `ugv_host:=` 传入相同的列表。
+
+车桥启动和断线重连时会并行尝试所有候选地址。只有最先完成 WebSocket 握手的连接能订阅话题和发送指令，其余连接完成握手后立即关闭。在线期间不主动切换。地址列表不校验车身身份，请只配置同一辆车的已知地址。车桥不会切换 Wi-Fi 或修改路由。
+
+首次修改配置后，在地面上锁、车已停稳且没有底座或录包任务时，只需重启 `ugv_bridge.service`。用 `ss -tn` 核对实际连接，再检查 `/ugv/status` 的地图、楼层和定位。之后在已配置的网络之间切换无需重启服务。断线后仍须复核任务和停车状态，车桥不会重发旧指令。
 
 ## 接口和断线行为
 

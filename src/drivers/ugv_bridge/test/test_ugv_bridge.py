@@ -208,6 +208,96 @@ class Link(unittest.TestCase):
                 numeric_id(x)
 
 
+class MultiAddress(unittest.TestCase):
+    def setUp(self):
+        self.p = Protocol('a, ws://b:9090, a:9090', STALE, Mock(), Mock(), Mock())
+        self.addCleanup(self.p.close)
+
+    def test_urls_and_failures(self):
+        self.assertEqual(self.p.urls, ('ws://a:9090', 'ws://b:9090'))
+        for hosts in ('a,', ',b', 'a,wrong host', 'a,http://b', 'ws://:x@b', 'a,b:0'):
+            with self.subTest(hosts=hosts), self.assertRaises(ValueError):
+                Protocol(hosts, STALE, Mock(), Mock(), Mock())
+        fail = Mock(side_effect=OSError('unreachable'))
+        with self.assertRaises(ConnectionError):
+            self.p._dial(fail)
+        self.assertEqual(fail.call_count, 2)
+        self.assertFalse(self.p.snapshot()[0]['ws_connected'])
+
+    def test_late_handshake_cannot_replace_next_connection(self):
+        p = self.p
+        slow, first, second = Mock(), Mock(), Mock()
+        started, release, closed = threading.Event(), threading.Event(), threading.Event()
+        slow.shutdown.side_effect = closed.set
+        self.addCleanup(release.set)
+
+        def dial(url, **kwargs):
+            if url == p.urls[0]:
+                started.set()
+                release.wait(3)
+                return slow
+            if not started.wait(1):
+                raise TimeoutError()
+            return first
+
+        url, ws = p._dial(dial)
+        self.assertEqual(url, p.urls[1])
+        self.assertIs(ws, first)
+        self.assertFalse(closed.is_set())
+        p.connect(ws)
+        p.receive(ws, dict(op='publish', topic='/current_floormap', msg=dict(mapId=42, floorId=1)))
+        p.command('/ugv/stop', {})
+        gen = p.gen
+        p.disconnect(ws)
+
+        def redial(url, **kwargs):
+            if url == p.urls[1]:
+                raise OSError('offline')
+            return second
+
+        url, ws = p._dial(redial)
+        self.assertEqual(url, p.urls[0])
+        p.connect(ws)
+        release.set()
+        self.assertTrue(closed.wait(1))
+        slow.shutdown.assert_called_once_with()
+        slow.send.assert_not_called()
+        self.assertIs(p.ws, second)
+        self.assertNotEqual(gen, p.gen)
+        self.assertFalse(p.outgoing or p.snapshot()[0]['map_id'])
+        self.assertFalse(any(json.loads(c.args[0])['op'] == 'publish' for c in second.send.call_args_list))
+
+    def test_close_during_handshake(self):
+        p = self.p
+        waiting = threading.Barrier(3)
+        release = threading.Event()
+        sockets = {url: Mock() for url in p.urls}
+        closed = {url: threading.Event() for url in p.urls}
+        self.addCleanup(release.set)
+        for url, ws in sockets.items():
+            ws.shutdown.side_effect = closed[url].set
+
+        def dial(url, **kwargs):
+            waiting.wait(2)
+            release.wait(3)
+            return sockets[url]
+
+        module = Mock()
+        module.create_connection.side_effect = dial
+        with patch.dict(sys.modules, websocket=module):
+            worker = threading.Thread(target=p.run, daemon=True)
+            worker.start()
+            waiting.wait(2)
+            p.close()
+            worker.join(1)
+            self.assertFalse(worker.is_alive())
+        release.set()
+        for url, ws in sockets.items():
+            self.assertTrue(closed[url].wait(1))
+            ws.send.assert_not_called()
+            ws.shutdown.assert_called_once_with()
+
+
 class Feedback(unittest.TestCase):
     def setUp(self):
         self.pnc = yaml.safe_load((ROOT/'tools/ugv/pnc.yaml').read_text())

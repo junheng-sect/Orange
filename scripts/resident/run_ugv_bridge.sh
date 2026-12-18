@@ -16,11 +16,11 @@ import os, re, sys
 from pathlib import Path
 
 def address(env):
-    return env.get('UGV_HOST') or env.get('UGV_ROSBRIDGE_URL')
+    return env.get('UGV_ROSBRIDGE_URLS') or env.get('UGV_HOST') or env.get('UGV_ROSBRIDGE_URL')
 
 host = address(os.environ)
 assignment = re.compile(
-    r"""\s*(?:export\s+)?(UGV_HOST|UGV_ROSBRIDGE_URL)\s*=\s*("[^"]*"|'[^']*'|[^\s#'"]*)\s*(?:#.*)?""")
+    r"""\s*(?:export\s+)?(UGV_HOST|UGV_ROSBRIDGE_URLS?)\s*=\s*("[^"]*"|'[^']*'|[^\s#'"]*)\s*(?:#.*)?""")
 for path in map(Path, sys.argv[1:]):
     if host or not path.is_file():
         continue
