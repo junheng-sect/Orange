@@ -400,7 +400,7 @@ TEST(Layout, ShippedLayoutOverlaysMainConfig) {
   EXPECT_FALSE(c.pyramid_with_tag);     // shipped config: tag ROI frames skip the whole-frame pyramid
   EXPECT_FALSE(c.undistort_enabled);    // ... and the whole-frame undistort pass
 
-  applyLayout(YAML::LoadFile(packageFile("config/layouts/drone_vision_default.yaml")), c, &tag_size);
+  applyLayout(YAML::LoadFile(packageFile("config/layouts/uav_vision_default.yaml")), c, &tag_size);
   EXPECT_DOUBLE_EQ(tag_size, 0.012);
   EXPECT_EQ(c.tag_position, "center");
   EXPECT_DOUBLE_EQ(c.tag_offset_y_m, 0.0);

@@ -191,9 +191,9 @@ std::string verifiedMap(const ros::NodeHandle& nh) {
   const auto crop = map.substr(0, map.find_last_of('/'));
   Tree manifest;
   boost::property_tree::read_json(crop + "/manifest.json", manifest);
-  if (manifest.get<std::string>("map_frame") != "drone_map" ||
+  if (manifest.get<std::string>("map_frame") != "uav_map" ||
       manifest.get<std::string>("source.map_dir") != legacy) {
-    throw std::invalid_argument("observer crop does not share the original drone_map frame");
+    throw std::invalid_argument("observer crop does not share the original uav_map frame");
   }
   const auto expect = [&manifest](const std::string& file, const Tree::path_type& key) {
     if (sha256(file) != manifest.get<std::string>(key, "")) {
@@ -266,8 +266,8 @@ class Localizer {
     private_.param("legacy_map_dir", legacy_map_dir_, std::string());
     if (observing()) {
       detail_ = "waiting_for_legacy_seed";
-      legacy_result_sub_ = nh_.subscribe("/drone_reloc/result", 4, &Localizer::onLegacyResult, this);
-      legacy_status_sub_ = nh_.subscribe("/drone_reloc/status", 4, &Localizer::onLegacyStatus, this);
+      legacy_result_sub_ = nh_.subscribe("/uav_reloc/result", 4, &Localizer::onLegacyResult, this);
+      legacy_status_sub_ = nh_.subscribe("/uav_reloc/status", 4, &Localizer::onLegacyStatus, this);
       legacy_tf_sub_ = nh_.subscribe("/tf", 20, &Localizer::onLegacyTf, this);
     } else {
       broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>();
@@ -388,7 +388,7 @@ class Localizer {
 
   void onLegacyTf(const ros::MessageEvent<tf2_msgs::TFMessage const>& event) {
     for (const auto& tf : event.getMessage()->transforms) {
-      if (tf.header.frame_id != "drone_map" || tf.child_frame_id != "drone_odom") continue;
+      if (tf.header.frame_id != "uav_map" || tf.child_frame_id != "uav_odom") continue;
       const auto pose = toPose(tf.transform.translation, tf.transform.rotation);
       if (!pose || tf.header.stamp.isZero()) {
         legacy_tf_.reset();
@@ -436,9 +436,9 @@ class Localizer {
 
   void onSeed(const geometry_msgs::TransformStamped::ConstPtr& message) {
     const auto pose = toPose(message->transform.translation, message->transform.rotation);
-    if (!pose || !seedAligned(*pose) || message->header.frame_id != "drone_map" ||
-        message->child_frame_id != "drone_odom") {
-      ROS_WARN("DLL seed must be a finite, gravity-aligned drone_map -> drone_odom transform");
+    if (!pose || !seedAligned(*pose) || message->header.frame_id != "uav_map" ||
+        message->child_frame_id != "uav_odom") {
+      ROS_WARN("DLL seed must be a finite, gravity-aligned uav_map -> uav_odom transform");
       return;
     }
     startSeed(*pose);
@@ -446,7 +446,7 @@ class Localizer {
 
   void onStatic(const tf2_msgs::TFMessage::ConstPtr& message) {
     for (const auto& transform : message->transforms) {
-      if (transform.header.frame_id != "drone_odom" || transform.child_frame_id != "camera_init") continue;
+      if (transform.header.frame_id != "uav_odom" || transform.child_frame_id != "camera_init") continue;
       const auto aligned = toPose(transform.transform.translation, transform.transform.rotation);
       if (observing()) {
         if (!aligned || transform.header.stamp.isZero()) {
@@ -568,8 +568,8 @@ class Localizer {
 
   void onLocal(const nav_msgs::Odometry::ConstPtr& message) {
     const auto stamp = message->header.stamp;
-    if (stamp.isZero() || message->header.frame_id != "drone_odom" ||
-        message->child_frame_id != "drone_base") return;
+    if (stamp.isZero() || message->header.frame_id != "uav_odom" ||
+        message->child_frame_id != "uav_base") return;
     if (!last_local_.isZero() && stamp <= last_local_) {
       if (stamp < last_local_) {
         if (observing()) resetAlignment("local_odometry_time_reset");
@@ -611,8 +611,8 @@ class Localizer {
     if (!correction_ || (observing() && state_ == State::WaitingForSeed)) return;
     geometry_msgs::TransformStamped edge;
     edge.header.stamp = stamp;
-    edge.header.frame_id = "drone_map";
-    edge.child_frame_id = "drone_odom";
+    edge.header.frame_id = "uav_map";
+    edge.child_frame_id = "uav_odom";
     fillPose(*correction_, edge.transform.translation, edge.transform.rotation);
     if (broadcaster_) broadcaster_->sendTransform(edge);
     correction_pub_.publish(edge);

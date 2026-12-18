@@ -24,7 +24,7 @@
     <nav aria-label="控制台视图" id="tabs">
       <a href="/" data-route>实时态势</a>
       <a href="/stack" data-route>底座与任务</a>
-      <a href="/car" data-route>小车控制台</a>
+      <a href="/ugv" data-route>小车控制台</a>
       <a href="/replay">离线回放</a>
     </nav>
     <div id="device-bar">
@@ -33,7 +33,7 @@
         <summary title="查看飞控检查项">飞控 <span id="flight-lamp" data-level="warn">读取中</span> <span id="flight-battery"></span></summary>
         <div id="flight-checks"></div>
       </details>
-      <span id="car-chip" class="device">M65 待连接</span>
+      <span id="ugv-chip" class="device">M65 待连接</span>
       <span id="base-chip" class="device">底座未知</span>
       <button id="c-winch" aria-controls="winch-drawer" aria-expanded="false"><b>绕线器</b> <span>待探测</span></button>
     </div>
@@ -49,9 +49,9 @@
       <button id="trip-stop" hidden>结束本趟</button>
       <a href="/stack" data-route>查看任务 →</a>
     </div>
-    <span id="car-message" role="status"></span>
+    <span id="ugv-message" role="status"></span>
     <button id="connect-devices" hidden>连接小车</button>
-    <button id="car-stop" class="stop-car" disabled>小车紧急停止</button>
+    <button id="ugv-stop" class="stop-ugv" disabled>小车紧急停止</button>
   </div>
   <p id="track-notice" role="status" hidden></p>
   <section id="scene-view" hidden aria-label="实时态势">
@@ -60,9 +60,9 @@
   <section id="stack-view" class="stack-page" aria-label="底座与任务">
     <!-- stack -->
   </section>
-  <section id="car-view" hidden aria-label="小车控制台">
-    <template><!-- car --></template>
-    <p id="car-startup" role="status">正在读取 M65 配置…</p>
+  <section id="ugv-view" hidden aria-label="小车控制台">
+    <template><!-- ugv --></template>
+    <p id="ugv-startup" role="status">正在读取 M65 配置…</p>
   </section>
 </main>
 <aside id="winch-drawer" hidden aria-label="绕线器手动控制">
@@ -82,7 +82,7 @@
       <p class="hint">仅空闲、着地上锁时可点动。松手后保持 OFF。板端写出无设备执行回执，请勿同时使用独立车页。</p>
       <p id="winch-msg" role="status"></p>
     </section>
-  <button id="drawer-car-stop" class="stop-car" disabled>小车紧急停止</button>
+  <button id="drawer-ugv-stop" class="stop-ugv" disabled>小车紧急停止</button>
 </aside>
 </body>
 </html>

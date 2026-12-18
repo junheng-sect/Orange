@@ -25,10 +25,10 @@ PARAM_KEYS = (
     '/mapping', '/preprocess', '/degeneracy', '/common/time_sync_en',
     '/common/time_offset_lidar_to_imu', '/filter_size_map', '/filter_size_surf',
     '/point_filter_num', '/max_iteration', '/feature_extract_enable',
-    '/drone_0_ego_planner_node/grid_map/prior_map_sha256', '/mavros/param',
+    '/uav_0_ego_planner_node/grid_map/prior_map_sha256', '/mavros/param',
 )
 TASK_KEYS = ('height_m', 'height', 'distance_m', 'land_vel_mps', 'hover_s', 'delay_s',
-             'follow_profile', 'car_mode', 'real_output', 'MPC_TKO_RAMP_T')
+             'follow_profile', 'ugv_mode', 'real_output', 'MPC_TKO_RAMP_T')
 SENSITIVE = re.compile(r'password|passwd|secret|token|credential|host|address|url|endpoint|serial|(^|_)ip($|_)', re.I)
 
 
@@ -98,11 +98,11 @@ def capture(start):
     params = config['parameters']
     if not params.get('/mavros/param'):
         notes.append('未读到 MAVROS 飞控参数缓存，请以配对 ULog 为准')
-    nav = params.get('/uav/_ego/config') or params.get('/drone_nav/config') or {}
+    nav = params.get('/uav/_ego/config') or params.get('/uav_nav/config') or {}
     if isinstance(nav, dict):
         config['map_id'] = Path(str(nav['map_id'])).name if nav.get('map_id') else None
     prior = (params.get('/uav_ego/grid_map/prior_map_sha256') or
-             params.get('/drone_0_ego_planner_node/grid_map/prior_map_sha256'))
+             params.get('/uav_0_ego_planner_node/grid_map/prior_map_sha256'))
     if isinstance(prior, str) and re.fullmatch(r'[0-9a-fA-F]{64}', prior):
         config['prior_map_sha256'] = prior
     return config
@@ -136,7 +136,7 @@ def attach_mission(config, path, prefix, closed_ns):
     track = flight.get('track')
     if isinstance(track, dict):
         config['track'] = safe_values({k: track.get(k) for k in
-                                       ('track_id', 'car_map_id', 'grid_sha256', 'calibration_sha256',
+                                       ('track_id', 'ugv_map_id', 'grid_sha256', 'calibration_sha256',
                                         'length_m', 'transfer_map_z', 'center_standoff_m')})
     if flight.get('map_id'):
         config['map_id'] = safe_values(Path(str(flight['map_id'])).name)

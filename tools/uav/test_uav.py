@@ -106,7 +106,7 @@ class FlightTest(unittest.TestCase):
     def test_loss(self):
         n = self.fly()
         for loss in ('bounds', 'stale', 'future'):
-            n.state = 'FOLLOWING'
+            n.state, n.phase = 'FOLLOWING', 'follow'
             n.measured = Z*(3 if loss == 'bounds' else .5)
             n.lio_at = dict(bounds=17., stale=16.49, future=17.051)[loss]
             self.assertIsNotNone(n.tick(17., .02))
@@ -150,7 +150,7 @@ class Loopback(unittest.TestCase):
         rospy.init_node('uav_loopback')
         self.assertNotIn('/mavros/setpoint_raw/local', dict(rospy.get_published_topics()))
         tf, frames = tf2_ros.StaticTransformBroadcaster(), []
-        for parent, child in [('drone_odom','camera_init'), ('body','drone_base'), ('drone_map','drone_odom')]:
+        for parent, child in [('uav_odom','camera_init'), ('body','uav_base'), ('uav_map','uav_odom')]:
             m = TransformStamped()
             m.header.frame_id, m.child_frame_id, m.transform.rotation.w = parent, child, 1.
             frames.append(m)
@@ -189,8 +189,8 @@ class Loopback(unittest.TestCase):
                 pub['/mavros/state'].publish(f)
                 pub['/mavros/extended_state'].publish(e)
                 for frame, p, topic in [('px4_map',pos,'/mavros/local_position/odom'),
-                                       ('drone_odom',pos-C.lever_body,'/fastlio/odom_world')]:
-                    o = Odometry(header=Header(stamp=t, frame_id=frame), child_frame_id='drone_base')
+                                       ('uav_odom',pos-C.lever_body,'/fastlio/odom_world')]:
+                    o = Odometry(header=Header(stamp=t, frame_id=frame), child_frame_id='uav_base')
                     o.pose.pose.position, o.pose.pose.orientation.w = Point(*p), 1.
                     o.twist.twist.linear.z = px_vz if frame == 'px4_map' else 0.
                     pub[topic].publish(o)
@@ -202,7 +202,7 @@ class Loopback(unittest.TestCase):
             until(lambda: last['state'].data == s)
             print(s, pos, flush=True)
         until(lambda: last.get('ready') and last['ready'].data)
-        self.assertEqual(last['pose'].header.frame_id, 'drone_map')
+        self.assertEqual(last['pose'].header.frame_id, 'uav_map')
         self.assertEqual(last['_ego/cloud'].width, len(walls))
         f.armed, started = True, rospy.get_time()
         until(lambda: rospy.get_time()-started > .3)
@@ -212,7 +212,7 @@ class Loopback(unittest.TestCase):
         state('HOVER')
         self.assertAlmostEqual(pos[2], .5, places=2)
         goal = PoseStamped()
-        goal.header.frame_id, goal.pose.orientation.w = 'drone_map', 1.
+        goal.header.frame_id, goal.pose.orientation.w = 'uav_map', 1.
         goal.pose.position = Point(1.7, 0., .5)
         pub['/uav/goal'].publish(goal)
         state('MOVING')

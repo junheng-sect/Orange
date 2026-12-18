@@ -122,11 +122,11 @@ class Replay:
         self.compute_seed()
 
     def compute_seed(self):
-        from drone_relocalization.geometry import R_quat, quat_R, unpack
-        from drone_relocalization.matching import MapModel
-        from drone_relocalization.offline import startup
-        from drone_relocalization.session import BagSession
-        from drone_relocalization.settings import load
+        from uav_relocalization.geometry import R_quat, quat_R, unpack
+        from uav_relocalization.matching import MapModel
+        from uav_relocalization.offline import startup
+        from uav_relocalization.session import BagSession
+        from uav_relocalization.settings import load
         import hashlib
         import numpy as np
 
@@ -137,7 +137,7 @@ class Replay:
             end = rospy.Time.from_sec(original.get_start_time() + (args.seconds or 14))
             for topic, msg, stamp in original.read_messages(topics=["/livox/lidar"], end_time=end):
                 target.write(topic, msg, stamp)
-        config = args.reloc_config or Path(roslib.packages.get_pkg_dir("drone_relocalization")) / "config/indoor.yaml"
+        config = args.reloc_config or Path(roslib.packages.get_pkg_dir("uav_relocalization")) / "config/indoor.yaml"
         model = MapModel(str(args.map), load(str(config)))
         session = BagSession(str(derived))
         try:

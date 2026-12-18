@@ -87,7 +87,7 @@ def start(body):
             pass  # 展示文件不可用时仍沿用原有启动和控制流程。
         log = STATE/"base.log"
         env = ""
-        if body["profile"] == "car":
+        if body["profile"] == "ugv":
             env = """ugv=~/.local/share/ugv/env.sh
 [[ -f "$ugv" ]] || ugv=~/.local/share/ugv_pnc/env.sh
 if [[ -f "$ugv" ]]; then source "$ugv"; fi

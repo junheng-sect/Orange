@@ -14,7 +14,7 @@ FOLLOW = LIMITS['follow']
 class RoofFeed:
     def __init__(self, warn):
         self.warnings = WarningLog(warn)
-        self.pose = self.car_z = None
+        self.pose = self.ugv_z = None
         self.wheels = deque(maxlen=64)
         self.skew_since = None
         self.reset()
@@ -32,7 +32,7 @@ class RoofFeed:
                 if self.pose is None or stamp > self.pose[0]:
                     position = xyz(msg.pose.position)
                     self.pose = stamp, position[:2], yaw(rotation(msg.pose.orientation))
-                    self.car_z = position[2]
+                    self.ugv_z = position[2]
             elif key == '/ugv/twist_map' and (not self.wheels or stamp > self.wheels[-1][0]):
                 twist = msg.twist
                 self.wheels.append((stamp, xyz(twist.linear)[:2], xyz(twist.angular)[2]))
@@ -79,9 +79,9 @@ class RoofFeed:
         return paired
 
     def ready(self, now):
-        return self.car_z is not None and self._pair(now, warn=False) is not None
+        return self.ugv_z is not None and self._pair(now, warn=False) is not None
 
-    def _prediction(self, now, offset):
+    def predict(self, now, offset):
         paired = self._pair(now, warn=True) if offset is not None else None
         if paired is None:
             return None
@@ -104,11 +104,11 @@ class RoofFeed:
         return stamp, xy+arm, velocity + omega*np.array([-arm[1], arm[0]]), heading
 
     def sample_relative(self, now, dt, offset_xyz, odom_from_map):
-        live = self._prediction(now, offset_xyz[:2])
-        if live is None or self.car_z is None:
+        live = self.predict(now, offset_xyz[:2])
+        if live is None or self.ugv_z is None:
             self.reset()
             return None
-        sample = self._sample(dt, *live[:3], *odom_from_map, self.car_z + offset_xyz[2])
+        sample = self._sample(dt, *live[:3], *odom_from_map, self.ugv_z + offset_xyz[2])
         return None if sample is None else (*sample, live[3])
 
     def _sample(self, dt, stamp, xy, speed, r, t, height):

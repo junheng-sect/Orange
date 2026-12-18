@@ -21,25 +21,25 @@ def row_for(key, entry, catalog):
     error = entry.get("error", "")
     row = dict(id=ident, name=name, run=run, size=entry["size"], raw=entry.get("raw", 0),
                state="failed" if error else "pending", bag="待恢复" if error else "已封包",
-               note=error, car="—", quality="—", ulog="待获取", archived=False)
+               note=error, ugv="—", quality="—", ulog="待获取", archived=False)
     if doc:
         summarize(row, doc)
     return row
 
 
 def summarize(row, doc):
-    car = doc.get("car_pairing") or {}
+    ugv = doc.get("ugv_pairing") or {}
     paired = doc.get("status") == "paired"
-    missing_car = car.get("expected") and not car.get("method")
+    missing_ugv = ugv.get("expected") and not ugv.get("method")
     notes = doc.get("archive_notes", "")
     row.update(archived=True, bag="已归档", ulog="已配对" if paired else "待补取", note=notes,
                ulog_transport=(doc.get("pairing") or {}).get("transport", "") if paired else "",
-               car="已配对" if car.get("method") else ("待补取" if missing_car else "—"),
+               ugv="已配对" if ugv.get("method") else ("待补取" if missing_ugv else "—"),
                quality=doc.get("recording_quality_state", "未提供"),
-               state="done" if paired and not missing_car and not notes else "partial")
+               state="done" if paired and not missing_ugv and not notes else "partial")
 
 
-def check_car(exp, spec, window):
+def check_ugv(exp, spec, window):
     from rosbags.rosbag1 import Reader
     name = spec["name"]
     meta = read_doc(exp.path(name[:-4] + "_meta.json"))
@@ -56,7 +56,7 @@ def check_car(exp, spec, window):
     if max(abs(ds), abs(de)) > 2 or start >= window["end_ns"] or end <= window["start_ns"]:
         raise ValueError("校正时间后与飞机包窗口不符")
     return dict(method="CH6 同目录同序号、回传 SHA-256 和起止钟差", name=name,
-                recorder_session=meta["session_id"], board_minus_car_offset_s=offset,
+                recorder_session=meta["session_id"], board_minus_ugv_offset_s=offset,
                 offset_start_s=meta.get("start_clock_offset_s"), offset_end_s=meta.get("end_clock_offset_s"),
                 start_delta_vs_aircraft_s=round(ds, 6), end_delta_vs_aircraft_s=round(de, 6),
                 source_sha256_matches=True, m65_original_bag=meta.get("remote_bag"))
@@ -87,23 +87,23 @@ def enrich(exp, main, details, notes):
     mission.setdefault("test", prefix)
     if len(flight) == 1:
         record = read_doc(exp.path(flight[0]["name"]))
-        for key in ("test", "parameters", "map_id", "end", "car_mode", "follow_profile"):
+        for key in ("test", "parameters", "map_id", "end", "ugv_mode", "follow_profile"):
             if key in record:
                 mission.setdefault(key, record[key])
     if details.get("video") and not (doc.get("video") or {}).get("complete"):
         doc["video"] = dict(details["video"])
         if notes:
             doc["video"]["complete"] = False
-    if (doc.get("car_pairing") or {}).get("method"):
+    if (doc.get("ugv_pairing") or {}).get("method"):
         return
-    expected = details.get("expect_car")
+    expected = details.get("expect_ugv")
     if expected is None:
         expected = bool(re.match(r"tether_test[2-7]$|continuous_follow$|inspection_shuttle$", prefix))
-    car = "car_m65_" + stem.rsplit("_", 1)[-1] + ".bag"
-    doc["car_pairing"] = dict(expected=expected, name=None, present=car in exp.files)
-    if car in exp.files:
+    ugv = "ugv_m65_" + stem.rsplit("_", 1)[-1] + ".bag"
+    doc["ugv_pairing"] = dict(expected=expected, name=None, present=ugv in exp.files)
+    if ugv in exp.files:
         try:
-            doc["car_pairing"] = check_car(exp, exp.files[car], doc["window"])
+            doc["ugv_pairing"] = check_ugv(exp, exp.files[ugv], doc["window"])
         except Exception as exc:
             notes.append("车包未配对 " + str(exc)[:140])
 

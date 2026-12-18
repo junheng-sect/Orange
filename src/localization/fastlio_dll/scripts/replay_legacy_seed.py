@@ -31,9 +31,9 @@ class ReplayLegacy:
         self.phase = None
         self.start = None
         self.last_status_at = 0.0
-        self.results = rospy.Publisher("/drone_reloc/result", String, queue_size=1, latch=True)
-        self.status = rospy.Publisher("/drone_reloc/status", String, queue_size=1, latch=True)
-        self.poses = rospy.Publisher("/drone_reloc/pose", PoseStamped, queue_size=10)
+        self.results = rospy.Publisher("/uav_reloc/result", String, queue_size=1, latch=True)
+        self.status = rospy.Publisher("/uav_reloc/status", String, queue_size=1, latch=True)
+        self.poses = rospy.Publisher("/uav_reloc/pose", PoseStamped, queue_size=10)
         self.transforms = rospy.Publisher("/tf", TFMessage, queue_size=10)
         self.sub = rospy.Subscriber("/fastlio/odom_world", Odometry, self.on_odom, queue_size=20)
 
@@ -66,8 +66,8 @@ class ReplayLegacy:
 
         edge = TransformStamped()
         edge.header = odom.header
-        edge.header.frame_id = "drone_map"
-        edge.child_frame_id = "drone_odom"
+        edge.header.frame_id = "uav_map"
+        edge.child_frame_id = "uav_odom"
         edge.transform.translation.x, edge.transform.translation.y, edge.transform.translation.z = self.t
         edge.transform.rotation.x, edge.transform.rotation.y, edge.transform.rotation.z, edge.transform.rotation.w = self.q
         self.transforms.publish(TFMessage([edge]))

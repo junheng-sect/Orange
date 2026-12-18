@@ -27,7 +27,7 @@ namespace ego_planner
   {
     current_wp_ = 0;
     cancel_sub_=nh.subscribe("cancel",1,&EGOReplanFSM::cancelCallback,this);
-    arrived_sub_=nh.subscribe("/drone_nav/arrived",1,&EGOReplanFSM::arrivedCallback,this);
+    arrived_sub_=nh.subscribe("/uav_nav/arrived",1,&EGOReplanFSM::arrivedCallback,this);
     nav_status_pub_=nh.advertise<std_msgs::String>("nav_status",1);
     nav_fault_pub_=nh.advertise<std_msgs::String>("nav_fault",1);
     odom_pos_.setZero();odom_vel_.setZero();odom_acc_.setZero();odom_orient_.setIdentity();
@@ -53,7 +53,7 @@ namespace ego_planner
     // The gateway can verify local exit even if this process cannot send a final status.
     std::string boot;
     if (std::ifstream("/proc/sys/kernel/random/boot_id") >> boot) {
-      nav_process_pub_ = nh.advertise<std_msgs::String>("/drone_nav/planner_process", 1, true);
+      nav_process_pub_ = nh.advertise<std_msgs::String>("/uav_nav/planner_process", 1, true);
       std_msgs::String process;
       process.data = boot + " " + std::to_string(getpid());
       nav_process_pub_.publish(process);
@@ -71,7 +71,7 @@ namespace ego_planner
     // Past that the map only changes with each cloud (10 Hz); retrying every tick on an unchanged map
     // repeats the same failure, burns about one core and floods /rosout.
     nh.param("fsm/fail_fast_retries", fail_fast_retries_, 10);
-    nh.param("/drone_nav/config/allow_short_goals", allow_short_goals_, false);
+    nh.param("/uav_nav/config/allow_short_goals", allow_short_goals_, false);
     nh.param("fsm/fail_retry_interval", fail_retry_interval_, 0.1);
 
     have_trigger_ = !flag_realworld_experiment_;
@@ -103,11 +103,11 @@ namespace ego_planner
     if (target_type_ == TARGET_TYPE::MANUAL_TARGET)
     {
       double yaw_rate_deg;
-      nh.param("/drone_nav/config/yaw_rate_deg", yaw_rate_deg, 10.0);
+      nh.param("/uav_nav/config/yaw_rate_deg", yaw_rate_deg, 10.0);
       path_yaw_rate_ = yaw_rate_deg * std::acos(-1.0) / 180.0;
-      path_sub_ = nh.subscribe("/drone_nav/planner_path", 1, &EGOReplanFSM::pathCallback, this);
-      path_start_sub_ = nh.subscribe("/drone_nav/path_start", 1, &EGOReplanFSM::pathStartCallback, this);
-      path_traj_pub_ = nh.advertise<traj_utils::PathTrajectory>("/drone_nav/path_trajectory", 2);
+      path_sub_ = nh.subscribe("/uav_nav/planner_path", 1, &EGOReplanFSM::pathCallback, this);
+      path_start_sub_ = nh.subscribe("/uav_nav/path_start", 1, &EGOReplanFSM::pathStartCallback, this);
+      path_traj_pub_ = nh.advertise<traj_utils::PathTrajectory>("/uav_nav/path_trajectory", 2);
       waypoint_sub_ = nh.subscribe("/move_base_simple/goal", 1, &EGOReplanFSM::waypointCallback, this);
     }
     else if (target_type_ == TARGET_TYPE::PRESET_TARGET)
@@ -288,7 +288,7 @@ namespace ego_planner
     init_pt_ = odom_pos_;
 
     Eigen::Vector3d end_wp(msg->pose.position.x, msg->pose.position.y, msg->pose.position.z);
-    if(msg->header.frame_id!="drone_odom" || !end_wp.allFinite() || !have_odom_ || planner_manager_->grid_map_->getOdomDepthTimeout() || planner_manager_->grid_map_->getInflateOccupancy(end_wp)!=0) return;
+    if(msg->header.frame_id!="uav_odom" || !end_wp.allFinite() || !have_odom_ || planner_manager_->grid_map_->getOdomDepthTimeout() || planner_manager_->grid_map_->getInflateOccupancy(end_wp)!=0) return;
     path_mode_ = path_pending_ = path_next_ready_ = false;
     path_handoff_ = ros::Time(0);
     have_trigger_=true;
@@ -338,7 +338,7 @@ namespace ego_planner
   {
     const auto &header = path->header;
     const double age = (ros::Time::now() - header.stamp).toSec();
-    if (header.frame_id != "drone_odom" || age < -future_s_ || age > odom_age_s_ ||
+    if (header.frame_id != "uav_odom" || age < -future_s_ || age > odom_age_s_ ||
         header.stamp <= path_identity_.path_stamp || exec_state_ != WAIT_TARGET ||
         !have_odom_ || odom_vel_.norm() > settled_mps_ || path->poses.size() < 2 ||
         path->poses.size() > static_cast<size_t>(max_path_goals_) || planner_manager_->grid_map_->getOdomDepthTimeout())
@@ -393,7 +393,7 @@ namespace ego_planner
 
   void EGOReplanFSM::odometryCallback(const nav_msgs::OdometryConstPtr &msg)
   {
-    if(msg->header.frame_id!="drone_odom" || msg->header.stamp<=odom_stamp_) return;
+    if(msg->header.frame_id!="uav_odom" || msg->header.stamp<=odom_stamp_) return;
     Eigen::Quaterniond q(msg->pose.pose.orientation.w,msg->pose.pose.orientation.x,msg->pose.pose.orientation.y,msg->pose.pose.orientation.z);
     if(!q.coeffs().allFinite() || std::abs(q.norm()-1.0)>0.001) return;
     odom_stamp_=msg->header.stamp;odom_wall_=ros::WallTime::now();

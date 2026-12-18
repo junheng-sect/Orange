@@ -254,8 +254,8 @@ void GravityBridge::publishStaticTransform()
   static_tf_broadcaster_.sendTransform(tf_msg);
 
   // 安装旋转另发一段静态 TF，使 TF 树与 odom 消息自洽：
-  //   drone_odom -> camera_init -> body(=雷达 IMU) -> drone_base(=机体)
-  // 平移为零：drone_base 的原点与雷达 IMU 重合，杆臂不在本节点补偿。
+  //   uav_odom -> camera_init -> body(=雷达 IMU) -> uav_base(=机体)
+  // 平移为零：uav_base 的原点与雷达 IMU 重合，杆臂不在本节点补偿。
   // 只要输出 child frame 与输入不同名就发布，旋转就是位姿输出用的同一个 mounting_
   // （fixed / gravity 为安装旋转，none 为单位四元数），保证两者永远一致。
   if (config_.output_child_frame != config_.input_child_frame)
@@ -275,7 +275,7 @@ void GravityBridge::publishStaticTransform()
   }
 
   const Eigen::AngleAxisd minimal_rotation(alignment_.q);
-  // 对齐后 grav 应恰好落在 drone_odom 的 -Z 上；残差只用于日志自检。
+  // 对齐后 grav 应恰好落在 uav_odom 的 -Z 上；残差只用于日志自检。
   const Eigen::Vector3d gravity(latched_gravity_.vector.x, latched_gravity_.vector.y,
                                 latched_gravity_.vector.z);
   if (gravity.norm() < kGravityNormEps) return;

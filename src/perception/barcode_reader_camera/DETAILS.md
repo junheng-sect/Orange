@@ -4,7 +4,7 @@
 
 ## 来源和流程
 
-移植自 Drone-Vision `vision_core/src/vision_detect.cpp` 的 `decode_barcodes`（ZXing-C++ 3.0）。
+移植自 Uav-Vision `vision_core/src/vision_detect.cpp` 的 `decode_barcodes`（ZXing-C++ 3.0）。
 第一帧流程与原实现一致：AprilTag 位姿 → 按标签物理尺寸投影 ROI → 透视矫正 / ROI / 1D 补救 → 全图金字塔 → 去畸变；
 没读齐时换新帧重试（与原实现不同，见「换帧重试」）。包内配置关掉了后两步：有 tag ROI 时不跑全图金字塔（`pyramid.with_tag: false`），
 去畸变也不跑（`undistort.enabled: false`），第一帧只跑标签 ROI 策略，读不出直接换帧，见下。所有结果经 `barcode_result_fusion.h`（原样复制）按物理位置去重。
@@ -89,8 +89,8 @@
 
 ## 参数文件
 
-`config/barcode_reader_camera.yaml`，结构同 Drone-Vision `config.json` 的 `tag` / `detector` / `barcode_decoder`，
-默认值取自板端 `Drone-Vision/publish/config.json`：roi_scale 1.25；CLAHE 2.0/8；try_rotate；2D 没读齐时去畸变重扫；
+`config/barcode_reader_camera.yaml`，结构同 Uav-Vision `config.json` 的 `tag` / `detector` / `barcode_decoder`，
+默认值取自板端 `Uav-Vision/publish/config.json`：roi_scale 1.25；CLAHE 2.0/8；try_rotate；2D 没读齐时去畸变重扫；
 换帧重试到解码开始后 2 s（`retry.timeout_ms`；原实现的 `retry.count/interval_ms` 已删除，写了会报错）。
 代码默认值与原实现一致；包内配置文件另把 `pyramid.with_tag`、`undistort.enabled` 设为 false（2026-10-15，原因见「换帧重试」）。
 `detector` 只在 `decode_image` 自己检测 tag 时使用，ROS 节点用 `/front_marker/pose`。
@@ -132,6 +132,6 @@ expected_codes: {QRCode: 1, DataMatrix: 0, Code128: 0, ...}       # 每种要读
 ## 测试覆盖
 
 板端 ZXing 是只读构建（不能生成码），测试用的合成标签由 `test/synthetic_label.hpp` 生成：QR 点阵由 qrencode 预先导出，
-Code128 用自带编码器，tag 用 `apriltag_to_image`。覆盖：Drone-Vision fusion 单测、tag ROI 读全且全图金字塔不运行、
+Code128 用自带编码器，tag 用 `apriltag_to_image`。覆盖：Uav-Vision fusion 单测、tag ROI 读全且全图金字塔不运行、
 无 tag 走金字塔、`pyramid.with_tag` / `undistort.enabled` 开关（有 tag 时按开关跳过金字塔、去畸变，两者都关只跑标签 ROI）、无 tag 照跑金字塔、`--free` 跑全链路去重、未达预期报 partial、关闭的码制不扫描、重试取帧、取消、读码记录、
 节点 `~decode` / `no_tag` / `~cancel` / `~result`。DataMatrix 解码由实拍图验证。

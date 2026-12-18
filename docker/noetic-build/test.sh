@@ -23,14 +23,14 @@ check catkin test --continue-on-failure -p1 --no-status --make-args -j1
 check catkin_test_results build
 
 # These existing suites are not registered in their package's CMakeLists.txt.
-for package in car_bridge drone_mapping drone_relocalization fastlio_dll; do
+for package in ugv_bridge uav_mapping uav_relocalization fastlio_dll; do
     check python3 -m unittest discover -s "src/localization/$package/test" -p 'test_*.py'
 done
 check python3 -m unittest discover -s scripts/resident -p test_install.py
 check python3 scripts/rc_record/test_rc_record_policy.py
 check python3 -m unittest discover -s scripts/rc_record -p test_recorder_topics.py
 check python3 -m unittest discover -s scripts/rc_record -p test_recorder_session.py
-check python3 -m unittest discover -s scripts/rc_record -p test_car_bag_recorder.py
+check python3 -m unittest discover -s scripts/rc_record -p test_ugv_bag_recorder.py
 check python3 -m unittest discover -s scripts/rc_record -p 'test_recording_*.py'
 check bash scripts/rc_record/test_rc_record_e2e.sh
 check python3 -m unittest discover -s tools/warehouse_monitor -p test_recording_status.py
@@ -45,5 +45,5 @@ check python3 -m unittest discover -s tools/winch -p 'test_*.py'
 for suite in test_dll_drift.py test_tether_telemetry.py test_scan_records.py; do
     check python3 -m unittest discover -s tools/warehouse_monitor -p "$suite"
 done
-check python3 -m unittest discover -s tools/car_web -p 'test_*.py'
+check python3 -m unittest discover -s tools/ugv_web -p 'test_*.py'
 exit "$status"

@@ -8,10 +8,10 @@ import unittest
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS / 'rc_record'))
 
-from car_bag_recorder import CarBagWatcher  # noqa: E402
+from ugv_bag_recorder import UgvBagWatcher  # noqa: E402
 
 
-class _FakeCarRecorder:
+class _FakeUgvRecorder:
     def __init__(self, bag_name):
         self.bag_name = bag_name
         self.started_dirs = []
@@ -20,7 +20,7 @@ class _FakeCarRecorder:
     def start(self, state_path, out_dir=None):
         self.started_dirs.append(Path(out_dir))
         Path(state_path).write_text(json.dumps(dict(bag_name=self.bag_name)), encoding='utf-8')
-        return dict(car_host='127.0.0.1', pid=1234, start_clock_offset_s=0.0)
+        return dict(ugv_host='127.0.0.1', pid=1234, start_clock_offset_s=0.0)
 
     def stop(self, state_path, out_dir=None, meta_name=None):
         out_dir = Path(out_dir)
@@ -50,12 +50,12 @@ class DynamicRecorderSessionTests(unittest.TestCase):
             run1.mkdir()
             run2.mkdir()
 
-            watcher = CarBagWatcher(
+            watcher = UgvBagWatcher(
                 '127.0.0.1:9090',
                 bag_dir=run1,
                 prefix='tether_test2',
                 state_dir=state_dir,
-                recorder_factory=lambda name: _FakeCarRecorder(name),
+                recorder_factory=lambda name: _FakeUgvRecorder(name),
                 log_fn=lambda _: None,
                 dynamic_session=True,
             )
@@ -73,11 +73,11 @@ class DynamicRecorderSessionTests(unittest.TestCase):
             self.assertEqual(watcher.active['bag_dir'], run1.resolve())
             self.assertEqual(watcher.pending_session, (str(run2), 'tether_test2'))
 
-            # Closing bag1 writes car_m65_000001.bag into run1, then automatically switches to run2.
+            # Closing bag1 writes ugv_m65_000001.bag into run1, then automatically switches to run2.
             watcher.on_path('CLOSED %s' % bag1)
             self.assertIsNone(watcher.active)
-            self.assertTrue((run1 / 'car_m65_000001.bag').is_file())
-            self.assertTrue((run1 / 'car_m65_000001_meta.json').is_file())
+            self.assertTrue((run1 / 'ugv_m65_000001.bag').is_file())
+            self.assertTrue((run1 / 'ugv_m65_000001_meta.json').is_file())
             self.assertEqual(watcher.bag_dir, run2.resolve())
             self.assertIsNone(watcher.pending_session)
 
@@ -87,8 +87,8 @@ class DynamicRecorderSessionTests(unittest.TestCase):
             self.assertIsNotNone(watcher.active)
             self.assertEqual(watcher.active['bag_dir'], run2.resolve())
             watcher.on_path('CLOSED %s' % bag2)
-            self.assertTrue((run2 / 'car_m65_000001.bag').is_file())
-            self.assertTrue((run2 / 'car_m65_000001_meta.json').is_file())
+            self.assertTrue((run2 / 'ugv_m65_000001.bag').is_file())
+            self.assertTrue((run2 / 'ugv_m65_000001_meta.json').is_file())
             self.assertEqual(len(watcher.completed), 2)
             self.assertEqual(watcher.errors, [])
 

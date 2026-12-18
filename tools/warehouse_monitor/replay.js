@@ -26,20 +26,20 @@ function metrics(id, names, decimals) {
 
 const poseNames = ["X (m)", "Y (m)", "Z (m)", "航向 (°)", "速度 (m/s)"];
 const airStats = metrics("air-values", poseNames, [3,3,3,1,2]);
-const carStats = metrics("ground-values", poseNames, [3,3,3,1,2]);
+const ugvStats = metrics("ground-values", poseNames, [3,3,3,1,2]);
 const pairStats = metrics("relative", ["水平间距 (m)", "机车高度差 (m)", "端点间距 (m)", "与竖直方向夹角 (°)"], [3,3,3,1]);
 
 function paint(t) {
   time = Math.min(data.duration, Math.max(0,t));
   const frame = {t:time};
-  for (const key of ["drone","car","target","ends"]) frame[key] = sample(data[key], time);
+  for (const key of ["uav","ugv","target","ends"]) frame[key] = sample(data[key], time);
   scene?.draw(frame, layers);
   seek.value = time;
   el("elapsed").textContent = clock(time);
-  airStats(poseStats(data.drone, frame.drone));
-  carStats(poseStats(data.car, frame.car));
+  airStats(poseStats(data.uav, frame.uav));
+  ugvStats(poseStats(data.ugv, frame.ugv));
   pairStats(relative(frame));
-  for (const [id,key] of [["air-state","drone"], ["ground-state","car"]]) {
+  for (const [id,key] of [["air-state","uav"], ["ground-state","ugv"]]) {
     const state = frame[key] ? data.frame : data[key].length ? "当前无采样" : "本包无位姿";
     if (el(id).textContent !== state) el(id).textContent = state;
   }
@@ -198,8 +198,8 @@ function details(reset = false) {
     "点云地图 · " + (d.mapId || "无地图标识"),
     "地图版本 · " + (mapSelect.selectedOptions[0]?.text || "未选择"),
     "坐标系 · " + d.frame,
-    "无人机 · " + (d.sources.drone || "无") + " · " + d.drone.length + " 帧",
-    "小车 · " + (d.sources.car || "无") + " · " + d.car.length + " 帧",
+    "无人机 · " + (d.sources.uav || "无") + " · " + d.uav.length + " 帧",
+    "小车 · " + (d.sources.ugv || "无") + " · " + d.ugv.length + " 帧",
     "位置差分估算速度，系留夹角取两端连线与竖直方向的夹角。连线仅为示意。",
     "固定航点 " + d.goals.length + " 个 · 动态目标 " + d.target.length + " 帧 · 系留端点 " + d.ends.length + " 帧",
   ];
@@ -229,7 +229,7 @@ async function chooseMap(key) {
   mapSelect.value = item?.key || "";
   mapSelect.title = item?.title || "";
   if (!item) {
-    status.textContent = data.frame !== "drone_map" ? "仅本地轨迹" :
+    status.textContent = data.frame !== "uav_map" ? "仅本地轨迹" :
       data.maps.some(m => !m.conflict) ? "仅轨迹 · 可选图" : "无匹配地图";
     return;
   }
@@ -253,7 +253,7 @@ async function loaded(result, token) {
   job = token;
   data = result;
   phases = data.events.filter(e => e.kind === "phase").reverse();
-  ticks = data.drone.length ? data.drone : data.car;
+  ticks = data.uav.length ? data.uav : data.ugv;
   el("source").title = el("source").textContent = runTitle(data.run, data.name);
   el("home").hidden = true;
   el("player").hidden = false;
@@ -269,7 +269,7 @@ async function loaded(result, token) {
     }
   }
   scene?.setData(data);
-  document.querySelector(data.car.length ? '[data-view="dual"]' : '[data-view="close"]').click();
+  document.querySelector(data.ugv.length ? '[data-view="dual"]' : '[data-view="close"]').click();
   const choices = data.maps.map(m => {
     const title = m.title.replace(m.id, mapNames[m.id] || m.id);
     const item = new Option((m.conflict ? "冲突 · " : "") + title, m.key);
@@ -282,8 +282,8 @@ async function loaded(result, token) {
   el("duration").textContent = clock(data.duration);
   seek.max = data.duration;
   el("play").disabled = !(data.duration > 0);
-  el("legend").querySelector(".air").hidden = !data.drone.length;
-  el("legend").querySelector(".ground").hidden = !data.car.length;
+  el("legend").querySelector(".air").hidden = !data.uav.length;
+  el("legend").querySelector(".ground").hidden = !data.ugv.length;
   el("legend").querySelector(".cable").hidden = !data.ends.length;
   el("legend").querySelector(".reference").hidden = !(data.goals.length || data.target.length);
   el("event-list").replaceChildren();
@@ -291,7 +291,7 @@ async function loaded(result, token) {
   drawEvents(true);
   ruler();
   // Open paused at the first complete pose, leaving the full bag lead-in seekable.
-  const first = Math.max(data.drone[0]?.[0] || 0, data.car[0]?.[0] || 0);
+  const first = Math.max(data.uav[0]?.[0] || 0, data.ugv[0]?.[0] || 0);
   paint(first < 1 ? first : ticks[0][0]);
   await chooseMap(data.mapKey);
 }

@@ -45,18 +45,18 @@ test('离线回放 3D · 分段、拖动、固定航点与动态目标、切包�
   const result = await page.evaluate(async () => {
     const scene = createReplayScene();
     const pos = (t, x, y, z, segment = 0) => [t, x, y, z, 0, 0, 0, 1, segment];
-    const drone = [pos(0,0,0,.55), pos(1,0,0,1.4), pos(2,1,0,1.4),
+    const uav = [pos(0,0,0,.55), pos(1,0,0,1.4), pos(2,1,0,1.4),
       pos(3,2,0,1.4,1), pos(4,2,1,1.4,1), pos(5,2,1,.5,1)];
-    const car = [pos(0,0,0,.2), pos(1,1,0,.2), pos(5,2,1,.2)];
+    const ugv = [pos(0,0,0,.2), pos(1,1,0,.2), pos(5,2,1,.2)];
     const target = [pos(0,0,0,1), pos(1,1,0,1), pos(4,2,1,1,1)];
     const data = {
-      frame: 'drone_map', drone, car, target, ends: [[1,1,0,.35,0,0,1.4,0]],
+      frame: 'uav_map', uav, ugv, target, ends: [[1,1,0,.35,0,0,1.4,0]],
       goals: [[0,1,1], [1,1,1], [1,1,2]],
       // A landing event in the segment gap has no trustworthy marker position.
       events: [{kind:'takeoff', t:.5}, {kind:'landing', t:2.5}, {kind:'phase', t:3}, {kind:'landing', t:5}],
     };
-    const options = {drone:true, car:true, events:true, goals:true, future:true, tether:true};
-    const frame = {t:1.5, drone:pos(1.5,.5,0,1.4), car:car[1], ends:data.ends[0], target:target[1]};
+    const options = {uav:true, ugv:true, events:true, goals:true, future:true, tether:true};
+    const frame = {t:1.5, uav:pos(1.5,.5,0,1.4), ugv:ugv[1], ends:data.ends[0], target:target[1]};
     const map = {id:'room', key:'room-1-1', bounds:[[-1,-1,-1],[3,2,3]], layers:{floor:new Float32Array([1,0,0])}};
     const next = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const line = name => world.getObjectByName(name);
@@ -72,11 +72,11 @@ test('离线回放 3D · 分段、拖动、固定航点与动态目标、切包�
     scene.setMap(map);
     scene.draw(frame, options);
     await next();
-    const flight = line('drone-trail').geometry;
+    const flight = line('uav-trail').geometry;
     const start = {
       labels: labels(), count: document.querySelector('#point-count').textContent,
-      past: flight.instanceCount, tip: line('drone-trail-tip').visible,
-      future: line('drone-trail-future').geometry.instanceCount,
+      past: flight.instanceCount, tip: line('uav-trail-tip').visible,
+      future: line('uav-trail-future').geometry.instanceCount,
       dashed: line('waypoint-route').material.dashed,
       target: line('target-trail').geometry.instanceCount,
     };
@@ -85,20 +85,20 @@ test('离线回放 3D · 分段、拖动、固定航点与动态目标、切包�
       await next();
       if (!camera.position.toArray().every(Number.isFinite)) throw Error('无效镜头位置');
     }
-    scene.draw({...frame, t:5, drone:drone[5], car:car[2], target:target[2]}, options);
+    scene.draw({...frame, t:5, uav:uav[5], ugv:ugv[2], target:target[2]}, options);
     await next();
-    const end = {same: flight === line('drone-trail').geometry, past: flight.instanceCount,
-      target: line('target-trail').geometry.instanceCount, future: line('drone-trail-future').visible};
-    scene.draw({t:2.5}, {...options, car:false, goals:false, future:false});
+    const end = {same: flight === line('uav-trail').geometry, past: flight.instanceCount,
+      target: line('target-trail').geometry.instanceCount, future: line('uav-trail-future').visible};
+    scene.draw({t:2.5}, {...options, ugv:false, goals:false, future:false});
     await next();
     const gap = {lines: shown(), past: flight.instanceCount};
     scene.draw({t:0}, {...options, events:false, goals:false, future:false});
     await next();
     const rewind = {lines: shown(), labels: labels()};
 
-    scene.setData({frame:'drone_odom', drone:[pos(0,12,1,10)]});
+    scene.setData({frame:'uav_odom', uav:[pos(0,12,1,10)]});
     scene.setMap(map);
-    scene.draw({t:0, drone:pos(0,12,1,10)}, options);
+    scene.draw({t:0, uav:pos(0,12,1,10)}, options);
     await next();
     const reset = {lines: shown(), labels: labels(), count: document.querySelector('#point-count').textContent};
     scene.setData(data);
@@ -109,11 +109,11 @@ test('离线回放 3D · 分段、拖动、固定航点与动态目标、切包�
 
   assert.deepEqual(errors, []);
   assert.deepEqual(result.start, {
-    labels:['air','car','goal','goal','goal','landing','takeoff','target','tether'],
+    labels:['air','ugv','goal','goal','goal','landing','takeoff','target','tether'],
     count:'地图 1 点', past:1, tip:true, future:4, dashed:true, target:1,
   });
   assert.deepEqual(result.end, {same:true, past:4, target:1, future:false});
-  assert.deepEqual(result.gap, {lines:['drone-trail'], past:2});
+  assert.deepEqual(result.gap, {lines:['uav-trail'], past:2});
   assert.deepEqual(result.rewind, {lines:[], labels:[]});
   assert.deepEqual(result.reset, {lines:[], labels:['air'], count:''});
   assert.equal(result.goalNodes, 3);

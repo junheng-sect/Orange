@@ -346,7 +346,7 @@ if [ "$NET_CHECK" -eq 1 ]; then
   else
     warn "Wi-Fi 未连接：核心照常运行，只是网页监控 / SSH 暂时连不上"
   fi
-  read -r LIDAR_IFACE_IP LIDAR_IP < <(python3 -m drone_mapping.lidar_config "$WS") || exit 1
+  read -r LIDAR_IFACE_IP LIDAR_IP < <(python3 -m uav_mapping.lidar_config "$WS") || exit 1
   if ! ip -4 addr show 2>/dev/null | grep -qw "$LIDAR_IFACE_IP"; then
     err "雷达网口未配置 $LIDAR_IFACE_IP（enP3p49s0 无载波：雷达没上电或网线没插）"
     err "排查：ip -4 -br addr show enP3p49s0  |  nmcli device status"
@@ -567,7 +567,7 @@ cat <<'TIP'
   * 卸桨后再解锁；解锁后 const_pos_mode 会变 False，属正常。
   * 解锁前后都看一眼 /mavros/estimator_status 的 pos_horiz_rel_status_flag 应为 True。
   * 电机转起来后留意 /mavros/local_position/pose 是否随振动抖动加剧。
-  * 一次测试内不要重启链路：drone_odom 原点绑定 FAST-LIO 首次初始化，重启会跳变。
+  * 一次测试内不要重启链路：uav_odom 原点绑定 FAST-LIO 首次初始化，重启会跳变。
 TIP
 echo
 echo "停止全部节点：按 Ctrl+C（录包节点会先把 bag 收尾写索引）"

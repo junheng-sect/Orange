@@ -5,27 +5,16 @@ localization:
   reloc_status_s: 1.5          # 重定位状态有效期
   future_s: 0.05               # 未来时间戳容差
 navigation:
-  clearance_lease_s: 0.25      # 净空有效期和制动预测
   fcu_timeout_s: 2.0           # 飞控心跳（达到即断流）
   spline_min_s: 0.02           # 最短样条
   spline_max_s: 300.0          # 最长样条
-  path_timeout_s: 90.0         # 随动行驶超时
 follow:
-  ground_speed_mps: 0.10       # test5 起飞前地面静止检查
-  initial_yaw_deg: 5.0         # test5 机车初始航向差
-  dispatch_settle_s: 0.20      # 发车前连续对准时长
-  xy_error_m: 0.20             # 水平跟随误差
-  yaw_error_deg: 15.0          # 机车相对航向
   pose_age_s: 0.35             # 车机遥测
   pose_twist_skew_s: 0.12      # 车姿与轮速时间戳配对
   head_skew_s: 0.22            # 最新源戳差
   head_skew_duration_s: 0.20   # 连续时间
-  check_period_s: 0.10         # 净空轮询
   handoff_timeout_s: 1.5       # 随动交接
-  departure_m: 0.02            # 发车起点
-  departure_deg: 2.0           # 发车航向
 takeoff:
-  stable_position_m: 0.10      # 高度误差
   min_height_m: 0.30           # 起飞高度下限
   max_height_m: 2.50           # 起飞高度上限
   delay_s: 3.0                 # 解锁后倒计时
@@ -38,26 +27,18 @@ landing:
   feedback_age_s: 1.0          # 着地状态接收时效
 roof_landing:
   alignment_xy_m: 0.05         # 降落许可
-  descent_xy_m: 0.08           # 已确认下降后的偏心
   alignment_yaw_deg: 5.0       # 重新对准
   alignment_speed_mps: 0.10    # 停稳速度
   alignment_duration_s: 1.0    # 连续停稳
-car:
-  feedback_gap_s: 0.50         # 反馈间隔
+ugv:
   stopped_s: 2.0               # 停稳
   yaw_deg: 45.0                # 直线路径
   corridor_pad_m: 0.15         # 纵向容差
   corridor_y_m: 0.25           # 横向误差
-  scan_timeout_s: 0.25         # 车端激光接收时效
-  stop_wait_s: 12.0            # 停车复核线程
-  arrival_distance_m: 0.18     # test5 停稳后核对到站位置与目标距离
-  rest_pose_m: 0.030          # 驻车复核的位置容差
-  rest_yaw_deg: 3.0           # 静止航向，与静止位置使用同一参考帧
   rest_speed_mps: 0.01        # 停车线速度
   rest_yaw_rate_radps: 0.05   # 停车角速度
   max_grid_resolution_m: 0.10 # 栅格分辨率
   scan_min_points: 100        # 激光有效点
-  activation_timeout_s: 3.0   # 其他导航任务状态有效期
   clearance_m: 0.10            # 车身额外净空
 winch:
   status_s: 0.50               # 监护状态
@@ -65,13 +46,9 @@ readiness:
   track_age_s: 0.65            # 网页解锁提示有效期
   connect_s: 15.0              # 飞控连接
   service_wait_s: 10.0         # 走廊检查服务等待时间
-  grid_warmup_s: 5.0           # 走廊净空预热
-  grid_response_s: 0.50        # 净空复核响应有效期
-  ground_motion_m: 0.05        # 静止位移
   startup_s: 60.0              # 就绪等待
 bridge:
   stale_s: 1.0                 # 车端定位反馈
-  pose_age_s: 0.5              # 修正后的车姿与车速
   probe_timeout_s: 0.5        # 车钟请求
   max_roundtrip_s: 0.04       # 有效往返
   refresh_s: 10.0             # 定时校准

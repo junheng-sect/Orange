@@ -16,7 +16,9 @@ from std_msgs.msg import Header, Bool, Empty, Float32, String
 from mavros_msgs.msg import State, ExtendedState
 from math_util import finite, rz, xyz, rotation, yaw, wrap, validate
 from p2_landing import return_target
-from roof_feed import FOLLOW
+from orange_gates import LIMITS
+
+FOLLOW = LIMITS['follow']
 
 
 def target(x, y, z, yaw_deg, frame):
@@ -126,7 +128,7 @@ class UAVClient:
         self.buf = tf2_ros.Buffer(debug=False)
         self.listener = tf2_ros.TransformListener(self.buf)
         self.state, self.last, self.ready = None, 0., False
-        self.fcu, self.ext, self.current, self.car = State(), ExtendedState(), None, None
+        self.fcu, self.ext, self.current, self.ugv = State(), ExtendedState(), None, None
         commands = dict(takeoff=Float32, goal=PoseStamped, land=Float32, stop=Empty,
                         align_goal=PoseStamped, align_land=Float32)
         if relative_follow:
@@ -135,7 +137,7 @@ class UAVClient:
             self.follow_sub = rospy.Subscriber('/uav/follow_status', FollowStatus,
                 lambda m: setattr(self, 'receipt', m), queue_size=1, tcp_nodelay=True)
         self.pub = {k: rospy.Publisher('/uav/'+k, typ, queue_size=1) for k, typ in commands.items()}
-        for topic, typ, attr in [('/uav/pose', PoseStamped, 'current'), ('/ugv/pose_map', PoseStamped, 'car'),
+        for topic, typ, attr in [('/uav/pose', PoseStamped, 'current'), ('/ugv/pose_map', PoseStamped, 'ugv'),
                                  ('/mavros/state', State, 'fcu'), ('/mavros/extended_state', ExtendedState, 'ext')]:
             rospy.Subscriber(topic, typ, lambda m, k=attr: setattr(self, k, m), queue_size=1)
         rospy.Subscriber('/uav/ready', Bool, lambda m: setattr(self, 'ready', m.data), queue_size=1)
@@ -186,8 +188,8 @@ class UAVClient:
 
     def measure_roof_offset(self):
         *p, a = self.pose('map')
-        *car, heading = self.pose('map', car=True)
-        return rz(-radians(heading)) @ np.subtract(p, car), a-heading
+        *ugv, heading = self.pose('map', ugv=True)
+        return rz(-radians(heading)) @ np.subtract(p, ugv), a-heading
 
     def transform(self, parent, child):
         tf = self.buf.lookup_transform(parent, child, rospy.Time()).transform
@@ -195,30 +197,30 @@ class UAVClient:
 
     def roof_goal(self, offset_xy, height, *, height_frame, yaw_mode, yaw_deg, yaw_frame):
         """同一套转换用于扫码排序终点、转场前回顶和随动首帧。"""
-        *car, angle = self.pose('map', car=True)
+        *ugv, angle = self.pose('map', ugv=True)
         dx, dy = finite(offset_xy)[:2]
-        point = np.array(car) + rz(radians(angle)) @ [dx, dy, 0.]
-        if height_frame == 'car_base':
+        point = np.array(ugv) + rz(radians(angle)) @ [dx, dy, 0.]
+        if height_frame == 'ugv_base':
             point[2] += height
-        elif height_frame == 'drone_map':
-            r, t = self.transform('drone_map', 'map')
+        elif height_frame == 'uav_map':
+            r, t = self.transform('uav_map', 'map')
             if not r[2, 2] > 0:
                 raise ValueError('地图竖直方向不一致')
             point[2] += (height - (r @ point + t)[2]) / r[2, 2]
         else:
             raise ValueError('未知随动高度坐标系')
-        if yaw_mode == 'car_relative':
+        if yaw_mode == 'ugv_relative':
             heading = angle+yaw_deg
-        elif yaw_mode == 'map_fixed' and yaw_frame in ('map', 'drone_map'):
+        elif yaw_mode == 'map_fixed' and yaw_frame in ('map', 'uav_map'):
             heading = yaw_deg
             if yaw_frame != 'map':
                 heading = degrees(yaw(self.transform('map', yaw_frame)[0] @ rz(radians(yaw_deg))))
         else:
             raise ValueError('未知随动航向策略或坐标系')
-        return (*finite(point), degrees(wrap(radians(heading)))), point[2]-car[2]
+        return (*finite(point), degrees(wrap(radians(heading)))), point[2]-ugv[2]
 
-    def follow_car(self, offset_xy, height, *, height_frame='car_base',
-                   yaw_mode='car_relative', yaw_deg=0., yaw_frame='map'):
+    def follow_ugv(self, offset_xy, height, *, height_frame='ugv_base',
+                   yaw_mode='ugv_relative', yaw_deg=0., yaw_frame='map'):
         from uav_msgs.msg import FollowCommand
         if not self.relative:
             raise RuntimeError('客户端未开启相对随动')
@@ -226,25 +228,25 @@ class UAVClient:
         point, dz = self.roof_goal(offset_xy, height, height_frame=height_frame,
                                    yaw_mode=yaw_mode, yaw_deg=yaw_deg, yaw_frame=yaw_frame)
         msg = FollowCommand()
-        msg.header.frame_id = 'car_base'
+        msg.header.frame_id = 'ugv_base'
         msg.offset.x, msg.offset.y, msg.offset.z = finite([*offset_xy[:2], dz])
         fixed = yaw_mode == 'map_fixed'
-        msg.yaw_mode = msg.YAW_MAP_FIXED if fixed else msg.YAW_CAR_RELATIVE
+        msg.yaw_mode = msg.YAW_MAP_FIXED if fixed else msg.YAW_UGV_RELATIVE
         msg.yaw_rad = radians(point[3] if fixed else yaw_deg)
         if not np.isfinite(msg.yaw_rad):
             raise ValueError('随动航向非有限')
         return FollowSession(self, msg)
 
-    def return_to_roof(self, offset, yaw_offset_deg, height, *, height_frame='drone_map', precision=True):
-        car = self.pose('map', car=True)
-        if height_frame == 'car_base':
-            height += car[2]
+    def return_to_roof(self, offset, yaw_offset_deg, height, *, height_frame='uav_map', precision=True):
+        ugv = self.pose('map', ugv=True)
+        if height_frame == 'ugv_base':
+            height += ugv[2]
             height_frame = 'map'
-        if height_frame not in ('map', 'drone_map'):
+        if height_frame not in ('map', 'uav_map'):
             raise ValueError('未知返顶高度坐标系')
-        goal = return_target(car, offset, yaw_offset_deg, self.transform('drone_odom', 'map'),
-                             self.transform(height_frame, 'drone_odom'), height)
-        self.goto(*goal, frame='drone_odom', precision=precision)
+        goal = return_target(ugv, offset, yaw_offset_deg, self.transform('uav_odom', 'map'),
+                             self.transform(height_frame, 'uav_odom'), height)
+        self.goto(*goal, frame='uav_odom', precision=precision)
         return goal
 
     def wait_ready(self):
@@ -270,8 +272,8 @@ class UAVClient:
             time.sleep(.02)
         raise InterruptedError()
 
-    def pose(self, frame='drone_map', car=False):
-        m = self.car if car else self.current
+    def pose(self, frame='uav_map', ugv=False):
+        m = self.ugv if ugv else self.current
         if m is None or not -self.c.future_tolerance_s <= rospy.get_time()-m.header.stamp.to_sec() <= self.c.odom_timeout_s:
             raise RuntimeError('车机位姿缺失或过期')
         if m.header.frame_id != frame:
@@ -280,15 +282,15 @@ class UAVClient:
 
     def takeoff(self, h):
         self.guard('IDLE')
-        z = self.pose('drone_odom')[2]
+        z = self.pose('uav_odom')[2]
         self.feedback('TAKEOFF', '起飞')
         self.pub['takeoff'].publish(h)
         self.wait(lambda: self.state == 'MOVING', 2)
         self.wait(lambda: self.state == 'HOVER', 20, 'MOVING')
-        if abs(self.pose('drone_odom')[2]-z-h) > self.c.arrival_m:
+        if abs(self.pose('uav_odom')[2]-z-h) > self.c.arrival_m:
             raise RuntimeError('起飞未到目标高度')
 
-    def goto(self, x, y, z, yaw_deg, frame='drone_map', *, precision=False):
+    def goto(self, x, y, z, yaw_deg, frame='uav_map', *, precision=False):
         self.guard('HOVER')
         self.feedback('ROUTE', '飞往目标点')
         self.pub['align_goal' if precision else 'goal'].publish(target(x, y, z, yaw_deg, frame))

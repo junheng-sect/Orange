@@ -30,12 +30,12 @@ def message(t, frame='map', **fields):
 
 def feed(f, t, x=0., heading=0., speed=.15, omega=.2):
     f.receive(message(t, pose=NS(position=vector(x, 0., .2),
-              orientation=[0., 0., math.sin(heading/2), math.cos(heading/2)])), '/car/pose', t)
-    f.receive(message(t, child_frame_id='map', twist=NS(twist=NS(
-              linear=vector(speed), angular=vector(z=omega)))), '/car/odom', t)
+              orientation=[0., 0., math.sin(heading/2), math.cos(heading/2)])), '/ugv/pose_map', t)
+    f.receive(message(t, twist=NS(
+              linear=vector(speed), angular=vector(z=omega))), '/ugv/twist_map', t)
 
 
-def command(t=10., lease='a', yaw=0., mode=0, frame='car_base', dx=.1, dz=.8):
+def command(t=10., lease='a', yaw=0., mode=0, frame='ugv_base', dx=.1, dz=.8):
     return message(t, frame, lease_id=lease, yaw_mode=mode, yaw_rad=yaw, offset=vector(dx, 0., dz))
 
 
@@ -51,7 +51,7 @@ class RelativeTest(unittest.TestCase):
     def test_pair_without_static_offset(self):
         f = self.n.rel_feed
         self.assertTrue(f.ready(10.))
-        self.assertIsNone(f.offset)
+        self.assertIsNone(f.position)
         self.assertFalse(f.ready(10.36))
         f.wheels.clear()
         self.assertFalse(f.ready(10.))
@@ -68,7 +68,7 @@ class RelativeTest(unittest.TestCase):
                 for obj in (f, old):
                     feed(obj, t, i*.003, i*.02, .15 if i < 30 else 0.)
             a = f.sample_relative(t, .02, [.1,0.,.8], transform)
-            np.testing.assert_allclose(a[:2], old.sample(t, .02))
+            np.testing.assert_allclose(a[:2], old._sample(.02, *old.predict(t, old.offset)[:3], *old.frame)[:2])
             self.assertAlmostEqual(a[2][2], 1.)
         self.assertIsNone(f.sample_relative(12., .02, [.1,0.,.8], transform))
 
@@ -181,8 +181,8 @@ class ClientGeometryTest(unittest.TestCase):
         self.uav = UAVClient.__new__(UAVClient)
         self.uav.relative = True
         self.uav.wait_follow_ready = Mock()
-        self.uav.pose = Mock(side_effect=lambda frame, car=False:
-                             (1., 2., .2, 90.) if car else (1.04, 2.06, .5, 100.))
+        self.uav.pose = Mock(side_effect=lambda frame, ugv=False:
+                             (1., 2., .2, 90.) if ugv else (1.04, 2.06, .5, 100.))
         self.uav.goto = Mock()
         self.ros = fake['rospy']
 
@@ -193,13 +193,13 @@ class ClientGeometryTest(unittest.TestCase):
         binding, angle = u.measure_roof_offset()
         np.testing.assert_allclose(binding, [.06,-.04,.3])
         self.assertAlmostEqual(angle, 10.)
-        session = u.follow_car(binding, 1.35, height_frame='drone_map',
-                               yaw_mode='map_fixed', yaw_frame='drone_map', yaw_deg=-89.5)
+        session = u.follow_ugv(binding, 1.35, height_frame='uav_map',
+                               yaw_mode='map_fixed', yaw_frame='uav_map', yaw_deg=-89.5)
         self.assertEqual(session.msg.yaw_mode, session.msg.YAW_MAP_FIXED)
         self.assertAlmostEqual(session.msg.yaw_rad, math.radians(.5))
         self.assertAlmostEqual(session.msg.offset.z, 1.45)
-        session = u.follow_car(binding, .7, yaw_deg=angle)
-        self.assertEqual(session.msg.yaw_mode, session.msg.YAW_CAR_RELATIVE)
+        session = u.follow_ugv(binding, .7, yaw_deg=angle)
+        self.assertEqual(session.msg.yaw_mode, session.msg.YAW_UGV_RELATIVE)
         self.assertAlmostEqual(session.msg.yaw_rad, math.radians(10.))
         self.assertAlmostEqual(session.msg.offset.z, .7)
 
@@ -210,7 +210,7 @@ class ClientGeometryTest(unittest.TestCase):
         u.pose.return_value = (1.,2.,.2,175.)
         u.transform = Mock(side_effect=[IDENTITY, (rz(math.pi),np.array([.2,.1,-.15]))])
         goal = u.return_to_roof(offset, angle, 1.35)
-        u.goto.assert_called_once_with(*goal,frame='drone_odom',precision=True)
+        u.goto.assert_called_once_with(*goal,frame='uav_odom',precision=True)
         self.assertAlmostEqual(goal[2],1.5)
         self.assertAlmostEqual(goal[3],-175.)
 

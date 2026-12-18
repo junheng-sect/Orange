@@ -80,7 +80,7 @@ class RecordingStatusTest(unittest.TestCase):
         fresh = self.check(active, rc_session=dict(self.session, active_bag_path=str(newer)),
                            rc_path='CLOSED ' + str(self.bag), rc_health=self.health)
         self.assertTrue(fresh['recording'])
-        self.assertEqual(fresh['droneBag'], newer.name)
+        self.assertEqual(fresh['uavBag'], newer.name)
         self.assertNotIn('quality', fresh)
 
     def test_live_quality_and_publisher_connection_distinct_from_writes(self):

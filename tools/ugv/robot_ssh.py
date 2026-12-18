@@ -8,11 +8,11 @@ import struct
 import time
 
 
-class CarBagError(RuntimeError):
+class UgvBagError(RuntimeError):
     pass
 
 
-def parse_car_endpoint(endpoint):
+def parse_ugv_endpoint(endpoint):
     raw = str(endpoint or '').strip()
     if raw.startswith('ws://'):
         raw = raw[5:]
@@ -20,17 +20,17 @@ def parse_car_endpoint(endpoint):
         raw = raw[6:]
     raw = raw.split('/', 1)[0]
     if not raw:
-        raise CarBagError('缺少小车 rosbridge 地址')
+        raise UgvBagError('缺少小车 rosbridge 地址')
     if ':' in raw:
         host, port_s = raw.rsplit(':', 1)
         try:
             port = int(port_s)
         except ValueError as exc:
-            raise CarBagError('小车 rosbridge 端口无效：%r' % raw) from exc
+            raise UgvBagError('小车 rosbridge 端口无效：%r' % raw) from exc
     else:
         host, port = raw, 9090
     if not host or not (1 <= port <= 65535):
-        raise CarBagError('小车 rosbridge 地址无效：%r' % raw)
+        raise UgvBagError('小车 rosbridge 地址无效：%r' % raw)
     return host, port
 
 
@@ -54,11 +54,11 @@ class _StdlibWebSocket:
         while b'\r\n\r\n' not in buf:
             chunk = self.sock.recv(4096)
             if not chunk:
-                raise CarBagError('rosbridge 握手中断')
+                raise UgvBagError('rosbridge 握手中断')
             buf += chunk
         header, self.buf = buf.split(b'\r\n\r\n', 1)
         if b'101' not in header.split(b'\r\n', 1)[0]:
-            raise CarBagError('rosbridge 握手失败')
+            raise UgvBagError('rosbridge 握手失败')
 
     def send(self, text):
         payload = text.encode('utf-8')
@@ -115,7 +115,7 @@ class RobotSshClient:
     """Short-lived rosbridge /robot_ssh RPC caller."""
 
     def __init__(self, endpoint, timeout=15.0):
-        self.host, self.port = parse_car_endpoint(endpoint)
+        self.host, self.port = parse_ugv_endpoint(endpoint)
         self.url = f'ws://{self.host}:{self.port}'
         self.timeout = float(timeout)
 
@@ -128,7 +128,7 @@ class RobotSshClient:
 
     def run(self, instruction, timeout=None):
         eff_timeout = self.timeout if timeout is None else float(timeout)
-        call_id = 'car-bag-' + secrets.token_hex(4)
+        call_id = 'ugv-bag-' + secrets.token_hex(4)
         ws = None
         try:
             ws = self._open(eff_timeout)
@@ -143,14 +143,14 @@ class RobotSshClient:
                 pkt = json.loads(ws.recv())
                 if pkt.get('op') == 'service_response' and pkt.get('id') == call_id:
                     if not pkt.get('result'):
-                        raise CarBagError('/robot_ssh 调用失败：%s' % (pkt.get('values'),))
+                        raise UgvBagError('/robot_ssh 调用失败：%s' % (pkt.get('values'),))
                     vals = pkt.get('values') or {}
                     return int(vals.get('status', -1)), str(vals.get('data', ''))
-            raise CarBagError('/robot_ssh 调用超时（%.1f s）' % eff_timeout)
-        except CarBagError:
+            raise UgvBagError('/robot_ssh 调用超时（%.1f s）' % eff_timeout)
+        except UgvBagError:
             raise
         except Exception as exc:
-            raise CarBagError('小车 /robot_ssh 通信异常：%s' % exc) from exc
+            raise UgvBagError('小车 /robot_ssh 通信异常：%s' % exc) from exc
         finally:
             if ws is not None:
                 try:

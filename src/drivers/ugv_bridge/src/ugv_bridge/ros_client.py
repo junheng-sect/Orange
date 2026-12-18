@@ -8,7 +8,7 @@ from orange_gates import LIMITS
 
 STALE = LIMITS['bridge']['stale_s']
 FRESH = LIMITS['localization']['odom_timeout_s']
-CAR = LIMITS['car']
+UGV = LIMITS['ugv']
 
 
 def xyyaw(msg):
@@ -58,8 +58,8 @@ class Arrival:
             self.since = None
         self.last = now
         if (state == 'ARRIVED' and (self.moving or self.at_home(pose))
-                and abs(twist.linear.x) <= CAR['rest_speed_mps']
-                and abs(twist.angular.z) <= CAR['rest_yaw_rate_radps']):
+                and abs(twist.linear.x) <= UGV['rest_speed_mps']
+                and abs(twist.angular.z) <= UGV['rest_yaw_rate_radps']):
             if self.since is None:
                 self.since = now
             self.done = now-self.since >= self.pnc['rest_hold_s']
@@ -169,7 +169,7 @@ class UGVRosClient:
         with self.cv:
             self.check_ready()
             msg = Path()
-            msg.header.stamp, msg.header.frame_id = rospy.Time.now(), 'car_map'
+            msg.header.stamp, msg.header.frame_id = rospy.Time.now(), 'ugv_map'
             for x, y, a in points:
                 if not all(map(math.isfinite, (x, y, a))):
                     raise ValueError('目标含非有限数值')

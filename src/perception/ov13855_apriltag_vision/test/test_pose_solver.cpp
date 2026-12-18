@@ -22,7 +22,7 @@ std::vector<cv::Point2f> projected(const cv::Vec3d& r, const cv::Vec3d& t, doubl
   return pixels;
 }
 }
-TEST(DirectSolvePnP, MatchesDroneVisionReferenceForRotatedAndNoisyCorners) {
+TEST(DirectSolvePnP, MatchesUavVisionReferenceForRotatedAndNoisyCorners) {
   for (const cv::Vec3d& r : {cv::Vec3d(3.0,.15,.1),cv::Vec3d(2.4,-.4,.6),cv::Vec3d(1.9,1.8,.2)}) {
     auto points=projected(r,cv::Vec3d(.01,-.02,.2));
     points[0]+=cv::Point2f(.2,-.1);points[2]+=cv::Point2f(-.15,.1);

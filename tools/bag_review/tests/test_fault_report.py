@@ -54,18 +54,18 @@ class FaultReportTests(unittest.TestCase):
     def test_clearance_uses_hit_time_not_parking_or_handover(self):
         hit = dict(source='grid', min_dist_m=.24, threshold_m=.56, wall=103.)
         # V3 used 0703 for a warning. V4 assigns the same code to an error.
-        event = dict(code='0703', level='WARN', source='M10', node='car_motion', phase='ROUTE',
+        event = dict(code='0703', level='WARN', source='M10', node='ugv_motion', phase='ROUTE',
                      message='E10 地图净空不足', confirmed=True, report=dict(hit=hit), wall=hit['wall'],
                      metrics=[dict(metric='clearance', actual=.24, limit=.56, unit='m',
                                    minimum=True, excess=.32)])
         flight = dict(error_policy_version=3, end='ABORTED', end_wall=115.,
-                      handover=dict(code='0703', reason='已停车', wall=110.), car_clearance_stop=event)
+                      handover=dict(code='0703', reason='已停车', wall=110.), ugv_clearance_stop=event)
         faults.attach(self.report, flight)
         self.assertEqual(self.report.fault_report['errors'], [])
         row, = self.report.fault_report['warnings']
         self.assertEqual(row['code'], '0703')
         self.assertEqual(row['t'], 3.)
-        self.assertEqual(row['node'], 'car_motion')
+        self.assertEqual(row['node'], 'ugv_motion')
         self.assertAlmostEqual(row['metrics'][0]['excess'], .32)
         self.assertEqual(row['first_message'], 'E10 地图净空不足')
 
@@ -122,11 +122,11 @@ class FaultReportTests(unittest.TestCase):
     def test_old_evidence_requires_trip_limit_and_final_drift(self):
         summary = dict(version=1, errors=[dict(code='E10'), dict(code='E11')], warnings=[], info_events=[])
         flight = dict(fault_summary=summary, landing_attempts=[dict(result='drift', error_m=.091)],
-                      car_clearance_stop=dict(report=dict(hit=dict(wall=105., min_dist_m=.31, threshold_m=.5))))
+                      ugv_clearance_stop=dict(report=dict(hit=dict(wall=105., min_dist_m=.31, threshold_m=.5))))
         faults.attach(self.report, flight)
-        car, roof = self.report.fault_report['errors']
-        self.assertEqual(car['t'], 5.)
-        self.assertAlmostEqual(car['metrics'][0]['excess'], .19)
+        ugv, roof = self.report.fault_report['errors']
+        self.assertEqual(ugv['t'], 5.)
+        self.assertAlmostEqual(ugv['metrics'][0]['excess'], .19)
         self.assertNotIn('metrics', roof)
         flight['thresholds'] = dict(values=dict(roof_landing=dict(descent_xy_m=.06)))
         faults.attach(self.report, flight)
@@ -154,8 +154,8 @@ class FaultReportTests(unittest.TestCase):
                           plan_map=[[0, 0], [1, 0]], stop_yaw_error_deg=2.))
         for axis in 'xyz':
             self.report.add('nav.'+axis, [0, 1, 2], [0., .12 if axis == 'x' else 0., 2.], axis)
-        tether.analyze(self.report, {}, {}, f, {}, {}, ('mission', 'car'))
-        self.assertAlmostEqual(self.report.series['car.plan_distance'][1][0], 20.)
+        tether.analyze(self.report, {}, {}, f, {}, {}, ('mission', 'ugv'))
+        self.assertAlmostEqual(self.report.series['ugv.plan_distance'][1][0], 20.)
         self.assertAlmostEqual(self.report.series['carry_xy_m'][1][0], 10.)
         self.assertEqual([x['value'] for x in self.report.metrics if '样本占比' in x['label']], [50.])
         self.assertFalse(any(e['level'] == 'warn' for e in self.report.events))

@@ -241,7 +241,7 @@ TEST(BarcodeReaderCameraNode, RetriesNewFramesUntilDecoded) {
   const ros::Time called = ros::Time::now();
   std::thread sharpen([&]() {
     ros::Duration(0.6).sleep();
-    publisher.blurred = false;  // the drone steadied: later frames are sharp
+    publisher.blurred = false;  // the uav steadied: later frames are sharp
   });
   const bool called_ok = ros::service::call("/barcode_reader_camera/decode", srv);
   sharpen.join();

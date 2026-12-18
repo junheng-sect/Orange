@@ -9,7 +9,7 @@ import shutil
 
 import numpy as np
 
-from drone_mapping import mapio
+from uav_mapping import mapio
 
 
 def digest(path):
@@ -30,7 +30,7 @@ def main():
     crop.add_argument("--height-only", action="store_true",
                       help="keep all points in the height band, without XY clipping or downsampling")
     crop.add_argument("--xy-polygon", type=Path,
-                      help="clip to a convex polygon in drone_map XY, preserving point density")
+                      help="clip to a convex polygon in uav_map XY, preserving point density")
     parser.add_argument("--grid-memory-mib", type=int, default=512)
     args = parser.parse_args()
     source, output, reloc = (p.resolve() for p in (args.source, args.output, args.reloc_config))
@@ -85,11 +85,11 @@ def main():
     if not args.height_only and polygon is None:
         meta["voxel_m"] = 0.10
     meta.update(points_world=len(xyz), extent_world=dict(min=lo, max=hi),
-                shared_outdoor_crop=dict(source=origin, frame_id="drone_map",
+                shared_outdoor_crop=dict(source=origin, frame_id="uav_map",
                                          requested_min=requested_min, requested_max=requested_max,
                                          xy_polygon_m=polygon.tolist() if polygon is not None else None))
     (output / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n")
-    report = dict(source=origin, map_dir=str(output), map_frame="drone_map",
+    report = dict(source=origin, map_dir=str(output), map_frame="uav_map",
                   requested_min=requested_min, requested_max=requested_max, points=len(xyz),
                   xy_polygon_m=polygon.tolist() if polygon is not None else None,
                   points_before_downsample=int(selected.sum()), bounds=meta["extent_world"],

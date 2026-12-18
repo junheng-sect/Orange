@@ -62,8 +62,8 @@ export function paintRecorderModule(head, module, online) {
   head.id = "recorder-module";
   const q = module.ros?.recordingQuality;
   const item = {
-    quality: q, recording: module.ros?.state === "REC", expectCarBag: module.meta?.car_bag,
-    detail: q?.detail || module.detail, state: q?.state, droneBag: q?.path?.split("/").pop(),
+    quality: q, recording: module.ros?.state === "REC", expectUgvBag: module.meta?.ugv_bag,
+    detail: q?.detail || module.detail, state: q?.state, uavBag: q?.path?.split("/").pop(),
   };
   paintRecording(head, recordingView(item, online), q?.directory);
 }
@@ -121,8 +121,8 @@ export function paintRecording(card, item, tripId) {
   const audit = !q.live && ["ok", "warn", "bad"].includes(q.audit);
   const stage = phases[q.audit] || (info.recording ? "正在录包" : info.sealed ? "机包已封" : "状态待确认");
   const fields = node("div", null, "rec-facts");
-  const pair = info.expectCarBag == null && !info.carBag ? "—"
-    : !info.expectCarBag && !info.carBag ? "仅机包"
+  const pair = info.expectUgvBag == null && !info.ugvBag ? "—"
+    : !info.expectUgvBag && !info.ugvBag ? "仅机包"
     : info.paired && info.sha256Ok ? "M65 已配对" : "M65 未确认";
   for (const [k, v] of [["录包状态", stage], ["持续时间", Number.isFinite(q.duration_s) ? number(q.duration_s) + " s" : "—"],
                          ["文件大小", size(q.size_bytes ?? info.sizeBytes)], ["磁盘可用", size(q.free_bytes)],
@@ -131,7 +131,7 @@ export function paintRecording(card, item, tripId) {
     field.append(node("span", k), node("strong", v));
     fields.append(field);
   }
-  const file = node("p", info.droneBag || "等待本趟机包", "rec-name");
+  const file = node("p", info.uavBag || "等待本趟机包", "rec-name");
   const note = node("p", info.detail || "等待本趟录包会话", "rec-note");
   note.dataset.health = info.state;
   view.summary.replaceChildren(file, fields, note);

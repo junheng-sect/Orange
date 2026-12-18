@@ -3,7 +3,7 @@
        地面单独测试用 bringup.launch。可选值见下面的 doc。 -->
   <arg name="pose_topic" default="/front_marker/pose" />
   <arg name="layout" default="qr_top_tag_bottom"
-       doc="标签版式（config/layouts/ 下的文件名）：qr_top_tag_bottom（QR 标签，默认）/ dm_top_tag_bottom（DataMatrix 标签）/ drone_vision_default（原版，tag 12 mm）" />
+       doc="标签版式（config/layouts/ 下的文件名）：qr_top_tag_bottom（QR 标签，默认）/ dm_top_tag_bottom（DataMatrix 标签）/ uav_vision_default（原版，tag 12 mm）" />
   <arg name="save_frames" default="off"
        doc="存图：off（不存，默认）/ failed（只存失败）/ all（都存）；每次读码一个目录，放在本次启动的文件夹里，含原图、重试帧、位姿、策略日志" />
   <arg name="save_dir" default="~/test_data/barcode"

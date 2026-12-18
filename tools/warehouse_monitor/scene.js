@@ -17,7 +17,7 @@ export function createScene({onCamera, onTelemetry, onMap}) {
   const panels = [...root.querySelectorAll("[data-panel]")];
   const colors = {trail: "#4fdfec", plan: "#ffd182"};
   const pos = new Vector3(), orient = new Quaternion();
-  let active = false, rig, car, config, frame, refreshTimer;
+  let active = false, rig, ugv, config, frame, refreshTimer;
   let panel = "monitor", targetMarker;
   let boardOnly = document.documentElement.dataset.mode === "board";
   let catalog, requestedMap = new URLSearchParams(location.search).get("map");
@@ -53,9 +53,9 @@ export function createScene({onCamera, onTelemetry, onMap}) {
   const inspection = createInspection({
     rig, viewport: byId("viewport"), redraw, setView, focusRoute,
     currentPose() {
-      const drone = focus.drone;
-      return visible() && drone && performance.now() - lastResponse < 1500
-        ? {position: [drone.x, drone.y, drone.z], yaw: drone.yawDeg} : null;
+      const uav = focus.uav;
+      return visible() && uav && performance.now() - lastResponse < 1500
+        ? {position: [uav.x, uav.y, uav.z], yaw: uav.yawDeg} : null;
     },
   });
 
@@ -80,7 +80,7 @@ export function createScene({onCamera, onTelemetry, onMap}) {
     view = mode;
     views.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.view === mode)));
     if (!rig) return;
-    const {camera, controls, drone} = rig;
+    const {camera, controls, uav} = rig;
     const room = mixedMapRooms[loadedMap?.id]?.bounds ?? loadedMap?.focusBounds;
     const bounds = (roomOnly || layers.indoorOnly()) && room ? room : loadedMap?.bounds;
     const target = bounds ? new Vector3(...bounds[0]).lerp(new Vector3(...bounds[1]), .5) : new Vector3();
@@ -89,7 +89,7 @@ export function createScene({onCamera, onTelemetry, onMap}) {
     const scale = Math.max(1, 1.15 / Math.max(.42, camera.aspect));
     const focusPose = !fitMap && pose && visible();
     let offset;
-    if (mode === "dual" && (focus.drone || focus.vehicle)) {
+    if (mode === "dual" && (focus.uav || focus.vehicle)) {
       const {center, minimum} = dualFrame();
       target.copy(center);
       offset = new Vector3(.78, .95, .72).multiplyScalar(Math.max(2.3, minimum) * scale);
@@ -119,7 +119,7 @@ export function createScene({onCamera, onTelemetry, onMap}) {
     controls.maxDistance = Math.max(360, offset.length() * 6);
     camera.far = Math.max(800, controls.maxDistance * 2);
     camera.updateProjectionMatrix();
-    drone.scale.setScalar(mode === "room" ? Math.max(1.35, width / 6) : 1);
+    uav.scale.setScalar(mode === "room" ? Math.max(1.35, width / 6) : 1);
     camera.position.copy(target).add(offset);
     controls.target.copy(target);
     controls.update();
@@ -127,16 +127,16 @@ export function createScene({onCamera, onTelemetry, onMap}) {
   }
 
   function dualFrame() {
-    const poses = [focus.drone, focus.vehicle].filter(Boolean).map(p => new Vector3(p.x, p.y, p.z));
+    const poses = [focus.uav, focus.vehicle].filter(Boolean).map(p => new Vector3(p.x, p.y, p.z));
     const minimum = poses.length === 2 ? 1.7 * poses[0].distanceTo(poses[1]) : 0;
     const center = poses.length === 2 ? poses[0].lerp(poses[1], .5) : poses[0];
     return {center, minimum};
   }
 
   function follow(next) {
-    const fresh = (!focus.drone && next.drone) || (view === "dual" && !focus.vehicle && next.vehicle);
+    const fresh = (!focus.uav && next.uav) || (view === "dual" && !focus.vehicle && next.vehicle);
     focus = next;
-    if (!rig || !(view === "dual" ? focus.drone || focus.vehicle : view === "close" && focus.drone)) return;
+    if (!rig || !(view === "dual" ? focus.uav || focus.vehicle : view === "close" && focus.uav)) return;
     if (fresh) return setView(view);
     const {camera, controls} = rig;
     const {center, minimum} = view === "dual" ? dualFrame() : {center: pos, minimum: 0};
@@ -196,8 +196,8 @@ export function createScene({onCamera, onTelemetry, onMap}) {
       rig.cloud.geometry = geometry;
     }
     if (pose) {
-      rig.drone.position.copy(pos);
-      rig.drone.quaternion.copy(orient);
+      rig.uav.position.copy(pos);
+      rig.uav.quaternion.copy(orient);
     }
   }
 
@@ -320,12 +320,12 @@ export function createScene({onCamera, onTelemetry, onMap}) {
       }
       targetMarker.visible = dynamic && !!result?.target;
       if (targetMarker.visible) targetMarker.position.fromArray(result.target.xyz);
-      rig.drone.visible = dynamic && !!pose;
+      rig.uav.visible = dynamic && !!pose;
       rig.trail.visible = dynamic && trail.length > 1;
       rig.plan.visible = dynamic && plan.length >= 6;
       rig.cloud.visible = dynamic && cloud.length > 0;
     }
-    follow(tether(loadedMap, result, car, config));
+    follow(tether(loadedMap, result, ugv, config));
     inspection.poseChanged();
     byId("map-id").textContent = result?.mapId ?? "—";
     byId("map-identity").textContent = wantedMap || "—";
@@ -349,10 +349,10 @@ export function createScene({onCamera, onTelemetry, onMap}) {
     notice.hidden = !notice.textContent;
     const showPose = dynamic && pose;
     byId("phase").textContent = !showPose ? (result?.localPosition ?
-      "FAST-LIO · drone_odom · " + result.localPosition.map(v=>v.toFixed(2)).join(" / ") + " m" : "等待地图与定位对齐")
+      "FAST-LIO · uav_odom · " + result.localPosition.map(v=>v.toFixed(2)).join(" / ") + " m" : "等待地图与定位对齐")
       : result.poseSource === "uav" ? "/uav/odom · " + (result.uav?.state || "等待") +
         (result.target ? (result.target.follow ? " · 随动目标" : " · 固定目标") : "")
-      : result.poseSource === "navigation" ? "/drone_nav/odom"
+      : result.poseSource === "navigation" ? "/uav_nav/odom"
           : "/fastlio/odom_world";
     const drift = dynamic && result?.dllComparison;
     byId("dll-comparison").hidden = !drift;
@@ -392,7 +392,7 @@ export function createScene({onCamera, onTelemetry, onMap}) {
         online = false;
         onTelemetry?.(null);
         paintStatus();
-      } else if (!online && car?.online) paintStatus();
+      } else if (!online && ugv?.online) paintStatus();
     }, 250);
     clearTimeout(telemetryTimer);
     void poll();
@@ -482,9 +482,9 @@ export function createScene({onCamera, onTelemetry, onMap}) {
         pause();
       }
     },
-    setCar(value) {
-      car = value;
-      if (!car?.online) paintStatus();
+    setUgv(value) {
+      ugv = value;
+      if (!ugv?.online) paintStatus();
     },
     setConfig(value) { config = value; paintStatus(); },
     setTask: routes.setTask,

@@ -63,7 +63,7 @@ class HealthChecks(unittest.TestCase):
         config = dict(selection='sections')
         selected = self.snapshot(4, prefix='tether_test5')
         self.assertEqual(selected['record_sections'], ['lambda'])
-        self.assertFalse(any(r['topic'] in (health.TARGET, '/car/pose') for r in selected['topics']))
+        self.assertFalse(any(r['topic'] in (health.TARGET, '/ugv/pose_map') for r in selected['topics']))
         with patch.object(health, 'AuditJob') as job:
             self.h.begin('/recordings/first.bag', 'tether_test5', config)
             first = job.call_args.args[2]

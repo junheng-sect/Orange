@@ -95,7 +95,7 @@ class BoardConnectionTests(unittest.TestCase):
             port, cache, upstream, telemetry, dispatch, camera, scans, tether = serve.call_args.args
             self.assertEqual((port, upstream), (8765, 'http://127.0.0.1:8766'))
             self.assertEqual(telemetry.board_port, board_port)
-            self.assertIsNone(config.call_args.kwargs['car_web_port'])
+            self.assertIsNone(config.call_args.kwargs['ugv_web_port'])
             self.assertEqual(config.call_args.kwargs['board_host'], telemetry.host)
             self.assertTrue(all((dispatch, camera, scans, tether, serve.call_args.kwargs['stack'])))
             proc.assert_not_called()

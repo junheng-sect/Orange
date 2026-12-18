@@ -64,7 +64,7 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   await new Promise(resolve => temp.close(resolve));
   const base = 'http://127.0.0.1:' + port;
   const env = {...process.env, HOME:cache, TMPDIR:cache};
-  const child = spawn('python3', ['-B', path.join(__dirname, 'desktop.py'), '--offline', '--port', String(port), '--cache', cache, '--car-ws', 'ws://127.0.0.1:19090', '--winch-host', '127.0.0.1', '--winch-port', String(winchPort)], {
+  const child = spawn('python3', ['-B', path.join(__dirname, 'desktop.py'), '--offline', '--port', String(port), '--cache', cache, '--ugv-ws', 'ws://127.0.0.1:19090', '--winch-host', '127.0.0.1', '--winch-port', String(winchPort)], {
     stdio: ['ignore', 'pipe', 'pipe'],env
   });
   t.after(async () => {
@@ -95,7 +95,7 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   let boardPoints = null;
   let bridge = null,
     automatic = false,
-    carMap = 88,
+    ugvMap = 88,
     activeMap = indoor,
     valid = true,
     floor,
@@ -118,7 +118,7 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
     topic,
     msg
   }));
-  const carPose = () => {
+  const ugvPose = () => {
     publish('/ugv/state', {data:'IDLE'});
     publish('/ugv/pose', {header:{frame_id:'map'},pose});
   };
@@ -129,7 +129,7 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
       if (m.op === 'publish' || m.op === 'call_service') commands.push(m);
       if (m.op === 'subscribe') {
         floor = {
-          mapId: carMap,
+          mapId: ugvMap,
           floorId: 12,
           mapName: '测试车图'
         };
@@ -203,11 +203,11 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
       plan,
       cloudId: 1,
       cloud: plan,
-      carBridge: bridge,
+      ugvBridge: bridge,
       tetherEndpoints: boardPoints,
       winch: automatic ? {
-        anchorMode: boardPoints ? 'car' : 'fixed',
-        frame: boardPoints ? 'map' : 'drone_odom',
+        anchorMode: boardPoints ? 'ugv' : 'fixed',
+        frame: boardPoints ? 'map' : 'uav_odom',
         distanceM: boardPoints ? .27 : null,
         inputValid: true,
         mode: 'LOW',
@@ -224,7 +224,7 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
       events: []
     }
   }));
-  await page.route('**/drone-status', r => r.fulfill({
+  await page.route('**/uav-status', r => r.fulfill({
     status: 503,
     body: ''
   }));
@@ -232,7 +232,7 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   page.on('request', req => {
     if (new URL(req.url()).pathname === '/viewer-map') loads.push(req.url());
   });
-  await page.route('**/api/stack', r=>r.fulfill({json:{online:true, profiles:{car:'车载系留'},readyProfiles:[],state:'stopped'}}));
+  await page.route('**/api/stack', r=>r.fulfill({json:{online:true, profiles:{ugv:'车载系留'},readyProfiles:[],state:'stopped'}}));
   await page.route('**/task', r=>r.fulfill({json:{online:true,board:{}}}));
   await page.goto(base + '/tether');
   assert.equal(new URL(page.url()).pathname, '/');
@@ -252,10 +252,10 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   dllComparison = null;
   await page.waitForSelector('#dll-comparison', {state:'hidden'});
   const ticks = setInterval(() => {
-    if (ws) carPose();
+    if (ws) ugvPose();
   }, 160);
   t.after(() => clearInterval(ticks));
-  await page.waitForFunction(() => document.querySelector('#car-native').textContent.includes('1.00'));
+  await page.waitForFunction(() => document.querySelector('#ugv-native').textContent.includes('1.00'));
   assert.equal(await page.textContent('#cx'), '—');
   assert.match(await page.textContent('#notice'), /未标定/);
   assert.equal(await page.locator('#scene-view #viewport canvas').count(), 1);
@@ -272,7 +272,7 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   assert.equal(await page.isDisabled('#winch-send'),true);
   assert.deepEqual(frames,[]);
   await page.click('#winch-close');
-  await page.click('#tabs [href="/car"]');
+  await page.click('#tabs [href="/ugv"]');
   await page.click('#b-nav');
   await page.click('#point-list button');
   assert.match(await page.textContent('#cf-info'), /1.00 m/);
@@ -282,13 +282,13 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   await page.click('#cf-go');
   await page.click('#tabs [href="/"]');
   assert.equal(commands.filter(m => m.topic === '/navi_stop').length, 0);
-  await page.click('#car-stop');
+  await page.click('#ugv-stop');
   await new Promise(resolve => setTimeout(resolve, 260));
   assert.equal(commands.filter(m => m.topic === '/navi_stop' && m.msg.data === 5).length, 3);
   assert.ok(commands.some(m=>m.topic==='/ugv/stop'));
   assert.deepEqual(commands.find(m=>m.topic==='/ugv/path').msg.poses.map(p=>p.pose.position.x),[1,2]);
   assert.ok(!commands.some(m=>m.service==='/navi_targegoalplan'));
-  await page.click('#tabs [href="/car"]');
+  await page.click('#tabs [href="/ugv"]');
   await page.click('#b-joy');
   const stick = await page.locator('#joy').boundingBox();
   await page.mouse.move(stick.x + stick.width / 2, stick.y + 10);
@@ -307,7 +307,7 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
     const bounds = await page.evaluate(() => {
       const rect = id => document.getElementById(id).getBoundingClientRect().toJSON();
       return { pageWidth: document.documentElement.scrollWidth, pageHeight: document.documentElement.scrollHeight,
-        map: rect('viewport'), pose: rect('pose-panel'), stop: rect('car-stop') };
+        map: rect('viewport'), pose: rect('pose-panel'), stop: rect('ugv-stop') };
     });
     const message = JSON.stringify({width, height, bounds});
     assert.ok(bounds.pageWidth <= width && bounds.pageHeight <= height + 1, message);
@@ -326,17 +326,17 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
     status: {
       valid: true,
       map_ok: true,
-      drone_map_ok: true,
-      drone_map: indoor,
+      uav_map_ok: true,
+      uav_map: indoor,
       map_id: 88
     },
-    mapFromDroneMap: {
+    mapFromUavMap: {
       x: 0,
       y: 0,
       z: 0,
       yawDeg: 0
     },
-    mapFromCarMap: {
+    mapFromUgvMap: {
       x: 4,
       y: 0,
       z: 0,
@@ -350,19 +350,19 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   await page.waitForFunction(() => document.querySelector('#dist').textContent === '0.27' && document.querySelector('#height').textContent === '0.27' && document.querySelector('#vr').textContent === '0.20');
   automatic = false;
   boardPoints = null;
-  bridge.status.drone_map = old;
+  bridge.status.uav_map = old;
   await page.waitForFunction(() => document.querySelector('#align-open').textContent.includes('本地校准'));
   await page.selectOption('#display-map', key(old));
   await page.waitForFunction(() => document.querySelector('#cx').textContent === '—' && document.querySelector('#dist').textContent === '—');
-  carMap = 1792549441088;
+  ugvMap = 1792549441088;
   publish('/current_floormap', {
     ...floor,
-    mapId: carMap
+    mapId: ugvMap
   });
   publish('/location_status', {
     data: 3
   });
-  carPose();
+  ugvPose();
   await page.waitForFunction(() => document.querySelector('#align-open').textContent.includes('离线标定'));
   assert.equal(await page.textContent('#dist'), '—');
   await page.selectOption('#display-map', key(indoor));
@@ -377,6 +377,6 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   await page.click('#restore');
   await page.waitForFunction(() => document.querySelector('#notice').textContent.includes('未标定'));
   assert.equal(await page.textContent('#dist'), '—');
-  for (const id of ['auto-state', 'auto-detail', 'deltas', 'car-frame']) assert.ok(await page.isHidden('#' + id));
+  for (const id of ['auto-state', 'auto-detail', 'deltas', 'ugv-frame']) assert.ok(await page.isHidden('#' + id));
   assert.deepEqual(errors, []);
 });

@@ -62,12 +62,12 @@ struct Controller {
         state="IDLE";
         return {};
     }
-    void start(Pose car, Path raw) {
+    void start(Pose ugv, Path raw) {
         if (raw.empty()) return;
         turning=raw.size()==1;
-        if (!turning && dist(car,raw.front())>cfg.goal_xy_tol) raw.insert(raw.begin(),car);
+        if (!turning && dist(ugv,raw.front())>cfg.goal_xy_tol) raw.insert(raw.begin(),ugv);
         // 转向时先检查车到目标的线段，转完再从实际位置生成跟踪路径。
-        prepare(turning ? Path{car,raw.back()} : resamplePath(raw,cfg.resample_ds));
+        prepare(turning ? Path{ugv,raw.back()} : resamplePath(raw,cfg.resample_ds));
         rest=-1;
         aligning=false;
         state="MOVING";
@@ -92,22 +92,22 @@ struct Controller {
         size_t i=std::upper_bound(arc.begin(),arc.end(),u)-arc.begin()-1;
         return mix(path[i],path[i+1],(u-arc[i])/(arc[i+1]-arc[i]));
     }
-    void advance(Pose car) {
+    void advance(Pose ugv) {
         // 只在当前弧长附近向前投影，闭环起点不能跳到终点。
-        double best=dist(car,at(s)), end=s+.22;
+        double best=dist(ugv,at(s)), end=s+.22;
         for (size_t i=edge; i+1<path.size() && arc[i]<end; ++i) {
-            double t=project(car,path[i],path[i+1]);
-            double u=arc[i]+t*(arc[i+1]-arc[i]), d=dist(car,mix(path[i],path[i+1],t));
+            double t=project(ugv,path[i],path[i+1]);
+            double u=arc[i]+t*(arc[i+1]-arc[i]), d=dist(ugv,mix(path[i],path[i+1],t));
             if (u>=s && d<best) { best=d; s=u; edge=i; }
         }
         while (edge+1<arc.size() && arc[edge+1]<=s) ++edge;
     }
-    bool obstacle(Pose car, const Path& hits) const {
+    bool obstacle(Pose ugv, const Path& hits) const {
         double radius=cfg.body_radius+cfg.obstacle_margin;
         double end=std::min(arc.back(),s+cfg.lookahead_obs_m);
         Pose first=at(s), last=at(end);
         for (Pose p : hits) {
-            if (dist(p,car)<=radius) return true;
+            if (dist(p,ugv)<=radius) return true;
             if (dist(p,first)>radius+(end-s)) continue;
             Pose a=first;
             for (size_t i=edge+1; i<path.size() && arc[i-1]<end; ++i) {
@@ -123,10 +123,10 @@ struct Controller {
         double rate=std::max(cfg.min_turn_w,1.6*std::abs(yaw));
         return {0,std::copysign(std::min(cfg.max_w,rate),yaw)};
     }
-    Twist step(Pose car, Twist measured, double odom_time, const Path& hits, double scan_time) {
+    Twist step(Pose ugv, Twist measured, double odom_time, const Path& hits, double scan_time) {
         if (state!="MOVING") return {};
-        advance(car);
-        if (obstacle(car,hits)) { blocked=true; clear=-1; }
+        advance(ugv);
+        if (obstacle(ugv,hits)) { blocked=true; clear=-1; }
         else if (blocked) {
             if (clear<0) clear=scan_time;
             blocked=scan_time-clear<cfg.obstacle_hold_s;
@@ -134,7 +134,7 @@ struct Controller {
         if (blocked) { previous=0; rest=-1; return {}; }
 
         Pose goal=path.back();
-        double left=arc.back()-s, gap=dist(car,goal);
+        double left=arc.back()-s, gap=dist(ugv,goal);
         double tol=cfg.goal_yaw_tol_deg*std::acos(-1.)/180.;
         double v0=std::max(previous,std::abs(measured.v));
         double roll=.115*v0+.48*v0*v0;  // M65 实测零指令滑行距离
@@ -143,7 +143,7 @@ struct Controller {
         if (aligning) {
             previous=0;
             bool still=std::abs(measured.v)<=cfg.rest_speed && std::abs(measured.w)<=cfg.rest_yaw_rate;
-            double yaw=wrap(goal.yaw-car.yaw);
+            double yaw=wrap(goal.yaw-ugv.yaw);
             if (!still || std::abs(yaw)>tol) rest=-1;
             else if (rest<0) rest=odom_time;
             else if (odom_time-rest>=cfg.rest_hold_s) state="ARRIVED";
@@ -153,9 +153,9 @@ struct Controller {
 
         rest=-1;
         if (turning) {
-            double yaw=wrap(bearing(car,goal)-car.yaw);
+            double yaw=wrap(bearing(ugv,goal)-ugv.yaw);
             if (std::abs(yaw)>tol) return turn(yaw);
-            prepare(makeLinePath(car,goal,cfg.resample_ds));
+            prepare(makeLinePath(ugv,goal,cfg.resample_ds));
             left=arc.back();
             turning=false;
         }
@@ -167,9 +167,9 @@ struct Controller {
             target.x+=extra*std::cos(tangent);
             target.y+=extra*std::sin(tangent);
         }
-        double alpha=wrap(bearing(car,target)-car.yaw);
+        double alpha=wrap(bearing(ugv,target)-ugv.yaw);
         if (std::abs(alpha)>std::acos(-1.)/2) return turn(alpha);
-        double k=2*std::sin(alpha)/std::max(.001,dist(car,target));  // Pure Pursuit
+        double k=2*std::sin(alpha)/std::max(.001,dist(ugv,target));  // Pure Pursuit
         double remaining=std::max(left,gap);
         double v=std::min({edge+1<path.size() ? speed[edge] : cfg.max_v,
                            previous+cfg.accel_v*.02, std::sqrt(.26*remaining),

@@ -54,13 +54,13 @@ export function poseStats(rows, row) {
   return [x, y, z, yaw, speed];
 }
 
-export function relative({drone, car, ends}) {
-  const both = drone && car;
+export function relative({uav, ugv, ends}) {
+  const both = uav && ugv;
   const horizontal = ends && Math.hypot(ends[1]-ends[4], ends[2]-ends[5]);
   const vertical = ends && Math.abs(ends[3]-ends[6]);
   const distance = ends && Math.hypot(horizontal, vertical);
   return [
-    both && Math.hypot(drone[1]-car[1], drone[2]-car[2]), both && drone[3]-car[3],
+    both && Math.hypot(uav[1]-ugv[1], uav[2]-ugv[2]), both && uav[3]-ugv[3],
     distance, distance > 0 ? Math.atan2(horizontal, vertical) * 180 / Math.PI : null,
   ];
 }

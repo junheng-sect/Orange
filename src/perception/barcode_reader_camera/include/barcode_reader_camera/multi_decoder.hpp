@@ -1,5 +1,5 @@
 #pragma once
-// Camera barcode decoding ported from Drone-Vision vision_detect.cpp decode_barcodes().
+// Camera barcode decoding ported from Uav-Vision vision_detect.cpp decode_barcodes().
 // Strategy order, parameters and strategy labels of the first frame are kept so logs compare 1:1
 // with vision_run.log; the retry step differs (see DecoderConfig::retry_timeout_ms). This header
 // does not expose ZXing types.
@@ -18,12 +18,12 @@ struct FormatSwitches {
   bool ean13 = false, pdf417 = false, aztec = false, itf = false;
 };
 
-// Required count per format (Drone-Vision expected_codes). <= 0 means "decode if seen".
+// Required count per format (Uav-Vision expected_codes). <= 0 means "decode if seen".
 struct ExpectedCounts {
   int qr = 1, dm = 1, c128 = 2, c39 = 0, ean13 = 0, pdf417 = 0, aztec = 0, itf = 0;
 };
 
-// Defaults follow the deployed Drone-Vision/publish/config.json.
+// Defaults follow the deployed Uav-Vision/publish/config.json.
 struct DecoderConfig {
   bool enabled = true;
   FormatSwitches formats;
@@ -40,7 +40,7 @@ struct DecoderConfig {
   bool pyramid_with_tag = true;
   // Codes still missing after the first frame: take new frames, each with its own tag pose, and run
   // only the label-ROI strategies (WARP/ROI) on them until this many ms after decoding started.
-  // 0 = no retry. Drone-Vision retried twice on the whole frame shrunk to roi_2d_scale.
+  // 0 = no retry. Uav-Vision retried twice on the whole frame shrunk to roi_2d_scale.
   int retry_timeout_ms = 2000;
   // Label geometry used to project the decode ROI from the tag pose.
   double label_width_m = 0.10;
@@ -52,7 +52,7 @@ struct DecoderConfig {
   double roi_scale = 1.25;
 };
 
-// T_camera_tag from solvePnP with the Drone-Vision object points
+// T_camera_tag from solvePnP with the Uav-Vision object points
 // (-h,-h,0), (h,-h,0), (h,h,0), (-h,h,0) for AprilTag p[0..3].
 struct TagPose {
   cv::Vec3d rvec;
@@ -94,7 +94,7 @@ struct DecodeOutput {
 struct DecodeHooks {
   std::function<void(const std::string&)> log;  // one line per call, no trailing newline
   std::function<bool()> cancelled;              // polled before every decode attempt
-  // Retry source replacing Drone-Vision's camera re-grab: block up to timeout_ms for a frame newer
+  // Retry source replacing Uav-Vision's camera re-grab: block up to timeout_ms for a frame newer
   // than the previous one that has its own tag pose (T_camera_tag, same convention as decodeBarcodes).
   // Returns false when none arrived in time or decoding was cancelled.
   std::function<bool(int timeout_ms, cv::Mat& gray, TagPose& pose)> next_frame;

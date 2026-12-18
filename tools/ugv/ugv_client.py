@@ -15,7 +15,7 @@ def _pose(x, y, yaw):
 class UGVClient:
     def __init__(self, endpoint=None):
         import websocket
-        endpoint = endpoint or os.getenv("CAR_HOST") or os.getenv("CAR_ROSBRIDGE_URL") or "spirit.local"
+        endpoint = endpoint or os.getenv("UGV_HOST") or os.getenv("UGV_ROSBRIDGE_URL") or "spirit.local"
         host = endpoint.split("://")[-1].rstrip("/")
         url = "ws://" + host + ("" if ":" in host else ":9090")
         self._ws = websocket.create_connection(url, timeout=5, enable_multithread=True)

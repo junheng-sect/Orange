@@ -332,7 +332,7 @@ function catalogView(page,items,online,batch){
     const rows=(home?found.slice(0,6):found).map(x=>{
       const time=x.start||x.run.replace(/^(\d+-\d+-\d+)\/(\d\d)(\d\d)(\d\d).*/, '$1 $2:$3:$4');
       const name='<div class="name">'+icon('file')+'<strong>'+esc(x.name)+'</strong></div>';
-      const status=x.replay?badge('离线回放'):x.status==='paired'?badge('ULog','good')+(x.car?badge('M65'):''):badge('仅 bag');
+      const status=x.replay?badge('离线回放'):x.status==='paired'?badge('ULog','good')+(x.ugv?badge('M65'):''):badge('仅 bag');
       if(library)return [name,esc(x.run.startsWith('raw/')||x.replay?x.title:time),status,size(x.size),
         '<button class="inspect-run" data-inspect="'+esc(x.run)+'">检查可分析项</button> '+
         '<button class="ghost" data-run="'+esc(x.run)+'">分析 '+icon('arrow')+'</button>'];
@@ -390,7 +390,7 @@ function details(r,i){
     (m.map_sha?'<p>先验地图 SHA-256 · <span class="mono">'+esc(m.map_sha)+'</span></p>':'')+
     (m.registry?'<p>专题配置 · 分析 '+esc(m.registry.slice(0,12))+' · 录制 '+esc(m.recorded_registry?.slice?.(0,12)||'未记录')+'</p>':'')+
     diff+auditView(r.recording_quality)+
-    (m.car_offset!=null?'<p>板端减车端时钟偏移 '+fmt(m.car_offset,6)+' s</p>':'')+files+
+    (m.ugv_offset!=null?'<p>板端减车端时钟偏移 '+fmt(m.ugv_offset,6)+' s</p>':'')+files+
     '<p>话题频率按正间隔中位数计算。间隔超过三个典型周期记为断档，不能直接判断丢帧或传输延迟。未解码的话题仅列索引。</p>'+
     table(['来源','Topic','消息类型','消息数','Hz','P95 ms','最大 ms','断档','回退','重复'],topics)+'</details>'+
     (r.warnings.length?'<div class="box warntext">'+r.warnings.map(x=>'<div>'+esc(tag(r,i)+x)+'</div>').join('')+'</div>':'');
@@ -401,7 +401,7 @@ const faultMetrics={
   posctl_elapsed:'切回 POSCTL 等待',liftoff_elapsed:'离地等待',wait_elapsed:'阶段等待',startup_elapsed:'启动等待',
   start_elapsed:'起步复验等待',candidate_elapsed:'候选轨迹等待',validation_age:'轨迹复验龄期',
   clearance_lease:'净空复验龄期',clearance_rpc:'净空查询耗时',clearance_elapsed:'净空等待',permit_age:'监护心跳龄期',
-  owner_age:'发布权复核龄期',car_status_age:'车况龄期',relocation_age:'重定位龄期',relocation_state:'重定位状态',
+  owner_age:'发布权复核龄期',ugv_status_age:'车况龄期',relocation_age:'重定位龄期',relocation_state:'重定位状态',
   map_id:'地图 ID',map_rotation_norm:'旋转矩阵差范数',map_translation_m:'地图平移差',transform_status:'地图变换',
   follow_telemetry:'随动遥测',pose_twist_skew:'位姿与速度时间差',head_skew_duration:'时间偏差持续时间',
   motion_elapsed:'小车行驶与停车用时',correction_elapsed:'小车补位用时',activation_elapsed:'导航激活等待',

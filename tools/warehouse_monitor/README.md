@@ -4,9 +4,9 @@
 | --- | --- |
 | [实时态势](http://localhost:8765/) | 空地三维地图、相机、扫码、巡检预览和坐标校准 |
 | [底座与任务](http://localhost:8765/stack) | 网页任务派发入口、底座启停、终端、闭环状态与趟次记录 |
-| [小车控制台](http://localhost:8765/car) | M65 二维地图、切图、规划、摇杆、重定位与回充 |
+| [小车控制台](http://localhost:8765/ugv) | M65 二维地图、切图、规划、摇杆、重定位与回充 |
 | [离线回放](http://localhost:8765/replay) | 从本机实验库选择或拖入主包，在历史点云中回放飞机、小车与系留端点 |
-| [独立小车页](http://localhost:8080/) | 单独运行 `car-web` 后，可供同网段设备控车和手动控线 |
+| [独立小车页](http://localhost:8080/) | 单独运行 `ugv-web` 后，可供同网段设备控车和手动控线 |
 
 主站只监听本机环回地址。Ubuntu 和 Mac 均可独立部署，同时监看同一块 Orange Pi。三维地图需要 WebGL 2。**小车由各浏览器直连，没有跨设备驾驶锁**，现场一次由一人操作。所有连上 M65 的页面都能发送小车停止指令。跨电脑交接前请在原电脑释放点动并核对 OFF 与写零。关闭页面只会结束页面会话。
 
@@ -16,10 +16,10 @@
 
 ## 实时遥测与历史回放
 
-新版板端遥测和任务底座从 [tools/uav](../uav/) 加载轨迹数学工具与扫码相机检查。六个网页入口可以在没有 `drone_navigation`、`tether_winch_control` 和 `scripts/nav_test/` 的工作空间运行。实验目录 `~/test_data/nav_test` 和旧 bag 话题仍供归档与回放使用。
+新版板端遥测和任务底座从 [tools/uav](../uav/) 加载轨迹数学工具与扫码相机检查。六个网页入口可以在没有 `uav_navigation`、`tether_winch_control` 和 `scripts/nav_test/` 的工作空间运行。实验目录 `~/test_data/nav_test` 和旧 bag 话题仍供归档与回放使用。
 
-- [fusion.sh](../../scripts/fusion.sh) 只管理定位和可选的 CH6 录包。`--no-winch` 保留兼容，旧的 `--winch`、`--winch-car` 和 `--winch-high-duty` 会在启动前报错退出。新版底座单独管理绞盘。
-- 8765 实时绞盘状态与端点只读 `/winch/*`，状态过期即清空。8080 保留独立 TCP 点动，地址按 [car_web 配置](../car_web/README.md) 解析。
+- [fusion.sh](../../scripts/fusion.sh) 只管理定位和可选的 CH6 录包。`--no-winch` 保留兼容，旧的 `--winch`、`--winch-ugv` 和 `--winch-high-duty` 会在启动前报错退出。新版底座单独管理绞盘。
+- 8765 实时绞盘状态与端点只读 `/winch/*`，状态过期即清空。8080 保留独立 TCP 点动，地址按 [ugv_web 配置](../ugv_web/README.md) 解析。
 - 实时轨迹取自 `/uav/odom` 和 `/uav/_ego/bspline`，点云来自 `/uav/_ego/cloud`。旧控制包及旧派发 CLI 已退役，回放仍能解码历史机车状态和绞盘端点。
 - 自动任务按趟启停 [DLL](../../src/localization/fastlio_dll/README.md)，两种手飞均关闭。实时态势中的对照面板显示跟踪状态和同帧的水平、高度、航向差。缺帧、失锁或会话不匹配时不沿用上一帧的差值。DLL 不参与任务就绪和中止判定。
 
@@ -62,7 +62,7 @@ python3 -B check_desktop.py
 自检只检查资源、依赖及配置解析，不能证明 SSH、TCP 或实机就绪。若不使用相机，仅需 `requirements.txt` 中的 Python 依赖。每台电脑分别配置以下连接。
 
 1. 确认 SSH 别名 `orange` 指向同一个板端账号。桌面按 `--host`、`ORANGE_SSH_HOST`、`orange` 的顺序选主机。在检出或解压目录根部私有 `.env` 中填写 `ORANGE_REMOTE_ROOT="~/catkin_ws"`，以实际板端路径为准。省略该字段的兼容默认值为 `~/orange`。
-2. 按[小车端点配置](../car_web/README.md#rosbridge-端点配置)准备私有 `tools/car_web/config.local.js`。Mac 浏览器必须能直达 M65。主站只使用板端绞盘配置。
+2. 按[小车端点配置](../ugv_web/README.md#rosbridge-端点配置)准备私有 `tools/ugv_web/config.local.js`。Mac 浏览器必须能直达 M65。主站只使用板端绞盘配置。
 3. 用下述命令同步所需地图，再启动主站。地图来自远端登录账户的 `~/test_data/mapping`，两台电脑分别保存缓存、巡检点及本地显示校准。
 
 ```bash
@@ -73,11 +73,11 @@ ssh -o BatchMode=yes orange true
 
 打开 [Mac 的 127.0.0.1:8765](http://127.0.0.1:8765/)，保持启动终端打开，Ctrl+C 退出。同步的地图 ID 应与板端当前使用的地图目录一致。Mac 会单独保存地图缓存和巡检点。离线试用可运行 `./warehouse-monitor --offline`，此时无需连接 Orange Pi。
 
-Mac 和 Ubuntu 通过 SSH 遥测隧道读取飞控状态，默认板端环回端口分别为 `8767` 和 `8765`。两者本机均打开 `8765`。多台同系统电脑同时使用时，给每台分配不同的 `--board-port`。板端需有兼容的监控、任务、底座和绞盘话题接口。飞控状态桥 [drone_status.py](drone_status.py) 与板端 `monitor.py` 一起发布。桌面入口仍接受 `--board-status`，在线模式默认启用。
+Mac 和 Ubuntu 通过 SSH 遥测隧道读取飞控状态，默认板端环回端口分别为 `8767` 和 `8765`。两者本机均打开 `8765`。多台同系统电脑同时使用时，给每台分配不同的 `--board-port`。板端需有兼容的监控、任务、底座和绞盘话题接口。飞控状态桥 [uav_status.py](uav_status.py) 与板端 `monitor.py` 一起发布。桌面入口仍接受 `--board-status`，在线模式默认启用。
 
 ## Ubuntu
 
-图形登录后打开 [本机 127.0.0.1:8765](http://127.0.0.1:8765/)。本机以 `warehouse-monitor.service` 常驻时，可用 `journalctl --user -u warehouse-monitor.service` 查日志。无需本机 ROS 或 Docker。页面通过同源 `/drone-status` 读取板端 `/status`，隧道断开时显示状态桥不可用，恢复连接后自动刷新。
+图形登录后打开 [本机 127.0.0.1:8765](http://127.0.0.1:8765/)。本机以 `warehouse-monitor.service` 常驻时，可用 `journalctl --user -u warehouse-monitor.service` 查日志。无需本机 ROS 或 Docker。页面通过同源 `/uav-status` 读取板端 `/status`，隧道断开时显示状态桥不可用，恢复连接后自动刷新。
 
 三个实时视图共用飞控、底座、任务及小车状态。页面在前台时按需读取遥测，飞控轮询也会维持 SSH 隧道。停止续租 15 秒后隧道关闭。定位、地图版本、TF 和时效检查通过后才会叠加无人机位姿和实时轨迹。
 
@@ -95,9 +95,9 @@ Mac 和 Ubuntu 通过 SSH 遥测隧道读取飞控状态，默认板端环回端
 2. 在环境变量或仓库根目录私有 `.env` 设置 `LOG_ANALYSIS_DIR`，指向包含 `log` 子目录的实验库根目录。含空格的路径用双引号包裹。环境变量优先。首次设置后重启本机服务，挂载同一路径的实验盘后点「刷新」即可。
 3. 点「选择实验」，按日期、任务或文件名筛选。列表只索引 `log/YYYY-MM-DD/<实验 ID>/manifest.json`，支持旧版 `bag_reference`。列表中显示清单登记的配套记录，打开时再校验 SHA-256。缺失、校验失败或不唯一的配套文件会跳过并提示。也可直接拖入一个已封包的 ROS1 bag v2。单文件只有在哈希唯一匹配归档时才补充飞行和航点记录。
 4. 打开后在首个可用位置暂停。点播放或按空格，左右方向键按无人机采样逐帧查看，只有车姿时按车姿步进。可拖动进度、循环、切换 0.1–8 倍速，点击时间轴或「事件」定位。图层可隐藏车机、目标、起降标记和各面墙，打开「未来轨迹」查看全程。
-5. 「数据来源」可查看源话题、坐标系与文件哈希。飞控离地和着地取 `/mavros/extended_state` 状态变化，阶段和固定目标取当趟 `flight_*.json`、`goal_*.json`。金色虚线连接固定航点，新版读取 `/uav/goal`、`/uav/follow_target` 和 `/winch/endpoints`，兼容旧 `/drone_nav/roof_follow_command` 及旧端点。速度为相邻位姿差分估计。系留线取录包端点，间距和夹角按两点直线计算，弯曲仅为示意。
+5. 「数据来源」可查看源话题、坐标系与文件哈希。飞控离地和着地取 `/mavros/extended_state` 状态变化，阶段和固定目标取当趟 `flight_*.json`、`goal_*.json`。金色虚线连接固定航点，新版读取 `/uav/goal`、`/uav/follow_target` 和 `/winch/endpoints`，兼容旧 `/uav_nav/roof_follow_command` 及旧端点。速度为相邻位姿差分估计。系留线取录包端点，间距和夹角按两点直线计算，弯曲仅为示意。
 
-位姿优先使用 `/uav/pose`、`/uav/odom`，兼容 `/drone_nav/odom`。降级到 `/drone_reloc/pose` 或 `/fastlio/odom_world` 时参考点可能不同。主包 `/car/pose` 已按板端时钟记录，和系留端点一起经当趟静态 TF 转入点云坐标系。只读主包，不拼接车端单独录制的包。缺一端时只显示另一端，采样断档、定位失效和变换切换处不连线。
+位姿优先使用 `/uav/pose`、`/uav/odom`，兼容 `/uav_nav/odom`。降级到 `/uav_reloc/pose` 或 `/fastlio/odom_world` 时参考点可能不同。主包 `/ugv/pose_map` 已按板端时钟记录，和系留端点一起经当趟静态 TF 转入点云坐标系。只读主包，不拼接车端单独录制的包。缺一端时只显示另一端，采样断档、定位失效和变换切换处不连线。
 
 优先复用已同步的点云，再查找实验库 `log/orange/test_data/mapping/<地图 ID>/` 的 `map_world.pcd` 和 `meta.json`。重定位指纹包含配置及元数据，与 PCD 的 SHA-256 分开核对。版本未核验时可手动选图。已知冲突版本不可选。缺少可信变换时仅在原坐标系显示轨迹。
 
@@ -178,7 +178,7 @@ python3 -B build_web.py
 
 任务接口依次为 `/task/prepare` 和 `/task/submit`，两次携带同一请求 ID、底座会话、地图和任务版本。板端控制入口为 `console_rpc.py`，仅显式启动时创建 `warehouse-uav` 会话。与终端共用启动逻辑及占用锁。终端独立运行的任务可以监看，网页不能接管。
 
-网页通过 `/recorder/set_session` 切至本趟目录 `~/test_data/nav_test/<时间>_<任务>_<请求短码>`。使用 `uav_test4` 到 `uav_test7`、`uav_manual_fixed` 和 `uav_manual_car` 前缀。任务文件记录地图、阶段、路线及扫码会话。没有独立车包时只展示机包。终端保留原有前缀。
+网页通过 `/recorder/set_session` 切至本趟目录 `~/test_data/nav_test/<时间>_<任务>_<请求短码>`。使用 `uav_test4` 到 `uav_test7`、`uav_manual_fixed` 和 `uav_manual_ugv` 前缀。任务文件记录地图、阶段、路线及扫码会话。没有独立车包时只展示机包。终端保留原有前缀。
 
 ## 空地系留联合视图
 
@@ -188,5 +188,5 @@ python3 -B build_web.py
 - **收放与 DUTY**。车载端点来自 `/winch/endpoints`，固定锚点只显示距离。档位、最近 TCP 写出和距离分别取 `/winch/state`、`/winch/duty` 和 `/winch/distance`。写出值 −1 显示失败，设备没有物理执行反馈。
 - **手动控线**。主站通过板端 `/winch/mode` 和 `/winch/manual_duty` 控制。空闲、着地上锁、停车确认后先点「切至 OFF」，核对写零再按住输出。松手、失焦或切页后保持 OFF，需要明确恢复 AUTO。独立 8080 使用自己的 TCP 直连，不能与主站同时控线。
 - **行车操作**。点选目标或已存点位，用 `/get_plan_movebase` 预览并核对路径，通过 `/ugv/path` 发送。车端须已有 UGV 运行。主站停车发送 `/ugv/stop` 并保留厂商停车，送出后仍需核对实测车速。联飞占用时只允许停车。独立 8080 仍使用自身协议。
-- **配置**。主站从 `--car-ws`（可重复、可逗号分隔）、进程环境 `CAR_ROSBRIDGE_URLS` 或 `CAR_ROSBRIDGE_URL`、小车私有 `config.local.js` 读取候选地址。没有候选时使用进程环境 `CAR_HOST`、仓库私有 `.env` 的 `CAR_ROSBRIDGE_URL` 或默认 mDNS 主机。主站 `?ws=` 仅允许选择已配置地址。三条主站路由都只向浏览器开放这些 WebSocket 来源。
+- **配置**。主站从 `--ugv-ws`（可重复、可逗号分隔）、进程环境 `UGV_ROSBRIDGE_URLS` 或 `UGV_ROSBRIDGE_URL`、小车私有 `config.local.js` 读取候选地址。没有候选时使用进程环境 `UGV_HOST`、仓库私有 `.env` 的 `UGV_ROSBRIDGE_URL` 或默认 mDNS 主机。主站 `?ws=` 仅允许选择已配置地址。三条主站路由都只向浏览器开放这些 WebSocket 来源。
 - **验证**。在本目录执行 `python3 -B -m unittest test_console_session test_console_http test_tether_console test_scan_records test_replay_bag` 和 `node --test --test-concurrency=1 test_*.cjs test_*.mjs`。ROS 回环仅在隔离的 Noetic 环境中执行。模拟测试不覆盖真实设备动作。

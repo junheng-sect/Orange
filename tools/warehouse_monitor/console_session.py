@@ -57,7 +57,7 @@ class Session:
                     logs=terminal(STATE, self.session).get('logs', []),
                     manualAllowed=self.safe and not self.active and self.state == 'ready',
                     driveAllowed=self.hw.ground() and not self.active and self.state == 'ready' and not self.manual,
-                    ugv=dict(state=self.hw.car_state, pose=self.hw.car_pose, mapId=getattr(self.hw,'car_map',None)))
+                    ugv=dict(state=self.hw.ugv_state, pose=self.hw.ugv_pose, mapId=getattr(self.hw,'ugv_map',None)))
 
     def phase(self, phase, message):
         self.active.update(phase=phase, message=message)
@@ -81,15 +81,15 @@ class Session:
         self.task = task
         self.progress = 0
         self.active = dict(id=key, taskId=task['id'], mapKey=task['mapKey'], outDir=str(self.folder),
-                           bagPrefix=task['id'], expectCarBag=False, state='preparing', canCancel=True,
+                           bagPrefix=task['id'], expectUgvBag=False, state='preparing', canCancel=True,
                            canStop=False, logs=[], checks={})
         self.flight = dict(test=task['id'], request_id=key, start_wall=time.time(), phases=[], end='RUNNING',
                            map_id=task['mapId'], map_sha256=self.data['maps'].get(task['mapId'], {}).get('sha256'),
                            dll_observer=task['dllObserver'],
                            parameters={k: task[k] for k in ('height','hover','landVel','delay') if k in task})
-        if task.get('carTrack'):
-            track = task['carTrack']
-            self.flight['track'] = dict(track_id=track['track_id'], car_map_id=track['map_id'],
+        if task.get('ugvTrack'):
+            track = task['ugvTrack']
+            self.flight['track'] = dict(track_id=track['track_id'], ugv_map_id=track['map_id'],
                                         grid_sha256=track['grid']['sha256'])
         self.phase('PREPARE', '准备本趟资源，保持上锁')
         try:

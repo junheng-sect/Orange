@@ -27,7 +27,11 @@ AGENTS.local.md
 *.log
 /src/drivers/livox_ros_driver2/config/MID360s_config.local.json
 
-# Browser-visible car rosbridge endpoints for this installation
+# Browser-visible ugv rosbridge endpoints for this installation
+/tools/ugv_web/config.local.js
+/tools/ugv_web/winch.local.json
+/tools/warehouse_monitor/node_modules
+
+# Protect private settings left by a previous installation.
 /tools/car_web/config.local.js
 /tools/car_web/winch.local.json
-/tools/warehouse_monitor/node_modules

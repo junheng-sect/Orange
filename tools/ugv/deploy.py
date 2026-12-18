@@ -17,7 +17,7 @@ from tools.ugv.robot_ssh import RobotSshClient
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=["install", "start", "stop"])
-    parser.add_argument("--endpoint", default=os.getenv("CAR_HOST") or os.getenv("CAR_ROSBRIDGE_URL") or "spirit.local")
+    parser.add_argument("--endpoint", default=os.getenv("UGV_HOST") or os.getenv("UGV_ROSBRIDGE_URL") or "spirit.local")
     args = parser.parse_args()
     sys.path.insert(0, str(HERE.parents[1]/"src/drivers/ugv_bridge/src"))
     from ugv_bridge.management import SETUP, node_script

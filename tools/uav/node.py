@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""单机控制。内部参考均用 drone_odom，输出时才转 PX4 ENU。"""
+"""单机控制。内部参考均用 uav_odom，输出时才转 PX4 ENU。"""
 import argparse
 import threading
 from collections import deque
@@ -242,7 +242,7 @@ class Control:
     def relative_command(self, now, msg, odom_from_map):
         lease, at = msg.lease_id, stamp(msg)
         if (not lease.strip() or lease in self.revoked_leases or at <= self.follow_cutoff
-                or msg.header.frame_id != 'car_base' or not self.fresh(now, at, self.c.follow_timeout_s)
+                or msg.header.frame_id != 'ugv_base' or not self.fresh(now, at, self.c.follow_timeout_s)
                 or msg.yaw_mode not in (0, 1) or not np.isfinite(msg.yaw_rad)
                 or not (self.ready and self.armed and self.connected and self.mode == 'OFFBOARD')
                 or odom_from_map is None):
@@ -261,9 +261,9 @@ class Control:
         if not self.rel_feed.ready(now):
             return
         # 在发布激活回执前校验未经滤波的目标，不能用小步滤波掩盖越界指令。
-        _, xy, _ = self.rel_feed.predict(now, offset[:2])
+        _, xy, _, _ = self.rel_feed.predict(now, offset[:2])
         r, t = odom_from_map
-        if not self.inside(r @ np.array([*xy, self.rel_feed.car_z+offset[2]]) + t):
+        if not self.inside(r @ np.array([*xy, self.rel_feed.ugv_z+offset[2]]) + t):
             self.revoked_leases.add(lease)
             self.follow_why = '相对随动目标越界'
             if self.follow_lease:
@@ -413,7 +413,7 @@ class Node(Control):
     def lio(self, o, vel):
         try:
             s = stamp(o)
-            if (o.header.frame_id, o.child_frame_id, vel.header.frame_id) != ('drone_odom', 'drone_base', 'camera_init'):
+            if (o.header.frame_id, o.child_frame_id, vel.header.frame_id) != ('uav_odom', 'uav_base', 'camera_init'):
                 return
             if not self.fresh(rospy.get_time(), s) or s <= self.lio_at:
                 return
@@ -423,14 +423,14 @@ class Node(Control):
                 return
             _, pos, speed, angle, omega = px
             r = rotation(o.pose.pose.orientation)
-            p, v = reference(xyz(o.pose.pose.position), self.tf('drone_odom','camera_init')[0] @ xyz(vel.vector),
+            p, v = reference(xyz(o.pose.pose.position), self.tf('uav_odom','camera_init')[0] @ xyz(vel.vector),
                              r, omega, self.c.lever_body)
-            nav = Odometry(header=o.header, child_frame_id='uav_base')
+            nav = Odometry(header=o.header, child_frame_id='uav_control')
             nav.pose.pose = Pose(Point(*p), o.pose.pose.orientation)
             nav.twist.twist = Twist(Vector3(*(r.T @ v)), Vector3(*omega))
             pose, transform = PoseStamped(o.header, nav.pose.pose), None
             try:
-                tf = self.buf.lookup_transform('drone_map', 'drone_odom', rospy.Time())
+                tf = self.buf.lookup_transform('uav_map', 'uav_odom', rospy.Time())
                 transform = rotation(tf.transform.rotation), xyz(tf.transform.translation)
                 pose = do_transform_pose(pose, tf)
                 pose.header.stamp = o.header.stamp
@@ -450,15 +450,15 @@ class Node(Control):
 
     def cloud(self, o, m):
         try:
-            if ((m.header.frame_id, o.header.frame_id, o.child_frame_id) != ('camera_init', 'drone_odom', 'drone_base')
+            if ((m.header.frame_id, o.header.frame_id, o.child_frame_id) != ('camera_init', 'uav_odom', 'uav_base')
                     or not self.fresh(rospy.get_time(), stamp(m))):
                 return
-            a, t = self.tf('drone_odom', 'camera_init')
+            a, t = self.tf('uav_odom', 'camera_init')
             imu, r = xyz(o.pose.pose.position), rotation(o.pose.pose.orientation)
             points = cloud_xyz(m, a, t, imu+r @ self.c.lever_body, r, self.c.body_half_extent)
             if not len(points):
                 return
-            origin = imu + r @ self.tf('drone_base', 'body')[0] @ self.c.sensor_offset_imu
+            origin = imu + r @ self.tf('uav_base', 'body')[0] @ self.c.sensor_offset_imu
             sensor = Odometry(header=o.header, child_frame_id='lidar')
             sensor.pose.pose = Pose(Point(*origin), o.pose.pose.orientation)
             fields = [PointField(k, i*4, PointField.FLOAT32, 1) for i, k in enumerate('xyz')]
@@ -469,7 +469,7 @@ class Node(Control):
             rospy.logwarn_throttle(2., str(e))
 
     def send_goal(self, p, a):
-        target = PoseStamped(Header(stamp=rospy.Time.now(), frame_id='drone_odom'),
+        target = PoseStamped(Header(stamp=rospy.Time.now(), frame_id='uav_odom'),
                              Pose(Point(*p), Quaternion(0, 0, np.sin(a/2), np.cos(a/2))))
         self.pub['_ego/goal'].publish(target)
 
@@ -482,7 +482,7 @@ class Node(Control):
                 elif key == 'extended_state':
                     self.ext_at, self.ground, self.air = now, m.landed_state == 1, m.landed_state == 2
                 elif key == 'local_position/odom':
-                    if ((m.header.frame_id, m.child_frame_id) != ('px4_map', 'drone_base')
+                    if ((m.header.frame_id, m.child_frame_id) != ('px4_map', 'uav_base')
                             or not self.fresh(now, stamp(m)) or stamp(m) <= self.px_at):
                         return
                     r = rotation(m.pose.pose.orientation)
@@ -500,14 +500,14 @@ class Node(Control):
                         self.spline = Spline([xyz(p) for p in m.pos_pts], m.knots)
                         self.spline_at = start
                 elif key in ('goal', 'align_goal'):
-                    if m.header.frame_id not in ('drone_odom', 'drone_map', 'map'):
+                    if m.header.frame_id not in ('uav_odom', 'uav_map', 'map'):
                         return
-                    r, t = self.tf('drone_odom', m.header.frame_id)
+                    r, t = self.tf('uav_odom', m.header.frame_id)
                     value = r @ xyz(m.pose.position)+t, yaw(r @ rotation(m.pose.orientation))
                     self.command(now, 'goal' if key == 'align_goal' else key, value,
                                  align=key == 'align_goal')
                 elif key == 'follow':
-                    self.relative_command(now, m, self.tf('drone_odom', 'map'))
+                    self.relative_command(now, m, self.tf('uav_odom', 'map'))
                 else:
                     self.command(now, 'land' if key == 'align_land' else key, getattr(m, 'data', None),
                                  align=key == 'align_land')
@@ -554,7 +554,7 @@ class Node(Control):
     def refresh_relative(self):
         connected = self.follow_request.get_num_connections() > 0
         try:
-            transform = self.tf('drone_odom', 'map')
+            transform = self.tf('uav_odom', 'map')
         except (ValueError, tf2_ros.TransformException):
             transform = None
         self.relative_inputs(connected, transform)

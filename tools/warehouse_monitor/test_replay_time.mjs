@@ -29,6 +29,6 @@ test("起止位置、逐帧和时间显示", () => {
 
 test("系留端点与车机原点独立计算，缺帧不外推", () => {
   const ends = sample([[0,0,0,0,0,0,1,1], [1,0,0,0,2,0,1,1]],.5);
-  assert.deepEqual(relative({drone:rows[0],car:rows[2],ends}),[4,0,Math.SQRT2,45]);
-  assert.deepEqual(relative({drone:rows[1],car:null,ends:null}), [null,null,null,null]);
+  assert.deepEqual(relative({uav:rows[0],ugv:rows[2],ends}),[4,0,Math.SQRT2,45]);
+  assert.deepEqual(relative({uav:rows[1],ugv:null,ends:null}), [null,null,null,null]);
 });

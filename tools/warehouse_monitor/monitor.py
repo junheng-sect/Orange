@@ -113,9 +113,9 @@ class Monitor(LiveTopics):
         self.cloud_at = 0
         self.aligned = False
         self.subs = []
-        self.car_status = None
-        self.car_status_at = 0.
-        self.car_source = None
+        self.ugv_status = None
+        self.ugv_status_at = 0.
+        self.ugv_source = None
         self.bridge_tf = {}
         self.rc_status = None
         self.rc_status_at = 0.
@@ -131,8 +131,8 @@ class Monitor(LiveTopics):
         self.camera_scan = CameraScanTelemetry(allow_missing_corners=True)
         self.camera_scan_timer = rospy.Timer(rospy.Duration(1.), self.poll_camera_scan_services)
         topics = [
-            ("/drone_reloc/result", String, self.on_result, {}),
-            ("/drone_reloc/status", String, self.on_relocation, {}),
+            ("/uav_reloc/result", String, self.on_result, {}),
+            ("/uav_reloc/status", String, self.on_relocation, {}),
             ("/tf", TFMessage, self.on_tf, {}),
             ("/tf_static", TFMessage, self.on_mount, {}),
             ("/fastlio/odom_world", Odometry, self.on_pose, {"callback_args": "fastlio"}),
@@ -147,7 +147,7 @@ class Monitor(LiveTopics):
         topics.extend([("/uav/odom", Odometry, self.on_pose, {"callback_args":"uav"}),
                        ("/uav/_ego/cloud", PointCloud2, self.on_cloud, {"buff_size": 4 * 1024 * 1024}),
                        ("/uav/_ego/bspline", Bspline, self.on_uav_plan, {})])
-        topics.append(("/car/status", String, self.on_car_status, {}))
+        topics.append(("/map/status", String, self.on_ugv_status, {}))
         topics.append(("/rc_record/status", String, self.on_rc_status, {}))
         topics.append(("/rc_record/health", String, self.on_rc_health, {}))
         topics.append(("/rc_record/bag_path", String, self.on_rc_bag_path, {}))
@@ -256,7 +256,7 @@ class Monitor(LiveTopics):
 
     def on_tf(self, msg):
         for tf in msg.transforms:
-            if (tf.header.frame_id, tf.child_frame_id) == ("drone_map", "drone_odom"):
+            if (tf.header.frame_id, tf.child_frame_id) == ("uav_map", "uav_odom"):
                 try:
                     q = quaternion(xyzw(tf.transform.rotation))
                     offset = np.asarray(xyz(tf.transform.translation), dtype=float)
@@ -277,26 +277,26 @@ class Monitor(LiveTopics):
         return (valid and now - when <= 2.5 and now - tf_when <= MAP_FRESH
                 and abs(q @ tf_q) >= 1 - 1e-8 and float(np.max(np.abs(offset - tf_offset))) <= 1e-4)
 
-    def on_car_status(self, msg):
+    def on_ugv_status(self, msg):
         try:
             data = json.loads(msg.data)
             if not isinstance(data, dict):
                 return
             # The bridge can include NaN in an optional score. Only forward fields used here.
             status = {k: data[k] for k in ("online", "map_id", "map_name", "map_ok", "valid", "why",
-                      "drone_map", "drone_map_ok", "car_base_height", "ugv_state") if k in data}
+                      "uav_map", "uav_map_ok", "ugv_base_height", "ugv_state") if k in data}
             json.dumps(status, allow_nan=False)
         except (ValueError, TypeError):
             return
         with self.lock:
-            self.car_status, self.car_status_at = status, time.monotonic()
-            self.car_source = (getattr(msg, "_connection_header", None) or {}).get("callerid")
+            self.ugv_status, self.ugv_status_at = status, time.monotonic()
+            self.ugv_source = (getattr(msg, "_connection_header", None) or {}).get("callerid")
 
     def on_mount(self, msg):
         edges = {}
         for tf in msg.transforms:
             parent, child = tf.header.frame_id.lstrip("/"), tf.child_frame_id.lstrip("/")
-            if parent == "map" and child in ("drone_map", "car_map"):
+            if parent == "map" and child in ("uav_map", "ugv_map"):
                 try:
                     q = quaternion(xyzw(tf.transform.rotation))
                     x, y, z = xyz(tf.transform.translation)
@@ -313,8 +313,8 @@ class Monitor(LiveTopics):
                 self.bridge_tf[source] = edges
 
     def on_pose(self, msg, source):
-        expected = "uav_base" if source == "uav" else "drone_base"
-        if (msg.header.frame_id, msg.child_frame_id) != ("drone_odom", expected):
+        expected = "uav_control" if source == "uav" else "uav_base"
+        if (msg.header.frame_id, msg.child_frame_id) != ("uav_odom", expected):
             return
         point = np.asarray(xyz(msg.pose.pose.position))
         if not np.isfinite(point).all():
@@ -354,7 +354,7 @@ class Monitor(LiveTopics):
                 self.trail.append((self.next_id(), now, world.tolist()))
 
     def on_cloud(self, msg):
-        if msg.header.frame_id != "drone_odom":
+        if msg.header.frame_id != "uav_odom":
             return
         now = time.monotonic()
         with self.lock:
@@ -415,8 +415,8 @@ class Monitor(LiveTopics):
         reloc_at, reloc_valid, reloc_state = self.relocation
         reloc_fresh = now - reloc_at <= 2.5
         reloc_ok = bool(reloc_fresh and reloc_valid and aligned)
-        car_st = self.car_status if now - self.car_status_at <= 3.0 else None
-        car_bridge_ok = bool(car_st and car_st.get("online") and car_st.get("map_ok") and car_st.get("valid"))
+        ugv_st = self.ugv_status if now - self.ugv_status_at <= 3.0 else None
+        ugv_bridge_ok = bool(ugv_st and ugv_st.get("online") and ugv_st.get("map_ok") and ugv_st.get("valid"))
         rc_st = self.rc_status if now - self.rc_status_at <= 3.0 else None
         rc_sess = self.rc_session if self.rc_session is not None else {}
         rc_healthy = None if rc_st is None else (rc_st.get("healthy") == "True")
@@ -444,10 +444,10 @@ class Monitor(LiveTopics):
                        confirmed=bool(self.solution is not None),
                        detail=(f"已对齐 {self.map_path.parent.name}" if reloc_ok and self.map_path
                                else ("已重定位待对齐" if reloc_fresh and reloc_valid else "等待重定位"))),
-            car_bridge=dict(ok=car_bridge_ok, online=bool(car_st and car_st.get("online")),
-                            mapOk=bool(car_st and car_st.get("map_ok")),
-                            detail=("车机已对齐" if car_bridge_ok
-                                    else (car_st.get("why") if car_st and car_st.get("why") else "等待小车状态"))),
+            ugv_bridge=dict(ok=ugv_bridge_ok, online=bool(ugv_st and ugv_st.get("online")),
+                            mapOk=bool(ugv_st and ugv_st.get("map_ok")),
+                            detail=("车机已对齐" if ugv_bridge_ok
+                                    else (ugv_st.get("why") if ugv_st and ugv_st.get("why") else "等待小车状态"))),
             recorder=dict(ok=bool(rc_st and rc_healthy is True),
                           state=rc_state or "WAITING",
                           healthy=rc_healthy,
@@ -507,13 +507,13 @@ class Monitor(LiveTopics):
             state = self.sample_live("/uav/state", now) or ""
             plan = self.sample_live("spline", now, math.inf) if aligned and state == "MOVING" else None
             trail_reset = bool(trail_id and self.trail and trail_id < self.trail[0][0])
-            status = self.car_status if now - self.car_status_at <= 3 else None
-            edges = self.bridge_tf.get(self.car_source, {})
-            if not self.car_status and len(self.bridge_tf) == 1:
+            status = self.ugv_status if now - self.ugv_status_at <= 3 else None
+            edges = self.bridge_tf.get(self.ugv_source, {})
+            if not self.ugv_status and len(self.bridge_tf) == 1:
                 edges = next(iter(self.bridge_tf.values()))
-            bridge = dict(status=status, mapFromDroneMap=edges.get("drone_map"), mapFromCarMap=edges.get("car_map")) if self.car_status or self.bridge_tf else None
+            bridge = dict(status=status, mapFromUavMap=edges.get("uav_map"), mapFromUgvMap=edges.get("ugv_map")) if self.ugv_status or self.bridge_tf else None
             result = dict(
-                carBridge=bridge,
+                ugvBridge=bridge,
                 epoch=self.epoch, localMap=local_map, mapKey=self.map_key, mapId=self.map_path.parent.name if self.map_path else None,
                 mapError=self.map_error, relocation=self.relocation[2] if now - self.relocation[0] <= 2.5 else "WAITING",
                 aligned=aligned, pose=self.pose if aligned and fresh_pose else None,
@@ -550,7 +550,7 @@ class Monitor(LiveTopics):
 
 def start_status_bridge():
     try:
-        from drone_status import Bridge
+        from uav_status import Bridge
         bridge = Bridge(os.environ.get("ROS_MASTER_URI", "http://127.0.0.1:11311"))
         bridge.run_id = rospy.get_param("/run_id", None)
         bridge.subscribe()
@@ -597,7 +597,7 @@ def server(port, monitor, frontend, telemetry_only=False):
                     self.reply(json.dumps(monitor.snapshot(query, telemetry_only), separators=(",", ":"), allow_nan=False).encode(),
                                "application/json")
                 elif telemetry_only and url.path == "/status":
-                    status = self.server.drone_status
+                    status = self.server.uav_status
                     if status is None:
                         self.send_error(503)
                         return
@@ -621,7 +621,7 @@ def server(port, monitor, frontend, telemetry_only=False):
             pass
 
     http = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    http.drone_status = None
+    http.uav_status = None
     return http
 
 
@@ -638,7 +638,7 @@ def main():
         rospy.init_node("warehouse_monitor", anonymous=True, disable_rosout=True)
         monitor.subscribe()
         if args.board_status:
-            http.drone_status = start_status_bridge()
+            http.uav_status = start_status_bridge()
         if args.stop_on_stdin_close:
             def watch_stdin():
                 while sys.stdin.buffer.read(8192):

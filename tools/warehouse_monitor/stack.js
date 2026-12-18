@@ -7,7 +7,7 @@ const put = (id,text) => { $(id).textContent = text || "—"; };
 const token = () => crypto.randomUUID().replaceAll("-", "");
 const phases = {preparing:"准备中", prepared:"待确认", starting:"启动中", running:"执行中",
   finishing:"收尾中", done:"完成", failed:"异常", cancelled:"已取消"};
-const modules = {fusion:"定位融合", reloc:"重定位", car_bridge:"车机坐标桥", ugv:"小车 UGV",
+const modules = {fusion:"定位融合", reloc:"重定位", ugv_bridge:"车机坐标桥", ugv:"小车 UGV",
   winch:"系留绞盘", recorder:"CH6 录包", uav:"无人机 UAV", ego_planner:"EGO 规划", camera_scan:"相机与扫码"};
 const badges = {pending:"等待", ok:"正常", live:"进行中", warn:"待核对", bad:"异常", recording:"录制中", na:"未启用"};
 const baseStates = {ready:"已启动", starting:"启动中", stopping:"正在停止", stopped:"未启动", offline:"离线预览"};
@@ -65,7 +65,7 @@ export function createStack({onUpdate, onPreview}) {
     for (const r of items.slice(page*size,(page+1)*size)) {
       const row = table.insertRow();
       const rec = r.checks?.recording;
-      for (const v of [r.id.slice(0,8),r.taskId,[rec?.droneBag || "无机包", r.scanId].filter(Boolean).join(" · "),
+      for (const v of [r.id.slice(0,8),r.taskId,[rec?.uavBag || "无机包", r.scanId].filter(Boolean).join(" · "),
         (phases[r.state] || r.state)+" · "+r.message]) row.insertCell().textContent = v;
     }
     if (!items.length) table.insertRow().insertCell().textContent = "尚无派发记录";
@@ -165,7 +165,7 @@ export function createStack({onUpdate, onPreview}) {
     const entries = lines => (lines || []).map(text => typeof text === "string" ? {text} : text);
     baseLog.render(entries(stack.logs),"等待启动底座");
     missionLog.render(entries(current?.logs),"等待本趟任务");
-    paintTrackMap(t.carTrack, live ? ugv : null);
+    paintTrackMap(t.ugvTrack, live ? ugv : null);
     onUpdate({task, stack, catalog, summary, checks, canCancel, canStop});
   }
   function select(id) {
@@ -241,7 +241,7 @@ export function createStack({onUpdate, onPreview}) {
     put("mission-confirm-safety",(t.returnBeforeArm ? "注意！人工解锁前小车将自动发车归位。请确认全程净空与现场急停监护，保持上锁，等归位后再解锁。" : "")+
       (t.automatic ? "请等解锁提示，在 POSCTL 人工解锁，3 秒后自动起飞。" : "手飞由飞手负责起降。")+
       (t.recordBeforeHome ? " 派发后绞盘先预紧一次，请保持 CH6 低位。等预紧归零、出现开包提示后再拨高 CH6。开包确认后自动归位 P1。" : " 请用 CH6 录包。"));
-    if (t.carTrack) dialog.querySelector("form").insertBefore($("track-map"),dialog.querySelector(".group"));
+    if (t.ugvTrack) dialog.querySelector("form").insertBefore($("track-map"),dialog.querySelector(".group"));
     dialog.returnValue = "";
     dialog.showModal();
   };

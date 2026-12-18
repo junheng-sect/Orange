@@ -90,7 +90,7 @@ sections:
         self.assertEqual(plan['variable'], 'RC_RECORD_SECTIONS=lambda')
         self.assertEqual(plan['external'], [])
         self.assertIn('配对 ULog', registry.recording_plan(['power'])['external'])
-        self.assertNotIn('/car/pose', registry.quality_rules('tether_test5', sections=['lambda']))
+        self.assertNotIn('/ugv/pose_map', registry.quality_rules('tether_test5', sections=['lambda']))
         self.assertIn('/tether_winch_control/endpoints', registry.recording_plan(['tether_angle'])['manual'])
         self.assertTrue(registry.quality_rules('tether_test5')['/tether_winch_control/endpoints']['required'])
         for selection in ([], ['does_not_exist'], 'lambda'):

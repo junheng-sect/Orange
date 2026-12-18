@@ -30,13 +30,13 @@ inline bool evModeIsKnown(const std::string &mode)
 }
 
 /// 订阅 FAST-LIO2 在 camera_init 下的 /Odometry，用本次运行的初始化重力确定固定对齐
-/// 旋转，输出 drone_odom 下的里程计与带协方差位姿，并发布静态 TF：
-///   drone_odom -> camera_init（对齐旋转 q_a）与 body -> drone_base（机体安装旋转 q_IB）。
+/// 旋转，输出 uav_odom 下的里程计与带协方差位姿，并发布静态 TF：
+///   uav_odom -> camera_init（对齐旋转 q_a）与 body -> uav_base（机体安装旋转 q_IB）。
 ///
-/// 输出姿态表示 drone_base（机体）而不是雷达 IMU；位置基点仍是雷达 IMU
+/// 输出姿态表示 uav_base（机体）而不是雷达 IMU；位置基点仍是雷达 IMU
 /// （本轮不做杆臂补偿，由下游/飞控参数处理）。
 ///
-/// 安装旋转 q_IB（body <- drone_base）由 mounting_source 决定：
+/// 安装旋转 q_IB（body <- uav_base）由 mounting_source 决定：
 ///  - fixed（默认）：用 mounting_roll/pitch/yaw_deg 指定的固定安装旋转，不依赖初始化重力，
 ///    因此初始化时机体**保持静止即可，不要求水平**；
 ///  - gravity：由初始化重力推导 q_IB = q_a⁻¹，前提是初始化时机体水平；
@@ -54,7 +54,7 @@ inline bool evModeIsKnown(const std::string &mode)
 ///  - pose（默认）：带协方差位姿 -> /mavros/vision_pose/pose_cov（VISION_POSITION_ESTIMATE）；
 ///  - odom：位姿 + 速度 -> /mavros/odometry/out（ODOMETRY，MAVROS 须用 MAVLink2）。速度取
 ///    /fastlio/velocity（与 /Odometry 同一时间戳的 camera_init 速度），按时间戳和位姿配对，
-///    转到机体系 drone_base；配不上速度的位姿不送飞控（限频报错），不退回 pose 方式。
+///    转到机体系 uav_base；配不上速度的位姿不送飞控（限频报错），不退回 pose 方式。
 ///    两个话题各自按序到达，但彼此不保证交替（可能连到几条位姿再连到几条速度），所以两边
 ///    各留一个有界队列按时间戳归并，见 tryPublishVisionOdom。
 ///    PX4 把 ODOMETRY 当作 EV 自己的 FRD 坐标系、VISION_POSITION_ESTIMATE 当作 NED，
@@ -69,12 +69,12 @@ class GravityBridge
     std::string gravity_in = "/fastlio/gravity_init";
     std::string odom_out = "/fastlio/odom_world";
     std::string pose_cov_out = "/fastlio/vision_pose_cov";
-    std::string world_frame = "drone_odom";
+    std::string world_frame = "uav_odom";
     std::string input_frame = "camera_init";
     /// 输入校验用的 child frame：FAST-LIO2 发布的就是 body（雷达 IMU）。
     std::string input_child_frame = "body";
     /// 输出命名用的 child frame：姿态已换成机体，故与输入不同名。
-    std::string output_child_frame = "drone_base";
+    std::string output_child_frame = "uav_base";
     /// 机体安装旋转的来源："fixed"（默认）= 用下方的固定安装角，与初始化姿态无关；
     /// "gravity" = 由初始化重力推导 q_IB = q_a⁻¹（前提：初始化时机体水平）；
     /// "none" = 不做安装补偿（输出仍是雷达 IMU 姿态）。
@@ -97,7 +97,7 @@ class GravityBridge
     std::string vision_odom_out = "/fastlio/vision_odom";
     std::string mavros_odom_topic = "/mavros/odometry/out";
     /// odom 方式消息的父坐标系名。MAVROS 的 odometry 插件按 <odom_parent_id_des>_ned 查静态
-    /// TF、只取其中的旋转，所以填 MAVROS 自己的 odom 帧（px4_odom，ENU）；数值仍是 drone_odom 下的。
+    /// TF、只取其中的旋转，所以填 MAVROS 自己的 odom 帧（px4_odom，ENU）；数值仍是 uav_odom 下的。
     std::string mavros_odom_frame = "px4_odom";
     /// 报给飞控的速度标准差（m/s）。PX4 取 max(EKF2_EVV_NOISE², 报告方差)，默认 0 即由
     /// EKF2_EVV_NOISE 决定。
@@ -126,7 +126,7 @@ class GravityBridge
   State state() const { return state_; }
   bool hasAlignment() const { return alignment_.valid; }
   const AlignmentTransform &alignment() const { return alignment_; }
-  /// body <- drone_base 的安装旋转（把机体系向量转到雷达 IMU 系；none 时为单位四元数）。
+  /// body <- uav_base 的安装旋转（把机体系向量转到雷达 IMU 系；none 时为单位四元数）。
   const Eigen::Quaterniond &mounting() const { return mounting_; }
   std::size_t publishedCount() const { return published_count_; }
   /// odom 方式下已送出的位姿 + 速度条数，以及因配不上速度而没送的位姿条数。
@@ -155,7 +155,7 @@ class GravityBridge
 
   Config config_;
   AlignmentTransform alignment_;
-  /// body <- drone_base：由 mounting_source 决定；fixed 在构造时确定，gravity 在锁定
+  /// body <- uav_base：由 mounting_source 决定；fixed 在构造时确定，gravity 在锁定
   /// 对齐旋转时一并确定，none 始终为单位四元数。
   Eigen::Quaterniond mounting_ = Eigen::Quaterniond::Identity();
   State state_ = State::kWaitingGravity;
@@ -173,7 +173,7 @@ class GravityBridge
   std::size_t published_count_ = 0;
   std::size_t rejected_count_ = 0;
 
-  /// odom 方式：等配对的位姿（已变换到 drone_odom / drone_base）和速度，各按时间戳升序。
+  /// odom 方式：等配对的位姿（已变换到 uav_odom / uav_base）和速度，各按时间戳升序。
   std::deque<geometry_msgs::PoseWithCovarianceStamped> pending_poses_;
   std::deque<geometry_msgs::Vector3Stamped> pending_velocities_;
   std::size_t vision_odom_count_ = 0;

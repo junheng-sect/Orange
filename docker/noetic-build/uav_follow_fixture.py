@@ -31,7 +31,7 @@ class Preview:
         signals.append(('/mavros/local_position/odom', self.px))
         self.tf = tf2_ros.StaticTransformBroadcaster()
         chain = []
-        for parent, child in [('drone_map', 'drone_odom'), ('drone_odom', 'camera_init')]:
+        for parent, child in [('uav_map', 'uav_odom'), ('uav_odom', 'camera_init')]:
             m = TransformStamped()
             m.header.frame_id, m.child_frame_id = parent, child
             m.transform.rotation.w = 1.
@@ -53,15 +53,15 @@ class Preview:
             if self.ext.landed_state == 2 and z <= .01:
                 self.ext.landed_state, self.fcu.armed, self.fcu.mode = 1, False, 'POSCTL'
         for msg, frame, p in ((self.px, 'px4_map', (0., 0., z)),
-                              (self.src['/fastlio/odom_world'], 'drone_odom',
+                              (self.src['/fastlio/odom_world'], 'uav_odom',
                                (-self.lever[0], -self.lever[1], z-self.lever[2]))):
-            msg.header.frame_id, msg.header.stamp, msg.child_frame_id = frame, t, 'drone_base'
+            msg.header.frame_id, msg.header.stamp, msg.child_frame_id = frame, t, 'uav_base'
             msg.pose.pose.position = Point(*p)
             msg.pose.pose.orientation.w = 1.
         vel = self.src['/fastlio/velocity']
         vel.header.stamp, vel.header.frame_id = t, 'camera_init'
 
-    def exercise(self, start, wait, car, path):
+    def exercise(self, start, wait, ugv, path):
         from rosgraph import Master
         takeoff = rospy.Publisher('/uav/takeoff', Float32, queue_size=1)
         wait(lambda: self.latest.get('ready') and self.latest['ready'].data and
@@ -90,12 +90,12 @@ class Preview:
         print('强杀任务后观察到 HOVER，含状态发布与轮询延迟 %.3f s' % (time.monotonic()-killed),
               self.latest['follow_status'].why)
         uav = UAVClient(relative_follow=True)
-        wait(lambda: uav.state == 'HOVER' and uav.ready and uav.current and uav.car and uav.follow_idle()
-             and uav.buf.can_transform('drone_odom', 'map', rospy.Time()))
+        wait(lambda: uav.state == 'HOVER' and uav.ready and uav.current and uav.ugv and uav.follow_idle()
+             and uav.buf.can_transform('uav_odom', 'map', rospy.Time()))
         # 此处合成车姿、机姿恒定于同一 XY，测试使用静态车桥输入。
         offset, angle = uav.measure_roof_offset()
         try:
-            with uav.follow_car(offset, .5, height_frame='drone_map') as stalled:
+            with uav.follow_ugv(offset, .5, height_frame='uav_map') as stalled:
                 # 主线程停止 guard，后台发送线程仍存活。
                 wait(lambda: uav.state == 'HOVER' and uav.follow_idle(), 2)
                 assert '超时' in uav.receipt.why
@@ -104,8 +104,8 @@ class Preview:
             print('主循环停顿，租约超时，客户端拒绝按正常结束交接')
         else:
             raise AssertionError('随动意外退出后继续了任务')
-        lease = follow_leg(MissionContext(uav, car), RoofBinding(tuple(offset), angle), path,
-                           height=.5, yaw_mode='map_fixed', yaw_frame='drone_map', yaw_deg=0.)
+        lease = follow_leg(MissionContext(uav, ugv), RoofBinding(tuple(offset), angle), path,
+                           height=.5, yaw_mode='map_fixed', yaw_frame='uav_map', yaw_deg=0.)
         assert len({lease, old, stalled.lease_id}) == 3
         uav.return_to_roof(offset, angle, .5, precision=True)
         uav.land(.10, precision=True)
@@ -116,10 +116,10 @@ class Preview:
 if __name__ == '__main__':
     rospy.init_node('independent_follow_client')
     uav = UAVClient(relative_follow=True)
-    uav.wait(lambda: uav.state == 'HOVER' and uav.ready and uav.current and uav.car and
-             uav.buf.can_transform('drone_odom', 'map', rospy.Time()) and uav.follow_idle(), 10)
+    uav.wait(lambda: uav.state == 'HOVER' and uav.ready and uav.current and uav.ugv and
+             uav.buf.can_transform('uav_odom', 'map', rospy.Time()) and uav.follow_idle(), 10)
     offset, angle = uav.measure_roof_offset()
-    with uav.follow_car(offset, .5, height_frame='drone_map', yaw_deg=angle):
+    with uav.follow_ugv(offset, .5, height_frame='uav_map', yaw_deg=angle):
         while not rospy.is_shutdown():
             uav.guard('FOLLOWING')
             time.sleep(.04)

@@ -1,0 +1,6 @@
+<launch>
+  <arg name="map_dir" default="$(env HOME)/test_data/mapping/20261021_110311_indoor"/>
+  <arg name="config" default="$(find uav_relocalization)/config/indoor.yaml"/>
+  <node pkg="uav_relocalization" type="relocalize" name="uav_reloc" output="screen"
+        args="--map $(arg map_dir) --config $(arg config)"/>
+</launch>

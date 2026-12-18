@@ -33,7 +33,7 @@ class SelectionTests(unittest.TestCase):
             for function in (reader, imu, spectra, loop, holds):
                 function.assert_not_called()
 
-    def test_winch_and_car_get_only_their_ulog_inputs(self):
+    def test_winch_and_ugv_get_only_their_ulog_inputs(self):
         t = np.arange(3)
         log = SimpleNamespace(file_corruption=False, data_list=[
             dataset('vehicle_attitude', t, **{f'q[{i}]': [int(i == 0)]*3 for i in range(4)}),
@@ -44,7 +44,7 @@ class SelectionTests(unittest.TestCase):
         for section, expected, keys in (
                 ('winch', {'vehicle_attitude', 'vehicle_thrust_setpoint'},
                  {'ulog.roll', 'ulog.pitch', 'ulog.thrust'}),
-                ('car', {'vehicle_angular_velocity'}, {'ulog.rate.pitch'})):
+                ('ugv', {'vehicle_angular_velocity'}, {'ulog.rate.pitch'})):
             r = Report(0, 2)
             with patch('pyulog.ULog', return_value=log) as reader:
                 control.analyze(r, 'test.ulg', 0, {}, sections={section})

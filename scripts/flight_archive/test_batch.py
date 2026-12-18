@@ -252,7 +252,7 @@ class BatchTest(unittest.TestCase):
         self.assertEqual(self.doc(folder)["pairing"]["ulog"], log.name)
         self.assertEqual(rows[0]["ulog_transport"], "board_copy")
 
-    def test_missing_required_car_stays_partial_until_recovered(self):
+    def test_missing_required_ugv_stays_partial_until_recovered(self):
         bag, folder = self.trip(name="tether_test5_000001.bag")
         self.board.logs[MIDNIGHT] = ulog(MIDNIGHT)
         state, rows = self.batch()
@@ -260,14 +260,14 @@ class BatchTest(unittest.TestCase):
         with patch.object(self.board, "scan", return_value=[]):
             _, local = self.batch("history")
             self.assertEqual(self.batch("retry", local[0]["id"])[0], "partial")
-        car = write_bag(bag.parent / "car_m65_000001.bag", MIDNIGHT - 2 * NS)
-        meta = dict(session_id="trip", clock_offset_s=2, bag_name=car.name, size_bytes=car.stat().st_size,
-                    sha256=describe(car)["sha256"], pulled=True, out_dir=str(car.parent))
-        car.with_name(car.stem + "_meta.json").write_text(json.dumps(meta))
+        ugv = write_bag(bag.parent / "ugv_m65_000001.bag", MIDNIGHT - 2 * NS)
+        meta = dict(session_id="trip", clock_offset_s=2, bag_name=ugv.name, size_bytes=ugv.stat().st_size,
+                    sha256=describe(ugv)["sha256"], pulled=True, out_dir=str(ugv.parent))
+        ugv.with_name(ugv.stem + "_meta.json").write_text(json.dumps(meta))
         self.board.calls.clear()
         self.assertEqual(self.batch("retry", rows[0]["id"])[0], "done")
         self.assertNotIn("PX4", self.board.calls)
-        self.assertEqual(self.doc(folder)["car_pairing"]["start_delta_vs_aircraft_s"], 0)
+        self.assertEqual(self.doc(folder)["ugv_pairing"]["start_delta_vs_aircraft_s"], 0)
 
     def test_cancel_after_main_commit_and_retry_without_recopying(self):
         bag, folder = self.trip()

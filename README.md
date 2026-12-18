@@ -13,7 +13,7 @@ flowchart LR
     lidar --> bag["建图原始 bag"]
     bag --> mapping["离线 Voxel-SLAM"]
     mapping --> prior["先验点云地图"]
-    prior --> reloc["drone_relocalization"]
+    prior --> reloc["uav_relocalization"]
     lio --> reloc
     reloc -->|地图与里程计坐标变换| nav
     lio --> dll["fastlio_dll 只读旁路"]
@@ -32,7 +32,7 @@ flowchart LR
 
 - **任务与安全**　[新版任务](tools/uav/missions/)配合 [UGV](tools/ugv/) 和 [winch](tools/winch/) 使用。运行日志直接说明原因，重复告警按阶段和指标汇总。参见[统一门限](config/thresholds.yaml)。修改门限后需在地面重载相关进程。
 - **漂移对照**　test4～7 按趟异步启动 [fastlio_dll](src/localization/fastlio_dll/README.md)，固定和车载手飞均关闭。仅重定位节点发布地图 TF。DLL 失锁、地图不匹配或进程退出时，网页提示不可用，主定位和安全检查照常运行。
-- **定位与导航**　`livox_ros_driver2` 提供点云和 IMU。FAST-LIO2 输出 `/Odometry` 和配准点云，重力桥输出 `/fastlio/odom_world`。重定位用先验地图确认一次 `drone_map → drone_odom` 变换，导航据此把地图航点转换到局部规划坐标系。导航默认发布到 `/uav/setpoint_preview`。[建图说明](src/localization/drone_mapping/README.md) · [重定位说明](src/localization/drone_relocalization/README.md) · [UAV 接口](tools/uav/uav_client.py)
+- **定位与导航**　`livox_ros_driver2` 提供点云和 IMU。FAST-LIO2 输出 `/Odometry` 和配准点云，重力桥输出 `/fastlio/odom_world`。重定位用先验地图确认一次 `uav_map → uav_odom` 变换，导航据此把地图航点转换到局部规划坐标系。导航默认发布到 `/uav/setpoint_preview`。[建图说明](src/localization/uav_mapping/README.md) · [重定位说明](src/localization/uav_relocalization/README.md) · [UAV 接口](tools/uav/uav_client.py)
 - **视觉巡检**　OV13855 的一路图像用于估计 AprilTag 位姿，另一路全分辨率图像用于读码。新版静车四点和双车位巡检共用[扫码相机入口](tools/uav/tether_scan_camera.launch)与[相机外参](config/ov13855_camera_tf.yaml)。[相机驱动](src/drivers/ov13855_cam/README.md) · [相机读码](src/perception/barcode_reader_camera/README.md)
 - **板端与地面端**　板端开机启动 `roscore.service`、`mavros.service` 和 [`ugv_bridge.service`](src/drivers/ugv_bridge/README.md)，定位、采集和巡检入口位于 `scripts/`。Ubuntu 和 macOS 通过 SSH 遥测隧道在网页查看地图、点云、轨迹和飞控状态。板端的网络与设备参数按本机配置填写。[板端配置](AGENTS.md#入口与本机配置) · [仓库监控](tools/warehouse_monitor/README.md)
 - **离线飞行复盘**　运行 `tools/bag_review/bag-review`，在本机上传 ROS1 bag 或选择归档实验，查看位置速度跟踪、FAST-LIO 退化、PX4 控制响应与车机协同图表。[Orange Bag Review](tools/bag_review/README.md)
@@ -43,20 +43,20 @@ flowchart LR
 
 ### 1. 采集与离线建图（板端）
 
-仅有局域网 Wi-Fi 时，在板端用 `./scripts/map_offline.sh handheld` 手持建图，或用 `./scripts/map_offline.sh flight` 手飞建图。可加 `--no-build` 只录包，SSH 断线重连后用 `attach` 接回。[无外网建图操作](src/localization/drone_mapping/README.md#仅有局域网-wi-fi-时建图)
+仅有局域网 Wi-Fi 时，在板端用 `./scripts/map_offline.sh handheld` 手持建图，或用 `./scripts/map_offline.sh flight` 手飞建图。可加 `--no-build` 只录包，SSH 断线重连后用 `attach` 接回。[无外网建图操作](src/localization/uav_mapping/README.md#仅有局域网-wi-fi-时建图)
 
-手持采集时，等待终端提示 FAST-LIO2 初始化完成后覆盖作业区域并回到起点按 `Ctrl+C`。程序会自动停止录包，默认离线运行 Voxel-SLAM（含回环与全局 BA）、去人并拼图，在 `~/test_data/mapping/<时间>_<名称>/` 下生成 `map_world.pcd`、`meta.json` 和 `preview.png`。[建图说明](src/localization/drone_mapping/README.md)
+手持采集时，等待终端提示 FAST-LIO2 初始化完成后覆盖作业区域并回到起点按 `Ctrl+C`。程序会自动停止录包，默认离线运行 Voxel-SLAM（含回环与全局 BA）、去人并拼图，在 `~/test_data/mapping/<时间>_<名称>/` 下生成 `map_world.pcd`、`meta.json` 和 `preview.png`。[建图说明](src/localization/uav_mapping/README.md)
 
 ```bash
 source /opt/ros/noetic/setup.bash && source devel/setup.bash
-rosrun drone_mapping build_map --name warehouse      # 实机采集并自动离线建图
+rosrun uav_mapping build_map --name warehouse      # 实机采集并自动离线建图
 # 若已有飞扫录制的 raw.bag，也可直接离线重建：
-rosrun drone_mapping build_map --bag raw.bag
+rosrun uav_mapping build_map --bag raw.bag
 ```
 
 ### 2. 同步地图与预览巡检点（电脑端）
 
-在 macOS 或 Ubuntu 上独立运行[空地控制台](tools/warehouse_monitor/README.md)，使用[实时态势](http://localhost:8765/)、[底座与任务](http://localhost:8765/stack)和 [M65 小车控制台](http://localhost:8765/car)。局域网设备可继续使用[独立小车页](tools/car_web/README.md)。
+在 macOS 或 Ubuntu 上独立运行[空地控制台](tools/warehouse_monitor/README.md)，使用[实时态势](http://localhost:8765/)、[底座与任务](http://localhost:8765/stack)和 [M65 小车控制台](http://localhost:8765/ugv)。局域网设备可继续使用[独立小车页](tools/ugv_web/README.md)。
 
 ```bash
 tools/warehouse_monitor/warehouse-monitor --host orange --sync <地图目录名>
@@ -119,7 +119,7 @@ source devel/setup.bash
 | `src/perception/` | AprilTag 位姿估计与相机读码 |
 | `config/` | 统一门限、OV13855 机体外参、室内四点航线及 M65 的 test6、test7 路线与栅格 |
 | `scripts/` | 构建入口（`build.sh`）、板端常驻服务、室内外导航采集与归档脚本 |
-| `tools/` | [无人机控制与任务](tools/uav/)、[小车控制](tools/ugv/)、[绕线器](tools/winch/)、仓库巡检监控（`warehouse_monitor`）、小车网页控制台（`car_web`）与分析脚本 |
+| `tools/` | [无人机控制与任务](tools/uav/)、[小车控制](tools/ugv/)、[绕线器](tools/winch/)、仓库巡检监控（`warehouse_monitor`）、小车网页控制台（`ugv_web`）与分析脚本 |
 | `docker/` | Ubuntu / CI 构建测试镜像（`noetic-build`） |
 | `third_party/` | 构建期编译并安装到 `.deps/` 的上游依赖（Livox-SDK2、GTSAM 4.0.3） |
 

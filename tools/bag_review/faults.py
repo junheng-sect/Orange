@@ -22,7 +22,7 @@ def _historical_readings(flight, row):
         return type(value) in (float, int) and math.isfinite(value)
 
     if row['code'] == 'E10':
-        stop = flight.get('car_clearance_stop')
+        stop = flight.get('ugv_clearance_stop')
         report = stop.get('report') if isinstance(stop, dict) else None
         hit = report.get('hit') if isinstance(report, dict) else None
         if not isinstance(hit, dict) or not all(number(hit.get(k)) for k in ('min_dist_m', 'threshold_m')):

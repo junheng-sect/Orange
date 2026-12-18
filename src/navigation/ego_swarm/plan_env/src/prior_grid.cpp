@@ -41,7 +41,7 @@ PriorGrid::PriorGrid(const std::string& path, const std::string& expected_map_sh
   double spacing;
   if (!(header >> magic >> frame >> spacing >> origin_.x() >> origin_.y() >> origin_.z()
         >> size_.x() >> size_.y() >> size_.z() >> map_sha >> payload_sha) ||
-      magic != "EGO_PRIOR_1" || frame != "drone_map" || spacing != resolution ||
+      magic != "EGO_PRIOR_1" || frame != "uav_map" || spacing != resolution ||
       !validHash(map_sha) || map_sha != expected_map_sha || !validHash(payload_sha) ||
       !origin_.allFinite() || origin_.cwiseAbs().maxCoeff() > 10000 ||
       size_.minCoeff() <= 0 || size_.maxCoeff() > 1000)

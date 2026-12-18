@@ -1,6 +1,6 @@
-function carPose(track, car) {
-  const pose = car?.pose;
-  return car?.online !== false && car?.mapId === track.map_id && Array.isArray(pose) && pose.length === 3
+function ugvPose(track, ugv) {
+  const pose = ugv?.pose;
+  return ugv?.online !== false && ugv?.mapId === track.map_id && Array.isArray(pose) && pose.length === 3
     && pose.every(Number.isFinite) ? pose : null;
 }
 
@@ -17,9 +17,9 @@ function gridCanvas(grid) {
 }
 
 const gridLayers = new WeakMap();
-export function paintTrackMap(track, car) {
+export function paintTrackMap(track, ugv) {
   const pane = document.getElementById("track-map");
-  pane.hidden = !track || Boolean(car?.mapId && car.mapId !== track.map_id);
+  pane.hidden = !track || Boolean(ugv?.mapId && ugv.mapId !== track.map_id);
   if (pane.hidden) return;
   const {grid, points, breaks} = track;
   const transfer = breaks.length === 2;
@@ -54,9 +54,9 @@ export function paintTrackMap(track, car) {
     ctx.fill();
     ctx.restore();
   }
-  const pose = carPose(track, car);
-  const following = pose && car.trackId === track.track_id
-    && car.trackPhase === (transfer ? "scan_transfer" : "track_lap");
+  const pose = ugvPose(track, ugv);
+  const following = pose && ugv.trackId === track.track_id
+    && ugv.trackPhase === (transfer ? "scan_transfer" : "track_lap");
   ctx.lineJoin = "round";
   ctx.font = "bold 14px sans-serif";
   ctx.textAlign = "center";
@@ -64,7 +64,7 @@ export function paintTrackMap(track, car) {
   const segments = transfer ? ["P1P2"] : breaks.slice(1).map((_, i) => track.labels.slice(i, i + 2));
   for (const [i, segment] of segments.entries()) {
     const start = breaks[i], end = breaks[i+1];
-    const color = following && car.segment === segment ? "#ffcb74" : "#63efe7";
+    const color = following && ugv.segment === segment ? "#ffcb74" : "#63efe7";
     ctx.beginPath();
     ctx.moveTo(...project(points[start]));
     for (let j = start + 1; j <= end; j++) ctx.lineTo(...project(points[j]));
@@ -100,7 +100,7 @@ export function paintTrackMap(track, car) {
       "\n半径 " + track.radius_m.toFixed(2) + " m · 一圈 " + track.length_m.toFixed(2) + " m";
   const live = document.getElementById("track-pose");
   live.textContent = pose ? "M65  " + position(pose)
-    + (following && Number.isFinite(car.progress) ? " · " + Math.round(100 * car.progress) + "%" : "")
+    + (following && Number.isFinite(ugv.progress) ? " · " + Math.round(100 * ugv.progress) + "%" : "")
     : "等待小车实时定位";
   live.dataset.live = String(Boolean(pose));
 }

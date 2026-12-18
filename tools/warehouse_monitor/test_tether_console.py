@@ -12,44 +12,44 @@ from urllib.error import HTTPError
 from urllib.request import Request, build_opener, ProxyHandler
 
 from desktop import ROOT, serve, temporary_path
-from tether_config import AlignmentStore, DEFAULTS, TetherConfig, csp_connect_sources, load_site_calibrations, resolve_car_ws_urls
+from tether_config import AlignmentStore, DEFAULTS, TetherConfig, csp_connect_sources, load_site_calibrations, resolve_ugv_ws_urls
 
 
 def sample():
-    return dict(droneMapId="indoor", carMapId="1792549441088", droneFromCar=dict(x=1,y=2,z=.2,yawDeg=90),
-                carBaseHeight=.2, carAnchorOffset=[0,0,.08], droneAttachOffset=[0,0,0])
+    return dict(uavMapId="indoor", ugvMapId="1792549441088", uavFromUgv=dict(x=1,y=2,z=.2,yawDeg=90),
+                ugvBaseHeight=.2, ugvAnchorOffset=[0,0,.08], uavAttachOffset=[0,0,0])
 
 
 class TetherConfigTests(unittest.TestCase):
     def test_calibration_and_ws_sources(self):
         sites = load_site_calibrations(ROOT.parents[1])
-        tf = sites["20261021_110311_indoor::1792549441088"]["droneFromCar"]
+        tf = sites["20261021_110311_indoor::1792549441088"]["uavFromUgv"]
         self.assertAlmostEqual(tf["yawDeg"], 1.81519, places=4)
         self.assertAlmostEqual(tf["z"], -.1589)
         self.assertFalse(any("outdoor" in key for key in sites))
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
             root = Path(tmp)
-            cfg = root / "tools/car_web/config.local.js"
+            cfg = root / "tools/ugv_web/config.local.js"
             cfg.parent.mkdir(parents=True)
-            cfg.write_text('window.CAR_ROSBRIDGE_URLS = ["ws://robot.local:9090/path"];')
-            self.assertEqual(resolve_car_ws_urls(None, root), ["ws://robot.local:9090/path"])
-            with patch.dict(os.environ, {"CAR_ROSBRIDGE_URLS": "wss://env.local:9443"}):
-                self.assertEqual(resolve_car_ws_urls(None, root), ["wss://env.local:9443"])
-                self.assertEqual(csp_connect_sources(resolve_car_ws_urls(["ws://cli.local:9090/a,ws://cli.local:9090/b"],root)), ["ws://cli.local:9090"])
+            cfg.write_text('window.UGV_ROSBRIDGE_URLS = ["ws://robot.local:9090/path"];')
+            self.assertEqual(resolve_ugv_ws_urls(None, root), ["ws://robot.local:9090/path"])
+            with patch.dict(os.environ, {"UGV_ROSBRIDGE_URLS": "wss://env.local:9443"}):
+                self.assertEqual(resolve_ugv_ws_urls(None, root), ["wss://env.local:9443"])
+                self.assertEqual(csp_connect_sources(resolve_ugv_ws_urls(["ws://cli.local:9090/a,ws://cli.local:9090/b"],root)), ["ws://cli.local:9090"])
             for url in ["https://bad.local", "ws://*","ws://user@robot.local","ws://ok.local;"]:
                 with self.assertRaises(ValueError): csp_connect_sources([url])
 
-    def test_desktop_car_env(self):
+    def test_desktop_ugv_env(self):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
             root = Path(tmp)
-            (root / ".env").write_text('CAR_ROSBRIDGE_URL="ws://car.test:9090"\n')
-            self.assertEqual(resolve_car_ws_urls(None, root), ["ws://car.test:9090"])
+            (root / ".env").write_text('UGV_ROSBRIDGE_URL="ws://ugv.test:9090"\n')
+            self.assertEqual(resolve_ugv_ws_urls(None, root), ["ws://ugv.test:9090"])
 
     def test_atomic_per_pair_and_validation(self):
         with TemporaryDirectory() as tmp:
             path=Path(tmp)/"state.json"; store=AlignmentStore(path,temporary_path); data=sample()
             store.write("first", 1, data);store.write("second", 1, data)
-            with self.assertRaises(ValueError):store.write("first",1,{**data,"carBaseHeight":float("nan")})
+            with self.assertRaises(ValueError):store.write("first",1,{**data,"ugvBaseHeight":float("nan")})
             with self.assertRaises(ValueError):store.write("../first",1,data)
             with self.assertRaises(ValueError):store.write("first","?",data)
             store.write("first",1)
@@ -67,7 +67,7 @@ class TetherConfigTests(unittest.TestCase):
             def handle(self): frames.put(self.rfile.read())
         with TemporaryDirectory() as tmp, socketserver.TCPServer(("127.0.0.1",0),Receiver) as device:
             cache=Path(tmp)
-            config=TetherConfig(cache,temporary_path,["ws://car.test:9090"],*device.server_address)
+            config=TetherConfig(cache,temporary_path,["ws://ugv.test:9090"],*device.server_address)
             with serve(0,cache,None,tether=config) as http:
                 for server in (device,http):Thread(target=server.serve_forever,daemon=True).start()
                 base=f"http://127.0.0.1:{http.server_port}";opener=build_opener(ProxyHandler({}))
@@ -80,11 +80,11 @@ class TetherConfigTests(unittest.TestCase):
                 try:
                     root=req("/")[1]["Content-Security-Policy"]
                     joint=req("/tether")[1]["Content-Security-Policy"]
-                    self.assertIn("connect-src 'self' ws://car.test:9090;", joint)
-                    for route in ("/", "/car", "/stack", "/map-viewer"):
+                    self.assertIn("connect-src 'self' ws://ugv.test:9090;", joint)
+                    for route in ("/", "/ugv", "/stack", "/map-viewer"):
                         self.assertEqual(req(route)[1]["Content-Security-Policy"], joint)
                         self.assertIn(b'data-mode="offline"', req(route)[2])
-                    for route in ("/car.css", "/app.js", "/maps.js", "/winch.js", "/rosbridge.js"):
+                    for route in ("/ugv.css", "/app.js", "/maps.js", "/winch.js", "/rosbridge.js"):
                         self.assertEqual(req(route)[0], 200)
                     for route in ("/config.local.js", "/winch.local.json", "/.env", "/server.py"):
                         self.assertEqual(req(route)[0], 404)
@@ -92,7 +92,7 @@ class TetherConfigTests(unittest.TestCase):
                     url="/api/tether/alignment"; key="indoor::1792549441088"; data=sample()
                     self.assertEqual(req(url,"POST",data,origin="http://wrong.local")[0],403)
                     self.assertIn(key,json.loads(req(url,"POST",data)[2]))
-                    self.assertNotIn(key,json.loads(req(url+"?droneMap=indoor&carMap=1792549441088","DELETE")[2]))
+                    self.assertNotIn(key,json.loads(req(url+"?uavMap=indoor&ugvMap=1792549441088","DELETE")[2]))
                     self.assertFalse(json.loads(req("/api/winch/status?probe=1")[2])["online"])
                     self.assertEqual(req("/api/winch/hold","POST",{"duty":100},origin=None)[0],403)
                     self.assertEqual(req("/api/winch/hold","POST",{"duty":220})[0],409)

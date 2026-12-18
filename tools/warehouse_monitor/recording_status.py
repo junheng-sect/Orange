@@ -104,31 +104,31 @@ def module_quality(payload):
                 prefix=str(payload.get('bag_prefix') or ''), path=str(payload.get('bag_path') or ''))
 
 
-def _car_pair(folder, seq, result):
-    name = 'car_m65_' + seq + '.bag'
-    meta = _read_doc(folder / ('car_m65_' + seq + '_meta.json'))
-    car = folder / name
+def _ugv_pair(folder, seq, result):
+    name = 'ugv_m65_' + seq + '.bag'
+    meta = _read_doc(folder / ('ugv_m65_' + seq + '_meta.json'))
+    ugv = folder / name
     if meta and meta.get('error'):
-        result.update(state='bad', carBag=name, detail=f'M65 回传失败 · {str(meta["error"])[:160]}')
+        result.update(state='bad', ugvBag=name, detail=f'M65 回传失败 · {str(meta["error"])[:160]}')
     elif (meta and meta.get('pulled') is True and SHA.fullmatch(str(meta.get('sha256')))
-          and car.is_file() and not car.is_symlink()):
-        if (meta.get('bag_name', name) != name or not car.stat().st_size
-                or ('size_bytes' in meta and car.stat().st_size != meta['size_bytes'])):
+          and ugv.is_file() and not ugv.is_symlink()):
+        if (meta.get('bag_name', name) != name or not ugv.stat().st_size
+                or ('size_bytes' in meta and ugv.stat().st_size != meta['size_bytes'])):
             result.update(state='bad', detail='M65 文件与回传记录不符')
         else:
             text = f'双包已配对 · {name}（回传 SHA-256 ✓）'
             if result['state'] in ('bad', 'warn'):
                 text = result['detail'] + ' · ' + text
-            result.update(paired=True, carBag=name, sha256Ok=True, detail=text)
+            result.update(paired=True, ugvBag=name, sha256Ok=True, detail=text)
     elif result['state'] == 'ok':
         result.update(state='pairing', detail='机包已封，等待 M65 回传校验')
 
 
-def inspect_trip_bags(out_dir, prefix, expect_car_bag=False, session_info=None, health=None):
+def inspect_trip_bags(out_dir, prefix, expect_ugv_bag=False, session_info=None, health=None):
     """Scope every latch, heartbeat and audit to this directory, prefix and sequence."""
     previous = session_info or {}
-    result = dict(state='pending', detail='等待录包会话切换', droneBag='', carBag='', paired=False,
-                  expectCarBag=bool(expect_car_bag), sha256Ok=False, recording=False, sealed=False,
+    result = dict(state='pending', detail='等待录包会话切换', uavBag='', ugvBag='', paired=False,
+                  expectUgvBag=bool(expect_ugv_bag), sha256Ok=False, recording=False, sealed=False,
                   sessionSwitched=bool(previous.get('sessionSwitched')), deferred=bool(previous.get('deferred')))
     if not out_dir or not prefix:
         return result
@@ -176,7 +176,7 @@ def _inspect(folder, prefix, previous, health, result):
     names = {e.name for e in entries if pattern.fullmatch(e.name) and not e.is_symlink() and e.is_file()}
     names.update(n for n in (active, status_name, event_name, health_name) if n)
     last = max(names, key=lambda n: (int(pattern.fullmatch(n)[1]), n)) if names else ''
-    if not health and (not previous.get('sealed') or previous.get('state') == 'live') and previous.get('droneBag') == last:
+    if not health and (not previous.get('sealed') or previous.get('state') == 'live') and previous.get('uavBag') == last:
         if now - previous.get('seenAt', -FRESH_S) < FRESH_S:
             if not last or not (folder / last).with_suffix('.recording_quality.json').exists():
                 return previous
@@ -201,8 +201,8 @@ def _inspect(folder, prefix, previous, health, result):
         return result
 
     bag = folder / last
-    result['droneBag'] = last
-    same = previous.get('droneBag') == last
+    result['uavBag'] = last
+    same = previous.get('uavBag') == last
     if (same and previous.get('closeFailed')) or (event_name == last and action == 'CLOSE_FAILED'):
         return dict(result, state='bad', closeFailed=True, detail=f'封包失败 · {last}')
     if health_name != last:
@@ -264,8 +264,8 @@ def _inspect(folder, prefix, previous, health, result):
         if telemetry:
             result['quality'] = _quality(dict(telemetry, topics=[]), 'checking')
         return dict(result, state='live' if telemetry else 'warn', detail='机包已有索引，等待封包检查报告')
-    if result['expectCarBag']:
-        _car_pair(folder, pattern.fullmatch(last)[1], result)
+    if result['expectUgvBag']:
+        _ugv_pair(folder, pattern.fullmatch(last)[1], result)
     else:
         result['paired'] = result['state'] != 'bad'
     return result

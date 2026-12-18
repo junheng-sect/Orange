@@ -152,7 +152,7 @@ def _primary(key):
     if not all(NAME.fullmatch(p) for p in parts):
         return False
     name = parts[-1]
-    if (not name.endswith('.bag') or name.startswith('car_')
+    if (not name.endswith('.bag') or name.startswith('ugv_')
             or name.endswith(('.part.bag', '.tmp.bag', '.orig.bag', '.active.bag'))):
         return False
     return ((len(parts) == 3 and parts[0] == 'nav_test')
@@ -207,7 +207,7 @@ class _Trip:
     def __init__(self, root, bag):
         self.root, self.bag, self.folder = root, bag, bag.parent
         self.files, self.notes = {}, []
-        self.expect_car, self.video = None, None
+        self.expect_ugv, self.video = None, None
         seq = SEQUENCE.fullmatch(bag.name)
         self.prefix, self.seq = seq.groups() if seq else (bag.stem, None)
         self.before = _identity(_safe(bag).lstat())
@@ -263,7 +263,7 @@ class _Trip:
     def mission(self):
         if self.folder.parent != self.root / 'nav_test':
             return
-        for pattern in ('nav_test.log', 'dll_observer.json', 'drone_reloc_*.json'):
+        for pattern in ('nav_test.log', 'dll_observer.json', 'uav_reloc_*.json'):
             for path in _children(self.folder, pattern):
                 if path.name.casefold() not in self.files:
                     self.optional(path)
@@ -321,31 +321,31 @@ class _Trip:
                             or doc.get('id') != path.stem):
                         continue
                     self.add(path, name='diagnostics/' + path.name, sha=sha)
-                    if isinstance(doc.get('expectCarBag'), bool):
-                        self.expect_car = doc['expectCarBag']
+                    if isinstance(doc.get('expectUgvBag'), bool):
+                        self.expect_ugv = doc['expectUgvBag']
                 except READ_ERRORS:
                     continue
 
-    def car(self):
-        if not self.seq or self.expect_car is False:
+    def ugv(self):
+        if not self.seq or self.expect_ugv is False:
             return
-        car = self.folder / ('car_m65_' + self.seq + '.bag')
-        meta = car.with_name(car.stem + '_meta.json')
-        if not (car.exists() or meta.exists() or car.with_suffix('.bag.active').exists()):
+        ugv = self.folder / ('ugv_m65_' + self.seq + '.bag')
+        meta = ugv.with_name(ugv.stem + '_meta.json')
+        if not (ugv.exists() or meta.exists() or ugv.with_suffix('.bag.active').exists()):
             return
-        self.expect_car = True
+        self.expect_ugv = True
         try:
             doc, sha = _json(meta)
             if (doc.get('pulled') is not True or doc.get('error')
-                    or doc.get('bag_name', car.name) != car.name
+                    or doc.get('bag_name', ugv.name) != ugv.name
                     or doc.get('out_dir', str(self.folder)) != str(self.folder)
                     or not re.fullmatch('[0-9a-f]{64}', str(doc.get('sha256', '')))):
                 raise ValueError('车包尚未回传或回传记录不符')
-            _bag(car)
-            self.add(car, sha=doc['sha256'], size=doc.get('size_bytes'))
+            _bag(ugv)
+            self.add(ugv, sha=doc['sha256'], size=doc.get('size_bytes'))
             self.add(meta, sha=sha)
         except READ_ERRORS as exc:
-            self.files.pop(car.name.casefold(), None)
+            self.files.pop(ugv.name.casefold(), None)
             self.notes.append('M65 待补取，' + _reason(exc))
 
     def exports(self):
@@ -371,7 +371,7 @@ class _Trip:
                 name = item.get('name')
                 # Attachments with independent identity checks above may not
                 # be reintroduced by a stale manifest.
-                if (not isinstance(name, str) or name == self.bag.name or name.startswith(('car_', 'flight_'))
+                if (not isinstance(name, str) or name == self.bag.name or name.startswith(('ugv_', 'flight_'))
                         or name.endswith(('.bag', '.active', '.recording_quality.json', '.experiment_config.json'))
                         or (name.startswith('goal_') and name.endswith('.json'))):
                     continue
@@ -406,7 +406,7 @@ class _Trip:
         self.exports()
         self.mission()
         self.diagnostics()
-        self.car()
+        self.ugv()
         original = _raw(self.root, self.bag)
         if raw and original:
             try:
@@ -417,7 +417,7 @@ class _Trip:
         if _identity(_safe(self.bag).lstat()) != self.before:
             raise ValueError('主包发生变化，请重新扫描')
         result = dict(home=str(self.root.parent), files=list(self.files.values()),
-                      board_task_dir=str(self.folder), expect_car=self.expect_car, notes=self.notes)
+                      board_task_dir=str(self.folder), expect_ugv=self.expect_ugv, notes=self.notes)
         if self.video is not None:
             result['video'] = self.video
         return result

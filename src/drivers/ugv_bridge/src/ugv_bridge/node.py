@@ -35,9 +35,9 @@ def covariance(src):
     return values
 
 
-def car_goal(msg):
-    if msg.header.frame_id != 'car_map':
-        raise ValueError('车控指令必须使用 car_map')
+def ugv_goal(msg):
+    if msg.header.frame_id != 'ugv_map':
+        raise ValueError('车控指令必须使用 ugv_map')
     p, q = msg.pose.position, msg.pose.orientation
     if not any((q.x, q.y, q.z, q.w)):
         raise ValueError('目标姿态无效')
@@ -52,7 +52,7 @@ class Node:
         self.pub = {name: rospy.Publisher('/ugv/' + name, kind, queue_size=2)
                     for name, kind in [('pose', PoseStamped), ('odom', Odometry), ('state', String),
                                        ('loc_score', Float32), ('status', UGVStatus), ('motor_lock', UInt8)]}
-        self.link = Protocol(rospy.get_param('~car_host'), LIMITS['bridge']['stale_s'],
+        self.link = Protocol(rospy.get_param('~ugv_host'), LIMITS['bridge']['stale_s'],
                              self.forward, self.warn, self.status,
                              trust_driver=rospy.get_param('~trust_driver_info', False),
                              stamp=lambda: rospy.Time.now().to_nsec())
@@ -90,7 +90,7 @@ class Node:
         now = rospy.Time.now()
         if topic == '/ugv/pose':
             msg = PoseStamped()
-            msg.header.stamp, msg.header.frame_id = now, 'car_map'
+            msg.header.stamp, msg.header.frame_id = now, 'ugv_map'
             pose(raw['pose'], msg.pose)
             q = msg.pose.orientation
             if not any((q.x, q.y, q.z, q.w)):
@@ -118,11 +118,11 @@ class Node:
             else:
                 stamp = msg.header.stamp.to_nsec()
                 if name == 'path':
-                    if not msg.poses or msg.header.frame_id != 'car_map':
+                    if not msg.poses or msg.header.frame_id != 'ugv_map':
                         raise ValueError('路径为空或坐标系无效')
-                    data = dict(header=dict(frame_id='map'), poses=[car_goal(p) for p in msg.poses])
+                    data = dict(header=dict(frame_id='map'), poses=[ugv_goal(p) for p in msg.poses])
                 else:
-                    data = car_goal(msg)
+                    data = ugv_goal(msg)
             self.link.command('/ugv/' + name, data, stamp)
         except (ValueError, RuntimeError) as exc:
             self.warn('拒绝 %s：%s' % (name, exc))

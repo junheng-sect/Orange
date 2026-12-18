@@ -3,7 +3,7 @@
 set -eo pipefail
 DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 WS="$(dirname -- "$DIR")"
-BUILD_MAP="${ORANGE_BUILD_MAP_BIN:-$WS/src/localization/drone_mapping/scripts/build_map}"
+BUILD_MAP="${ORANGE_BUILD_MAP_BIN:-$WS/src/localization/uav_mapping/scripts/build_map}"
 FLIGHT="${ORANGE_MAP_FLIGHT_BIN:-$DIR/map_flight.sh}"
 MUX="${ORANGE_TMUX_BIN:-tmux}"
 OUT_ROOT="${ORANGE_MAP_OUT_ROOT:-$HOME/test_data/mapping}"

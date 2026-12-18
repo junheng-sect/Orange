@@ -44,19 +44,19 @@ def summarize(output, verify_observation=False):
     topics = ["/fastlio/odom_world", "/dll_localization/pose",
               "/dll_localization/correction", "/dll_localization/status"]
     if observation:
-        topics += ["/drone_reloc/pose", "/drone_reloc/result", "/tf"]
+        topics += ["/uav_reloc/pose", "/uav_reloc/result", "/tf"]
     with rosbag.Bag(str(bag_file)) as bag:
         topic_counts = {name: info.message_count for name, info in bag.get_type_and_topic_info().topics.items()}
         for topic, msg, received, connection in bag.read_messages(topics=topics, return_connection_header=True):
             if topic == "/tf":
                 for edge in msg.transforms:
-                    if (edge.header.frame_id, edge.child_frame_id) == ("drone_map", "drone_odom"):
+                    if (edge.header.frame_id, edge.child_frame_id) == ("uav_map", "uav_odom"):
                         publisher = connection.get("callerid", "<unknown>")
                         if isinstance(publisher, bytes):
                             publisher = publisher.decode("utf-8", errors="replace")
                         tf_publishers[publisher] += 1
                 continue
-            if topic == "/drone_reloc/result":
+            if topic == "/uav_reloc/result":
                 if verify_observation:
                     result = json.loads(msg.data)
                     stamp = round(result["stamp"] * 1e9)
@@ -78,7 +78,7 @@ def summarize(output, verify_observation=False):
                 local_received.append(received.to_nsec())
             elif topic == "/dll_localization/pose":
                 global_poses[stamp] = pose_row(msg)
-            elif topic == "/drone_reloc/pose":
+            elif topic == "/uav_reloc/pose":
                 legacy[stamp] = pose_row(msg)
             elif topic == "/dll_localization/correction":
                 t, q = msg.transform.translation, msg.transform.rotation

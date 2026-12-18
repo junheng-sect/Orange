@@ -32,15 +32,15 @@ class ArchiveTest(unittest.TestCase):
         self.bag = self.folder / 'flight.bag'
         self.manifest = self.folder / 'manifest.json'
         self.primary = write(self.bag, b'flight-1')
-        self.car = write(self.folder / 'car_m65.bag', b'car-1')
+        self.ugv = write(self.folder / 'ugv_m65.bag', b'ugv-1')
         self.doc = dict(
             status='paired', pairing=dict(ulog='px4.ulg'),
-            car_pairing=dict(method='paired', name='car_m65.bag', recorder_session='session-1',
-                             board_minus_car_offset_s=1.125, source_sha256_matches=True),
-            files=[self.primary, self.car, write(self.folder / 'px4.ulg', b'px4-1'),
+            ugv_pairing=dict(method='paired', name='ugv_m65.bag', recorder_session='session-1',
+                             board_minus_ugv_offset_s=1.125, source_sha256_matches=True),
+            files=[self.primary, self.ugv, write(self.folder / 'px4.ulg', b'px4-1'),
                    write(self.folder / 'flight_demo.json', dict(end='SUCCEEDED')),
                    write(self.folder / 'goal_demo.json', dict(legs=[])),
-                   write(self.folder / 'car_m65_meta.json', dict(session_id='session-1', sha256=self.car['sha256']))])
+                   write(self.folder / 'ugv_m65_meta.json', dict(session_id='session-1', sha256=self.ugv['sha256']))])
         write(self.manifest, self.doc)
 
     def prepare(self, **kwargs):
@@ -83,7 +83,7 @@ class ArchiveTest(unittest.TestCase):
         data = archive.prepare(index, path=upload, name=upload.name)
         self.assertEqual(data.run, self.run)
         self.assertEqual(data.extras['flight']['end'], 'SUCCEEDED')
-        self.assertEqual(set(data.extras), {'flight', 'goal', 'ulog', 'car', 'car_meta'})
+        self.assertEqual(set(data.extras), {'flight', 'goal', 'ulog', 'ugv', 'ugv_meta'})
         solo = archive.prepare(index, path=upload, name=upload.name, solo=True)
         self.assertFalse(solo.extras)
         self.assertNotEqual(data.cache_key('1'), solo.cache_key('1'))
@@ -191,24 +191,24 @@ class ArchiveTest(unittest.TestCase):
             window['offset_ns'] = None
             self.assertIsNone(archive.align(self.prepare())[0])
 
-    def test_car_session_clock_or_hash_mismatch(self):
+    def test_ugv_session_clock_or_hash_mismatch(self):
         for override in [dict(recorder_session='session-2'), dict(source_sha256_matches=False),
-                         dict(board_minus_car_offset_s=None), dict(board_minus_car_offset_s=True)]:
+                         dict(board_minus_ugv_offset_s=None), dict(board_minus_ugv_offset_s=True)]:
             with self.subTest(override=override):
                 data = self.prepare()
                 data.extras.pop('ulog')
-                data.doc['car_pairing'].update(override)
+                data.doc['ugv_pairing'].update(override)
                 self.assertEqual(archive.align(data), (None, None))
-                self.assertNotIn('car', data.extras)
+                self.assertNotIn('ugv', data.extras)
                 self.assertTrue(data.notes)
-        for session, sha in [(None, self.car['sha256']), ('session-1', '0' * 64)]:
+        for session, sha in [(None, self.ugv['sha256']), ('session-1', '0' * 64)]:
             with self.subTest(session=session, sha=sha):
                 data = self.prepare()
                 data.extras.pop('ulog')
-                data.doc['car_pairing']['recorder_session'] = session
-                data.extras['car_meta'].update(session_id=session, sha256=sha)
+                data.doc['ugv_pairing']['recorder_session'] = session
+                data.extras['ugv_meta'].update(session_id=session, sha256=sha)
                 self.assertEqual(archive.align(data), (None, None))
-                self.assertNotIn('car', data.extras)
+                self.assertNotIn('ugv', data.extras)
 
 
 class CacheTest(unittest.TestCase):

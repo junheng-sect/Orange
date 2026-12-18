@@ -61,7 +61,7 @@ test('实时态势 · 离线只看图、逐墙和图层联动、完整版本与�
         return route.fulfill({path: path.join(__dirname, 'web', pathname.slice(1))});
       }
       if (['/app.js', '/maps.js', '/rosbridge.js'].includes(pathname)) {
-        return route.fulfill({path: path.join(__dirname, '../car_web', pathname.slice(1))});
+        return route.fulfill({path: path.join(__dirname, '../ugv_web', pathname.slice(1))});
       }
       if (pathname === '/maps') return route.fulfill({json: maps});
       if (pathname === '/viewer-map') {

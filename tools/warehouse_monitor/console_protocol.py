@@ -11,11 +11,11 @@ ROOT = Path(__file__).resolve().parents[2]
 REMOTE = "tools/warehouse_monitor/console_rpc.py"
 PROTOCOL = "orange-console-1"
 ID = re.compile(r"[0-9a-f]{32}")
-PROFILES = {"car": "车载系留", "fixed": "固定系留"}
+PROFILES = {"ugv": "车载系留", "fixed": "固定系留"}
 TASKS = {
     "uav_test7": ("test7", "双站扫码", "预紧一次 → CH6 开包确认 → 载机归位 P1，左站扫码 → 随动至 P2 → 右站扫码，精准返顶", "mission_test7"),
     "uav_manual_fixed": ("手飞", "固定系留手飞", "固定锚点自动收线，飞手控制起降", None),
-    "uav_manual_car": ("手飞", "车载系留手飞", "移动锚点自动收线，小车驻车，飞手控制起降", None),
+    "uav_manual_ugv": ("手飞", "车载系留手飞", "移动锚点自动收线，小车驻车，飞手控制起降", None),
 }
 SCAN = {"uav_test7"}
 HOME = {"uav_test7"}
@@ -31,7 +31,7 @@ def catalog(root=None, cache=None):
     for key, (label, title, text, script) in TASKS.items():
         fixed = key == "uav_manual_fixed"
         task = dict(id=key, title=title, label=label, route=text, automatic=bool(script),
-                    manual=not script, attachProfile="fixed" if fixed else "car",
+                    manual=not script, attachProfile="fixed" if fixed else "ugv",
                     mapId=None if fixed else name, mapKey=None if fixed else version["key"],
                     fixed=key in SCAN, points=[], stops=[])
         task["dllObserver"] = key in {"uav_test7"}
@@ -45,7 +45,7 @@ def catalog(root=None, cache=None):
                 task["points"].append([*p["xyz"][:2], h])
                 task["stops"].append(dict(index=i, name=p["name"], seconds=3))
         if key in HOME:
-            task["carTrack"] = load_track(ROOT, key.replace("uav_", "tether_"))
+            task["ugvTrack"] = load_track(ROOT, key.replace("uav_", "tether_"))
         task["revision"] = hashlib.sha256(json.dumps(task, sort_keys=True).encode()).hexdigest()
         tasks.append(task)
     return dict(protocol=PROTOCOL, tasks=tasks, maps={name: version})

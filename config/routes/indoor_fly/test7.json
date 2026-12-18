@@ -1,7 +1,7 @@
 {
   "track_id": "tether_test7-v1",
   "calibration_sha256": "7a44dfd2a0b7c293eb8066975af1e7dd325cf4ab5312a5e2a74e7995ebc8cd4a",
-  "drone_map_sha256": "6935f02bebc51734a2ffd9c47a9b114932528bfd911df162160b6baf8b914c52",
+  "uav_map_sha256": "6935f02bebc51734a2ffd9c47a9b114932528bfd911df162160b6baf8b914c52",
   "map_id": "1792549441088",
   "floor_id": "1780824994131",
   "shelf_edge_xy": [[1.30629267, -0.35516627], [0.40635505, -0.34246718]],

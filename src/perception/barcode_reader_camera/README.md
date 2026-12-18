@@ -5,7 +5,7 @@
 相机读码：用 AprilTag 位姿框出标签区域，在 OV13855 全分辨率（4224×3136）图像上解 QR / DataMatrix / Code128。
 全分辨率图只在读码时订阅（相机主通路 `/ov13855_full/image_raw`），tag 位姿来自自通路 1280×960，见 `ov13855_cam` README。
 任务通过 `~decode` 服务触发读码。独立调试可以使用 `trigger_decode`。
-ROS 接口全集、读码流程、与 Drone-Vision 原实现的差异见 [DETAILS.md](DETAILS.md)。
+ROS 接口全集、读码流程、与 Uav-Vision 原实现的差异见 [DETAILS.md](DETAILS.md)。
 
 ## 快速开始
 
@@ -51,7 +51,7 @@ roslaunch --ros-args barcode_reader_camera barcode_reader_camera.launch
 | --- | --- |
 | `qr_top_tag_bottom`（默认） | 2026-10-08 现场标签：tag 43.7 mm，竖版 100×150 mm，QR 在上、tag 在下，要读 1 个 QR |
 | `dm_top_tag_bottom` | 2026-10-11 现场标签：同上，QR 换成 DataMatrix，要读 1 个 DM |
-| `drone_vision_default` | Drone-Vision 原版：tag 12 mm，100×150 mm，tag 居中，QR×1 + DM×1 + Code128×2 |
+| `uav_vision_default` | Uav-Vision 原版：tag 12 mm，100×150 mm，tag 居中，QR×1 + DM×1 + Code128×2 |
 
 新增标签：复制一个现有文件改名再量好填入，文件格式见 [DETAILS.md](DETAILS.md) 的「标签版式文件」。
 

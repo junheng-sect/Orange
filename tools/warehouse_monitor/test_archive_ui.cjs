@@ -9,7 +9,7 @@ const {chromium} = require('playwright');
 const url = 'http://archive.test:8765/archive';
 const row = {
   id: 'a'.repeat(32), run: '2026-12-11/230435_tether_test5_000001', name: 'tether_test5_000001.bag',
-  size: 18 * 1024 ** 2, raw: 2 * 1024 ** 3, state: 'done', bag: '已校验', car: '已配对', ulog: '已配对',
+  size: 18 * 1024 ** 2, raw: 2 * 1024 ** 3, state: 'done', bag: '已校验', ugv: '已配对', ulog: '已配对',
   quality: '通过', note: '文件校验通过', archived: true,
 };
 const second = {...row, id: 'b'.repeat(32), run: '2026-12-10/173641_室内试飞_000001',

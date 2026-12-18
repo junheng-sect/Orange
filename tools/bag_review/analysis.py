@@ -128,19 +128,19 @@ def analyze(data, progress=lambda *a: None):
         from . import control
         progress('分析所选控制与传感器信号', 65)
         run_section(r, '控制与状态估计', control.analyze, data.extras.get('ulog'), u_offset, rows, selected)
-    car = {}
-    if 'car' in selected and c_offset is not None:
+    ugv = {}
+    if 'ugv' in selected and c_offset is not None:
         progress('对齐车机数据', 82)
         try:
-            car = read_bag(data.extras['car'], tether.CAR_TOPICS, r, progress, 'M65', c_offset)
-            if car:
-                sources.add('@car')
-                sources.update(car)
+            ugv = read_bag(data.extras['ugv'], tether.UGV_TOPICS, r, progress, 'M65', c_offset)
+            if ugv:
+                sources.add('@ugv')
+                sources.update(ugv)
         except Exception as e:
             r.warn(f'车包无法加载。{e}')
-    if 'flight' in data.extras or selected & {'mission', 'winch', 'car', 'landing', 'status'}:
-        run_section(r, '任务与系留', tether.analyze, rows, car,
-                    *(data.extras.get(key, {}) for key in ('flight', 'goal', 'car_meta')), selected)
+    if 'flight' in data.extras or selected & {'mission', 'winch', 'ugv', 'landing', 'status'}:
+        run_section(r, '任务与系留', tether.analyze, rows, ugv,
+                    *(data.extras.get(key, {}) for key in ('flight', 'goal', 'ugv_meta')), selected)
     issues = {}
     for key in EXTENSIONS:
         if key in selected:
@@ -173,7 +173,7 @@ def analyze(data, progress=lambda *a: None):
         r.recording_quality = recording_summary(quality)
     info = dict(version=VERSION, sections=list(data.sections), name=data.name, run=data.run, solo=data.solo, replay=data.replay,
                 sha=data.sha, files=data.files, choices=data.choices, sync=data.extras.get('sync'),
-                car_offset=c_offset/1e9 if c_offset is not None else None,
+                ugv_offset=c_offset/1e9 if c_offset is not None else None,
                 start=datetime.fromtimestamp(r.start_ns/1e9, LOCAL_TZ).strftime('%Y-%m-%d %H:%M:%S'),
                 mission=mission.get('test') or flight_record.get('test', ''),
                 result=flight_record.get('end') or mission.get('end', ''),

@@ -13,8 +13,8 @@ import tempfile
 import numpy as np
 import rosbag
 import rospkg
-from drone_mapping import mapio
-from drone_relocalization.geometry import quat_R, rotz, unpack, yaw
+from uav_mapping import mapio
+from uav_relocalization.geometry import quat_R, rotz, unpack, yaw
 
 from aba_reference import register, static_cloud
 

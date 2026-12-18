@@ -20,8 +20,8 @@ from sensor_msgs.msg import Imu
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
 from aba_reference import register
 from analyze_aba import analyze, read_json, select_stops, window_pose
-from drone_mapping.mapio import write_pcd
-from drone_relocalization.geometry import rotz
+from uav_mapping.mapio import write_pcd
+from uav_relocalization.geometry import rotz
 
 EPOCH = 1700000000
 ANGLE = .2

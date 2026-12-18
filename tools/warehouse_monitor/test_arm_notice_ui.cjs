@@ -24,12 +24,12 @@ test('解锁提示随回执到期，test6、test7 保持等待标题与底色，
   await page.clock.install({time: new Date('2026-01-01T00:00:00Z')});
   await page.clock.pauseAt(new Date('2026-01-01T00:00:10Z'));
   await page.addInitScript(message => {
-    const tasks = [4,5,6,7].map(n => ({id:'uav_test'+n, returnBeforeArm:n >= 6, recordBeforeHome:n === 7, points:[], attachProfile:'car'}));
+    const tasks = [4,5,6,7].map(n => ({id:'uav_test'+n, returnBeforeArm:n >= 6, recordBeforeHome:n === 7, points:[], attachProfile:'ugv'}));
     const active = {id:'mock', taskId:tasks[2].id, phase:'WAIT_ARM', state:'running', message};
     window.reply = {online:true, board:{session:'one', active, armPrompt:true, armFreshMs:650}};
     const data = {
       '/tasks':{protocol:'orange-console-1', tasks},
-      '/api/stack':{online:true, session:'one', profiles:{car:'车载系留'}, readyProfiles:['car']},
+      '/api/stack':{online:true, session:'one', profiles:{ugv:'车载系留'}, readyProfiles:['ugv']},
       '/task':window.reply,
     };
     window.fetch = async url => ({ok:true, json:async () => structuredClone(data[url])});

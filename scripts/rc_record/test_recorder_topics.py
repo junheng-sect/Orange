@@ -25,9 +25,9 @@ class TopicTests(unittest.TestCase):
         node, subscribed = self.recorder(topics=cfg['topics'])
         self.assertEqual(node._settings['skipped_topics'], [])
         self.assertCountEqual(subscribed, DEFAULT_TOPICS)
-        self.assertFalse(any(t.startswith(('/drone_nav/', '/tether_winch_control/', '/car_motion/',
+        self.assertFalse(any(t.startswith(('/uav_nav/', '/tether_winch_control/', '/ugv_motion/',
                                            '/tether_test6/', '/tether_test7/')) for t in subscribed))
-        self.assertEqual(TOPICS['/drone_nav/command']['type'], 'drone_navigation/NavigationCommand')
+        self.assertEqual(TOPICS['/uav_nav/command']['type'], 'uav_navigation/NavigationCommand')
         self.assertEqual(TOPICS['/tether_winch_control/status']['type'], 'tether_winch_control/WinchStatus')
 
     def test_landing_feedback_topics_are_registered_and_in_defaults(self):
@@ -61,7 +61,7 @@ class TopicTests(unittest.TestCase):
         original = builtins.__import__
 
         def new_only(name, *args, **kwargs):
-            self.assertNotIn(name, ('drone_navigation.msg', 'tether_winch_control.msg'))
+            self.assertNotIn(name, ('uav_navigation.msg', 'tether_winch_control.msg'))
             return original(name, *args, **kwargs)
 
         with patch.dict(os.environ, {'RC_RECORD_CONFIG': str(path)}), \
@@ -157,8 +157,8 @@ class TopicTests(unittest.TestCase):
         self.assertNotIn('/fastlio/degeneracy', subscribed)
         self.assertIn('/Odometry', subscribed)
 
-    def test_car_status_is_recorded_once_in_both_topic_lists(self):
-        topic = '/car/status'
+    def test_ugv_status_is_recorded_once_in_both_topic_lists(self):
+        topic = '/map/status'
         cfg = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']
         self.assertIs(topic_type_registry()[topic], String)
         for topics in (DEFAULT_TOPICS, cfg['topics']):
@@ -173,17 +173,17 @@ class TopicTests(unittest.TestCase):
 
     def test_tether_topics_and_static_edges_at_bag_open(self):
         cfg = yaml.safe_load(Path(__file__).with_name('rc_record.yaml').read_text())['rc_bag_recorder']
-        required = {'/car/pose', '/car/status', '/drone_reloc/pose', '/drone_reloc/status',
+        required = {'/ugv/pose_map', '/map/status', '/uav_reloc/pose', '/uav_reloc/status',
                     '/tf', '/tf_static'}
         self.assertTrue(required.issubset(cfg['topics']))
         self.assertIs(topic_type_registry()['/winch/endpoints'], PoseArray)
-        self.assertIn('/car/status', cfg['latched_topics'])
+        self.assertIn('/map/status', cfg['latched_topics'])
         node, _ = self.recorder(topics=cfg['topics'])
-        for child in ('drone_base','drone_map','car_map'):
+        for child in ('uav_base','uav_map','ugv_map'):
             edge = TransformStamped(child_frame_id=child)
             node._data_callback(TFMessage(transforms=[edge]), '/tf_static')
         self.assertEqual([t.child_frame_id for t in node._latched['/tf_static'].transforms],
-                         ['drone_base','drone_map','car_map'])
+                         ['uav_base','uav_map','ugv_map'])
 
     def test_cloud_default_off_does_not_subscribe(self):
         _, subscribed = self.recorder()
@@ -195,12 +195,12 @@ class TopicTests(unittest.TestCase):
         self.assertNotIn('/cloud_registered', c['topics'])
 
     def test_trip_observer_is_scoped_and_lightweight(self):
-        node, topics = self.recorder(topics=['/uav/state', '/drone_reloc/pose', '/fastlio/odom_world'])
+        node, topics = self.recorder(topics=['/uav/state', '/uav_reloc/pose', '/fastlio/odom_world'])
         self.assertNotIn('/livox/lidar', topics)
         for topic in DLL_TOPICS:
             self.assertEqual(topics.count(topic), 1)
         with tempfile.TemporaryDirectory() as folder:
-            for task in ('uav_test4', 'uav_test7', 'uav_manual_car', 'uav_manual_fixed'):
+            for task in ('uav_test4', 'uav_test7', 'uav_manual_ugv', 'uav_manual_fixed'):
                 self.assertTrue(node.set_session(folder, task)[0])
                 self.assertFalse(node._bag_settings()['dll_observer'])
                 for run in (folder+'-stale', folder):
@@ -209,7 +209,7 @@ class TopicTests(unittest.TestCase):
                     expected = task.startswith('uav_test') and run == folder
                     self.assertEqual(node._bag_settings()['dll_observer'], expected)
                     self.assertEqual(node._latched[DLL_MODE] is not None, expected)
-            node.set_session(folder, 'manual_car')
+            node.set_session(folder, 'manual_ugv')
             msg = String(data=json.dumps(dict(task='uav_test4', run=folder, mode='dll', cli=True)))
             node._data_callback(msg, DLL_MODE)
             self.assertTrue(node._observing())
@@ -236,11 +236,11 @@ class TopicTests(unittest.TestCase):
         registry = topic_type_registry(DLL_TOPICS)
         with tempfile.TemporaryDirectory() as root, patch('recording_health.AuditJob'), \
                 patch.object(rospy.Time, 'now', return_value=rospy.Time(10)):
-            for task in ('uav_test4', 'uav_test7', 'uav_manual_car'):
+            for task in ('uav_test4', 'uav_test7', 'uav_manual_ugv'):
                 folder = Path(root)/task
                 folder.mkdir()
                 self.assertTrue(node.set_session(str(folder), task)[0])
-                automatic = task != 'uav_manual_car'
+                automatic = task != 'uav_manual_ugv'
                 if automatic:
                     marker = dict(mode='dll', run=str(folder), task=task, map_sha256='a'*64)
                     node._data_callback(String(data=json.dumps(marker)), DLL_MODE)
@@ -282,14 +282,14 @@ class TopicTests(unittest.TestCase):
     def test_standard_types_survive_missing_navigation_messages(self):
         original = builtins.__import__
         def no_navigation(name, *args, **kwargs):
-            if name in ('traj_utils.msg', 'drone_navigation.msg'):
+            if name in ('traj_utils.msg', 'uav_navigation.msg'):
                 raise ImportError('navigation intentionally unavailable')
             return original(name, *args, **kwargs)
         with patch('builtins.__import__', side_effect=no_navigation), patch.object(rospy, 'logwarn'):
             registry = topic_type_registry()
         self.assertIs(registry['/fastlio/velocity'], Vector3Stamped)
         self.assertIs(registry['/cloud_registered'], PointCloud2)
-        self.assertNotIn('/drone_nav/bspline', registry)
+        self.assertNotIn('/uav_nav/bspline', registry)
 
 
 if __name__ == '__main__':

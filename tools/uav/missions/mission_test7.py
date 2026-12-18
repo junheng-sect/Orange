@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""多站同步巡检。默认使用双车位、四个观察点，飞行高度以 drone_map 为准。"""
+"""多站同步巡检。默认使用双车位、四个观察点，飞行高度以 uav_map 为准。"""
 import argparse
 import json
 from pathlib import Path
@@ -11,7 +11,7 @@ BASE = Path(__file__).resolve().parents[1]
 ROOT = BASE.parents[1]
 sys.path.insert(0, str(BASE))
 from p2_landing import ROOF
-from skills import MissionContext, home_car, land_on_roof, mission_guard, prewind, takeoff_from_car
+from skills import MissionContext, home_ugv, land_on_roof, mission_guard, prewind, takeoff_from_ugv
 from tether_inspection import InspectionPlan, inspect_stations
 from test7_recording import wait_recording
 
@@ -22,7 +22,7 @@ TRACK = ROOT/'config/routes/indoor_fly/test7.json'
 def load_plan(route=ROUTE, track=TRACK, **options):
     cfg = yaml.safe_load(route.read_text())
     data = json.loads(track.read_text())
-    if data.get('drone_map_sha256') and data['drone_map_sha256'] != cfg.get('map_sha256'):
+    if data.get('uav_map_sha256') and data['uav_map_sha256'] != cfg.get('map_sha256'):
         raise ValueError('车轨与无人机地图指纹不匹配')
     if 'stations' in cfg:
         stations = [[(p['name'], (*p['xyz'], p['yaw_deg'] if 'yaw_deg' in p else cfg['yaw_deg']))
@@ -46,9 +46,9 @@ def load_plan(route=ROUTE, track=TRACK, **options):
 def run_test7(ctx, plan):
     with mission_guard(ctx):
         prewind(ctx)
-        wait_recording(ctx.car, feedback=ctx.feedback, check_cancel=ctx.check_cancel)
-        home_car(ctx, plan.home_pose)
-        roof = takeoff_from_car(ctx, height=plan.takeoff_z, hover_s=3.)
+        wait_recording(ctx.ugv, feedback=ctx.feedback, check_cancel=ctx.check_cancel)
+        home_ugv(ctx, plan.home_pose)
+        roof = takeoff_from_ugv(ctx, height=plan.takeoff_z, hover_s=3.)
         inspect_stations(ctx, plan, roof)
         land_on_roof(ctx, roof, height=plan.return_z, land_vel=plan.land_vel, precision=True)
 
@@ -62,8 +62,8 @@ def fly(plan):
     pnc = yaml.safe_load((ROOT/'tools/ugv/pnc.yaml').read_text())
     uav, winch = UAVClient(relative_follow=True), WinchClient()
     scanner = ShelfScan(uav)
-    with UGVRosClient(plan.track_meta, pnc) as car:
-        run_test7(MissionContext(uav, car, winch, scanner, cancelled=rospy.is_shutdown), plan)
+    with UGVRosClient(plan.track_meta, pnc) as ugv:
+        run_test7(MissionContext(uav, ugv, winch, scanner, cancelled=rospy.is_shutdown), plan)
 
 
 def main(*, standalone=False):
@@ -82,7 +82,7 @@ def main(*, standalone=False):
     for i, station in enumerate(plan.stations, 1):
         if i > 1:
             print(f'回车顶 {plan.transfer_z:g} m → 固定扫码航向，轮速前馈随动 P{i-1}→P{i}',
-                  len(plan.car_legs[i-2]), '点 → 悬停')
+                  len(plan.ugv_legs[i-2]), '点 → 悬停')
         print(('左站', '右站')[i-1] if len(plan.stations) == 2 else f'P{i}', station)
     print(f'经{plan.stations[-1][-1][0]}回 P{len(plan.stations)} 车顶 {plan.return_z:g} m → 恢复起飞时的相对车头航向 → '
           '水平对准 ≤ %g cm 连续 %g s → 固定车顶 XY 一次慢降 → OFF'

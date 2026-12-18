@@ -24,8 +24,8 @@
 - **SSH 与远端路径**：仓库监控等工具默认使用 SSH 别名 `orange`，可在本机 `.env` 通过 `ORANGE_SSH_HOST`、`ORANGE_REMOTE_ROOT`（按远端用户解释）覆盖。
 - **MID-360S 与网络参数**：
   - 将 `src/drivers/livox_ros_driver2/config/MID360s_config.json` 复制为同目录私有文件 `MID360s_config.local.json`，填写主机网口和雷达 IPv4 地址；也可用 `MID360S_LIVOX_CONFIG` 指定配置文件绝对路径。
-  - 板端通过环境变量或本机 `.env` 中的 `ORANGE_ROS_MASTER_IP` 核对 `ros0` 固定地址；车端 rosbridge 默认 `spirit.local:9090`，可用 `CAR_HOST` 覆盖。
-- **单工具配置**　[car_web](tools/car_web/README.md) 与 [warehouse_monitor](tools/warehouse_monitor/README.md) 的私有配置与数据目录约定见各自文档。
+  - 板端通过环境变量或本机 `.env` 中的 `ORANGE_ROS_MASTER_IP` 核对 `ros0` 固定地址；车端 rosbridge 默认 `spirit.local:9090`，可用 `UGV_HOST` 覆盖。
+- **单工具配置**　[ugv_web](tools/ugv_web/README.md) 与 [warehouse_monitor](tools/warehouse_monitor/README.md) 的私有配置与数据目录约定见各自文档。
 
 ## 门限与报错规范
 

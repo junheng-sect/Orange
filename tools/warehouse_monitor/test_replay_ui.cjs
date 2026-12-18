@@ -41,10 +41,10 @@ test('回放只访问本机历史接口，切包、拖动、倍速、分页和�
     }
     if (p === '/api/replay/status') return route.fulfill({json:{state:'ready'}});
     if (p === '/api/replay/data') return route.fulfill({json:{
-      ...selected, name:solo ? 'single.bag' : selected.name, mapId:'room', frame:'drone_map',
+      ...selected, name:solo ? 'single.bag' : selected.name, mapId:'room', frame:'uav_map',
       mapKey:'', maps:[{key:'room-1-2', title:'room', id:'room', verified:false, conflict:false}],
-      drone:points, car:solo ? [] : points.map(r=>[r[0],0,0,0,...r.slice(4)]),
-      ends:[],target:[],events,goals:[],warnings:[],sources:{drone:'/drone_nav/odom',car:'/car/pose'},
+      uav:points, ugv:solo ? [] : points.map(r=>[r[0],0,0,0,...r.slice(4)]),
+      ends:[],target:[],events,goals:[],warnings:[],sources:{uav:'/uav_nav/odom',ugv:'/ugv/pose_map'},
     }});
     if (p === '/api/replay/map') {
       const header = Buffer.from(JSON.stringify({bounds:[[-1,-1,-1],[3,3,3]],counts:{floor:1}}));

@@ -84,10 +84,10 @@ class ConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True), \
                 patch.object(tether_config, "BrokerClient", create=True) as broker:
             root = Path(tmp) / "tools/warehouse_monitor"
-            car = root.parent / "car_web"
-            car.mkdir(parents=True)
-            (root.parents[1] / ".env").write_text("CAR_ROSBRIDGE_URL=ws://vehicle.test:9090\n")
-            winch = car / "winch.local.json"
+            ugv = root.parent / "ugv_web"
+            ugv.mkdir(parents=True)
+            (root.parents[1] / ".env").write_text("UGV_ROSBRIDGE_URL=ws://vehicle.test:9090\n")
+            winch = ugv / "winch.local.json"
             winch.write_text('{"host":"winch.test","port":1234}')
             with patch.object(checker, "ROOT", root):
                 self.assertTrue(checker.check_config())

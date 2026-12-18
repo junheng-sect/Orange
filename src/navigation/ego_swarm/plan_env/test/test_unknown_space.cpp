@@ -19,7 +19,7 @@ protected:
     map.mp_.ground_height_ = -1.;
     map.mp_.virtual_ceil_height_ = 3.;
     map.mp_.odom_depth_timeout_ = 100.;
-    map.mp_.frame_id_ = "drone_odom";
+    map.mp_.frame_id_ = "uav_odom";
     map.md_.occupancy_buffer_.assign(40*40*40, -2.01);
     map.md_.occupancy_buffer_inflate_.assign(40*40*40, 0);
     map.nav_min_ = Eigen::Vector3d(-1.5, -1.5, .4);
@@ -49,7 +49,7 @@ protected:
   }
   traj_utils::CheckTrajectory::Response check() {
     traj_utils::CheckTrajectory::Request req;
-    req.path.header.frame_id = "drone_odom";
+    req.path.header.frame_id = "uav_odom";
     geometry_msgs::PoseStamped pose;
     pose.pose.position.x = -.047704;
     pose.pose.position.y = -.033470;

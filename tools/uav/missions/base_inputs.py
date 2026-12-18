@@ -38,7 +38,7 @@ class Inputs:
                 ('/uav/odom', Odometry, LIMITS['localization']['odom_timeout_s']),
                 ('/ugv/pose_map', PoseStamped, LIMITS['localization']['odom_timeout_s']),
                 ('/ugv/twist_map', TwistStamped, LIMITS['localization']['odom_timeout_s']),
-                ('/drone_reloc/status', String, LIMITS['localization']['reloc_status_s']),
+                ('/uav_reloc/status', String, LIMITS['localization']['reloc_status_s']),
                 ('/rc_record/status', String, LIMITS['readiness']['connect_s']),
                 ('/winch/state', String, LIMITS['winch']['status_s']),
                 ('/winch/duty', Int32, LIMITS['winch']['status_s']),
@@ -52,7 +52,7 @@ class Inputs:
 
     def localized(self):
         import json
-        s = json.loads(self.get('/drone_reloc/status').data)
+        s = json.loads(self.get('/uav_reloc/status').data)
         return s.get('valid') and s.get('state') == 'LOCALIZED' and s.get('map') == self.mapping.name
 
     def grounded(self, after):

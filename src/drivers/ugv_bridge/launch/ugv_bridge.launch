@@ -1,9 +1,9 @@
 <launch>
-  <arg name="car_host" default="$(eval optenv('CAR_HOST', '') or optenv('CAR_ROSBRIDGE_URL', 'spirit.local:9090'))"/>
+  <arg name="ugv_host" default="$(eval optenv('UGV_HOST', '') or optenv('UGV_ROSBRIDGE_URL', 'spirit.local:9090'))"/>
   <arg name="status_hz" default="2.0"/>
   <arg name="trust_driver_info" default="false"/>
   <node pkg="ugv_bridge" type="ugv_bridge_node" name="ugv_bridge" output="screen" required="true">
-    <param name="car_host" type="str" value="$(arg car_host)"/>
+    <param name="ugv_host" type="str" value="$(arg ugv_host)"/>
     <param name="status_hz" type="double" value="$(arg status_hz)"/>
     <param name="trust_driver_info" type="bool" value="$(arg trust_driver_info)"/>
   </node>

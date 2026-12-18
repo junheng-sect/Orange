@@ -17,11 +17,11 @@ from urllib.parse import urlsplit
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "src/localization/car_bridge/src"))
-from car_bridge import calib
+sys.path.insert(0, str(ROOT / "src/drivers/ugv_bridge/src"))
+from ugv_bridge import calib
 
-DEFAULTS = dict(carBaseHeight=.20, carAnchorOffset=[0, 0, .08], droneAttachOffset=[0, 0, 0],
-                droneInCarOffset=[0, 0, .35], relativeYawDeg=0)
+DEFAULTS = dict(ugvBaseHeight=.20, ugvAnchorOffset=[0, 0, .08], uavAttachOffset=[0, 0, 0],
+                uavInUgvOffset=[0, 0, .35], relativeYawDeg=0)
 FIELDS = ("x", "y", "z", "yawDeg")
 
 
@@ -43,27 +43,27 @@ def csp_connect_sources(urls):
     return list(dict.fromkeys(ws_origin(url) for url in urls))
 
 
-def resolve_car_ws_urls(cli_urls, repo_root):
-    raw = cli_urls or os.environ.get("CAR_ROSBRIDGE_URLS") or os.environ.get("CAR_ROSBRIDGE_URL")
+def resolve_ugv_ws_urls(cli_urls, repo_root):
+    raw = cli_urls or os.environ.get("UGV_ROSBRIDGE_URLS") or os.environ.get("UGV_ROSBRIDGE_URL")
     if isinstance(raw, str):
         raw = json.loads(raw) if raw.strip().startswith("[") else [raw]
     if not raw:
-        path = Path(repo_root) / "tools/car_web/config.local.js"
+        path = Path(repo_root) / "tools/ugv_web/config.local.js"
         if path.is_file():
-            match = re.search(r"window\.CAR_ROSBRIDGE_URLS\s*=\s*(\[[^;]*?\])\s*;?\s*$", path.read_text(), re.M)
+            match = re.search(r"window\.UGV_ROSBRIDGE_URLS\s*=\s*(\[[^;]*?\])\s*;?\s*$", path.read_text(), re.M)
             if match:
                 raw = ast.literal_eval(match[1])
     # Preserve the multi-address local JS list before falling back to .env.
     env = Path(repo_root) / ".env"
-    if not raw and env.is_file() and not os.environ.get("CAR_HOST"):
+    if not raw and env.is_file() and not os.environ.get("UGV_HOST"):
         for line in env.read_text().splitlines():
             key, _, value = line.partition("=")
-            if key.strip() in {"CAR_ROSBRIDGE_URL", "CAR_ROSBRIDGE_URLS"}:
+            if key.strip() in {"UGV_ROSBRIDGE_URL", "UGV_ROSBRIDGE_URLS"}:
                 raw = shlex.split(value, comments=True)
                 if raw:
                     break
     if not raw:
-        host = os.environ.get("CAR_HOST", "spirit.local")
+        host = os.environ.get("UGV_HOST", "spirit.local")
         raw = [host if "://" in host else "ws://" + host + ("" if urlsplit("//" + host).port else ":9090")]
     if not isinstance(raw, (list, tuple)) or not all(isinstance(item, str) for item in raw):
         raise ValueError("小车端点必须是地址列表")
@@ -74,24 +74,24 @@ def resolve_car_ws_urls(cli_urls, repo_root):
     return urls
 
 
-def pair_key(drone, car):
-    if not isinstance(drone, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", drone):
+def pair_key(uav, ugv):
+    if not isinstance(uav, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", uav):
         raise ValueError("无人机地图 ID 无效")
-    if not re.fullmatch(r"[1-9][0-9]{0,18}", str(car)):
+    if not re.fullmatch(r"[1-9][0-9]{0,18}", str(ugv)):
         raise ValueError("小车地图 ID 无效")
-    return f"{drone}::{car}"
+    return f"{uav}::{ugv}"
 
 
 def load_site_calibrations(repo_root):
     sites = {}
-    for path in sorted((Path(repo_root) / "src/localization/car_bridge/config").glob("map_frame*.yaml")):
+    for path in sorted((Path(repo_root) / "src/localization/ugv_bridge/config").glob("map_frame*.yaml")):
         site = calib.load(path)
-        if site["map_car"] is None:
+        if site["map_ugv"] is None:
             continue
-        m = np.linalg.inv(site["map_drone"]) @ site["map_car"]
-        sites[pair_key(site["drone_map"], site["car_map_id"])] = dict(
-            droneFromCar=dict(zip(FIELDS, [*m[:3, 3], math.degrees(calib.yaw(m))])),
-            carBaseHeight=site["height"], source="site")
+        m = np.linalg.inv(site["map_uav"]) @ site["map_ugv"]
+        sites[pair_key(site["uav_map"], site["ugv_map_id"])] = dict(
+            uavFromUgv=dict(zip(FIELDS, [*m[:3, 3], math.degrees(calib.yaw(m))])),
+            ugvBaseHeight=site["height"], source="site")
     return sites
 
 
@@ -132,8 +132,8 @@ class AlignmentStore:
             finally:
                 os.close(directory)
 
-    def write(self, drone, car, data=None):
-        key = pair_key(drone, car)
+    def write(self, uav, ugv, data=None):
+        key = pair_key(uav, ugv)
         with self._writer():
             entries = self._read()
             if data is None:
@@ -142,10 +142,10 @@ class AlignmentStore:
                 source = data.get("source", "manual")
                 if source not in ("manual", "colocated"):
                     raise ValueError("校准来源无效")
-                entries[key] = dict(droneFromCar={k: number(data["droneFromCar"][k]) for k in FIELDS},
-                                    carBaseHeight=number(data["carBaseHeight"]),
-                                    carAnchorOffset=offset(data["carAnchorOffset"]),
-                                    droneAttachOffset=offset(data["droneAttachOffset"]),
+                entries[key] = dict(uavFromUgv={k: number(data["uavFromUgv"][k]) for k in FIELDS},
+                                    ugvBaseHeight=number(data["ugvBaseHeight"]),
+                                    ugvAnchorOffset=offset(data["ugvAnchorOffset"]),
+                                    uavAttachOffset=offset(data["uavAttachOffset"]),
                                     updatedAt=time.time(), source=source)
             with self.temporary_path(self.path.parent) as tmp:
                 tmp.write_text(json.dumps(entries, allow_nan=False) + "\n")
@@ -154,10 +154,10 @@ class AlignmentStore:
 
 
 class TetherConfig:
-    def __init__(self, cache, temporary_path, urls=None, host=None, port=None, timeout=.5, car_web_port=None, board_host=None):
-        self.urls = resolve_car_ws_urls(urls, ROOT)
+    def __init__(self, cache, temporary_path, urls=None, host=None, port=None, timeout=.5, ugv_web_port=None, board_host=None):
+        self.urls = resolve_ugv_ws_urls(urls, ROOT)
         self.sites = load_site_calibrations(ROOT)
         self.store = AlignmentStore(cache / "tether_alignment.json", temporary_path)
 
     def snapshot(self):
-        return dict(carWsUrls=self.urls, siteCalibrations=self.sites, localAlignments=self.store.read(), defaults=DEFAULTS)
+        return dict(ugvWsUrls=self.urls, siteCalibrations=self.sites, localAlignments=self.store.read(), defaults=DEFAULTS)

@@ -1,5 +1,5 @@
 import { tetherScene } from './tether_scene.js';
-import { poseMatrix, mulMat4, invertRigid, matrixToSe2, carPoseToDroneMap, solveCoLocatedAlignment, computeRelativeTether, boardTetherGeometry, RadialVelocityEstimator } from './tether_math.js';
+import { poseMatrix, mulMat4, invertRigid, matrixToSe2, ugvPoseToUavMap, solveCoLocatedAlignment, computeRelativeTether, boardTetherGeometry, RadialVelocityEstimator } from './tether_math.js';
 const $ = id => document.getElementById(id);
 const num = (value, digits = 2) => Number.isFinite(value) ? value.toFixed(digits) : '—';
 const put = (id, v) => {
@@ -15,13 +15,13 @@ const trendLabel = {
 export function createTether(rig, redraw, refresh) {
   const updateOverlay = tetherScene(rig, redraw);
   const estimator = new RadialVelocityEstimator();
-  let result, selected, car, config, formPair;
+  let result, selected, ugv, config, formPair;
   let geometryKey = '', sample = '';
-  const pair = () => selected && car?.floor?.mapId != null ? selected.id + '::' + car.floor.mapId : null;
+  const pair = () => selected && ugv?.floor?.mapId != null ? selected.id + '::' + ugv.floor.mapId : null;
   const current = () => selected && result?.aligned && result.mapKey === selected.key;
   const validTransform = pose => pose && ['x', 'y', 'z', 'yawDeg'].every(k => Number.isFinite(pose[k]));
 
-  function dronePose() {
+  function uavPose() {
     const p = current() && result.pose;
     if (!Array.isArray(p) || p.length !== 8 || !p.every(Number.isFinite)) return null;
     const [stamp, x, y, z, i, j, k, w] = p;
@@ -39,64 +39,64 @@ export function createTether(rig, redraw, refresh) {
     if (!pair() || !config) return null;
     const site = config.siteCalibrations[pair()],
       local = config.localAlignments[pair()];
-    const bridge = result?.carBridge,
+    const bridge = result?.ugvBridge,
       s = bridge?.status;
     let transform, source, height;
-    if (current() && s?.valid && s.map_ok && s.drone_map_ok && s.drone_map === selected.id &&
-        String(s.map_id) === String(car.floor.mapId) &&
-        validTransform(bridge.mapFromDroneMap) && validTransform(bridge.mapFromCarMap)) {
-      transform = matrixToSe2(mulMat4(invertRigid(poseMatrix(bridge.mapFromDroneMap)), poseMatrix(bridge.mapFromCarMap)));
+    if (current() && s?.valid && s.map_ok && s.uav_map_ok && s.uav_map === selected.id &&
+        String(s.map_id) === String(ugv.floor.mapId) &&
+        validTransform(bridge.mapFromUavMap) && validTransform(bridge.mapFromUgvMap)) {
+      transform = matrixToSe2(mulMat4(invertRigid(poseMatrix(bridge.mapFromUavMap)), poseMatrix(bridge.mapFromUgvMap)));
       source = '板端 TF';
-      height = s.car_base_height;
+      height = s.ugv_base_height;
     } else if (site) {
-      transform = site.droneFromCar;
+      transform = site.uavFromUgv;
       source = '离线标定';
-      height = site.carBaseHeight;
+      height = site.ugvBaseHeight;
     } else if (local) {
-      transform = local.droneFromCar;
+      transform = local.uavFromUgv;
       source = '本地校准';
-      height = local.carBaseHeight;
+      height = local.ugvBaseHeight;
     }
     if (!validTransform(transform)) return null;
     return {
       ...config.defaults,
       ...local,
-      droneFromCar: transform,
+      uavFromUgv: transform,
       source,
-      carBaseHeight: height ?? config.defaults.carBaseHeight
+      ugvBaseHeight: height ?? config.defaults.ugvBaseHeight
     };
   }
 
   function render() {
-    const drone = dronePose(),
+    const uav = uavPose(),
       calibration = alignment(),
-      native = car?.fresh() ? car.pose : null;
-    let vehicle = selected && calibration && native && !car.locLost() ? carPoseToDroneMap(calibration.droneFromCar, native, calibration.carBaseHeight) : null;
+      native = ugv?.fresh() ? ugv.pose : null;
+    let vehicle = selected && calibration && native && !ugv.locLost() ? ugvPoseToUavMap(calibration.uavFromUgv, native, calibration.ugvBaseHeight) : null;
     const auto = result?.winch;
-    const moving = auto?.anchorMode === 'car';
-    const bridge = result?.carBridge;
-    if (current() && result?.car?.pose && bridge?.status?.valid &&
-        (!car?.floor || String(bridge.status.map_id) === String(car.floor.mapId))) vehicle = result.car.pose;
-    const boardReady = current() && auto?.frame === 'map' && bridge?.status?.valid && bridge.status.drone_map_ok &&
-      bridge.status.map_ok && bridge.status.drone_map === selected?.id && auto?.inputValid &&
-      validTransform(bridge.mapFromDroneMap) &&
-      (!car?.floor || String(bridge.status.map_id) === String(car.floor.mapId));
+    const moving = auto?.anchorMode === 'ugv';
+    const bridge = result?.ugvBridge;
+    if (current() && result?.ugv?.pose && bridge?.status?.valid &&
+        (!ugv?.floor || String(bridge.status.map_id) === String(ugv.floor.mapId))) vehicle = result.ugv.pose;
+    const boardReady = current() && auto?.frame === 'map' && bridge?.status?.valid && bridge.status.uav_map_ok &&
+      bridge.status.map_ok && bridge.status.uav_map === selected?.id && auto?.inputValid &&
+      validTransform(bridge.mapFromUavMap) &&
+      (!ugv?.floor || String(bridge.status.map_id) === String(ugv.floor.mapId));
     const geometry = auto && !moving ? null : moving
-      ? (boardReady ? boardTetherGeometry(result.tetherEndpoints, bridge.mapFromDroneMap,
-          vehicle?.yawDeg, drone?.yawDeg) : null)
-      : vehicle && drone ? computeRelativeTether(drone, vehicle, calibration.droneAttachOffset, calibration.carAnchorOffset) : null;
-    const key = JSON.stringify([selected?.key, result?.epoch, car?.session, pair(), calibration, moving]);
+      ? (boardReady ? boardTetherGeometry(result.tetherEndpoints, bridge.mapFromUavMap,
+          vehicle?.yawDeg, uav?.yawDeg) : null)
+      : vehicle && uav ? computeRelativeTether(uav, vehicle, calibration.uavAttachOffset, calibration.ugvAnchorOffset) : null;
+    const key = JSON.stringify([selected?.key, result?.epoch, ugv?.session, pair(), calibration, moving]);
     if (key !== geometryKey || !geometry) {
       estimator.reset();
       sample = '';
       geometryKey = key;
     }
-    if (!moving && geometry && sample !== drone.stamp + '/' + native.at) {
-      sample = drone.stamp + '/' + native.at;
+    if (!moving && geometry && sample !== uav.stamp + '/' + native.at) {
+      sample = uav.stamp + '/' + native.at;
       estimator.update(performance.now() / 1000, geometry.dist3dM);
     }
-    updateOverlay?.(vehicle, geometry, calibration, car?.points || [], key);
-    document.querySelector('.legend .car-key').hidden = !vehicle;
+    updateOverlay?.(vehicle, geometry, calibration, ugv?.points || [], key);
+    document.querySelector('.legend .ugv-key').hidden = !vehicle;
     document.querySelector('.legend .line-key').hidden = !geometry;
     const state = auto ? {
       LOW: '放线 · LOW',
@@ -116,29 +116,29 @@ export function createTether(rig, redraw, refresh) {
     const autoProblem = auto?.mode === 'FAULT' || auto?.inputValid === false;
     put('auto-detail', auto?.communicationError || (autoProblem && auto.reason) || '');
     for (const [id, value] of Object.entries({
-      dx: drone?.x,
-      dy: drone?.y,
-      dz: drone?.z,
-      dyaw: drone?.yawDeg,
+      dx: uav?.x,
+      dy: uav?.y,
+      dz: uav?.z,
+      dyaw: uav?.yawDeg,
       cx: vehicle?.x,
       cy: vehicle?.y,
       cyaw: vehicle?.yawDeg,
-      cspeed: result?.car?.speed ?? car?.speed,
+      cspeed: result?.ugv?.speed ?? ugv?.speed,
       dist: auto ? auto.distanceM : geometry?.dist3dM,
       horiz: geometry?.horizM,
       height: geometry?.dz,
       vr: moving ? (boardReady ? auto.radialVelocityMps : null) : geometry ? estimator.vr : null
     })) put(id, num(value, id.endsWith('yaw') ? 1 : 2));
     put('deltas', geometry ? 'ΔX ' + num(geometry.dx) + ' m　ΔY ' + num(geometry.dy) + ' m　ΔYaw ' + num(geometry.relYawDeg, 1) + '°' : '');
-    put('car-frame', geometry ? '车体前向 ' + num(geometry.carForward) + ' m　左向 ' + num(geometry.carLeft) + ' m' : '');
-    const score = Number.isFinite(result?.car?.score) ? ' · 匹配度 ' + num(result.car.score) : '';
-    put('car-native', '车图 ' + (car?.floor?.mapName || '—') + ' · 原生 X ' + num(native?.x) + ' / Y ' + num(native?.y) + ' m · ' + num(native?.yawDeg, 1) + '°' + score);
+    put('ugv-frame', geometry ? '车体前向 ' + num(geometry.ugvForward) + ' m　左向 ' + num(geometry.ugvLeft) + ' m' : '');
+    const score = Number.isFinite(result?.ugv?.score) ? ' · 匹配度 ' + num(result.ugv.score) : '';
+    put('ugv-native', '车图 ' + (ugv?.floor?.mapName || '—') + ' · 原生 X ' + num(native?.x) + ' / Y ' + num(native?.y) + ' m · ' + num(native?.yawDeg, 1) + '°' + score);
     if ($('align').open) {
-      $('solve').disabled = !drone || !car?.localized() || pair() !== formPair;
+      $('solve').disabled = !uav || !ugv?.localized() || pair() !== formPair;
       $('save').disabled = !formPair || pair() !== formPair;
       $('restore').disabled = $('save').disabled || !config.localAlignments[formPair];
     }
-    return {drone, vehicle, uncalibrated: !!(pair() && config && !calibration)};
+    return {uav, vehicle, uncalibrated: !!(pair() && config && !calibration)};
   }
 
   function transfer(id, value) {
@@ -154,11 +154,11 @@ export function createTether(rig, redraw, refresh) {
     formPair = pair();
     const a = alignment(),
       v = config.localAlignments[formPair] || a || config.defaults;
-    put('align-pair', (selected?.id || '未选择无人机地图') + ' / ' + (car?.floor?.mapName || '车图未知'));
+    put('align-pair', (selected?.id || '未选择无人机地图') + ' / ' + (ugv?.floor?.mapName || '车图未知'));
     put('align-source', '当前来源 · ' + (a?.source || '未标定'));
-    fields.forEach(k => transfer('a-' + k, v.droneFromCar?.[k] || 0));
-    transfer('a-height', v.carBaseHeight);
-    for (const [prefix, values] of [['anchor', v.carAnchorOffset || config.defaults.carAnchorOffset], ['attach', v.droneAttachOffset || config.defaults.droneAttachOffset], ['co', config.defaults.droneInCarOffset]]) axes.forEach((k, i) => transfer(prefix + '-' + k, values[i]));
+    fields.forEach(k => transfer('a-' + k, v.uavFromUgv?.[k] || 0));
+    transfer('a-height', v.ugvBaseHeight);
+    for (const [prefix, values] of [['anchor', v.ugvAnchorOffset || config.defaults.ugvAnchorOffset], ['attach', v.uavAttachOffset || config.defaults.uavAttachOffset], ['co', config.defaults.uavInUgvOffset]]) axes.forEach((k, i) => transfer(prefix + '-' + k, values[i]));
     transfer('co-yaw', 0);
     put('align-msg', '');
     $('align').showModal();
@@ -166,8 +166,8 @@ export function createTether(rig, redraw, refresh) {
   };
   $('align-close').onclick = () => $('align').close();
   $('solve').onclick = () => {
-    if (pair() !== formPair || !dronePose() || !car?.localized() || !$('align-form').reportValidity()) return;
-    const tf = solveCoLocatedAlignment(dronePose(), car.pose, formOffset('co'), $('a-height').valueAsNumber, $('co-yaw').valueAsNumber);
+    if (pair() !== formPair || !uavPose() || !ugv?.localized() || !$('align-form').reportValidity()) return;
+    const tf = solveCoLocatedAlignment(uavPose(), ugv.pose, formOffset('co'), $('a-height').valueAsNumber, $('co-yaw').valueAsNumber);
     fields.forEach(k => transfer('a-' + k, tf[k]));
     $('align-form').dataset.solved = 'yes';
     void save(false);
@@ -176,7 +176,7 @@ export function createTether(rig, redraw, refresh) {
   async function save(remove) {
     if (!formPair || pair() !== formPair || $('align-form').dataset.saving) return;
     $('align-form').dataset.saving = 'yes';
-    const [droneMapId, carMapId] = formPair.split('::');
+    const [uavMapId, ugvMapId] = formPair.split('::');
     const args = remove ? {
       method: 'DELETE'
     } : {
@@ -185,19 +185,19 @@ export function createTether(rig, redraw, refresh) {
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({
-        droneMapId,
-        carMapId,
+        uavMapId,
+        ugvMapId,
         source: $('align-form').dataset.solved ? 'colocated' : 'manual',
-        droneFromCar: Object.fromEntries(fields.map(k => [k, $('a-' + k).valueAsNumber])),
-        carBaseHeight: $('a-height').valueAsNumber,
-        carAnchorOffset: formOffset('anchor'),
-        droneAttachOffset: formOffset('attach')
+        uavFromUgv: Object.fromEntries(fields.map(k => [k, $('a-' + k).valueAsNumber])),
+        ugvBaseHeight: $('a-height').valueAsNumber,
+        ugvAnchorOffset: formOffset('anchor'),
+        uavAttachOffset: formOffset('attach')
       })
     };
     try {
       const url = '/api/tether/alignment' + (remove ? '?' + new URLSearchParams({
-        droneMap: droneMapId,
-        carMap: carMapId
+        uavMap: uavMapId,
+        ugvMap: ugvMapId
       }) : '');
       const r = await fetch(url, args),
         data = await r.json();
@@ -223,7 +223,7 @@ export function createTether(rig, redraw, refresh) {
   return function update(map, telemetry, vehicle, options) {
     selected = map;
     result = telemetry;
-    car = vehicle;
+    ugv = vehicle;
     config = options;
     return render();
   };

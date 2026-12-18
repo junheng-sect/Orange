@@ -21,11 +21,11 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(key(['velocity', 'lambda']), key(['lambda', 'velocity', 'lambda']))
         self.assertEqual(len({key(None), key(['lambda']), key(['velocity'])}), 3)
 
-    def test_no_implicit_ulog_car_or_mission_processing_for_lambda(self):
+    def test_no_implicit_ulog_ugv_or_mission_processing_for_lambda(self):
         doc = dict(status='paired', pairing={'ulog':'paired.ulg'}, files=[
             {'name': name, 'sha256':'abc'} for name in
-            ('paired.ulg','car_m65.bag','car_m65_meta.json','goal_1.json')],
-            car_pairing=dict(method='test', name='car_m65.bag'))
+            ('paired.ulg','ugv_m65.bag','ugv_m65_meta.json','goal_1.json')],
+            ugv_pairing=dict(method='test', name='ugv_m65.bag'))
         entry = archive.Entry('test', Path('.'), doc, Path('never-open.bag'), 'abc', 'demo')
         with patch.object(archive.Inputs, 'check', side_effect=AssertionError):
             data = archive.prepare({'test':entry}, path=entry.bag, sha='abc', sections=['lambda'])

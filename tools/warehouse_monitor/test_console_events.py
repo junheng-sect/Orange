@@ -27,7 +27,7 @@ class TerminalTests(unittest.TestCase):
             self.addCleanup(paths.stop)
         self.session = 'a'*32
         rpc.write(self.root/'generation', self.session)
-        self.log = BaseEvents(self.root, self.session, 'car', cs.LIMITS['warnings']['print_interval_s'])
+        self.log = BaseEvents(self.root, self.session, 'ugv', cs.LIMITS['warnings']['print_interval_s'])
 
     def rows(self):
         return rpc.terminal(self.root, self.session)['logs']
@@ -131,7 +131,7 @@ class TerminalTests(unittest.TestCase):
 
     def test_display_failure_keeps_controls_and_other_events(self):
         (self.root/'base.events').write_bytes(b'{')
-        app = cs.Session(Simulator(), 'car', self.session)
+        app = cs.Session(Simulator(), 'ugv', self.session)
         app.tick()
         self.assertTrue(app.status()['available'])
         self.assertEqual(app.status()['logs'], [])

@@ -18,7 +18,7 @@ bool solveTagPose(const std::vector<cv::Point2f>& corners, double tag_size_m,
       return false;
     }
   }
-  // Same object points and default solvePnP call as Drone-Vision/vision_detect.cpp.
+  // Same object points and default solvePnP call as Uav-Vision/vision_detect.cpp.
   const double h = tag_size_m / 2.0;
   const std::vector<cv::Point3f> object_points = {
     cv::Point3f(-h,-h,0), cv::Point3f(h,-h,0),

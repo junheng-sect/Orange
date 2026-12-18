@@ -40,8 +40,8 @@ def dll_ready(samples):
     diagnostics = samples.get("/dll_localization/status")
     if not (fresh(pose, .5) and fresh(correction, .5) and fresh(diagnostics, 1.5)):
         return False
-    if (pose.header.frame_id != "drone_map" or correction.header.frame_id != "drone_map"
-            or correction.child_frame_id != "drone_odom" or pose.header.stamp != correction.header.stamp
+    if (pose.header.frame_id != "uav_map" or correction.header.frame_id != "uav_map"
+            or correction.child_frame_id != "uav_odom" or pose.header.stamp != correction.header.stamp
             or not valid_pose(pose.pose)):
         return False
     for status in diagnostics.status:
@@ -72,8 +72,8 @@ def check(stage, map_dir):
         "fastlio": [("/fastlio/odom_world", Odometry)],
         "dll": [("/dll_localization/pose", PoseStamped), ("/dll_localization/correction", TransformStamped),
                 ("/dll_localization/status", DiagnosticArray)],
-        "reloc": [("/drone_reloc/result", String), ("/drone_reloc/status", String),
-                  ("/drone_reloc/pose", PoseStamped)],
+        "reloc": [("/uav_reloc/result", String), ("/uav_reloc/status", String),
+                  ("/uav_reloc/pose", PoseStamped)],
     }[stage]
     subscribers = [rospy.Subscriber(name, kind, receive, callback_args=name, queue_size=1)
                    for name, kind in topics]
@@ -89,19 +89,19 @@ def check(stage, map_dir):
                     and fresh(ext) and ext.landed_state == ExtendedState.LANDED_STATE_ON_GROUND)
         if stage == "fastlio":
             odom = samples.get("/fastlio/odom_world")
-            return (fresh(odom, 0.5) and odom.header.frame_id == "drone_odom"
-                    and odom.child_frame_id == "drone_base" and valid_pose(odom.pose.pose))
+            return (fresh(odom, 0.5) and odom.header.frame_id == "uav_odom"
+                    and odom.child_frame_id == "uav_base" and valid_pose(odom.pose.pose))
         if stage == "dll":
             return dll_ready(samples)
-        result = decode(samples.get("/drone_reloc/result"))
-        status = decode(samples.get("/drone_reloc/status"))
-        pose = samples.get("/drone_reloc/pose")
+        result = decode(samples.get("/uav_reloc/result"))
+        status = decode(samples.get("/uav_reloc/status"))
+        pose = samples.get("/uav_reloc/pose")
         stamp = status.get("stamp")
         return (result.get("confirmed") is True and result.get("map") == map_dir
                 and status.get("valid") is True and status.get("state") == "LOCALIZED"
                 and isinstance(stamp, (int, float)) and math.isfinite(stamp)
                 and -0.05 <= rospy.Time.now().to_sec() - stamp <= 2.5
-                and fresh(pose, 0.5) and pose.header.frame_id == "drone_map" and valid_pose(pose.pose))
+                and fresh(pose, 0.5) and pose.header.frame_id == "uav_map" and valid_pose(pose.pose))
 
     try:
         deadline = time.monotonic() + (4 if ground_probe else 2)

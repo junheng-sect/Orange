@@ -1,5 +1,5 @@
 #pragma once
-// Synthetic 100x150 mm label (Drone-Vision layout: tag36h11 at the label center) for tests.
+// Synthetic 100x150 mm label (Uav-Vision layout: tag36h11 at the label center) for tests.
 // The installed ZXing is a read-only build, so symbols come from: QR matrices generated once
 // with `qrencode -t ASCII -m 0 -l M -v 1`, a small Code128-B encoder, and apriltag_to_image.
 #include <string>

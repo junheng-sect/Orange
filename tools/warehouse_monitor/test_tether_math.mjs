@@ -1,31 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { se2Matrix, mulMat4, invertRigid, matrixToSe2, poseMatrix, carPoseToDroneMap, solveCoLocatedAlignment, computeRelativeTether, boardTetherGeometry, RadialVelocityEstimator } from './tether_math.js';
+import { se2Matrix, mulMat4, invertRigid, matrixToSe2, poseMatrix, ugvPoseToUavMap, solveCoLocatedAlignment, computeRelativeTether, boardTetherGeometry, RadialVelocityEstimator } from './tether_math.js';
 const near = (a, b, t = 1e-7) => assert.ok(Math.abs(a - b) < t, `${a} != ${b}`);
 test('旧室内图离线配准方向和地面高度', () => {
-  const drone = se2Matrix(1.06774, -1.25381, .1589, -90.53119),
-    car = se2Matrix(.16030, -.59366, 0, -88.71600);
-  const tf = mulMat4(invertRigid(drone), car),
+  const uav = se2Matrix(1.06774, -1.25381, .1589, -90.53119),
+    ugv = se2Matrix(.16030, -.59366, 0, -88.71600);
+  const tf = mulMat4(invertRigid(uav), ugv),
     reverse = matrixToSe2(invertRigid(tf));
   near(reverse.x, .6803, .001);
   near(reverse.y, .8924, .001);
   near(reverse.yawDeg, -1.8151, .001);
-  const point = carPoseToDroneMap(matrixToSe2(tf), {
+  const point = ugvPoseToUavMap(matrixToSe2(tf), {
     x: -.6099617,
     y: -.3682705,
     yawDeg: 88.715996
   }, .2);
-  const common = matrixToSe2(mulMat4(drone, poseMatrix(point)));
+  const common = matrixToSe2(mulMat4(uav, poseMatrix(point)));
   near(common.z, .2);
   near(common.x, -.222, .001);
 });
 test('非零相对航向和三轴装车偏移的同位反解', () => {
-  const car = {
+  const ugv = {
       x: -1.8,
       y: 2.2,
       yawDeg: 85
     },
-    drone = {
+    uav = {
       x: 4,
       y: 7,
       z: 9,
@@ -34,9 +34,9 @@ test('非零相对航向和三轴装车偏移的同位反解', () => {
   const offset = [.2, -.15, .45],
     height = .22,
     relativeYaw = 28;
-  const tf = solveCoLocatedAlignment(drone, car, offset, height, relativeYaw);
-  const actual = matrixToSe2(mulMat4(poseMatrix(carPoseToDroneMap(tf, car, height)), se2Matrix(...offset, relativeYaw)));
-  for (const k of Object.keys(drone)) near(actual[k], drone[k]);
+  const tf = solveCoLocatedAlignment(uav, ugv, offset, height, relativeYaw);
+  const actual = matrixToSe2(mulMat4(poseMatrix(ugvPoseToUavMap(tf, ugv, height)), se2Matrix(...offset, relativeYaw)));
+  for (const k of Object.keys(uav)) near(actual[k], uav[k]);
 });
 test('线端挂点、地图/车体分量、航向归一和无人机姿态', () => {
   const c = {
@@ -54,8 +54,8 @@ test('线端挂点、地图/车体分量、航向归一和无人机姿态', () =
   const g = computeRelativeTether(d, c, [0, 0, 0], [1, 0, 0]);
   near(g.horizM, 5);
   near(g.dist3dM, Math.sqrt(29));
-  near(g.carForward, 4);
-  near(g.carLeft, -3);
+  near(g.ugvForward, 4);
+  near(g.ugvLeft, -3);
   near(g.relYawDeg, 90);
   const rolled = computeRelativeTether({
     ...d,

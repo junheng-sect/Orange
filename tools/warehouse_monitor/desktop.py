@@ -43,7 +43,7 @@ SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
 HEALTH_CACHE_S = 1.2
 HEALTH_REQUEST_S = .45
 HTTP = build_opener(ProxyHandler({}))
-PAGES = {"/", "/stack", "/car"}
+PAGES = {"/", "/stack", "/ugv"}
 STATIC = {
     **archive_service.STATIC,
     **{path: ("index.html", "text/html; charset=utf-8") for path in PAGES},
@@ -54,7 +54,7 @@ STATIC = {
     **{f"/{name}.css": (f"{name}.css", "text/css; charset=utf-8")
        for name in ("monitor", "stack", "scene", "console", "log_pages", "replay")},
 }
-CAR_ASSETS = {"/car.css": "style.css", "/rosbridge.js": "rosbridge.js",
+UGV_ASSETS = {"/ugv.css": "style.css", "/rosbridge.js": "rosbridge.js",
               "/maps.js": "maps.js", "/app.js": "app.js"}
 
 
@@ -263,7 +263,7 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
                         return
                     name, kind = STATIC[request.path]
                     payload = (ROOT / "web" / name).read_bytes()
-                    if archive and request.path in ("/", "/stack", "/car"):
+                    if archive and request.path in ("/", "/stack", "/ugv"):
                         payload = archive_service.with_links(payload)
                     if request.path in PAGES and upstream is None:
                         payload = payload.replace(b'data-mode="online"', b'data-mode="offline"', 1)
@@ -273,12 +273,12 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
                         replay.get(self, request)
                 elif request.path == "/api/tether-test7":
                     task_id = request.path.split("/")[-1].replace("-", "_")
-                    track = next((t.get("carTrack") for t in tasks["tasks"] if t["id"] == task_id.replace("tether_", "uav_")), None)
+                    track = next((t.get("ugvTrack") for t in tasks["tasks"] if t["id"] == task_id.replace("tether_", "uav_")), None)
                     self.json_reply(track, 200 if track else 404)
-                elif request.path in CAR_ASSETS:
-                    name = CAR_ASSETS[request.path]
+                elif request.path in UGV_ASSETS:
+                    name = UGV_ASSETS[request.path]
                     kind = "text/css" if name.endswith(".css") else "text/javascript"
-                    self.reply((ROOT.parent / "car_web" / name).read_bytes(), kind + "; charset=utf-8")
+                    self.reply((ROOT.parent / "ugv_web" / name).read_bytes(), kind + "; charset=utf-8")
                 elif request.path in ("/api/tether/config", "/api/winch/status"):
                     if not self.tether_origin():
                         return
@@ -351,11 +351,11 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
                 elif request.path == "/inspection":
                     key = parse_qs(request.query).get("key", [""])[0]
                     self.json_reply(inspection.read(key))
-                elif request.path in ("/drone-status", "/telemetry"):
+                elif request.path in ("/uav-status", "/telemetry"):
                     if self.headers.get("Sec-Fetch-Site") not in (None, "none", "same-origin"):
                         self.send_error(403)
                         return
-                    status = request.path == "/drone-status"
+                    status = request.path == "/uav-status"
                     if upstream is None:
                         if status:
                             self.send_error(503)
@@ -406,7 +406,7 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
                 return
             try:
                 query = parse_qs(url.query)
-                self.json_reply(tether.store.write(query["droneMap"][0], query["carMap"][0]))
+                self.json_reply(tether.store.write(query["uavMap"][0], query["ugvMap"][0]))
             except (TypeError, KeyError, ValueError) as error:
                 self.json_reply({"error": str(error)}, 400)
             except OSError as error:
@@ -445,7 +445,7 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
                         raise ValueError("需要 JSON 请求体")
                     body = json.loads(self.rfile.read(size))
                     if self.path.endswith("/alignment"):
-                        self.json_reply(tether.store.write(body["droneMapId"], body["carMapId"], body))
+                        self.json_reply(tether.store.write(body["uavMapId"], body["ugvMapId"], body))
                     else:
                         if not dispatch:
                             raise TaskConflict("离线模式不可控线")
@@ -598,14 +598,14 @@ def main():
     parser.add_argument("--offline", action="store_true", help="只打开本地地图、路线预览和录包回放")
     parser.add_argument("--board-status", action="store_true",
                         help="兼容旧命令，在线模式始终从板端遥测隧道读取飞控状态")
-    parser.add_argument("--car-ws", action="append", help="小车 WebSocket 地址，可重复或以逗号分隔")
+    parser.add_argument("--ugv-ws", action="append", help="小车 WebSocket 地址，可重复或以逗号分隔")
     parser.add_argument("--winch-host")
     parser.add_argument("--winch-port", type=int)
     parser.add_argument("--winch-timeout", type=float, default=.5)
-    parser.add_argument("--car-web-port", type=int, help="通过本机小车控制台的 HTTP 端口访问绕线器")
+    parser.add_argument("--ugv-web-port", type=int, help="通过本机小车控制台的 HTTP 端口访问绕线器")
     args = parser.parse_args()
-    if args.car_web_port is not None:
-        if not 1 <= args.car_web_port <= 65535 or args.car_web_port == args.port:
+    if args.ugv_web_port is not None:
+        if not 1 <= args.ugv_web_port <= 65535 or args.ugv_web_port == args.port:
             parser.error("小车控制台端口须为 1–65535，且须与监控页面端口不同")
         if args.winch_host is not None or args.winch_port is not None:
             parser.error("使用本机小车控制台时，请在小车控制台设置绕线器地址")
@@ -636,8 +636,8 @@ def main():
     camera = None if args.offline else Camera(SSH, args.host, stopped, remote_root)
     scans = None if args.offline else ScanConnection(SSH, args.host)
     try:
-        tether = TetherConfig(args.cache, temporary_path, args.car_ws, args.winch_host, args.winch_port,
-                              args.winch_timeout, car_web_port=args.car_web_port, board_host=args.host)
+        tether = TetherConfig(args.cache, temporary_path, args.ugv_ws, args.winch_host, args.winch_port,
+                              args.winch_timeout, ugv_web_port=args.ugv_web_port, board_host=args.host)
     except (ValueError, OSError, SyntaxError) as exc:
         parser.error(str(exc))
     with (closing(scans) if scans else nullcontext()), serve(

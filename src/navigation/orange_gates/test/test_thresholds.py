@@ -21,7 +21,7 @@ class LimitsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'thresholds.yaml'
             for bad in ['scan_min_points: -1', 'scan_min_points: 1.5', 'scan_min_points: .nan',
-                        'scan_min_points: 1\n  scan_min_points: 2', 'alignment_xy_m: 1.0']:
+                        'scan_min_points: 1\n  scan_min_points: 2', 'invalid_key: 1.0']:
                 path.write_text(SOURCE.read_text().replace('scan_min_points: 100', bad))
                 with self.assertRaises(ValueError):
                     load(path)
@@ -30,7 +30,7 @@ class LimitsTest(unittest.TestCase):
         self.assertTrue({'hover_xy_m', 'hover_speed_mps', 'cruise_yaw_deg'}.isdisjoint(LIMITS['follow']))
         self.assertNotIn('hold_warning_mps', LIMITS['inspection'])
 
-        self.assertNotIn('station_xy_m', LIMITS['car'])
+        self.assertNotIn('station_xy_m', LIMITS['ugv'])
         self.assertNotIn('dispatch_timeout_s', LIMITS['follow'])
         self.assertNotIn('winch_fixed', LIMITS)
 
@@ -38,15 +38,15 @@ class LimitsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'thresholds.yaml'
             for section, key, value in (('navigation', 'spline_min_s', LIMITS['navigation']['spline_max_s']),
-                                        ('follow', 'check_period_s', LIMITS['navigation']['clearance_lease_s']),
-                                        ('follow', 'ground_speed_mps', 0),
-                                        ('follow', 'initial_yaw_deg', 181),
-                                        ('roof_landing', 'alignment_xy_m', 1.),
+                                        ('follow', 'handoff_timeout_s', -1.),
+                                        ('follow', 'pose_age_s', 0),
+                                        ('follow', 'head_skew_s', -1),
+                                        ('roof_landing', 'alignment_xy_m', -1.),
                                         ('takeoff', 'min_delay_s', LIMITS['takeoff']['delay_s']+1),
                                         ('landing', 'max_velocity_mps', .001),
-                                        ('car', 'arrival_distance_m', -1),
-                                        ('car', 'scan_min_points', 2.5),
-                                        ('car', 'station_xy_m', .05),
+                                        ('ugv', 'stopped_s', -1),
+                                        ('ugv', 'scan_min_points', 2.5),
+                                        ('ugv', 'station_xy_m', .05),
                                         ('localization', 'odom_timeout_s', None)):
                 data = snapshot()['values']
                 if value is None:
@@ -75,7 +75,7 @@ class LimitsTest(unittest.TestCase):
         used = set()
         reloc_text = '\n'.join(
             p.read_text(errors='ignore')
-            for p in (repo / 'src/localization/drone_relocalization').rglob('*.py')
+            for p in (repo / 'src/localization/uav_relocalization').rglob('*.py')
         )
         for key in LIMITS['relocalization']:
             if re.search(r'\b' + re.escape(key) + r'\b', reloc_text):

@@ -118,7 +118,7 @@ class ShelfScan:
         _, axes, selected = active
         t = frame.header.stamp.to_sec()
         pose = min(list(self.poses), key=lambda m: abs(m.header.stamp.to_sec()-t))
-        if pose.header.frame_id != 'drone_map' or abs(pose.header.stamp.to_sec()-t) > self.uav.c.pairing_s:
+        if pose.header.frame_id != 'uav_map' or abs(pose.header.stamp.to_sec()-t) > self.uav.c.pairing_s:
             return
         ids = [tag.id for tag in frame.tags]
         for tag in frame.tags:

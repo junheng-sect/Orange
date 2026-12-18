@@ -20,8 +20,8 @@
   <depend>libssl-dev</depend>
   <exec_depend>fast_lio</exec_depend>
   <exec_depend>fastlio_gravity_bridge</exec_depend>
-  <exec_depend>drone_mapping</exec_depend>
-  <exec_depend>drone_relocalization</exec_depend>
+  <exec_depend>uav_mapping</exec_depend>
+  <exec_depend>uav_relocalization</exec_depend>
   <exec_depend>rosbag</exec_depend>
   <exec_depend>mavros_msgs</exec_depend>
   <exec_depend>rospy</exec_depend>

@@ -13,9 +13,9 @@ from map_cloud import display_map
 from viewer_walls import pack_display, viewer_payload
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/navigation/orange_gates/src"))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/localization/drone_relocalization/src"))
-from drone_relocalization.cache import cache_key
-from drone_relocalization.settings import load
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/localization/uav_relocalization/src"))
+from uav_relocalization.cache import cache_key
+from uav_relocalization.settings import load
 
 MAP_ID = r"[A-Za-z0-9_-]{1,160}"
 DISPLAY = re.compile(rf"({MAP_ID})-[0-9]{{1,24}}-[0-9]{{1,15}}")
@@ -122,14 +122,14 @@ def catalog(root):
             else:
                 candidates = [s for s in doc["files"] if isinstance(s, dict)
                               and isinstance(s.get("name"), str) and "/" not in s["name"]
-                              and s["name"].endswith(".bag") and not s["name"].startswith("car_")]
+                              and s["name"].endswith(".bag") and not s["name"].startswith("ugv_")]
                 if doc.get("bag"):
                     candidates = [s for s in candidates if s["name"] == doc["bag"]]
                 if len(candidates) != 1:
                     continue
                 spec = candidates[0]
                 bag = _child(manifest.parent, spec["name"])
-            if (bag.suffix != ".bag" or bag.name.startswith("car_") or not bag.is_file()
+            if (bag.suffix != ".bag" or bag.name.startswith("ugv_") or not bag.is_file()
                     or not SHA.fullmatch(spec["sha256"])):
                 continue
             result[run] = Entry(run, bag, spec["sha256"].lower(), manifest.parent, doc, bag.stat().st_size)
@@ -208,7 +208,7 @@ def _sources(root, cache, wanted):
 
 
 def maps(root, cache, data):
-    if data.get("frame") != "drone_map":
+    if data.get("frame") != "uav_map":
         return dict(maps=[], mapKey="")
     wanted = data.get("mapId") or ""
     expected, reloc = data.get("pcdSha") or "", data.get("relocKey") or ""

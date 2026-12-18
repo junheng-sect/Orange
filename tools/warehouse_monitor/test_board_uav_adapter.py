@@ -17,15 +17,15 @@ except ImportError:
 
 @unittest.skipIf(rospy is None, '仅隔离 Noetic')
 class BoardAdapter(unittest.TestCase):
-    def test_car_recheck_exits_on_disconnect(self):
+    def test_ugv_recheck_exits_on_disconnect(self):
         import console_session  # Load the board's Python search paths.
         from console_hardware import base
         status = NS(ws_connected=True, ugv_alive=True, location_ok=True,
-                    map_id=str(base.site['car_map_id']), connection_gen=1)
+                    map_id=str(base.site['ugv_map_id']), connection_gen=1)
         lost = NS(ws_connected=False, pose_fresh=False, odom_fresh=False)
         with patch.object(rospy, 'wait_for_message', side_effect=[status, NS(data='IDLE'), lost]) as read:
             with self.assertRaisesRegex(RuntimeError, '车桥未连接'):
-                base.check_car()
+                base.check_ugv()
             self.assertEqual(read.call_count, 3)
 
     def test_base_progress_follows_evidence(self):
@@ -34,17 +34,17 @@ class BoardAdapter(unittest.TestCase):
         base = h.base
         for fixed, reuse in ((True, False), (False, True), (False, False)):
             with self.subTest(fixed=fixed, reuse=reuse), ExitStack() as ctx:
-                ctx.enter_context(patch.dict(h.os.environ, RC_RECORD_CONFIG='mock', CAR_HOST='localhost'))
+                ctx.enter_context(patch.dict(h.os.environ, RC_RECORD_CONFIG='mock', UGV_HOST='localhost'))
                 ctx.enter_context(patch.object(Path, 'is_file', return_value=True))
                 ctx.enter_context(patch.object(h, 'fingerprint', return_value='match'))
                 ctx.enter_context(patch.object(h.rosnode, 'get_node_names', return_value=[]))
                 ctx.enter_context(patch.object(rospy, 'Publisher'))
                 ctx.enter_context(patch.object(rospy, 'loginfo'))
-                ctx.enter_context(patch.object(base, 'own_car', False))
-                for name in ('launch', 'banner', 'ground', 'show_pair', 'check_car', 'wait_for'):
+                ctx.enter_context(patch.object(base, 'own_ugv', False))
+                for name in ('launch', 'banner', 'ground', 'show_pair', 'check_ugv', 'wait_for'):
                     ctx.enter_context(patch.object(base, name))
-                deploy = ctx.enter_context(patch.object(base, 'manage_car'))
-                base.check_car.side_effect = [reuse, True, True]
+                deploy = ctx.enter_context(patch.object(base, 'manage_ugv'))
+                base.check_ugv.side_effect = [reuse, True, True]
                 base.show_pair.return_value = '距离 0.3 m'
                 events = []
                 def wait(topic, *args, **kwargs):
@@ -94,16 +94,16 @@ class BoardAdapter(unittest.TestCase):
             master = ctx.enter_context(patch.object(h.rosgraph,'Master'))
             proc = ctx.enter_context(patch.object(h.subprocess,'Popen'))
             killpg = ctx.enter_context(patch('tools.uav.dll_observer.os.killpg'))
-            hw = h.Hardware('car')
+            hw = h.Hardware('ugv')
             hw.mode = Mock()
-            hw.car_gen = 1
+            hw.ugv_gen = 1
             status = NS(connection_gen=1, ws_connected=True, ugv_alive=True, location_ok=True,
-                        pose_fresh=True, odom_fresh=True, map_id=str(h.base.site['car_map_id']),
+                        pose_fresh=True, odom_fresh=True, map_id=str(h.base.site['ugv_map_id']),
                         floor_id='', why='')
             bridge = {'/ugv/status':status, '/ugv/state':NS(data='IDLE'),
                       '/ugv/odom':NS(twist=NS(twist=NS(linear=NS(x=0.,y=0.),angular=NS(z=0.)))),
                       '/ugv/pose':NS(pose=NS(position=NS(x=0.,y=0.,z=0.),orientation=NS(x=0.,y=0.,z=0.,w=1.)))}
-            app = cs.Session(hw,'car',uuid.uuid4().hex)
+            app = cs.Session(hw,'ugv',uuid.uuid4().hex)
             launched = []
             def launch(cmd, **kwargs):
                 launched.append(cmd)
@@ -117,7 +117,7 @@ class BoardAdapter(unittest.TestCase):
             ctx.enter_context(patch.object(rospy,'ServiceProxy',return_value=recorder))
             def signals():
                 for key in hw.inputs.ttl:
-                    hw.receive(NS(data='LOW',child_frame_id='uav_base'),key)
+                    hw.receive(NS(data='LOW',child_frame_id='uav_control'),key)
                 hw.receive(NS(connected=True,armed=False,mode='POSCTL'),'/mavros/state')
                 hw.receive(NS(landed_state=1),'/mavros/extended_state')
                 hw.receive(NS(data='IDLE'),'/uav/state')
@@ -127,13 +127,13 @@ class BoardAdapter(unittest.TestCase):
                 hw.receive(NS(data=1.),'/winch/distance')
                 hw.receive(NS(data='OFF' if hw.mode.publish.called and hw.mode.publish.call_args.args[0] == 'OFF' else 'LOW'),'/winch/state')
                 hw.receive(NS(data='state=IDLE bags=0 last=- rc_valid=True healthy=True'),'/rc_record/status')
-                hw.receive(NS(data=json.dumps(dict(valid=True,state='LOCALIZED',map=h.base.mapping.name))),'/drone_reloc/status')
+                hw.receive(NS(data=json.dumps(dict(valid=True,state='LOCALIZED',map=h.base.mapping.name))),'/uav_reloc/status')
                 for key, msg in bridge.items():
                     hw.receive(msg, key)
-                hw.rest_since = time.monotonic()-h.CAR['stopped_s']
+                hw.rest_since = time.monotonic()-h.UGV['stopped_s']
             tasks = {task['id']: task for task in app.data['tasks']}
             signals()
-            hw.car_state = 'IDLE'
+            hw.ugv_state = 'IDLE'
             rest = hw.rest_since
             healthy = hw.module_states()
             self.assertEqual(hw.rest_since, rest)
@@ -149,7 +149,7 @@ class BoardAdapter(unittest.TestCase):
                 signals()
                 launched.clear()
                 killpg.reset_mock()
-                track = t.get('carTrack')
+                track = t.get('ugvTrack')
                 if track:
                     status.map_id, status.floor_id = str(track['map_id']), str(track['floor_id'])
                 master.return_value.getSystemState.return_value = [[],[],[]]
@@ -192,12 +192,12 @@ class BoardAdapter(unittest.TestCase):
                 else:
                     killpg.assert_called_once_with(observer.pid, signal.SIGINT)
                     observer.wait.assert_called_once()
-                self.assertEqual(hw.record['rc_session'][1]['bag_prefix'],'manual_car')
+                self.assertEqual(hw.record['rc_session'][1]['bag_prefix'],'manual_ugv')
                 for process in modules:
                     process.send_signal.assert_called_once()
                     process.wait.assert_called_once()
             self.assertEqual(cam.call_count,2)
-            for manual in (tasks['uav_manual_car'], tasks['uav_manual_fixed']):
+            for manual in (tasks['uav_manual_ugv'], tasks['uav_manual_fixed']):
                 self.assertFalse(manual['dllObserver'])
                 hw.fixed = manual['attachProfile'] == 'fixed'
                 with patch.object(hw, 'ready'), patch.object(hw, 'recorder'):

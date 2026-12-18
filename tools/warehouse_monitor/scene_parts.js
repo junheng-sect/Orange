@@ -49,7 +49,7 @@ export function wideLine(points, options) {
   return line;
 }
 
-export function droneModel() {
+export function uavModel() {
   const model = new Group();
   const bodyForward = new Vector3(1, 0, 0);
   const hull = new MeshBasicMaterial({ color: 0x7deaf3 });
@@ -71,8 +71,8 @@ export function droneModel() {
   return model;
 }
 
-export function carModel() {
-  const car = new Group();
+export function ugvModel() {
+  const ugv = new Group();
   const box = new BoxGeometry(.65, .55, .28);
   const body = new Mesh(box, new MeshBasicMaterial({color:0xaf642c,transparent:true,opacity:.78}));
   body.position.z = -.06;
@@ -80,8 +80,8 @@ export function carModel() {
   const ring = new Mesh(new TorusGeometry(.045,.008,8,28),new MeshBasicMaterial({color:0x75dce7}));
   ring.name = 'cable-exit';
   ring.position.z = .085;
-  car.add(body, ring, new ArrowHelper(new Vector3(1,0,0),new Vector3(.04,0,.09),.27,0xffffff,.08,.07));
-  return car;
+  ugv.add(body, ring, new ArrowHelper(new Vector3(1,0,0),new Vector3(.04,0,.09),.27,0xffffff,.08,.07));
+  return ugv;
 }
 
 export function tetherCurvePoints(anchor, attach, segments=16) {

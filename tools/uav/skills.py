@@ -16,7 +16,7 @@ class RoofBinding:
 @dataclass
 class MissionContext:
     uav: object
-    car: object = None
+    ugv: object = None
     winch: object = None
     scanner: object = None
     feedback: Callable = report
@@ -40,7 +40,7 @@ def mission_guard(ctx):
     try:
         yield
     except BaseException:
-        for obj, method, args in ((ctx.car, 'stop', ()), (ctx.uav, 'stop', ()),
+        for obj, method, args in ((ctx.ugv, 'stop', ()), (ctx.uav, 'stop', ()),
                                   (ctx.winch, 'mode', ('OFF',))):
             if obj is not None:
                 try:
@@ -64,28 +64,28 @@ def prewind(ctx):
     uav.wait_ready()
     uav.wait(lambda: uav.fcu.connected and uav.ext.landed_state == 1)
     check_ground(ctx)
-    if ctx.car is not None:
-        ctx.car.check_ready()
+    if ctx.ugv is not None:
+        ctx.ugv.check_ready()
     ctx.feedback('PREWIND', '系留线预紧，请保持上锁和 CH6 低位')
     ctx.winch.prewind(check_cancel=ctx.check_cancel)
     ctx.winch.mode('OFF')
     check_ground(ctx)
 
 
-def home_car(ctx, home_pose):
+def home_ugv(ctx, home_pose):
     check_ground(ctx)
     ctx.feedback('HOME', '载机归位首站')
-    ctx.car.send_goal(*home_pose)
+    ctx.ugv.send_goal(*home_pose)
     deadline = time.monotonic()+90  # 沿用原归位等待时间
-    while not ctx.car.wait_arrived(.1):
+    while not ctx.ugv.wait_arrived(.1):
         check_ground(ctx)
-        if ctx.car._closed or time.monotonic() > deadline:
+        if ctx.ugv._closed or time.monotonic() > deadline:
             raise RuntimeError('已取消载机归位')
     check_ground(ctx)
-    return ctx.car.loc_score
+    return ctx.ugv.loc_score
 
 
-def takeoff_from_car(ctx, height, hover_s=3., *, prompt='请保持 CH6 高位录包，在 POSCTL 人工解锁'):
+def takeoff_from_ugv(ctx, height, hover_s=3., *, prompt='请保持 CH6 高位录包，在 POSCTL 人工解锁'):
     uav = ctx.uav
     check_ground(ctx)
     uav.wait_ready()
@@ -93,7 +93,7 @@ def takeoff_from_car(ctx, height, hover_s=3., *, prompt='请保持 CH6 高位录
     check_ground(ctx)
     offset, angle = uav.measure_roof_offset()
     roof = RoofBinding(tuple(offset), angle)
-    ctx.car.check_ready()
+    ctx.ugv.check_ready()
     uav.wait_arm(prompt=prompt)
     uav.takeoff(height)
     uav.hover(hover_s)
@@ -102,7 +102,7 @@ def takeoff_from_car(ctx, height, hover_s=3., *, prompt='请保持 CH6 高位录
     return roof
 
 
-def transfer_point(uav, roof, height, *, height_frame='drone_map', yaw_mode='car_relative',
+def transfer_point(uav, roof, height, *, height_frame='uav_map', yaw_mode='ugv_relative',
                    yaw_deg=None, yaw_frame='map'):
     """返回 map 下转场起点，固定朝向或保持起飞时的相对车头航向。"""
     angle = roof.yaw_offset_deg if yaw_deg is None else yaw_deg
@@ -111,25 +111,25 @@ def transfer_point(uav, roof, height, *, height_frame='drone_map', yaw_mode='car
     return point
 
 
-def follow_leg(ctx, roof, path, *, height, height_frame='drone_map', yaw_mode='car_relative',
+def follow_leg(ctx, roof, path, *, height, height_frame='uav_map', yaw_mode='ugv_relative',
                yaw_deg=None, yaw_frame='map', pause_s=1.):
-    uav, car = ctx.uav, ctx.car
+    uav, ugv = ctx.uav, ctx.ugv
     ctx.check_cancel()
     options = dict(height_frame=height_frame, yaw_mode=yaw_mode, yaw_frame=yaw_frame,
                    yaw_deg=roof.yaw_offset_deg if yaw_deg is None else yaw_deg)
     uav.goto(*transfer_point(uav, roof, height, **options), frame='map')
-    with uav.follow_car(roof.offset[:2], height, **options) as session:
+    with uav.follow_ugv(roof.offset[:2], height, **options) as session:
         ctx.check_cancel()
         uav.guard('FOLLOWING')
         ctx.feedback('FOLLOWING', '车顶随动', lease_id=session.lease_id)
         try:
-            car.send_path(path)
-            seen_moving = car.state == 'MOVING'
+            ugv.send_path(path)
+            seen_moving = ugv.state == 'MOVING'
             deadline, rest = time.monotonic()+90, None
             while True:
                 ctx.check_cancel()
-                state = car.state
-                if car._closed or (seen_moving and state == 'IDLE'):
+                state = ugv.state
+                if ugv._closed or (seen_moving and state == 'IDLE'):
                     raise RuntimeError('小车任务中断')
                 seen_moving |= state == 'MOVING'
                 uav.guard('FOLLOWING')
@@ -140,12 +140,12 @@ def follow_leg(ctx, roof, path, *, height, height_frame='drone_map', yaw_mode='c
                     if now >= rest:
                         break
                     time.sleep(1/15)
-                elif car.wait_arrived(1/15):
+                elif ugv.wait_arrived(1/15):
                     rest = time.monotonic()+pause_s
         except BaseException:
             # 先请求停车，不能等退出会话的 HOVER 回执后才停车。
             try:
-                car.stop()
+                ugv.stop()
             except Exception as exc:
                 print(f'停车请求失败，请现场核实 {exc}', flush=True)
             raise
@@ -167,13 +167,13 @@ def scan_station(ctx, points, *, retry=False, transfer=None):
     return scanner.results[start:]
 
 
-def return_to_roof(ctx, roof, height, *, height_frame='drone_map', precision=False):
+def return_to_roof(ctx, roof, height, *, height_frame='uav_map', precision=False):
     ctx.check_cancel()
     return ctx.uav.return_to_roof(roof.offset, roof.yaw_offset_deg, height,
                                   height_frame=height_frame, precision=precision)
 
 
-def land_on_roof(ctx, roof, height, land_vel=.10, *, height_frame='drone_map', precision=True):
+def land_on_roof(ctx, roof, height, land_vel=.10, *, height_frame='uav_map', precision=True):
     goal = return_to_roof(ctx, roof, height, height_frame=height_frame, precision=precision)
     ctx.check_cancel()
     ctx.uav.land(land_vel, precision=precision)

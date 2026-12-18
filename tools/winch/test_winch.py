@@ -16,20 +16,20 @@ class WinchTests(unittest.TestCase):
     def setUp(self):
         self.c, self.i, self.x = Controller(CFG, "fixed"), 0, 2
 
-    def move(self, speed, count, car=False):
+    def move(self, speed, count, ugv=False):
         for _ in range(count):
             self.i += 1
             self.x += speed / 20
-            a, b = ((2 - self.x, 0, 0), (2, 0, 0)) if car else ((0, 0, 0), (self.x, 0, 0))
+            a, b = ((2 - self.x, 0, 0), (2, 0, 0)) if ugv else ((0, 0, 0), (self.x, 0, 0))
             self.c.update(self.i / 20, a, b)
         return self.c.output(self.i / 20)
 
     def test_both_anchors_hysteresis(self):
-        for mode in ("fixed", "car"):
+        for mode in ("fixed", "ugv"):
             self.c, self.i, self.x = Controller(CFG, mode), 0, 2
             for speed, expected in zip([-.035, -.08, -.035, -.21, -.11, -.07, 0],
                                        [LOW, MID, MID, HIGH, HIGH, MID, LOW]):
-                self.assertEqual(self.move(speed, 20, mode == "car"), expected)
+                self.assertEqual(self.move(speed, 20, mode == "ugv"), expected)
 
     def test_slack_and_near_anchor(self):
         self.move(0, 10)
@@ -61,7 +61,7 @@ class WinchTests(unittest.TestCase):
             self.assertEqual(self.c.output(.899), ("MANUAL", 220))
             self.assertEqual(self.c.output(.9), (state, 0))
 
-    def test_drone_attachment_then_map_transform(self):
+    def test_uav_attachment_then_map_transform(self):
         hook = endpoint((1, 2, 3), (0, 0, 1, 1), (1, 0, .2))
         mapped = endpoint((5, 6, .5), (0, 0, 1, 1), hook)
         self.assertAlmostEqual(math.dist(mapped, (2, 7, 3.7)), 0)

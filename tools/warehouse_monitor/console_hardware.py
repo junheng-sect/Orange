@@ -16,7 +16,7 @@ from std_msgs.msg import Bool, Int32, String
 from nav_msgs.msg import Odometry
 from recorder_msgs.srv import SetRecorderSession
 from geometry_msgs.msg import PoseStamped
-from drone_mapping.prior_grid import verify
+from uav_mapping.prior_grid import verify
 from orange_gates import LIMITS
 from tools.uav.missions import base_session as base
 from base_inputs import Inputs
@@ -26,7 +26,7 @@ from board_connection import fingerprint
 from console_protocol import ROOT, SCAN
 from recording_status import recorder_snapshot, inspect_trip_bags
 
-CAR = LIMITS['car']
+UGV = LIMITS['ugv']
 FRESH = LIMITS['localization']['odom_timeout_s']
 AUTOMATIC = ('LOW', 'MID', 'HIGH')
 
@@ -36,7 +36,7 @@ class Hardware:
         self.fixed = profile == 'fixed'
         self.inputs = Inputs(base.mapping)
         self.camera = None
-        self.car_gen = None
+        self.ugv_gen = None
         self.rest_since = None
         self.mode = None
         self.manual = rospy.Publisher('/winch/manual_duty', Int32, queue_size=1)
@@ -45,7 +45,7 @@ class Hardware:
         self.record = {}
         self.trip_directory = None
         self.out = None
-        self.car_pose = self.car_state = self.car_map = None
+        self.ugv_pose = self.ugv_state = self.ugv_map = None
         for key, typ in (('/uav/state', String), ('/uav/ready', Bool), ('/uav/_ego/status', String), ('/fastlio/odom_world', Odometry)):
             self.inputs.ttl[key] = FRESH
             self.inputs.subs.append(rospy.Subscriber(key, typ, self.receive, key, queue_size=1))
@@ -115,14 +115,14 @@ class Hardware:
             states['车机坐标桥'] = health(get('/ugv/twist_map') is not None and get('/ugv/pose_map') is not None)
             status, state = get('/ugv/status'), get('/ugv/state')
             if not status:
-                car = '等待 ugv_bridge.service 反馈'
+                ugv = '等待 ugv_bridge.service 反馈'
             elif not status.ws_connected:
-                car = '小车车桥未连接'
+                ugv = '小车车桥未连接'
             elif not status.ugv_alive:
-                car = '车端 UGV 未启动或反馈过期'
+                ugv = '车端 UGV 未启动或反馈过期'
             else:
-                car = status.why or ('' if state else '等待小车状态')
-            states['小车 UGV'] = ('warn', car) if car else ('ok', state.data)
+                ugv = status.why or ('' if state else '等待小车状态')
+            states['小车 UGV'] = ('warn', ugv) if ugv else ('ok', state.data)
         return states
 
     def ground(self, after=0):
@@ -132,25 +132,25 @@ class Hardware:
         if self.fixed:
             return True
         from ugv_bridge.ros_client import xyyaw
-        self.car_map = self.car_pose = self.car_state = None
+        self.ugv_map = self.ugv_pose = self.ugv_state = None
         try:
             status = self.inputs.get('/ugv/status')
-            if self.car_gen != status.connection_gen:
+            if self.ugv_gen != status.connection_gen:
                 self.rest_since = None
-                self.car_gen = status.connection_gen
-            self.car_map = status.map_id
-            self.car_state = self.inputs.get('/ugv/state').data
-            self.car_pose = xyyaw(self.inputs.get('/ugv/pose'))
+                self.ugv_gen = status.connection_gen
+            self.ugv_map = status.map_id
+            self.ugv_state = self.inputs.get('/ugv/state').data
+            self.ugv_pose = xyyaw(self.inputs.get('/ugv/pose'))
             v = self.inputs.get('/ugv/odom').twist.twist
             still = (status.ws_connected and status.ugv_alive and status.pose_fresh and status.odom_fresh
-                     and self.car_state in ('IDLE', 'ARRIVED')
-                     and math.hypot(v.linear.x, v.linear.y) <= CAR['rest_speed_mps']
-                     and abs(v.angular.z) <= CAR['rest_yaw_rate_radps'])
+                     and self.ugv_state in ('IDLE', 'ARRIVED')
+                     and math.hypot(v.linear.x, v.linear.y) <= UGV['rest_speed_mps']
+                     and abs(v.angular.z) <= UGV['rest_yaw_rate_radps'])
         except (RuntimeError, ValueError, TypeError):
             still = False
         now = time.monotonic()
         self.rest_since = (self.rest_since or now) if still else None
-        return still and now - self.rest_since >= CAR['stopped_s']
+        return still and now - self.rest_since >= UGV['stopped_s']
 
     def idle_recorder(self):
         try:
@@ -211,12 +211,12 @@ class Hardware:
             raise ValueError('请核对绕线器及端点')
         if not self.fixed:
             from ugv_bridge.ros_client import check_status
-            check_status(self.inputs.get('/ugv/status'), base.site['car_map_id'])
+            check_status(self.inputs.get('/ugv/status'), base.site['ugv_map_id'])
             if not self.inputs.localized():
                 raise ValueError('等待机端重定位')
             self.inputs.get('/ugv/twist_map')
             self.inputs.get('/ugv/pose_map')
-            if task and task.get('carTrack'):
+            if task and task.get('ugvTrack'):
                 self.check_track(task)
         if task:
             session = self.record.get('rc_session', (None, {}))[1]
@@ -227,7 +227,7 @@ class Hardware:
             if self.inputs.get('/mavros/state').mode != 'POSCTL':
                 raise ValueError('等待 POSCTL 模式')
             if (not self.inputs.get('/uav/ready').data or self.inputs.get('/uav/state').data != 'IDLE'
-                    or self.inputs.get('/uav/odom').child_frame_id != 'uav_base'):
+                    or self.inputs.get('/uav/odom').child_frame_id != 'uav_control'):
                 raise ValueError('等待 UAV 就绪')
             if self.inputs.get('/uav/_ego/status').data not in ('0', '1', '2', '3', '4', '6'):
                 raise ValueError('EGO 处于紧急状态')
@@ -240,7 +240,7 @@ class Hardware:
                 raise ValueError('等待相机标定、角点流和读码服务')
 
     def check_track(self, task):
-        track = task['carTrack']
+        track = task['ugvTrack']
         status = self.inputs.get('/ugv/status')
         if (status.map_id, status.floor_id) != (str(track['map_id']), str(track['floor_id'])):
             raise ValueError('车图或楼层与路线不一致')
@@ -264,7 +264,7 @@ class Hardware:
         if not task['automatic']:
             return
         verify(base.mapping)
-        if task.get('carTrack'):
+        if task.get('ugvTrack'):
             self.check_track(task)
         self.observer.start(task['id'], folder, base.mapping)
         self.out = (folder/'modules.log').open('ab')
@@ -287,7 +287,7 @@ class Hardware:
 
     def evidence(self, folder, task):
         evidence = inspect_trip_bags(folder, task['id'], False, health=recorder_snapshot(self.record.copy(), time.monotonic()))
-        evidence.update(paired=False, carDetail='未提供独立车包')
+        evidence.update(paired=False, ugvDetail='未提供独立车包')
         return evidence
 
     def release(self):
@@ -305,7 +305,7 @@ class Hardware:
             self.out.close()
             self.out = None
         if self.trip_directory:
-            self.recorder(Path.home()/'test_data/bags', 'manual' if self.fixed else 'manual_car')
+            self.recorder(Path.home()/'test_data/bags', 'manual' if self.fixed else 'manual_ugv')
             self.trip_directory = None
 
     def close(self):

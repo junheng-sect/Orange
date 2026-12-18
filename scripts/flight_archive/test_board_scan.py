@@ -70,8 +70,8 @@ class ScanTest(unittest.TestCase):
 
     def test_standalone_scan_no_ros_or_recorder_state_needed(self):
         second = _bag(self.folder / 'task_000002.bag')
-        _bag(self.folder / 'car_m65_000001.bag')
-        _bag(self.folder / '.car_m65_000002.bag.part.bag')
+        _bag(self.folder / 'ugv_m65_000001.bag')
+        _bag(self.folder / '.ugv_m65_000002.bag.part.bag')
         _bag(self.folder / 'temp.tmp.bag')
         _bag(self.root / 'bags/any_000003.bag', sealed=False)
         (self.folder / 'truncated.bag').write_bytes(self.bag.read_bytes()[:-1])
@@ -110,7 +110,7 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(len(board_scan.handle(dict(op='scan'), self.root)['rows']), 1)
         self.assertEqual(self.describe()['files'], [_item(self.bag)])
         for key in ('bags/' + self.bag.name, str(self.bag), 'nav_test/../a.bag', 'mapping/a.bag',
-                    'bags/car_m65_000001.bag', str((self.folder / 'link.bag').relative_to(self.root))):
+                    'bags/ugv_m65_000001.bag', str((self.folder / 'link.bag').relative_to(self.root))):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 board_scan.handle(dict(op='describe', key=key), self.root)
 
@@ -138,9 +138,9 @@ class ScanTest(unittest.TestCase):
         cache = self.home / '.cache/warehouse-monitor/board-tasks/previous-boot'
         identity = 'abcdef01' * 4
         receipt = _json(cache / (identity + '.json'), id=identity, outDir=str(self.folder),
-                        bagPrefix='task', expectCarBag=False)
+                        bagPrefix='task', expectUgvBag=False)
         doc = self.describe()
-        self.assertIs(doc['expect_car'], False)
+        self.assertIs(doc['expect_ugv'], False)
         self.assertEqual(doc['board_task_dir'], str(self.folder))
         self.assertCountEqual(doc['files'], [main, _item(config), _item(check), _item(flight), _item(goal),
                                              _item(log), dict(_item(receipt), name='diagnostics/' + receipt.name)])
@@ -153,16 +153,16 @@ class ScanTest(unittest.TestCase):
             self.assertNotIn(path.name, names)
 
     def test_verify_m65_and_ignore_wrong_segment_or_failed_return(self):
-        car = _bag(self.folder / 'car_m65_000001.bag')
-        _bag(self.folder / 'car_m65_000002.bag')
-        meta = _json(self.folder / 'car_m65_000001_meta.json', pulled=True, bag_name=car.name,
-                     size_bytes=car.stat().st_size, sha256=_item(car)['sha256'], session_id='session')
+        ugv = _bag(self.folder / 'ugv_m65_000001.bag')
+        _bag(self.folder / 'ugv_m65_000002.bag')
+        meta = _json(self.folder / 'ugv_m65_000001_meta.json', pulled=True, bag_name=ugv.name,
+                     size_bytes=ugv.stat().st_size, sha256=_item(ugv)['sha256'], session_id='session')
         doc = self.describe()
-        self.assertIs(doc['expect_car'], True)
-        self.assertCountEqual(doc['files'], [_item(self.bag), _item(car), _item(meta)])
+        self.assertIs(doc['expect_ugv'], True)
+        self.assertCountEqual(doc['files'], [_item(self.bag), _item(ugv), _item(meta)])
         _json(meta, pulled=True, sha256='0' * 64)
         doc = self.describe()
-        self.assertIs(doc['expect_car'], True)
+        self.assertIs(doc['expect_ugv'], True)
         self.assertEqual(doc['files'], [_item(self.bag)])
         self.assertIn('M65', doc['notes'][0])
 

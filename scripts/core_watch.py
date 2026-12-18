@@ -39,7 +39,7 @@ TOPICS = [
     ('/mavros/state', 3.0),
 ]
 FC_STATE = '/mavros/state'
-NAV = '/drone_nav/odom'
+NAV = '/uav_nav/odom'
 LOCAL = '/mavros/local_position/pose'
 # 送给飞控的视觉位姿：TOPICS 里写的是 pose 方式的话题，odom 方式换成 /mavros/odometry/out
 VISION_TOPICS = {'pose': ('/mavros/vision_pose/pose_cov', PoseWithCovarianceStamped),

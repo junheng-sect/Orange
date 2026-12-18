@@ -43,18 +43,18 @@ def _basis(rows, t, attitude):
     for _, msg in rows.get(TF, ()):
         for tr in msg.transforms:
             key = (tr.header.frame_id, tr.child_frame_id)
-            if key not in (('body', 'drone_base'), ('drone_odom', 'camera_init')):
+            if key not in (('body', 'uav_base'), ('uav_odom', 'camera_init')):
                 continue
             r = rotation(quaternion(tr.transform.rotation))
             if key in fixed and not np.allclose(fixed[key], r):
                 # Conflicting extrinsics mean no single static mapping is justified.
                 return
             fixed[key] = r
-    mount = fixed.get(('body', 'drone_base'))
+    mount = fixed.get(('body', 'uav_base'))
     if mount is None or not np.isfinite(mount).all() or not np.isfinite(attitude).any():
         return
     yield 'flu', '机体 FLU', np.swapaxes(attitude @ mount, 1, 2), mount.T
-    align = fixed.get(('drone_odom', 'camera_init'))
+    align = fixed.get(('uav_odom', 'camera_init'))
     if align is None or not np.isfinite(align).all():
         return
     previous = None

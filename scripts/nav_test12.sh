@@ -12,7 +12,7 @@ WS_SETUP="$WS/devel/setup.bash"
 PROBE="$DLL_DIR/test12_state.py"
 RECORDER="$DLL_DIR/record_outdoor_dll"
 MAP="$HOME/test_data/mapping/20261105_114605_outdoor"
-RELOC_CONFIG="$WS/src/localization/drone_relocalization/config/outdoor.yaml"
+RELOC_CONFIG="$WS/src/localization/uav_relocalization/config/outdoor.yaml"
 DLL_MAP="${MAP}_screenshot_roi"
 EV_MODE=pose
 USE_DLL=1
@@ -80,7 +80,7 @@ source "$DIR/ros_net.sh" || exit 1
 exec 199>"/tmp/mid360s-nav-test-$(id -u).lock"
 flock -n 199 || { echo '已有测试运行，请先收尾' >&2; exit 1; }
 nodes=$(timeout 5 rosnode list 2>/dev/null) || { echo '常驻 ROS master 不可达' >&2; exit 1; }
-conflicts=$(printf '%s\n' "$nodes" | awk '/^\/(laserMapping|gravity_bridge|drone_reloc|offboard_gateway|waypoint_manager|rc_bag_recorder|fastlio_dll)$/ || /^\/outdoor_dll_record_/')
+conflicts=$(printf '%s\n' "$nodes" | awk '/^\/(laserMapping|gravity_bridge|uav_reloc|offboard_gateway|waypoint_manager|rc_bag_recorder|fastlio_dll)$/ || /^\/outdoor_dll_record_/')
 if [[ -n "$conflicts" ]]; then
   printf '检测到已有定位、导航或录包节点，请先按原流程收尾：\n%s\n' "$conflicts" >&2
   exit 1
@@ -201,7 +201,7 @@ bringup12() {
   start_child "$PF_FUSION" "$NT_LOG_DIR/fusion.log" "$DIR/fusion.sh" "${fusion_args[@]}"
   wait_stage fastlio 180 "$PF_RECORD" "$PF_FUSION" || { err 'FAST-LIO 未就绪，查看 fusion.log'; return 1; }
   ok 'FAST-LIO2 和重力桥已输出'
-  local reloc_cmd=(rosrun drone_relocalization relocalize --map "$MAP" --config "$RELOC_CONFIG" --save "$OUT")
+  local reloc_cmd=(rosrun uav_relocalization relocalize --map "$MAP" --config "$RELOC_CONFIG" --save "$OUT")
   start_child "$PF_RELOC" "$NT_LOG_DIR/reloc.log" "${reloc_cmd[@]}"
   wait_stage reloc 150 "$PF_RECORD" "$PF_FUSION" "$PF_RELOC" || { err '室外重定位未确认，查看 reloc.log'; return 1; }
   local ready='室外重定位已确认'

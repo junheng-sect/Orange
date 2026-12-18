@@ -1,4 +1,4 @@
-// Port of Drone-Vision vision_core/src/vision_detect.cpp decode_barcodes() and its 1D helpers
+// Port of Uav-Vision vision_core/src/vision_detect.cpp decode_barcodes() and its 1D helpers
 // (BUILD_ID vision_detect_fusion_fix_buildlog_20260903_01). The first-frame strategy chain, parameters
 // and labels are unchanged (DecoderConfig::pyramid_with_tag=false can drop the whole-frame pyramid when a
 // tag ROI exists); only the process-global dependencies were replaced:
@@ -7,7 +7,7 @@
 //   vlogf/ms_now/op_aborted/g_ctx.cap->read -> DecodeHooks log/steady clock/cancelled/next_frame
 //   rv/tv + r->found      -> optional TagPose + CameraModel
 // The retry step (7) is new: retry frames come with their own pose and run the label-ROI strategies
-// only, until retry_timeout_ms. Drone-Vision scanned 2 retry frames shrunk to roi_2d_scale (RT-2d-small),
+// only, until retry_timeout_ms. Uav-Vision scanned 2 retry frames shrunk to roi_2d_scale (RT-2d-small),
 // which read none of the 18 motion-blurred flight failures on 2026-10-11.
 #include "barcode_reader_camera/multi_decoder.hpp"
 #include "barcode_reader_camera/barcode_result_fusion.h"
@@ -268,7 +268,7 @@ DecodeOutput decodeBarcodes(const cv::Mat& gray_in, const TagPose* tag, const Ca
   const Logger vlogf(hooks.log);
   cv::Mat gray = gray_in;  // shared header; strategies never write into it
 
-  // r->found in Drone-Vision: a tag with a valid pose. ROI projection also needs intrinsics.
+  // r->found in Uav-Vision: a tag with a valid pose. ROI projection also needs intrinsics.
   // rv/tv (and tag_roi) are replaced by each retry frame's own pose.
   bool tag_roi = tag != nullptr && camera.valid();
   cv::Mat rv, tv;
@@ -1236,7 +1236,7 @@ DecodeOutput decodeBarcodes(const cv::Mat& gray_in, const TagPose* tag, const Ca
           format_count(fs.raw_by_format, barcode_fusion::BarcodeKind::Code128),
           format_count(fs.distinct_by_format, barcode_fusion::BarcodeKind::Code128));
     // detected 只含 duplicate 之外的结果；same-symbol 候选会进 fusion 但不导出，
-    // 因此二者不一致时是提示而不是错误（Drone-Vision 日志里的 DISTINCT INVARIANT BROKEN）。
+    // 因此二者不一致时是提示而不是错误（Uav-Vision 日志里的 DISTINCT INVARIANT BROKEN）。
     vlogf("[FUSION-CHECK] detected=%zu fusion_distinct=%zu match=%d\n",
           detected.size(), fs.distinct_results, detected.size() == fs.distinct_results ? 1 : 0);
     for (const auto& item : strategy_stats) {

@@ -62,7 +62,7 @@ std::vector<TagDetection> AprilTagDetector::detect(const cv::Mat& gray) {
     apriltag_detection_t* d;
     zarray_get(detections.get(), i, &d);
     TagDetection output; output.id = d->id;
-    // Preserve native AprilTag p[0..3], matching Drone-Vision solvePnP correspondences.
+    // Preserve native AprilTag p[0..3], matching Uav-Vision solvePnP correspondences.
     for (int k = 0; k < 4; ++k)
       output.corners.emplace_back(d->p[k][0] * sx, d->p[k][1] * sy);
     result.push_back(output);

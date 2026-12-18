@@ -44,7 +44,7 @@ trap 'exit 129' HUP
 rosbag record __name:=dll_observation_record -O "$output/observation.bag" \
   /livox/lidar /livox/imu /Odometry /fastlio/gravity_init /fastlio/odom_world /fastlio/velocity \
   /fastlio/vision_pose_cov /fastlio/vision_odom \
-  /drone_reloc/result /drone_reloc/status /drone_reloc/pose /tf /tf_static \
+  /uav_reloc/result /uav_reloc/status /uav_reloc/pose /tf /tf_static \
   /dll_localization/pose /dll_localization/correction /dll_localization/status \
   /mavros/state /mavros/extended_state /mavros/estimator_status /mavros/local_position/odom \
   >"$output/record.log" 2>&1 &

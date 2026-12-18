@@ -1,4 +1,4 @@
-// Drone-Vision vision_core/tests/barcode_result_fusion_test.cpp, run under gtest.
+// Uav-Vision vision_core/tests/barcode_result_fusion_test.cpp, run under gtest.
 #include <gtest/gtest.h>
 
 #include "barcode_reader_camera/barcode_result_fusion.h"

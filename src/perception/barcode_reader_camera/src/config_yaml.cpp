@@ -106,7 +106,7 @@ DecoderConfig loadDecoderConfig(const YAML::Node& root) {
   c.pyramid_with_tag = get(bc ? bc["pyramid"] : YAML::Node(), "with_tag", c.pyramid_with_tag);
   const YAML::Node retry = bc ? bc["retry"] : YAML::Node();
   c.retry_timeout_ms = get(retry, "timeout_ms", c.retry_timeout_ms);
-  // Drone-Vision keys of the old whole-frame retry; reject them so an old config is not silently ignored.
+  // Uav-Vision keys of the old whole-frame retry; reject them so an old config is not silently ignored.
   require(!retry || (!retry["count"] && !retry["interval_ms"]),
           "retry.count/interval_ms were replaced by retry.timeout_ms");
   c.undistort_enabled = get(bc ? bc["undistort"] : YAML::Node(), "enabled", c.undistort_enabled);

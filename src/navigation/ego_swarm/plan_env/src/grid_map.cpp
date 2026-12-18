@@ -19,12 +19,12 @@ void GridMap::initMap(ros::NodeHandle &nh, const ros::NodeHandle& params, bool t
   params.param("grid_map/nav_radius", nav_radius_, 0.4);
   params.param("grid_map/nav_half_height", nav_half_height_, 0.25);
   std::vector<double> lo,hi;
-  if(!params.getParam("/drone_nav/config/bounds_min",lo)||!params.getParam("/drone_nav/config/bounds_max",hi)||lo.size()!=3||hi.size()!=3) throw std::runtime_error("navigation bounds required");
+  if(!params.getParam("/uav_nav/config/bounds_min",lo)||!params.getParam("/uav_nav/config/bounds_max",hi)||lo.size()!=3||hi.size()!=3) throw std::runtime_error("navigation bounds required");
   for(int i=0;i<3;++i){nav_min_[i]=lo[i];nav_max_[i]=hi[i];}
   std::vector<double> body;
-  if(!params.getParam("/drone_nav/config/body_half_extent",body)||body.size()!=3||!(body[0]>0&&body[1]>0&&body[2]>0)) throw std::runtime_error("navigation body_half_extent required");
+  if(!params.getParam("/uav_nav/config/body_half_extent",body)||body.size()!=3||!(body[0]>0&&body[1]>0&&body[2]>0)) throw std::runtime_error("navigation body_half_extent required");
   nav_body_xy_=std::max(body[0],body[1]);nav_body_z_=body[2];
-  params.param("/drone_nav/config/allow_unknown_above",nav_unknown_above_free_,false);
+  params.param("/uav_nav/config/allow_unknown_above",nav_unknown_above_free_,false);
   if(nav_unknown_above_free_) ROS_WARN("[grid_map] allow_unknown_above: unknown cells above observed free space are treated as free");
   check_service_=node_.advertiseService("check_trajectory", &GridMap::checkPath,this);
 
@@ -203,18 +203,18 @@ void GridMap::initPrior(const ros::NodeHandle& params)
   params.param<std::string>("grid_map/prior_grid_file", path, "");
   if (path.empty()) return;
   prior_required_ = true;
-  if (mp_.frame_id_ != "drone_odom" ||
-      !params.getParam("/drone_nav/config/map_id", prior_map_id_) || prior_map_id_.empty() ||
+  if (mp_.frame_id_ != "uav_odom" ||
+      !params.getParam("/uav_nav/config/map_id", prior_map_id_) || prior_map_id_.empty() ||
       !params.getParam("grid_map/prior_map_sha256", map_sha) ||
       !nav_min_.allFinite() || !nav_max_.allFinite() || (nav_min_.array() >= nav_max_.array()).any())
-    throw std::runtime_error("prior grid requires drone_odom, map_id, verified SHA-256 and navigation bounds");
+    throw std::runtime_error("prior grid requires uav_odom, map_id, verified SHA-256 and navigation bounds");
 
   prior_grid_.reset(new plan_env::PriorGrid(path, map_sha));
   prior_flags_.assign(md_.occupancy_buffer_.size(), 0);
   prior_tf_.reset(new tf2_ros::Buffer);
   prior_tf_listener_.reset(new tf2_ros::TransformListener(*prior_tf_));
-  prior_result_sub_ = node_.subscribe("/drone_reloc/result", 1, &GridMap::onPriorRelocResult, this);
-  prior_status_sub_ = node_.subscribe("/drone_reloc/status", 1, &GridMap::onPriorRelocStatus, this);
+  prior_result_sub_ = node_.subscribe("/uav_reloc/result", 1, &GridMap::onPriorRelocResult, this);
+  prior_status_sub_ = node_.subscribe("/uav_reloc/status", 1, &GridMap::onPriorRelocStatus, this);
   prior_ready_pub_ = node_.advertise<std_msgs::Bool>("grid_map/prior_ready", 1, true);
   prior_ready_pub_.publish(std_msgs::Bool());
   prior_timer_ = node_.createWallTimer(ros::WallDuration(0.1), &GridMap::refreshPrior, this);
@@ -259,7 +259,7 @@ void GridMap::refreshPrior(const ros::WallTimerEvent&)
   if (prior_confirmed_ && prior_localized_ && !prior_transform_changed_ &&
       (ros::WallTime::now() - prior_status_at_).toSec() <= 1.5) {
     try {
-      const auto tf = prior_tf_->lookupTransform("drone_map", mp_.frame_id_, ros::Time(0));
+      const auto tf = prior_tf_->lookupTransform("uav_map", mp_.frame_id_, ros::Time(0));
       const double age = (ros::Time::now() - tf.header.stamp).toSec();
       Eigen::Quaterniond q(tf.transform.rotation.w, tf.transform.rotation.x,
                            tf.transform.rotation.y, tf.transform.rotation.z);
@@ -339,7 +339,7 @@ bool GridMap::projectPrior(const Eigen::Isometry3d& map_from_odom)
   md_.local_bound_min_ = lo;
   md_.local_bound_max_ = hi;
   inflateNavigationMap();
-  ROS_INFO_STREAM("[grid_map] initialized prior in drone_odom: " << free_count
+  ROS_INFO_STREAM("[grid_map] initialized prior in uav_odom: " << free_count
                   << " free, " << occupied_count << " occupied");
   return true;
 }

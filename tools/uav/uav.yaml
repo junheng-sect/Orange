@@ -1,4 +1,4 @@
-# drone_odom 控制参考点，含地面起降段；地图高度按 drone_map 计算。
+# uav_odom 控制参考点，含地面起降段；地图高度按 uav_map 计算。
 {
   lever_body: [-0.016, -0.021, -0.053],
   sensor_offset_imu: [-0.011, -0.02329, 0.04412],

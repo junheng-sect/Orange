@@ -26,7 +26,7 @@ class TetherTest(unittest.TestCase):
         self.r = Report(100 * 10**9, 10)
 
     def test_scan_quality_is_separate_from_completion(self):
-        tether._car(self.r, {}, {}, {}, dict(test='tether_test7', end='SUCCEEDED',
+        tether._ugv(self.r, {}, {}, {}, dict(test='tether_test7', end='SUCCEEDED',
                     start_error=dict(xy_m=.06283, yaw_deg=-.08), m65=dict(remaining_m=.063)))
         tether._scans(self.r, dict(test='tether_test7', batches=[dict(status='failed', name='右下', reason='缺帧')]))
         result = metrics(self.r)
@@ -37,18 +37,18 @@ class TetherTest(unittest.TestCase):
 
     def test_required_topics_exclude_unselected_streams(self):
         self.assertEqual(tether.required_topics(), tether.TOPICS)
-        self.assertEqual(tether.required_topics({'mission'}), {'/drone_nav/odom'})
+        self.assertEqual(tether.required_topics({'mission'}), {'/uav_nav/odom'})
         self.assertEqual(tether.required_topics({'position', 'lambda'}), set())
         self.assertEqual(tether.required_topics(set()), set())
-        car = tether.required_topics({'car'})
-        self.assertTrue({'/drone_reloc/result', '/tf_static', '/mavros/setpoint_raw/local',
-                         '/car/status', '/drone_nav/roof_follow_command', *tether.CAR_TOPICS} <= car)
-        self.assertFalse(car & {tether.GATEWAY, tether.WINCH, tether.ENDPOINTS})
+        ugv = tether.required_topics({'ugv'})
+        self.assertTrue({'/uav_reloc/result', '/tf_static', '/mavros/setpoint_raw/local',
+                         '/map/status', '/uav_nav/roof_follow_command', *tether.UGV_TOPICS} <= ugv)
+        self.assertFalse(ugv & {tether.GATEWAY, tether.WINCH, tether.ENDPOINTS})
         landing = tether.required_topics({'landing'})
         self.assertIn(tether.GATEWAY, landing)
-        self.assertNotIn('/drone_nav/executor_status', landing)
-        self.assertFalse(landing & tether.CAR_TOPICS)
-        self.assertEqual(tether.required_topics({'car', 'landing'}), car | landing)
+        self.assertNotIn('/uav_nav/executor_status', landing)
+        self.assertFalse(landing & tether.UGV_TOPICS)
+        self.assertEqual(tether.required_topics({'ugv', 'landing'}), ugv | landing)
 
     def test_only_selected_sections_emit_data(self):
         f = dict(test='demo', phases=[dict(phase='ROUTE', ros=101)], end='SUCCEEDED',
@@ -57,13 +57,13 @@ class TetherTest(unittest.TestCase):
         rows = {
             tether.GATEWAY: [(1., NS(data=json.dumps(dict(state='READY', land='DONE', land_command_vz=0))))],
             tether.WINCH: [(1., NS(mode='LOW'))],
-            '/car/status': [(1., NS(data=json.dumps(dict(pose_age_s=.03))))],
+            '/map/status': [(1., NS(data=json.dumps(dict(pose_age_s=.03))))],
         }
         for section, expected, event in [
             ('mission', {tether.MISSION}, 'ROUTE'),
             ('landing', {tether.LAND}, '降落 DONE'),
             ('status', set(), '网关 READY'),
-            ('car', {tether.CAR, tether.FOLLOW}, '跟随水平误差最大'),
+            ('ugv', {tether.UGV, tether.FOLLOW}, '跟随水平误差最大'),
             ('winch', {tether.LINE}, '绞盘 LOW'),
             ('position', set(), ''),
         ]:
@@ -103,7 +103,7 @@ class TetherTest(unittest.TestCase):
         self.assertAlmostEqual(self.r.series['line.length'][1][0], 5)
         self.assertAlmostEqual(self.r.series['line.tilt'][1][0], np.degrees(np.arctan2(3, 4)))
         projection = 3.4 / np.hypot(3.4, 4)
-        np.testing.assert_allclose(self.r.series['line.radial.car'][1], [-projection, np.nan])
+        np.testing.assert_allclose(self.r.series['line.radial.ugv'][1], [-projection, np.nan])
         np.testing.assert_allclose(self.r.series['line.radial.sum'][1], [projection, np.nan])
         np.testing.assert_allclose(self.r.series['winch.target_duty'][1], [40, np.nan])
         np.testing.assert_allclose(self.r.series['winch.last_sent_duty'][1], [32, 32])
@@ -138,8 +138,8 @@ class TetherTest(unittest.TestCase):
     def test_bag_only_state_changes_and_age(self):
         gateway = [(1, NS(data='not-json')), (2, NS(data=json.dumps(dict(land='DESCENDING', land_command_vz=-.1)))),
                    (3, NS(data=json.dumps(dict(land='DONE', land_disarm_result='accepted'))))]
-        car = [(2, NS(data=json.dumps(dict(valid=False, pose_age_s=.082))))]
-        tether.analyze(self.r, {tether.GATEWAY: gateway, '/car/status': car}, {}, {}, {}, {})
+        ugv = [(2, NS(data=json.dumps(dict(valid=False, pose_age_s=.082))))]
+        tether.analyze(self.r, {tether.GATEWAY: gateway, '/map/status': ugv}, {}, {}, {}, {})
         self.assertAlmostEqual(metrics(self.r)['位姿年龄 P95'], 82.)
         self.assertTrue(any('accepted' in e['label'] for e in self.r.events))
         np.testing.assert_allclose(self.r.series['land_command_vz'][1], [-.1, np.nan])
@@ -151,7 +151,7 @@ class TetherTest(unittest.TestCase):
                           acceleration_or_force=NS(x=-1 if t < 2 else 1, y=0)))
                    for t in np.r_[np.arange(0, 1, .02), np.arange(3, 6, .02)]]
         flight = dict(phases=[dict(phase='ROUTE', ros=103)], follow={'samples': [[103., .02, .03]]})
-        tether.analyze(self.r, {'/mavros/setpoint_raw/local': samples}, {}, flight, {}, {}, sections={'car'})
+        tether.analyze(self.r, {'/mavros/setpoint_raw/local': samples}, {}, flight, {}, {}, sections={'ugv'})
         self.assertAlmostEqual(metrics(self.r)['前向加速度指令 2–9 Hz RMS'], 0, places=8)
         self.assertEqual(self.r.series['follow.band.ax'][0][0], 3)
 

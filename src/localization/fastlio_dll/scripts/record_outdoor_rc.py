@@ -15,11 +15,11 @@ from std_msgs.msg import String
 
 TOPICS = (
     "/livox/lidar", "/livox/imu", "/Odometry", "/fastlio/gravity_init", "/fastlio/odom_world",
-    "/tf", "/tf_static", "/drone_reloc/result", "/drone_reloc/status",
+    "/tf", "/tf_static", "/uav_reloc/result", "/uav_reloc/status",
     "/mavros/state", "/mavros/local_position/odom", "/mavros/extended_state", "/mavros/timesync_status",
 )
 RECORDER = "/opt/ros/noetic/lib/rosbag/record"
-DLL_TOPICS = ("/drone_reloc/pose", "/dll_localization/pose", "/dll_localization/correction",
+DLL_TOPICS = ("/uav_reloc/pose", "/dll_localization/pose", "/dll_localization/correction",
               "/dll_localization/status")
 CHANNEL_INDEX = 5
 THRESHOLD_US = 1650

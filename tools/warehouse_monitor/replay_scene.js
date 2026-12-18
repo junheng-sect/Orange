@@ -7,11 +7,11 @@ import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js
 import { createMapScene } from "./map_scene.js";
 import { createLayers } from "./map_viewer.js";
 import { sample, upperBound } from "./replay_time.mjs";
-import { carModel, tetherCurvePoints, wideLine } from "./scene_parts.js";
+import { ugvModel, tetherCurvePoints, wideLine } from "./scene_parts.js";
 import mixedMapRooms from "./mixed_map_rooms.json";
 
 const colors = {
-  trail: "#4fdfec", car: "#ffad69", tether: "#9ae8b7", plan: "#ffd182",
+  trail: "#4fdfec", ugv: "#ffad69", tether: "#9ae8b7", plan: "#ffd182",
   takeoff: "#86efac", landing: "#fda4af",
 };
 
@@ -157,7 +157,7 @@ function createMarkers(world) {
       label.position.copy(marker.position);
       goals.add(marker, label);
     }
-    const samples = data?.drone ?? [];
+    const samples = data?.uav ?? [];
     for (const {kind, t} of data?.events ?? []) {
       if (kind !== "takeoff" && kind !== "landing") continue;
       // Use the player's exact interpolation and gap policy at the event time.
@@ -183,7 +183,7 @@ function createMarkers(world) {
 
 function trajectoryBounds(data) {
   const bounds = new Box3(), p = new Vector3();
-  for (const rows of [data?.drone, data?.car, data?.target, data?.ends]) {
+  for (const rows of [data?.uav, data?.ugv, data?.target, data?.ends]) {
     for (const row of rows ?? []) {
       bounds.expandByPoint(p.fromArray(row, 1));
       if (rows === data.ends) bounds.expandByPoint(p.fromArray(row, 4));
@@ -198,19 +198,19 @@ export function createReplayScene() {
   let scheduled = false, view = "room", following = false, fitOnResize = true;
   let map, frameName, bounds = trajectoryBounds(null), aspect = 0;
   const rig = createMapScene(document.getElementById("viewport"), colors, redraw);
-  const {world, camera, controls, drone, trail, plan, cloud} = rig;
+  const {world, camera, controls, uav, trail, plan, cloud} = rig;
   const layers = createLayers(rig, redraw, () => {
     if (view === "room" || view === "top") setView(view);
   });
-  const car = carModel();
-  drone.scale.setScalar(1.28);
-  drone.add(tag("air", "无人机"));
-  car.add(tag("car", "M65"));
-  const carTrail = line(colors.car, 2.5);
-  world.add(car, carTrail);
+  const ugv = ugvModel();
+  uav.scale.setScalar(1.28);
+  uav.add(tag("air", "无人机"));
+  ugv.add(tag("ugv", "M65"));
+  const ugvTrail = line(colors.ugv, 2.5);
+  world.add(ugv, ugvTrail);
   cloud.visible = false;
-  const flight = createTrail(world, trail, "drone-trail");
-  const drive = createTrail(world, carTrail, "car-trail");
+  const flight = createTrail(world, trail, "uav-trail");
+  const drive = createTrail(world, ugvTrail, "ugv-trail");
   const target = createTrail(world, plan, "target-trail");
   const tether = createTether(world), markers = createMarkers(world);
   const center = new Vector3(), offset = new Vector3();
@@ -220,7 +220,7 @@ export function createReplayScene() {
   // markers overlap. The corresponding 3D rings, points and paths stay visible.
   function placeLabels() {
     const occupied = [];
-    const priority = ["air","car","goal","tether","takeoff","landing","target"];
+    const priority = ["air","ugv","goal","tether","takeoff","landing","target"];
     const nodes = [...rig.labels.domElement.children]
       .filter(n => n.style.display !== "none")
       .sort((a,b) => priority.indexOf(a.dataset.kind) - priority.indexOf(b.dataset.kind));
@@ -253,15 +253,15 @@ export function createReplayScene() {
 
   function follow(reset) {
     const dual = view === "dual";
-    if ((!dual && view !== "close") || !(drone.visible || car.visible)) {
+    if ((!dual && view !== "close") || !(uav.visible || ugv.visible)) {
       following = false;
       return;
     }
-    const both = dual && drone.visible && car.visible;
-    center.copy(drone.visible ? drone.position : car.position);
-    if (both) center.lerp(car.position, .5);
+    const both = dual && uav.visible && ugv.visible;
+    center.copy(uav.visible ? uav.position : ugv.position);
+    if (both) center.lerp(ugv.position, .5);
     const narrow = Math.max(1, 1.15 / Math.max(.42, camera.aspect));
-    const minimum = both ? drone.position.distanceTo(car.position) * 1.7 * narrow : 0;
+    const minimum = both ? uav.position.distanceTo(ugv.position) * 1.7 * narrow : 0;
     if (reset || !following) {
       if (dual) offset.set(.78, .95, .72).multiplyScalar(Math.max(2.3 * narrow, minimum));
       else offset.set(1.25, 1.65, 1.25).multiplyScalar(narrow);
@@ -307,7 +307,7 @@ export function createReplayScene() {
   }
 
   function setMap(value) {
-    map = frameName === "drone_map" ? value : null;
+    map = frameName === "uav_map" ? value : null;
     layers.setMap(map);
     setView(view);
   }
@@ -315,25 +315,25 @@ export function createReplayScene() {
   function setData(data) {
     frameName = data?.frame;
     bounds = trajectoryBounds(data);
-    flight.reset(data?.drone ?? []);
-    drive.reset(data?.car ?? []);
+    flight.reset(data?.uav ?? []);
+    drive.reset(data?.ugv ?? []);
     target.reset(data?.target ?? []);
     markers.reset(data);
     markers.update(null, {goals: true, events: true});
-    drone.visible = car.visible = false;
+    uav.visible = ugv.visible = false;
     tether(null);
     setMap(null);
   }
 
   function draw(frame, options) {
-    for (const [model, row, enabled] of [[drone, frame.drone, options.drone], [car, frame.car, options.car]]) {
+    for (const [model, row, enabled] of [[uav, frame.uav, options.uav], [ugv, frame.ugv, options.ugv]]) {
       model.visible = !!(enabled && row);
       if (!model.visible) continue;
       model.position.fromArray(row, 1);
       model.quaternion.fromArray(row, 4).normalize();
     }
-    flight.update(frame.t, frame.drone, options.drone, options.future);
-    drive.update(frame.t, frame.car, options.car, options.future);
+    flight.update(frame.t, frame.uav, options.uav, options.future);
+    drive.update(frame.t, frame.ugv, options.ugv, options.future);
     target.update(frame.t, frame.target, options.goals, options.future);
     markers.update(frame.target, options);
     tether(options.tether ? frame.ends : null);

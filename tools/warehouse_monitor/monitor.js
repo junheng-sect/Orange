@@ -3,16 +3,16 @@ import { createScene } from "./scene.js";
 import { createStack } from "./stack.js";
 import { startCamera } from "./camera.js";
 import { startScans } from "./scans.js";
-import { startDroneStatus } from "./drone-status.js";
+import { startUavStatus } from "./uav-status.js";
 
 const el = id => document.getElementById(id);
 const mode = document.documentElement.dataset.mode;
 const desktop = mode !== "board", online = mode === "online";
-const views = { "/": "scene-view", "/stack": "stack-view", "/car": "car-view" };
+const views = { "/": "scene-view", "/stack": "stack-view", "/ugv": "ugv-view" };
 const tabs = [...el("tabs").querySelectorAll("a")];
 const drawer = el("winch-drawer");
-const stops = [...document.querySelectorAll(".stop-car")];
-let scene, stack, carUI, car, config, snapshot;
+const stops = [...document.querySelectorAll(".stop-ugv")];
+let scene, stack, ugvUI, ugv, config, snapshot;
 let devices = false, camera = false, path = "", noticeTimer;
 let mapKey = "", lastTelemetry = null;
 
@@ -22,18 +22,18 @@ function chip(id, text, ready) {
   target.dataset.ready = ready == null ? "" : String(ready);
 }
 
-function updateCar(value) {
-  car = value;
-  scene?.setCar(car);
-  const percent = Number.isFinite(car.battery) ? " " + car.battery + "%" : "";
-  chip("car-chip", car.online ? "M65" + (percent || " 在线") : "M65 离线", car.online);
-  for (const button of stops) button.disabled = !car.online;
+function updateUgv(value) {
+  ugv = value;
+  scene?.setUgv(ugv);
+  const percent = Number.isFinite(ugv.battery) ? " " + ugv.battery + "%" : "";
+  chip("ugv-chip", ugv.online ? "M65" + (percent || " 在线") : "M65 离线", ugv.online);
+  for (const button of stops) button.disabled = !ugv.online;
 }
 
 function notify(text) {
   clearTimeout(noticeTimer);
-  el("car-message").textContent = text;
-  noticeTimer = setTimeout(() => { el("car-message").textContent = ""; }, 5000);
+  el("ugv-message").textContent = text;
+  noticeTimer = setTimeout(() => { el("ugv-message").textContent = ""; }, 5000);
 }
 
 async function connectDevices() {
@@ -47,16 +47,16 @@ async function connectDevices() {
     config = await reply.json();
     scene?.setConfig(config);
     const override = new URLSearchParams(location.search).get("ws");
-    if (override && !config.carWsUrls.includes(override)) throw Error("所选车端地址未配置");
-    const urls = override ? [override] : config.carWsUrls;
-    carUI = window.mountCar(el("car-view"), urls, updateCar);
-    carUI.setVisible(path === "/car");
+    if (override && !config.ugvWsUrls.includes(override)) throw Error("所选车端地址未配置");
+    const urls = override ? [override] : config.ugvWsUrls;
+    ugvUI = window.mountUgv(el("ugv-view"), urls, updateUgv);
+    ugvUI.setVisible(path === "/ugv");
     updateWinch();
-    el("car-startup").hidden = true;
+    el("ugv-startup").hidden = true;
   } catch (error) {
     devices = false;
-    chip("car-chip", "M65 未连接", false);
-    el("car-startup").textContent = error.message;
+    chip("ugv-chip", "M65 未连接", false);
+    el("ugv-startup").textContent = error.message;
     el("connect-devices").hidden = false;
     notify(error.message);
   }
@@ -90,7 +90,7 @@ function updateWinch() {
   const current = path === "/" ? lastTelemetry?.winch : status?.stackHealth?.winch;
   el("auto-warning").hidden = !current?.enabled;
   window.consoleWinch?.telemetry(current, status);
-  carUI?.setLocked?.(!status?.online || !!status.active || !!snapshot?.task?.board?.active ||
+  ugvUI?.setLocked?.(!status?.online || !!status.active || !!snapshot?.task?.board?.active ||
     status.state === "starting" || status.state === "stopping" ||
     (!status.profile && !!status.stackHealth?.uav) || (status.profile && !status.driveAllowed));
 }
@@ -118,7 +118,7 @@ function updateMap(key) {
 
 function toggleDrawer(open) {
   if (open) {
-    carUI?.release();
+    ugvUI?.release();
     el("flight-status").open = false;
     window.consoleWinch?.start();
   } else window.consoleWinch?.release();
@@ -134,7 +134,7 @@ function route() {
   path = url.pathname in views ? url.pathname : "/";
   if (previous && previous !== path) {
     toggleDrawer(false);
-    carUI?.release();
+    ugvUI?.release();
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close("cancel");
   }
   el("flight-status").open = false;
@@ -147,18 +147,18 @@ function route() {
   }
   const inStack = path === "/stack";
   el("console").classList.toggle("show-stack", inStack);
-  el(inStack ? "device-bar" : "activity").append(el("car-stop"));
-  el(inStack ? "device-bar" : "activity").insertBefore(el("connect-devices"), el("car-stop"));
+  el(inStack ? "device-bar" : "activity").append(el("ugv-stop"));
+  el(inStack ? "device-bar" : "activity").insertBefore(el("connect-devices"), el("ugv-stop"));
   el("trip-strip").hidden = inStack;
-  el("car-stop").hidden = path === "/car";
-  carUI?.setVisible(path === "/car");
+  el("ugv-stop").hidden = path === "/ugv";
+  ugvUI?.setVisible(path === "/ugv");
   if (path === "/" && !scene) {
     scene = createScene({
       onCamera: openCamera, onMap: updateMap,
       onTelemetry(result) { lastTelemetry = result; updateWinch(); },
     });
     if (config) scene.setConfig(config);
-    if (car) scene.setCar(car);
+    if (ugv) scene.setUgv(ugv);
     if (snapshot) scene.setTask(snapshot.task, snapshot.catalog);
   }
   scene?.setVisible(path === "/");
@@ -196,12 +196,12 @@ if (desktop && location.protocol !== "file:") {
   el("trip-cancel").onclick = () => stack.cancel();
   el("trip-stop").onclick = () => stack.stop();
   if (online) {
-    startDroneStatus();
+    startUavStatus();
     void connectDevices();
   } else {
     el("flight-lamp").textContent = "离线";
-    chip("car-chip", "M65 未连接");
-    el("car-startup").textContent = "离线预览中。点击上方按钮连接小车。";
+    chip("ugv-chip", "M65 未连接");
+    el("ugv-startup").textContent = "离线预览中。点击上方按钮连接小车。";
     el("connect-devices").hidden = false;
   }
   el("connect-devices").onclick = connectDevices;
@@ -209,8 +209,8 @@ if (desktop && location.protocol !== "file:") {
   el("winch-close").onclick = () => toggleDrawer(false);
   for (const button of stops) {
     const stop = () => {
-      if (!car?.online) return;
-      notify(carUI.stop() ? "已发小车停止指令，请核对停车状态" : "小车未连接，停止指令未发送");
+      if (!ugv?.online) return;
+      notify(ugvUI.stop() ? "已发小车停止指令，请核对停车状态" : "小车未连接，停止指令未发送");
     };
     button.onpointerdown = e => { if (e.isPrimary && e.button === 0) stop(); };
     button.onclick = e => { if (!e.detail) stop(); };

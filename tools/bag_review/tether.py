@@ -14,16 +14,16 @@ from .sections import SPECS, section_inputs
 WINCH = '/tether_winch_control/status'
 ENDPOINTS = '/tether_winch_control/endpoints'
 COMMAND = ROOF
-GATEWAY = '/drone_nav/gateway_status'
-CAR_TOPICS = {t for t, spec in REGISTERED_TOPICS.items() if spec['source'] == 'car'}
-NAV_STATUS = {'/drone_nav/input_status': '导航输入', '/drone_nav/executor_status': '执行器',
-              '/drone_nav/planner_status': '规划器'}
+GATEWAY = '/uav_nav/gateway_status'
+UGV_TOPICS = {t for t, spec in REGISTERED_TOPICS.items() if spec['source'] == 'ugv'}
+NAV_STATUS = {'/uav_nav/input_status': '导航输入', '/uav_nav/executor_status': '执行器',
+              '/uav_nav/planner_status': '规划器'}
 SECTION_TOPICS = {
     key: {t for t in section_inputs([key]) if t.startswith('/')}
     for key, spec in SPECS.items() if spec['module'] == 'tether' or key == 'status'
 }
 TOPICS = set().union(*SECTION_TOPICS.values())
-MISSION, LAND, LINE, CAR, FOLLOW = '任务过程', '降落', '系留与绞盘', 'M65 小车', '车顶跟随'
+MISSION, LAND, LINE, UGV, FOLLOW = '任务过程', '降落', '系留与绞盘', 'M65 小车', '车顶跟随'
 
 
 def required_topics(sections=None):
@@ -121,9 +121,9 @@ def _carry(r, flight):
     _plot(r, FOLLOW, '载机归位 · 航向', ['carry_yaw_deg'])
 
 
-def _car_deviation(r, flight, m65):
+def _ugv_deviation(r, flight, m65):
     if _number(m65.get('stop_yaw_error_deg')):
-        r.metric(CAR, '停车航向误差', m65['stop_yaw_error_deg'], '°')
+        r.metric(UGV, '停车航向误差', m65['stop_yaw_error_deg'], '°')
     start = _time(r, m65, 'goal_wall')
     if start is None:
         return
@@ -134,7 +134,7 @@ def _car_deviation(r, flight, m65):
             and isinstance(row[3], list) and len(row[3]) >= 2 and all(map(_number, row[3][:2]))]
     if len(path) < 2 or not rows:
         return
-    # M65 source stamps are on the car clock. The mission supplies monotonic time since goal.
+    # M65 source stamps are on the ugv clock. The mission supplies monotonic time since goal.
     data = np.asarray(sorted(rows))
     p = data[:, 1:]
     distance = np.full(len(p), np.inf)
@@ -143,9 +143,9 @@ def _car_deviation(r, flight, m65):
         u = np.clip(((p-a) @ delta) / max(1e-12, delta @ delta), 0, 1)
         distance = np.minimum(distance, np.linalg.norm(p-a-u[:, None]*delta, axis=1))
     limit = 'lap_cross_m' if m65.get('mode') == 'track_lap' else 'corridor_y_m'
-    _precision(r, flight, CAR, 'car.plan_distance', data[:, 0]+start, distance*1000,
-               '小车距计划线', 'mm', 'flight.m65.samples + plan_map', 'car', limit)
-    _plot(r, CAR, '小车走线偏差', ['car.plan_distance'],
+    _precision(r, flight, UGV, 'ugv.plan_distance', data[:, 0]+start, distance*1000,
+               '小车距计划线', 'mm', 'flight.m65.samples + plan_map', 'ugv', limit)
+    _plot(r, UGV, '小车走线偏差', ['ugv.plan_distance'],
           '采用车姿到计划折线的最近距离。时间按发车时刻和相对秒数还原。')
 
 
@@ -153,7 +153,7 @@ def _takeoff_drift(r, flight):
     home = flight.get('home_odom')
     if not (isinstance(home, list) and len(home) >= 2 and all(map(_number, home[:2]))):
         return
-    if not all(k in r.series and r.info[k]['frame'] in ('', 'drone_odom') for k in ('nav.x', 'nav.y')):
+    if not all(k in r.series and r.info[k]['frame'] in ('', 'uav_odom') for k in ('nav.x', 'nav.y')):
         return
     t, x = r.series['nav.x']
     ty, y = r.series['nav.y']
@@ -167,7 +167,7 @@ def _takeoff_drift(r, flight):
         if span['kind'] == 'phase' and span['label'] == 'ROUTE':
             break
     _precision(r, flight, MISSION, 'takeoff.drift', t, drift, '起飞与初始悬停水平漂移',
-               'mm', 'flight.home_odom + /drone_nav/odom', 'takeoff', 'hover_xy_m')
+               'mm', 'flight.home_odom + /uav_nav/odom', 'takeoff', 'hover_xy_m')
     _plot(r, MISSION, '相对起飞点的水平漂移', ['takeoff.drift'])
 
 
@@ -204,7 +204,7 @@ def _legs(r, goal):
         return
     r.metric(MISSION, '成功航段 / 记录航段', f"{sum(g.get('end') == 'SUCCEEDED' for g in legs)} / {len(legs)}")
     track = None
-    if all('nav.' + a in r.series and r.info['nav.' + a]['frame'] in ('', 'drone_odom') for a in 'xyz'):
+    if all('nav.' + a in r.series and r.info['nav.' + a]['frame'] in ('', 'uav_odom') for a in 'xyz'):
         t = r.series['nav.x'][0]
         track = np.column_stack([_interp(*r.series['nav.' + a], t) for a in 'xyz'])
         distance = np.full_like(t, np.nan)
@@ -240,7 +240,7 @@ def _legs(r, goal):
     if targets:
         ts, *coords = np.asarray(sorted(targets)).T
         for a, y in zip('xyz', coords):
-            r.add('goal.'+a, ts, y, '目标点 '+a.upper(), 'm', 'goal.legs', frame='drone_odom')
+            r.add('goal.'+a, ts, y, '目标点 '+a.upper(), 'm', 'goal.legs', frame='uav_odom')
         for kind in ('xy', 'xyz'):
             r.plot(MISSION, '任务航点 · '+kind.upper(),
                    [[prefix+'.'+a for a in kind] for prefix in ('nav', 'goal')], kind=kind, unit='m',
@@ -248,7 +248,7 @@ def _legs(r, goal):
     if errors:
         r.metric(MISSION, '航段最大终点误差', max(errors), 'mm')
     if track is not None:
-        _series(r, 'leg.distance', t, distance, '到当前航点的距离', 'm', 'goal.legs + /drone_nav/odom')
+        _series(r, 'leg.distance', t, distance, '到当前航点的距离', 'm', 'goal.legs + /uav_nav/odom')
         _plot(r, MISSION, '各航段剩余直线距离', ['leg.distance'], '仅计算具有 goal_odom 的航段，悬停和未执行段留空。')
 
 
@@ -381,13 +381,13 @@ def _landing(r, flight, gateway):
             return
         pos = np.column_stack((x[valid], y[valid]))
         drift = np.linalg.norm(pos - pos[0], axis=1) * 1000
-        r.add('land.drift', t[valid], drift, '相对下降首帧的位移', 'mm', '/drone_nav/odom')
+        r.add('land.drift', t[valid], drift, '相对下降首帧的位移', 'mm', '/uav_nav/odom')
         r.metric(LAND, '下降首帧至最大水平位移', float(max(drift)), 'mm')
         anchors = _records(flight, 'landing_anchor')
         goal = anchors[-1].get('target_xy_odom') if anchors else flight.get('landing_goal_odom')
         if isinstance(goal, list) and len(goal) >= 2 and all(map(_number, goal[:2])):
             error = np.linalg.norm(pos - goal[:2], axis=1) * 1000
-            r.add('land.anchor', t[valid], error, '相对降落锚点的偏差', 'mm', 'flight + /drone_nav/odom')
+            r.add('land.anchor', t[valid], error, '相对降落锚点的偏差', 'mm', 'flight + /uav_nav/odom')
         _plot(r, LAND, '下降期间的水平偏移', ['land.drift', 'land.anchor'],
               '首帧位移、固定锚点偏差和任务用实时车姿计算的车顶误差各有独立基准。')
 
@@ -429,11 +429,11 @@ def _endpoint_series(r, rows):
         return (p[4:] - p[:-4]) / np.where(valid, dt, np.nan)[:, None]
 
     axis = delta[4:] / np.where(valid, length[4:], np.nan)[:, None]
-    car = -(velocity(anchor) * axis).sum(axis=1)
-    drone = velocity(attach) * axis
-    horizontal, vertical = drone[:, :2].sum(axis=1), drone[:, 2]
-    for key, y, label in [('car', car, '车端贡献'), ('horizontal', horizontal, '飞机水平贡献'),
-                          ('vertical', vertical, '飞机垂向贡献'), ('sum', car + horizontal + vertical, '投影之和')]:
+    ugv = -(velocity(anchor) * axis).sum(axis=1)
+    uav = velocity(attach) * axis
+    horizontal, vertical = uav[:, :2].sum(axis=1), uav[:, 2]
+    for key, y, label in [('ugv', ugv, '车端贡献'), ('horizontal', horizontal, '飞机水平贡献'),
+                          ('vertical', vertical, '飞机垂向贡献'), ('sum', ugv + horizontal + vertical, '投影之和')]:
         _series(r, 'line.radial.' + key, t[4:], y, label, 'm/s', ENDPOINTS)
 
 
@@ -470,7 +470,7 @@ def _winch(r, rows):
     _plot(r, LINE, '系留几何', ['line.length', 'line.xy', 'line.dz', 'winch.distance_m'],
           '高度差为机端减车端。几何距离不能代表实际放线长度。')
     _plot(r, LINE, '收放线方向与径向速度分解',
-          ['winch.radial_velocity_mps', 'line.radial.sum', 'line.radial.car', 'line.radial.horizontal', 'line.radial.vertical'],
+          ['winch.radial_velocity_mps', 'line.radial.sum', 'line.radial.ugv', 'line.radial.horizontal', 'line.radial.vertical'],
           '正值表示两端远离。用相隔 4 个采样周期的速度向当前连线投影，控制器滤波会带来差异。')
     _plot(r, LINE, '绞盘切换期间的高度', ['px4.z', 'sp.z', 'nav.z'])
     _plot(r, LINE, '绞盘切换期间的垂向速度', ['px4.vz', 'sp.vz', 'nav.vz'])
@@ -478,12 +478,12 @@ def _winch(r, rows):
     _plot(r, LINE, '绞盘切换期间的推力指令', ['ulog.thrust'], '归一化向上推力指令，不能换算为缆绳拉力。')
 
 
-def _car_status(r, rows):
+def _ugv_status(r, rows):
     for topic, fields in [
-        ('/car/status', [('online', '在线', ''), ('valid', '车姿有效', ''), ('score', '定位评分', ''),
+        ('/map/status', [('online', '在线', ''), ('valid', '车姿有效', ''), ('score', '定位评分', ''),
                          ('receive_age_s', '距最近接收', 'ms'), ('pose_age_s', '位姿年龄', 'ms'),
                          ('pose_age_at_receive_s', '接收时位姿年龄', 'ms')]),
-        ('/car_motion/status', [('stopped', '已停车', ''), ('stop_confirmed', '确认停稳', ''),
+        ('/ugv_motion/status', [('stopped', '已停车', ''), ('stop_confirmed', '确认停稳', ''),
                                 ('allow_landing', '允许降落', ''), ('lease_age_s', '租约年龄', 'ms')])]:
         items = list(_json_rows(rows, topic))
         if not items:
@@ -492,12 +492,12 @@ def _car_status(r, rows):
         for k, name, unit in fields:
             values = [row[k] if _number(row.get(k)) else np.nan for t, row in items]
             values = np.asarray(values) * (1000 if unit == 'ms' else 1)
-            _series(r, 'car.' + k, [t for t, _ in items], values, name, unit, topic, step=not unit and k != 'score')
+            _series(r, 'ugv.' + k, [t for t, _ in items], values, name, unit, topic, step=not unit and k != 'score')
             if unit and np.isfinite(values).any():
-                r.metric(CAR, name + ' P95', float(np.nanpercentile(values, 95)), unit)
-    _plot(r, CAR, '桥接时延与数据年龄', ['car.receive_age_s', 'car.pose_age_s', 'car.pose_age_at_receive_s', 'car.lease_age_s'])
-    _plot(r, CAR, '通信与定位状态', ['car.online', 'car.valid', 'car.score'])
-    _plot(r, CAR, '停车与降落条件', ['car.stopped', 'car.stop_confirmed', 'car.allow_landing'])
+                r.metric(UGV, name + ' P95', float(np.nanpercentile(values, 95)), unit)
+    _plot(r, UGV, '桥接时延与数据年龄', ['ugv.receive_age_s', 'ugv.pose_age_s', 'ugv.pose_age_at_receive_s', 'ugv.lease_age_s'])
+    _plot(r, UGV, '通信与定位状态', ['ugv.online', 'ugv.valid', 'ugv.score'])
+    _plot(r, UGV, '停车与降落条件', ['ugv.stopped', 'ugv.stop_confirmed', 'ugv.allow_landing'])
 
 
 def _sustained(t, cond, duration):
@@ -530,7 +530,7 @@ def _drive_response(r, commands, odometry):
     i = _sustained(t, moving, .045)
     if i is None or abs(v[np.searchsorted(t, start)]) >= .015:
         return
-    r.metric(CAR, '首段起步延时', float(t[i] - start), 's')
+    r.metric(UGV, '首段起步延时', float(t[i] - start), 's')
     r.event(t[i], 'M65 起步 · 沿指令方向 ≥ 0.015 m/s 持续 45 ms')
     if stop is None:
         return
@@ -543,41 +543,41 @@ def _drive_response(r, commands, odometry):
         return
     r.event(stop, 'M65 首段纵向速度指令归零')
     r.event(t[j], 'M65 纵向停稳 · |v| < 0.01 m/s 持续 0.20 s')
-    r.metric(CAR, '首段发零到纵向停稳', float(t[j] - stop), 's')
+    r.metric(UGV, '首段发零到纵向停稳', float(t[j] - stop), 's')
     k = np.searchsorted(t, stop)
     pose0, pose1 = (odometry[idx][1].pose.pose for idx in (k, j))
     direction = np.array([math.cos(_yaw(pose0.orientation)), math.sin(_yaw(pose0.orientation))])
     delta = np.array([pose1.position.x - pose0.position.x, pose1.position.y - pose0.position.y])
     roll = np.sign(speed) * np.dot(delta, direction)
     if np.isfinite(roll):
-        r.metric(CAR, '首段发零后纵向余滚', float(roll * 1000), 'mm')
+        r.metric(UGV, '首段发零后纵向余滚', float(roll * 1000), 'mm')
 
 
 def _yaw(q):
     return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
 
 
-def _car(r, rows, paired, meta, flight):
-    _car_status(r, rows)
+def _ugv(r, rows, paired, meta, flight):
+    _ugv_status(r, rows)
     if flight.get('test') == 'tether_test7':
         for name, error, stage in [('P1', 'start_error', 'approach'), ('P2', 'stop_error', 'm65')]:
             result = flight.get(error) or {}
             for key, title, scale, unit in [('xy_m', '标称位置偏差', 1000, 'mm'), ('yaw_deg', '航向偏差', 1, '°')]:
                 if _number(result.get(key)):
-                    r.metric(CAR, name + ' ' + title, result[key]*scale, unit)
+                    r.metric(UGV, name + ' ' + title, result[key]*scale, unit)
             remaining = (flight.get(stage) or {}).get('remaining_m')
             if _number(remaining):
-                r.metric(CAR, name + ' 停车剩余路径', remaining*1000, 'mm')
-    raw = paired if any(paired.get(k) for k in CAR_TOPICS) else rows
+                r.metric(UGV, name + ' 停车剩余路径', remaining*1000, 'mm')
+    raw = paired if any(paired.get(k) for k in UGV_TOPICS) else rows
     if _number(meta.get('clock_offset_s')):
-        r.metric(CAR, '板端减车端时钟偏移', meta['clock_offset_s'], 's')
+        r.metric(UGV, '板端减车端时钟偏移', meta['clock_offset_s'], 's')
     if _number(meta.get('start_clock_offset_s')) and _number(meta.get('end_clock_offset_s')):
-        r.metric(CAR, '首尾时钟偏移变化', 1000 * (meta['end_clock_offset_s'] - meta['start_clock_offset_s']), 'ms')
+        r.metric(UGV, '首尾时钟偏移变化', 1000 * (meta['end_clock_offset_s'] - meta['start_clock_offset_s']), 'ms')
     for t, m in raw.get('/navigation_status', []):
         if hasattr(m, 'status'):
             r.event(t, f'M65 导航状态 {m.status}')
     for topic, source, prefix, name in [('/tracked_pose', raw, 'm65', '小车原始定位'),
-                                        ('/car/pose', rows, 'bridge', '飞行端桥接车姿')]:
+                                        ('/ugv/pose_map', rows, 'bridge', '飞行端桥接车姿')]:
         poses = source.get(topic)
         if not poses:
             continue
@@ -585,22 +585,22 @@ def _car(r, rows, paired, meta, flight):
         for letter, v, unit in [('x', x, 'm'), ('y', y, 'm'), ('yaw', np.degrees(np.unwrap(yaw)), '°')]:
             _series(r, prefix + '.' + letter, t, v, name + ' ' + letter.upper(), unit, topic)
             if np.isfinite(v).any():
-                r.metric(CAR, name + ' ' + letter.upper() + ' 跨度', float(np.nanmax(v) - np.nanmin(v)), unit)
-    _plot(r, CAR, '车身航向', ['m65.yaw', 'bridge.yaw'], '小车原图与飞行地图的航向零点各自独立。')
+                r.metric(UGV, name + ' ' + letter.upper() + ' 跨度', float(np.nanmax(v) - np.nanmin(v)), unit)
+    _plot(r, UGV, '车身航向', ['m65.yaw', 'bridge.yaw'], '小车原图与飞行地图的航向零点各自独立。')
     if 'm65.x' in r.series and 'm65.y' in r.series:
-        r.plot(CAR, 'M65 原图轨迹', [['m65.x', 'm65.y']], kind='xy', unit='m')
+        r.plot(UGV, 'M65 原图轨迹', [['m65.x', 'm65.y']], kind='xy', unit='m')
     m65 = flight.get('m65')
     if isinstance(m65, dict):
-        _car_deviation(r, flight, m65)
+        _ugv_deviation(r, flight, m65)
         if _number(m65.get('stop_error_m')):
-            r.metric(CAR, '任务记录的停车误差', m65['stop_error_m'] * 1000, 'mm')
+            r.metric(UGV, '任务记录的停车误差', m65['stop_error_m'] * 1000, 'mm')
         for key, name in [('goal_wall', '发送目标'), ('confirmed_wall', '停车确认')]:
             t = _time(r, m65, key)
             if t is not None:
                 r.event(t, 'M65 ' + name)
     for topic, source, prefix, label, get in [
             ('/raw_odom', raw, 'm65', '轮里程计', attrgetter('twist.twist')),
-            ('/car/twist', rows, 'bridge', '飞行端桥接', attrgetter('twist')),
+            ('/ugv/twist_map', rows, 'bridge', '飞行端桥接', attrgetter('twist')),
             ('/navi_cmd_vel', raw, 'navi', '导航指令', lambda m: m),
             ('/cmd_vel', raw, 'cmd', '速度指令', lambda m: m)]:
         samples = source.get(topic)
@@ -608,24 +608,24 @@ def _car(r, rows, paired, meta, flight):
             continue
         t, v, w = np.array([(t, get(m).linear.x, get(m).angular.z) for t, m in samples]).T
         for k, data, unit in [('v', v, 'm/s'), ('w', w, 'rad/s')]:
-            _series(r, 'car.' + prefix + '.' + k, t, data, label, unit, topic, step=prefix in ('cmd', 'navi'))
+            _series(r, 'ugv.' + prefix + '.' + k, t, data, label, unit, topic, step=prefix in ('cmd', 'navi'))
         if topic == '/raw_odom' and np.isfinite(v).any():
-            r.metric(CAR, '轮里程计峰值纵向速率', float(np.nanmax(np.abs(v))), 'm/s')
+            r.metric(UGV, '轮里程计峰值纵向速率', float(np.nanmax(np.abs(v))), 'm/s')
     _drive_response(r, raw.get('/navi_cmd_vel') or raw.get('/cmd_vel'), raw.get('/raw_odom'))
     for k, name in [('v', '纵向速度'), ('w', '偏航角速度')]:
-        _plot(r, CAR, 'M65 ' + name + '跟踪', ['car.' + p + '.' + k for p in ('cmd', 'navi', 'm65', 'bridge')],
+        _plot(r, UGV, 'M65 ' + name + '跟踪', ['ugv.' + p + '.' + k for p in ('cmd', 'navi', 'm65', 'bridge')],
               '速度指令以车端录包时间为准。首段响应使用轮里程计，余滚为发零后沿初始行驶方向的位移投影。')
 
 
 def _map_tracks(r, rows):
-    """Overlay the car, navigation control point and optional roof reference in map."""
-    poses = rows.get('/car/pose')
+    """Overlay the ugv, navigation control point and optional roof reference in map."""
+    poses = rows.get('/ugv/pose_map')
     if not poses or not all(getattr(getattr(m, 'header', None), 'frame_id', '') == 'map' for _, m in poses):
         return
     if not all(k in r.series for k in ('bridge.x', 'bridge.y')):
         return
     static = [tr.transform for _, msg in rows.get('/tf_static', []) for tr in msg.transforms
-              if (tr.header.frame_id, tr.child_frame_id) == ('map', 'drone_map')]
+              if (tr.header.frame_id, tr.child_frame_id) == ('map', 'uav_map')]
     if not static:
         return
     rs = rotation(quaternion(static[0].rotation))
@@ -634,7 +634,7 @@ def _map_tracks(r, rows):
                for tr in static):
         return
     confirmed = []
-    for _, msg in rows.get('/drone_reloc/result', []):
+    for _, msg in rows.get('/uav_reloc/result', []):
         try:
             d = json.loads(msg.data)
             if d.get('ok') and d.get('confirmed'):
@@ -651,16 +651,16 @@ def _map_tracks(r, rows):
     traces = []
     for prefix, label in [('nav', '飞机导航位置'), ('roof', '车顶跟随目标')]:
         keys = [prefix+'.'+a for a in 'xyz']
-        if not all(k in r.series and r.info[k]['frame'] == 'drone_odom' for k in keys):
+        if not all(k in r.series and r.info[k]['frame'] == 'uav_odom' for k in keys):
             continue
         t = r.series[keys[0]][0]
         pose = np.column_stack([r.series[k][1] for k in keys])
         world = (pose @ rot.T + trans) @ rs.T + shift
-        source = r.info[keys[0]]['source']+' + /drone_reloc/result + /tf_static'
+        source = r.info[keys[0]]['source']+' + /uav_reloc/result + /tf_static'
         traces.append([r.add('map.'+prefix+'.'+a, t, y, label+' '+a.upper(), 'm', source, frame='map')
                        for a,y in zip('xy', world.T)])
     if traces:
-        r.plot(CAR, '车机同图轨迹', traces + [['bridge.x', 'bridge.y']], kind='xy', unit='m',
+        r.plot(UGV, '车机同图轨迹', traces + [['bridge.x', 'bridge.y']], kind='xy', unit='m',
                note='按已确认的重定位和静态 TF 转到 map。车姿原点、车顶跟随目标与系留锚点分别有安装偏移。')
 
 
@@ -671,7 +671,7 @@ def _follow(r, flight, rows):
             r.warn('未提供 flight.follow.samples，仅显示跟随指令和导航估计。绞盘水平间距不能替代车顶跟随误差。')
         return
     cols = f.get('columns') or ['ros_time', 'along_m', 'cross_m', 'roof_mps', 'reference_mps',
-                                'drone_mps', 'pose_age_s', 'twist_age_s']
+                                'uav_mps', 'pose_age_s', 'twist_age_s']
     try:
         vals = np.asarray(f['samples'], dtype=float)
         if vals.ndim != 2 or not isinstance(cols, list):
@@ -689,8 +689,8 @@ def _follow(r, flight, rows):
     valid = np.isfinite(xy)
     if not valid.any():
         return
-    if flight.get('car_mode'):
-        r.metric(FOLLOW, '跟随模式', f"{flight['car_mode']} · {flight.get('follow_profile') or '未记录参考类型'}")
+    if flight.get('ugv_mode'):
+        r.metric(FOLLOW, '跟随模式', f"{flight['ugv_mode']} · {flight.get('follow_profile') or '未记录参考类型'}")
     for key, y, name in [('along', along, '飞机 − 车顶 · 纵向'), ('cross', cross, '飞机 − 车顶 · 横向'),
                          ('xy', xy, '水平距离')]:
         if key == 'xy':
@@ -712,13 +712,13 @@ def _follow(r, flight, rows):
     r.event(t[i], f'跟随水平误差最大 {xy[i]:.1f} mm')
     _plot(r, FOLLOW, '飞机相对车顶的水平误差', ['follow.along', 'follow.cross', 'follow.xy'],
           '采用任务记录的有符号投影，纵向正为超前、负为滞后，横向正指向行进方向左侧。')
-    for k, label in [('roof_mps', '车顶'), ('reference_mps', '参考'), ('drone_mps', '飞机'),
+    for k, label in [('roof_mps', '车顶'), ('reference_mps', '参考'), ('uav_mps', '飞机'),
                      ('pose_age_s', '车姿年龄'), ('twist_age_s', '车速年龄')]:
         if k in data:
             rate = k.endswith('mps')
             _series(r, 'follow.' + k, t, data[k] * (1 if rate else 1000), label, 'm/s' if rate else 'ms',
                     'flight.follow.samples')
-    _plot(r, FOLLOW, '水平速率', ['follow.roof_mps', 'follow.reference_mps', 'follow.drone_mps'])
+    _plot(r, FOLLOW, '水平速率', ['follow.roof_mps', 'follow.reference_mps', 'follow.uav_mps'])
     _plot(r, FOLLOW, '跟随回路使用的车端数据年龄', ['follow.pose_age_s', 'follow.twist_age_s'])
     _decompose(r, flight, t, along, cross)
 
@@ -727,7 +727,7 @@ def _decompose(r, flight, t, along, cross):
     routes = _records(flight, 'routes')
     route = routes[-1].get('corridor_odom') if routes else None
     required = [p + '.' + axis for p in ('nav', 'roof') for axis in 'xy']
-    if not route or not all(k in r.series and r.info[k]['frame'] in ('', 'drone_odom') for k in required):
+    if not route or not all(k in r.series and r.info[k]['frame'] in ('', 'uav_odom') for k in required):
         return
     if not all(isinstance(p, list) and len(p) >= 2 and all(map(_number, p[:2])) for p in (route[0], route[-1])):
         return
@@ -740,7 +740,7 @@ def _decompose(r, flight, t, along, cross):
     dx, dy = [(_interp(*r.series['nav.' + a], tc) - _interp(*r.series['roof.' + a], tc)) * 1000 for a in 'xy']
     for name, label, total, err in [('along', '纵向', along, dx * axis[0] + dy * axis[1]),
                                     ('cross', '横向', cross, dy * axis[0] - dx * axis[1])]:
-        source = '/drone_nav/odom + ' + COMMAND + ' + flight.routes'
+        source = '/uav_nav/odom + ' + COMMAND + ' + flight.routes'
         _series(r, 'follow.tracking.' + name, tc, err, '飞机 − 参考', 'mm', source)
         residual = total - _interp(tc, err, t)
         _series(r, 'follow.reference.' + name, t, residual, '参考 − 车顶（估计）', 'mm', source + ' + flight.follow')
@@ -788,7 +788,7 @@ def _smoothness(r, rows):
                   '取连续 type_mask=2048 的 PVA 指令段，按 200 Hz 重采样后做三阶 Butterworth 零相位带通。')
 
 
-def analyze(report: Report, rows, car_rows, flight, goal, car_meta, sections=None):
+def analyze(report: Report, rows, ugv_rows, flight, goal, ugv_meta, sections=None):
     selected = SECTION_TOPICS.keys() if sections is None else sections
     _phase_axis(report, flight, events='mission' in selected)
     if 'mission' in selected:
@@ -805,8 +805,8 @@ def analyze(report: Report, rows, car_rows, flight, goal, car_meta, sections=Non
             _landing(report, flight, gateway)
     if 'winch' in selected:
         _winch(report, rows)
-    if 'car' in selected:
-        _car(report, rows, car_rows, car_meta, flight)
+    if 'ugv' in selected:
+        _ugv(report, rows, ugv_rows, ugv_meta, flight)
         _map_tracks(report, rows)
         _follow(report, flight, rows)
         _carry(report, flight)

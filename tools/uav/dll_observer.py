@@ -45,7 +45,7 @@ class Observer:
             with (self.folder/'dll.log').open('ab') as log:
                 self.process = subprocess.Popen(
                     ['nice', '-n', '10', 'bash', str(LAUNCH), str(mapping),
-                     str(ROOT/'src/localization/drone_relocalization/config/indoor.yaml'),
+                     str(ROOT/'src/localization/uav_relocalization/config/indoor.yaml'),
                      str(self.folder), route['map_sha256']],
                     start_new_session=True, stdin=subprocess.DEVNULL, stdout=log,
                     stderr=subprocess.STDOUT, env=dict(os.environ, OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1'))

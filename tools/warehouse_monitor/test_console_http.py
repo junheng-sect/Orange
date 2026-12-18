@@ -23,7 +23,7 @@ class ConsoleHttp(unittest.TestCase):
         with ExitStack() as ctx:
             cache = Path(ctx.enter_context(tempfile.TemporaryDirectory()))
             ctx.enter_context(patch.multiple(cs,STATE=cache,TRIPS=cache/'nav_test'))
-            board = cs.Session(Simulator(),'car',uuid.uuid4().hex)
+            board = cs.Session(Simulator(),'ugv',uuid.uuid4().hex)
             board.tick()
             dispatch = Dispatch(catalog(),cache,'unused',[],Event(),'~')
             def rpc(verb,body):

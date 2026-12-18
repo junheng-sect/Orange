@@ -22,7 +22,7 @@ def yaw(q): return math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))
 
 def analyze(bag_path, record):
     commands, odom, px, accepted, splines, faults = [], [], [], [], {}, []
-    topics = ['/drone_nav/'+x for x in ('command','odom','executor_status','bspline','gateway_status')]
+    topics = ['/uav_nav/'+x for x in ('command','odom','executor_status','bspline','gateway_status')]
     topics += ['/mavros/local_position/odom']
     with rosbag.Bag(str(bag_path)) as bag:
         for topic, m, stamp in bag.read_messages(topics=topics):

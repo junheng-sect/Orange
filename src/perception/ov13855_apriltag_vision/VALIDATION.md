@@ -1,4 +1,4 @@
-# 直接采用 Drone-Vision solvePnP 的验证记录（2026-09-22）
+# 直接采用 Uav-Vision solvePnP 的验证记录（2026-09-22）
 
 在当前 Orange 检出中执行 `export ORANGE_ROOT="$(git rev-parse --show-toplevel)"`，下文命令以此定位仓库。
 
@@ -10,7 +10,7 @@
 
 ## 当前实现
 
-位姿路径改为参考项目 `Drone-Vision/vision_core/src/vision_detect.cpp` 的默认
+位姿路径改为参考项目 `Uav-Vision/vision_core/src/vision_detect.cpp` 的默认
 `cv::solvePnP(object_points, image_points, K, D, rvec, tvec)`，即 SOLVEPNP_ITERATIVE，
 不使用历史初值。原生 AprilTag p[0..3] 对应物体角点
 `(-h,-h,0)、(h,-h,0)、(h,h,0)、(-h,h,0)`。

@@ -4,12 +4,12 @@ import json
 import math
 
 NS = 10**9
-BASE = "/drone_reloc/pose"
+BASE = "/uav_reloc/pose"
 DLL = "/dll_localization/pose"
 EDGE = "/dll_localization/correction"
 HEALTH = "/dll_localization/status"
-RESULT = "/drone_reloc/result"
-RELOC = "/drone_reloc/status"
+RESULT = "/uav_reloc/result"
+RELOC = "/uav_reloc/status"
 MODE = "/test12/observer"
 NAV_MODE = "/nav_test/observer"
 MODE_TOPICS = (MODE, NAV_MODE)
@@ -101,7 +101,7 @@ class Comparison:
             return
         if topic == "/tf":
             for tr in msg.transforms:
-                if (tr.header.frame_id, tr.child_frame_id) == ("drone_map", "drone_odom"):
+                if (tr.header.frame_id, tr.child_frame_id) == ("uav_map", "uav_odom"):
                     pos, q = pose_values(tr.transform.translation, tr.transform.rotation)
                     match = bool(self.solution and max(abs(a-b) for a,b in zip(pos,self.solution[2])) <= 1e-4
                                  and abs(sum(a*b for a,b in zip(q,self.solution[3]))) >= 1-1e-8)
@@ -121,16 +121,16 @@ class Comparison:
                                     int(fields.get("legacy_seed_stamp_ns") or 0), fields.get("reason", "")))
             return
         if topic == ODOM:
-            if (msg.header.frame_id, msg.child_frame_id) == ("drone_odom", "drone_base"):
+            if (msg.header.frame_id, msg.child_frame_id) == ("uav_odom", "uav_base"):
                 if stamp < self.latest_odom:
                     self.reset()
                 self.latest_odom = stamp
                 self.odom_at = received_ns
             return
-        if msg.header.frame_id != "drone_map" or not self.solution or stamp < self.solution[1]-1000:
+        if msg.header.frame_id != "uav_map" or not self.solution or stamp < self.solution[1]-1000:
             return
         if topic == EDGE:
-            if msg.child_frame_id != "drone_odom":
+            if msg.child_frame_id != "uav_odom":
                 return
             pose_values(msg.transform.translation, msg.transform.rotation)
             value = True

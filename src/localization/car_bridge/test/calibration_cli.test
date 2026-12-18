@@ -1,3 +1,0 @@
-<launch>
-  <test test-name="car_map_calibration" pkg="car_bridge" type="integration_calibration.py" time-limit="45"/>
-</launch>

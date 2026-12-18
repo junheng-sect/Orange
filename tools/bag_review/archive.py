@@ -52,7 +52,7 @@ class Entry:
         mission = self.doc.get('mission') or {}
         return dict(run=self.run, name=self.bag.name, title=self.title,
                     status=self.doc.get('status', 'bag'), replay=self.replay,
-                    source=self.source, car=bool((self.doc.get('car_pairing') or {}).get('method')),
+                    source=self.source, ugv=bool((self.doc.get('ugv_pairing') or {}).get('method')),
                     task=mission.get('test') or self.bag.stem, size=self.bag.stat().st_size,
                     result=mission.get('end', ''))
 
@@ -74,7 +74,7 @@ def catalog(root):
                 bag = child(logs, ref['path'])
             else:
                 specs = [s for s in doc.get('files', []) if '/' not in s['name'] and s['name'].endswith('.bag')
-                         and not Path(s['name']).name.startswith('car_')]
+                         and not Path(s['name']).name.startswith('ugv_')]
                 if len(specs) != 1:
                     specs = [s for s in specs if s['name'] == doc.get('bag')]
                 if len(specs) != 1:
@@ -194,23 +194,23 @@ def prepare(items, *, run='', path=None, name='', sha='', solo=False, replay='',
         except (OSError, ValueError, RecursionError) as exc:
             data.notes.append(f'{role}未加载。{exc}')
     pairing = doc.get('pairing') or {}
-    car = doc.get('car_pairing') or {}
+    ugv = doc.get('ugv_pairing') or {}
     dependencies = section_inputs(sections)
     rules = {
         'ulog': ('ULog', pairing.get('ulog') or doc.get('ulog'), ('', '.ulg')),
-        'car': ('M65', car.get('name'), ('car_', '.bag')),
-        'car_meta': ('车端对时', None, ('car_', '_meta.json')),
+        'ugv': ('M65', ugv.get('name'), ('ugv_', '.bag')),
+        'ugv_meta': ('车端对时', None, ('ugv_', '_meta.json')),
         'flight': ('任务记录', None, ('flight_', '.json')),
         'goal': ('航点记录', None, ('goal_', '.json')),
     }
     for key, (role, exact, (prefix, suffix)) in rules.items():
         if key == 'ulog' and (doc.get('status') != 'paired' or ULOG_SECTIONS.isdisjoint(sections)):
             continue
-        if key in ('car', 'car_meta') and '@car' not in dependencies:
+        if key in ('ugv', 'ugv_meta') and '@ugv' not in dependencies:
             continue
         if key == 'goal' and '@goal' not in dependencies:
             continue
-        if key == 'car' and not car.get('method'):
+        if key == 'ugv' and not ugv.get('method'):
             continue
         candidates = [x for x in records if x.startswith(prefix) and x.endswith(suffix)]
         if exact:
@@ -229,8 +229,8 @@ def prepare(items, *, run='', path=None, name='', sha='', solo=False, replay='',
 
 
 def align(data):
-    """Return PX4 and car time offsets in ns. Do not align by filename or wall clock alone."""
-    ulg_ns = car_ns = None
+    """Return PX4 and ugv time offsets in ns. Do not align by filename or wall clock alone."""
+    ulg_ns = ugv_ns = None
     if 'ulog' in data.extras:
         try:
             window = bag_window(data.bag)
@@ -252,17 +252,17 @@ def align(data):
         except Exception as e:
             data.notes.append(f'ULog 对时失败，已跳过。{e}')
             data.extras.pop('ulog')
-    if 'car' in data.extras:
-        meta = data.extras.get('car_meta', {})
-        car = data.doc.get('car_pairing') or {}
-        off = car.get('board_minus_car_offset_s', meta.get('clock_offset_s'))
+    if 'ugv' in data.extras:
+        meta = data.extras.get('ugv_meta', {})
+        ugv = data.doc.get('ugv_pairing') or {}
+        off = ugv.get('board_minus_ugv_offset_s', meta.get('clock_offset_s'))
         file_sha = next(x['sha'] for x in data.files if x['role'] == 'M65')
-        if (type(off) in (int, float) and math.isfinite(off) and car.get("recorder_session")
-                and car.get('source_sha256_matches') is not False
+        if (type(off) in (int, float) and math.isfinite(off) and ugv.get("recorder_session")
+                and ugv.get('source_sha256_matches') is not False
                 and meta.get('sha256', file_sha) == file_sha
-                and meta.get('session_id') == car.get('recorder_session')):
-            car_ns = round(off*1e9)
+                and meta.get('session_id') == ugv.get('recorder_session')):
+            ugv_ns = round(off*1e9)
         else:
             data.notes.append('车包校验或时钟偏移不可用，未对齐')
-            data.extras.pop('car')
-    return ulg_ns, car_ns
+            data.extras.pop('ugv')
+    return ulg_ns, ugv_ns

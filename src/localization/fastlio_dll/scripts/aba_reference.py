@@ -7,10 +7,10 @@ import struct
 import cv2
 import numpy as np
 import yaml
-from drone_mapping import assemble, mapio
-from drone_relocalization.geometry import angle, quat_R, rotz, transform, yaw
-from drone_relocalization.matching import MapModel
-from drone_relocalization.settings import load
+from uav_mapping import assemble, mapio
+from uav_relocalization.geometry import angle, quat_R, rotz, transform, yaw
+from uav_relocalization.matching import MapModel
+from uav_relocalization.settings import load
 
 
 def voxel(points, size):

@@ -20,17 +20,17 @@ class ProfileTests(unittest.TestCase):
     def test_prefixes_match_actual_recorder_sessions(self):
         for prefix in ('continuous_follow', 'inspection_shuttle'):
             profile = rules_for(prefix)
-            for topic in ('/car/pose', '/car/status', '/car_motion/status', '/drone_nav/odom',
+            for topic in ('/ugv/pose_map', '/map/status', '/ugv_motion/status', '/uav_nav/odom',
                           '/tether_winch_control/endpoints', '/tether_winch_control/status'):
                 self.assertTrue(profile[topic]['required'], (prefix, topic))
-            self.assertFalse(profile['/car/twist']['required'])
+            self.assertFalse(profile['/ugv/twist_map']['required'])
         for prefix in ('test1', 'test6', 'test11', 'test_indoor_takeoff_land'):
             profile = rules_for(prefix)
-            self.assertTrue(profile['/drone_nav/odom']['required'])
+            self.assertTrue(profile['/uav_nav/odom']['required'])
             self.assertFalse(profile['/tether_winch_control/status']['required'])
-        self.assertFalse(rules_for('test12')['/drone_nav/odom']['required'])
+        self.assertFalse(rules_for('test12')['/uav_nav/odom']['required'])
         self.assertFalse(rules_for('tether_test6')['/tether_test6/status']['required'])
-        self.assertFalse(rules_for('tether_fixed')['/drone_nav/odom']['required'])
+        self.assertFalse(rules_for('tether_fixed')['/uav_nav/odom']['required'])
         self.assertTrue(rules_for('tether_fixed')['/tether_winch_control/status']['required'])
         self.assertTrue(rules_for('handheld')[STATE]['required'])
         self.assertFalse(rules_for('handheld')['/livox/imu']['required'])
@@ -45,12 +45,12 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(required('mapping_raw'), {'/livox/imu', '/livox/lidar'})
         self.assertIn('/tether_winch_control/status', required('tether_test1'))
         self.assertNotIn('/tether_winch_control/endpoints', required('tether_fixed'))
-        self.assertNotIn('/car/pose', required('tether_test1'))
+        self.assertNotIn('/ugv/pose_map', required('tether_test1'))
         for n in range(2, 8):
             topics = required('tether_test%d' % n)
-            self.assertTrue({'/fastlio/degeneracy', '/mavros/timesync_status', '/car/pose',
+            self.assertTrue({'/fastlio/degeneracy', '/mavros/timesync_status', '/ugv/pose_map',
                              '/tether_winch_control/endpoints'} <= topics)
-            self.assertEqual('/car/twist' in topics, n >= 5)
+            self.assertEqual('/ugv/twist_map' in topics, n >= 5)
             self.assertFalse({SETPOINT, '/mavros/odometry/out', '/mavros/vision_pose/pose_cov'} & topics)
 
     def test_long_offboard_requires_actual_setpoints_only_inside_windows(self):
@@ -86,7 +86,7 @@ class ProfileTests(unittest.TestCase):
         for reason in ('开头', '末尾', '最大间隔', '采样', '重复'):
             self.assertIn(reason, result['detail'])
         self.assertEqual(_check('/Odometry', audit, {})['state'], 'bad')
-        self.assertEqual(_check('/car/pose', audit, {})['state'], 'ok')
+        self.assertEqual(_check('/ugv/pose_map', audit, {})['state'], 'ok')
         self.assertEqual(_check('/other', audit, {'/other': 3})['state'], 'bad')
 
     def test_scoped_rules_do_not_require_unselected_setpoints(self):

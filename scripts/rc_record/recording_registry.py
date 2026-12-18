@@ -9,12 +9,12 @@ import re
 import yaml
 
 PROFILES = Path(__file__).with_name('profiles')
-SOURCES = {'@ulog': '配对 ULog', '@flight': '任务记录 JSON', '@goal': '航点记录 JSON', '@car': '已对时 M65 车包'}
-CLOUDS = {'/livox/lidar', '/cloud_registered', '/drone_nav/cloud', '/uav/_ego/cloud'}
+SOURCES = {'@ulog': '配对 ULog', '@flight': '任务记录 JSON', '@goal': '航点记录 JSON', '@ugv': '已对时 M65 车包'}
+CLOUDS = {'/livox/lidar', '/cloud_registered', '/uav_nav/cloud', '/uav/_ego/cloud'}
 BUILTINS = {'flight', 'tether', 'control', 'degeneracy'}
 IDENT = re.compile(r'[a-z][a-z0-9_]*')
 LARGE = {'sensor_msgs/PointCloud2', 'livox_ros_driver2/CustomMsg', 'sensor_msgs/Image', 'sensor_msgs/CompressedImage'}
-TASK_CLASSES = {'always', 'raw', 'mavros', 'flight', 'imu', 'lio', 'tether', 'car', 'motion', 'follow', 'nav'}
+TASK_CLASSES = {'always', 'raw', 'mavros', 'flight', 'imu', 'lio', 'tether', 'ugv', 'motion', 'follow', 'nav'}
 
 
 class _Loader(yaml.SafeLoader):
@@ -50,7 +50,7 @@ def _topic(key, raw):
         r'[a-zA-Z][a-zA-Z0-9_]*/[A-Za-z][a-zA-Z0-9_]*', item['type']), key + ' 消息类型')
     _check(type(item['hz']) in (float, int) and math.isfinite(item['hz']) and item['hz'] >= 0,
            key + ' hz')
-    _check(item['source'] in ('bag', 'car') and isinstance(item['label'], str)
+    _check(item['source'] in ('bag', 'ugv') and isinstance(item['label'], str)
            and _names(item['required_for']) and all(type(item[k]) is bool for k in ('record', 'latched')), key)
     _check(all(tag in TASK_CLASSES or re.fullmatch('task:[a-z0-9_.-]+', tag)
                for tag in item['required_for']), key + ' 未知任务类别')
@@ -162,14 +162,14 @@ def _task_classes(name):
     lidar_only = name.startswith('debug_lidar') or (name.startswith('mapping') and not name.endswith('_rc'))
     mavros = not raw and not lidar_only
     flight = mavros and not standalone
-    sdk_car = name in ('continuous_follow', 'inspection_shuttle')
-    tether = flight and (sdk_car or name.startswith(('tether_', 'handfly_winch')))
-    car = tether and (sdk_car or bool(re.match(r'tether_test[2-7](?:_|$)', name)))
-    follow = car and bool(re.match(r'tether_test[5-7](?:_|$)', name))
-    nav = flight and (sdk_car or bool(re.match(
+    sdk_ugv = name in ('continuous_follow', 'inspection_shuttle')
+    tether = flight and (sdk_ugv or name.startswith(('tether_', 'handfly_winch')))
+    ugv = tether and (sdk_ugv or bool(re.match(r'tether_test[2-7](?:_|$)', name)))
+    follow = ugv and bool(re.match(r'tether_test[5-7](?:_|$)', name))
+    nav = flight and (sdk_ugv or bool(re.match(
         r'(?:tether_test[1-7](?:_|$)|test(?:[1-9]|10|11)$|test_indoor|mission_|inspection)', name)))
     flags = dict(always=True, raw=raw, mavros=mavros, flight=flight, imu=not standalone,
-                 lio=not standalone and not raw, tether=tether, car=car, motion=follow or sdk_car,
+                 lio=not standalone and not raw, tether=tether, ugv=ugv, motion=follow or sdk_ugv,
                  follow=follow, nav=nav)
     return {k for k, enabled in flags.items() if enabled} | {'task:' + name}
 

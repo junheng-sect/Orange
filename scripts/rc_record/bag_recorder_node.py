@@ -406,7 +406,7 @@ class RcBagRecorder(object):
             if task not in ('uav_test4', 'uav_test5', 'uav_test6', 'uav_test7'):
                 return False
             if marker.get('cli') is True:
-                if self._bag_prefix not in ('manual_car', 'simple_test5', 'uav'):
+                if self._bag_prefix not in ('manual_ugv', 'simple_test5', 'uav'):
                     return False
             elif task != self._bag_prefix or marker['run'] != self._bag_directory:
                 return False

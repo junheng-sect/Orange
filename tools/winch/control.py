@@ -70,8 +70,8 @@ class Controller:
             return "LOW", 0
         return self.level, self.cfg[self.level.lower() + "_duty"]
 
-    def update(self, stamp, anchor, drone, now=None):
-        distance = math.dist(anchor, drone)
+    def update(self, stamp, anchor, uav, now=None):
+        distance = math.dist(anchor, uav)
         if not math.isfinite(distance) or not math.isfinite(stamp):
             self.reset()
             return

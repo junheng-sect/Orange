@@ -25,14 +25,14 @@ def check_assets():
     # 直接检查发布的文件。用户不需要 Git 元数据、Node.js 或本机打包工具。
     web = ROOT / "web"
     files = {web / name for name, _ in desktop.STATIC.values()}
-    files.update(ROOT.parent / "car_web" / name for name in desktop.CAR_ASSETS.values())
+    files.update(ROOT.parent / "ugv_web" / name for name in desktop.UGV_ASSETS.values())
     for path in files:
         data = path.read_bytes().strip()
         if not data or data.startswith(b"version https://git-lfs.github.com/"):
             return False
     return ((web / "index.html").read_text() == build_web.page()
             and (web / "replay.html").read_text() == build_web.replay_page()
-            and b"mountCar" in (web / "monitor.js").read_bytes())
+            and b"mountUgv" in (web / "monitor.js").read_bytes())
 
 
 def check_catalog():
@@ -50,12 +50,12 @@ def check_config():
     import tether_config
 
     repo = ROOT.parents[1]
-    car = ROOT.parent / "car_web"
+    ugv = ROOT.parent / "ugv_web"
     board = board_connection.settings(repo / ".env")
     ssh_host = board["ORANGE_SSH_HOST"].strip()
     if not ssh_host or ssh_host.startswith("-") or not board["ORANGE_REMOTE_ROOT"].strip():
         return False
-    return bool(tether_config.resolve_car_ws_urls(None, repo))
+    return bool(tether_config.resolve_ugv_ws_urls(None, repo))
 
 
 def check_opencv():

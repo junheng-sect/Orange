@@ -16,18 +16,18 @@ FOLLOW_POSE = "/uav/follow_pose"
 FOLLOW = "/uav/follow_target"
 CABLE = "/winch/endpoints"
 CHANNELS = {"/uav/state", "/winch/state", "/winch/duty", "/winch/distance"}
-NAV = "/drone_nav/odom"
+NAV = "/uav_nav/odom"
 ODOM = "/fastlio/odom_world"
-RELOC_POSE = "/drone_reloc/pose"
-RESULT = "/drone_reloc/result"
-STATUS = "/drone_reloc/status"
-TARGET = "/drone_nav/roof_follow_command"
-CAR = "/car/pose"
-CAR_STATUS = "/car/status"
+RELOC_POSE = "/uav_reloc/pose"
+RESULT = "/uav_reloc/result"
+STATUS = "/uav_reloc/status"
+TARGET = "/uav_nav/roof_follow_command"
+UGV = "/ugv/pose_map"
+UGV_STATUS = "/map/status"
 ENDS = "/tether_winch_control/endpoints"
 EXTENDED = "/mavros/extended_state"
 STATE = "/mavros/state"
-TOPICS = CHANNELS | {UAV, POSE, GOAL, ALIGN_GOAL, FOLLOW, FOLLOW_POSE, CABLE, NAV, ODOM, RELOC_POSE, RESULT, STATUS, TARGET, CAR, CAR_STATUS, ENDS,
+TOPICS = CHANNELS | {UAV, POSE, GOAL, ALIGN_GOAL, FOLLOW, FOLLOW_POSE, CABLE, NAV, ODOM, RELOC_POSE, RESULT, STATUS, TARGET, UGV, UGV_STATUS, ENDS,
           EXTENDED, STATE, "/tf_static", "/tf"}
 NS = 1_000_000_000
 BAD_DATA = (ValueError, TypeError, AttributeError, IndexError, KeyError, OverflowError)
@@ -110,7 +110,7 @@ def _decode(topic, msg):
         if topic.endswith("state"):
             return str(msg.data)
         return msg.data if math.isfinite(msg.data) else None
-    if topic in (UAV, POSE, GOAL, ALIGN_GOAL, FOLLOW, FOLLOW_POSE, NAV, ODOM, CAR, RELOC_POSE):
+    if topic in (UAV, POSE, GOAL, ALIGN_GOAL, FOLLOW, FOLLOW_POSE, NAV, ODOM, UGV, RELOC_POSE):
         pose = msg.pose.pose if topic in (NAV, ODOM, UAV) else msg.pose
         return _frame(msg.header), (_point(pose.position), _quat(pose.orientation))
     if topic == TARGET:
@@ -124,8 +124,8 @@ def _decode(topic, msg):
     if topic == STATE:
         return (bool(msg.armed), str(msg.mode)) if msg.connected else None
     value = json.loads(msg.data)
-    if topic == CAR_STATUS:
-        return all(value.get(key) is not False for key in ("valid", "map_ok", "drone_map_ok", "online"))
+    if topic == UGV_STATUS:
+        return all(value.get(key) is not False for key in ("valid", "map_ok", "uav_map_ok", "online"))
     if topic == STATUS:
         valid = value.get("valid") is True and value.get("state") == "LOCALIZED"
     else:
@@ -168,7 +168,7 @@ def _read(path, progress, warn):
                 continue
             try:
                 if topic in ("/tf_static", "/tf"):
-                    expected = ("map", "drone_map") if topic == "/tf_static" else ("drone_map", "drone_odom")
+                    expected = ("map", "uav_map") if topic == "/tf_static" else ("uav_map", "uav_odom")
                     for tr in msg.transforms:
                         edge = (_frame(tr.header), tr.child_frame_id.strip("/"))
                         if edge != expected and edge != expected[::-1]:
@@ -338,7 +338,7 @@ def _coordinates(rows, consistent, warn):
         if static[0] and all(static[0].matches(tf) for tf in static[1:]):
             world_to_map = static[0].inverse()
         else:
-            warn("map 与 drone_map 的静态变换无效或发生改变，已停止车机叠加")
+            warn("map 与 uav_map 的静态变换无效或发生改变，已停止车机叠加")
 
     def localized(t, direct=False):
         solution, revision = result.at(t)
@@ -360,39 +360,39 @@ def _coordinates(rows, consistent, warn):
     def direct(t):
         return localized(t, direct=True)
 
-    drone, source = [], ""
-    frame = "drone_map"
+    uav, source = [], ""
+    frame = "uav_map"
     if consistent:
-        for topic, origin, transform in ((POSE, "drone_map", direct),
-                                         (UAV, "drone_odom", localized),
-                                         (NAV, "drone_odom", localized),
-                                         (RELOC_POSE, "drone_map", direct),
-                                         (ODOM, "drone_odom", localized)):
-            drone = _track(rows, topic, origin, transform)
-            if drone:
+        for topic, origin, transform in ((POSE, "uav_map", direct),
+                                         (UAV, "uav_odom", localized),
+                                         (NAV, "uav_odom", localized),
+                                         (RELOC_POSE, "uav_map", direct),
+                                         (ODOM, "uav_odom", localized)):
+            uav = _track(rows, topic, origin, transform)
+            if uav:
                 source = topic
                 break
-    if not drone:
+    if not uav:
         for topic in (UAV, POSE, NAV, ODOM):
-            drone = _track(rows, topic, "drone_odom", raw)
-            if drone:
-                frame, source = "drone_odom", topic
-                warn("缺少可信的地图重定位，按 drone_odom 显示无人机本地轨迹")
+            uav = _track(rows, topic, "uav_odom", raw)
+            if uav:
+                frame, source = "uav_odom", topic
+                warn("缺少可信的地图重定位，按 uav_odom 显示无人机本地轨迹")
                 break
-    if not drone and not world_to_map:
+    if not uav and not world_to_map:
         frame = "map"
 
     def project_world(_):
         return world_to_map, 0
 
     cable = CABLE if rows.get(CABLE) else ENDS
-    car = ends = []
-    if frame != "drone_odom":
+    ugv = ends = []
+    if frame != "uav_odom":
         convert = raw if frame == "map" else project_world
-        car_health = _Timeline(rows[CAR_STATUS], 2.5) if rows.get(CAR_STATUS) else None
-        car = _track(rows, CAR, "map", convert, guard=car_health)
+        ugv_health = _Timeline(rows[UGV_STATUS], 2.5) if rows.get(UGV_STATUS) else None
+        ugv = _track(rows, UGV, "map", convert, guard=ugv_health)
         ends = _track(rows, cable, "map", convert, endpoints=True)
-    if rows.get(CAR) and not car:
+    if rows.get(UGV) and not ugv:
         warn("小车位姿无效或缺少同图变换，未叠加小车轨迹")
     if rows.get(cable) and not ends:
         warn("缺少有效的同坐标系系留端点，未绘制连线")
@@ -407,9 +407,9 @@ def _coordinates(rows, consistent, warn):
 
     goals, target = [], []
     follow = FOLLOW_POSE if rows.get(FOLLOW_POSE) else FOLLOW
-    if drone:
-        transforms = ({"drone_map": direct, "map": project_world, "drone_odom": odom_to_map}
-                      if frame == "drone_map" else {"drone_odom": raw})
+    if uav:
+        transforms = ({"uav_map": direct, "map": project_world, "uav_odom": odom_to_map}
+                      if frame == "uav_map" else {"uav_odom": raw})
         for t, value in sorted(rows.get(GOAL, [])+rows.get(ALIGN_GOAL, []), key=lambda row: row[0]):
             if not value or value[0] not in transforms:
                 warn("目标坐标系无法转换，已跳过对应航点")
@@ -425,13 +425,13 @@ def _coordinates(rows, consistent, warn):
             target.sort(key=lambda p: p[0])
             if not target:
                 warn("随动目标缺少有效变换")
-    if drone and not rows.get(follow):
-        target = _track(rows, TARGET, "drone_odom", localized if frame == "drone_map" else raw)
-    if not drone and not car:
+    if uav and not rows.get(follow):
+        target = _track(rows, TARGET, "uav_odom", localized if frame == "uav_map" else raw)
+    if not uav and not ugv:
         raise ValueError("未找到可回放的无人机或小车位姿，请检查话题和坐标系")
-    return dict(frame=frame, drone=drone, car=car, target=target, ends=ends, goals=goals,
+    return dict(frame=frame, uav=uav, ugv=ugv, target=target, ends=ends, goals=goals,
                 channels={k: rows[k] for k in CHANNELS if rows.get(k)},
-                sources=dict(drone=source, car=CAR if car else ""))
+                sources=dict(uav=source, ugv=UGV if ugv else ""))
 
 
 def parse_bag(path: Path, flight=None, goal=None, progress=None):
@@ -450,7 +450,7 @@ def parse_bag(path: Path, flight=None, goal=None, progress=None):
     data = _coordinates(rows, consistent, warn)
     progress(93, "整理航点与飞行事件")
     goals = data.pop("goals")
-    if not goals and consistent and data["frame"] == "drone_map":
+    if not goals and consistent and data["frame"] == "uav_map":
         for point in goal.get("goals_map") or []:
             try:
                 goals.append(list(_xyz(point)))

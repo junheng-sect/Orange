@@ -8,7 +8,7 @@ sections:
     description: 本地位置、三维轨迹与实际下发目标的跟踪误差。
     hint: 只有反馈时可看轨迹。跟踪误差还需要有效目标与已解锁 OFFBOARD 区间。
     required: [[/mavros/local_position/pose, /mavros/local_position/odom], /mavros/setpoint_raw/local, /mavros/state]
-    optional: [/drone_nav/setpoint_preview]
+    optional: [/uav_nav/setpoint_preview]
     partial: [/mavros/local_position/pose, /mavros/local_position/odom]
   velocity:
     name: Vx / Vy / Vz 速度
@@ -17,7 +17,7 @@ sections:
     description: ENU 三轴速度、速度前馈与跟踪误差。
     hint: 只有反馈时仍可看速度，飞控内部目标见 PX4 专题。
     required: [[/mavros/local_position/velocity_local, /mavros/local_position/odom], /mavros/setpoint_raw/local, /mavros/state]
-    optional: [/drone_nav/setpoint_preview]
+    optional: [/uav_nav/setpoint_preview]
     partial: [/mavros/local_position/velocity_local, /mavros/local_position/odom]
   attitude:
     name: 姿态与角速度
@@ -26,7 +26,7 @@ sections:
     description: 欧拉角、偏航、飞控姿态与角速度目标。
     hint: 只有 bag 时可看姿态，配对 ULog 补充角速度与飞控目标。
     required: [[/mavros/local_position/pose, /mavros/local_position/odom, '@ulog']]
-    optional: [/drone_nav/setpoint_preview, /mavros/setpoint_raw/local]
+    optional: [/uav_nav/setpoint_preview, /mavros/setpoint_raw/local]
     ulog: [rate_ctrl_status, vehicle_angular_velocity, vehicle_attitude, vehicle_attitude_setpoint, vehicle_rates_setpoint]
   navigation:
     name: 导航跟踪
@@ -34,8 +34,8 @@ sections:
     groups: [导航跟踪]
     description: 导航里程计、跟踪指令和参考点误差。
     hint: 需要导航执行器或车顶跟随指令。
-    required: [/drone_nav/odom, [/drone_nav/command, /drone_nav/roof_follow_command]]
-    partial: [/drone_nav/odom]
+    required: [/uav_nav/odom, [/uav_nav/command, /uav_nav/roof_follow_command]]
+    partial: [/uav_nav/odom]
   status:
     name: 飞行状态与对时
     module: flight
@@ -43,8 +43,8 @@ sections:
     description: 飞行模式、解锁、着地、网关状态及对时。
     hint: 确认已录飞控状态和对时消息。
     required: [/mavros/state, /mavros/extended_state, /mavros/timesync_status]
-    optional: [/drone_nav/executor_status, /drone_nav/gateway_status, /drone_nav/input_status, /drone_nav/planner_status, /drone_nav/setpoint_preview, /mavros/estimator_status, /mavros/setpoint_raw/local]
-    partial: [/mavros/state, /mavros/extended_state, /mavros/timesync_status, /drone_nav/gateway_status]
+    optional: [/uav_nav/executor_status, /uav_nav/gateway_status, /uav_nav/input_status, /uav_nav/planner_status, /uav_nav/setpoint_preview, /mavros/estimator_status, /mavros/setpoint_raw/local]
+    partial: [/mavros/state, /mavros/extended_state, /mavros/timesync_status, /uav_nav/gateway_status]
   px4:
     name: PX4 内部目标
     module: control
@@ -67,9 +67,9 @@ sections:
     groups: [定位对比]
     description: 定位源相对差异与重定位状态。
     hint: 检查定位源和坐标系，按需开启 DLL 旁路。
-    required: [[/Odometry, /fastlio/odom_world, /fastlio/vision_odom, /fastlio/velocity], [/mavros/local_position/pose, /mavros/local_position/odom, /drone_nav/odom, /drone_reloc/pose, /dll_localization/pose]]
-    optional: [/dll_localization/correction, /dll_localization/status, /drone_reloc/status, /mavros/local_position/velocity_local, /mavros/odometry/out, /mavros/vision_pose/pose, /mavros/vision_pose/pose_cov]
-    partial: [/Odometry, /fastlio/odom_world, /fastlio/velocity, /drone_reloc/pose, /dll_localization/pose]
+    required: [[/Odometry, /fastlio/odom_world, /fastlio/vision_odom, /fastlio/velocity], [/mavros/local_position/pose, /mavros/local_position/odom, /uav_nav/odom, /uav_reloc/pose, /dll_localization/pose]]
+    optional: [/dll_localization/correction, /dll_localization/status, /uav_reloc/status, /mavros/local_position/velocity_local, /mavros/odometry/out, /mavros/vision_pose/pose, /mavros/vision_pose/pose_cov]
+    partial: [/Odometry, /fastlio/odom_world, /fastlio/velocity, /uav_reloc/pose, /dll_localization/pose]
   ekf:
     name: EKF 融合
     module: control
@@ -126,7 +126,7 @@ sections:
     description: 任务阶段、目标点与扫码记录。
     hint: 从实验库导入同趟任务和航点 JSON。
     required: [['@flight', '@goal']]
-    optional: [/drone_nav/odom]
+    optional: [/uav_nav/odom]
   winch:
     name: 系留与绞盘
     module: tether
@@ -134,18 +134,18 @@ sections:
     description: 绞盘状态、端点距离、径向速度和档位。
     hint: 检查绞盘状态发布。移动锚点另需端点数据。
     required: [/tether_winch_control/status]
-    optional: [/drone_nav/odom, /mavros/local_position/odom, /mavros/local_position/pose, /mavros/local_position/velocity_local, /mavros/setpoint_raw/local, /tether_winch_control/endpoints, '@ulog']
+    optional: [/uav_nav/odom, /mavros/local_position/odom, /mavros/local_position/pose, /mavros/local_position/velocity_local, /mavros/setpoint_raw/local, /tether_winch_control/endpoints, '@ulog']
     partial: [/tether_winch_control/endpoints]
     ulog: [vehicle_attitude, vehicle_thrust_setpoint]
-  car:
+  ugv:
     name: M65 与车顶跟随
     module: tether
     groups: [M65 小车, 车顶跟随]
     description: 小车运动、车顶跟随与车机偏差。
     hint: 同趟车包和时钟偏移可补充车端信号，车顶误差需要任务跟随记录。
-    required: [['@car', /car/pose, /raw_odom], ['@flight', /drone_nav/roof_follow_command]]
-    optional: [/car/status, /car/twist, /car_motion/status, /cmd_vel, /drone_nav/odom, /drone_reloc/result, /mavros/setpoint_raw/local, /navi_cmd_vel, /navigation_status, /tf_static, /tracked_pose, '@ulog']
-    partial: [/car/pose, /car/status, /raw_odom, '@car', /car_motion/status, /drone_nav/roof_follow_command]
+    required: [['@ugv', /ugv/pose_map, /raw_odom], ['@flight', /uav_nav/roof_follow_command]]
+    optional: [/map/status, /ugv/twist_map, /ugv_motion/status, /cmd_vel, /uav_nav/odom, /uav_reloc/result, /mavros/setpoint_raw/local, /navi_cmd_vel, /navigation_status, /tf_static, /tracked_pose, '@ulog']
+    partial: [/ugv/pose_map, /map/status, /raw_odom, '@ugv', /ugv_motion/status, /uav_nav/roof_follow_command]
     ulog: [vehicle_angular_velocity]
   landing:
     name: 降落分析
@@ -153,6 +153,6 @@ sections:
     groups: [降落]
     description: 降落阶段、锚点偏差与降速。
     hint: 需要有效降落阶段记录。
-    required: [['@flight', /drone_nav/gateway_status], /mavros/extended_state]
-    optional: [/drone_nav/odom, /mavros/local_position/odom, /mavros/local_position/pose, /mavros/local_position/velocity_local, /mavros/setpoint_raw/local]
-    partial: ['@flight', /drone_nav/gateway_status]
+    required: [['@flight', /uav_nav/gateway_status], /mavros/extended_state]
+    optional: [/uav_nav/odom, /mavros/local_position/odom, /mavros/local_position/pose, /mavros/local_position/velocity_local, /mavros/setpoint_raw/local]
+    partial: ['@flight', /uav_nav/gateway_status]

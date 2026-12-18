@@ -40,9 +40,9 @@ class TestPlayback(unittest.TestCase):
         t = store.types
         kind = "geometry_msgs/msg/PoseStamped"
         with Writer(self.bag) as w:
-            c = w.add_connection("/drone_reloc/pose", kind, typestore=store)
+            c = w.add_connection("/uav_reloc/pose", kind, typestore=store)
             for i in range(5):
-                msg = t[kind](t["std_msgs/msg/Header"](i, t["builtin_interfaces/msg/Time"](10, i*10**8), "drone_map"),
+                msg = t[kind](t["std_msgs/msg/Header"](i, t["builtin_interfaces/msg/Time"](10, i*10**8), "uav_map"),
                               t["geometry_msgs/msg/Pose"](t["geometry_msgs/msg/Point"](0., 1., float(i)),
                                                           t["geometry_msgs/msg/Quaternion"](0., 0., 0., 1.)))
                 w.write(c, 10**10 + i*10**8, store.serialize_ros1(msg, kind))
@@ -93,7 +93,7 @@ class TestPlayback(unittest.TestCase):
 
     def test_local_document_and_origin(self):
         with patch.object(desktop.HTTP, "open") as fetch:
-            self.request("/drone-status", status=503)
+            self.request("/uav-status", status=503)
             fetch.assert_not_called()
             self.telemetry.watch.assert_not_called()
         html = self.request("/replay").decode()
@@ -111,7 +111,7 @@ class TestPlayback(unittest.TestCase):
         self.assertEqual(self.request("/api/replay/catalog")["runs"][0]["run"], self.run)
         source = self.load()
         self.assertFalse(source["cached"])
-        self.assertEqual(len(source["drone"]), 5)
+        self.assertEqual(len(source["uav"]), 5)
         self.assertIn("起飞", source["events"][0]["label"])
         upload = self.load(self.bag.read_bytes())
         self.assertTrue(upload["cached"])

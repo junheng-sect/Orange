@@ -3,7 +3,7 @@
 在当前 Orange 检出中执行 `export ORANGE_ROOT="$(git rev-parse --show-toplevel)"`，下文命令以此定位仓库。
 
 OV13855 独立 ROS Noetic AprilTag 视觉包。输入图像与 CameraInfo，输出相机坐标系下的标签位姿。
-当前位姿解算直接采用 `Drone-Vision/vision_core/src/vision_detect.cpp` 的默认 OpenCV `solvePnP` 路径，
+当前位姿解算直接采用 `Uav-Vision/vision_core/src/vision_detect.cpp` 的默认 OpenCV `solvePnP` 路径，
 不依赖旧视觉包，不再包含从旧视觉包迁入的位姿筛选与确认机制。
 
 ```bash
@@ -59,7 +59,7 @@ source "$ORANGE_ROOT"/devel/setup.bash
 roslaunch barcode_reader_camera bringup.launch
 ```
 
-新版巡检单独使用 `roslaunch "$ORANGE_ROOT"/tools/uav/tether_scan_camera.launch`，启用角点模式。巡检程序从[仓库共享外参](../../../config/ov13855_camera_tf.yaml)读取 `drone_base` 到 `ov13855_optical_frame` 的变换。两个入口都使用同一台相机。
+新版巡检单独使用 `roslaunch "$ORANGE_ROOT"/tools/uav/tether_scan_camera.launch`，启用角点模式。巡检程序从[仓库共享外参](../../../config/ov13855_camera_tf.yaml)读取 `uav_base` 到 `ov13855_optical_frame` 的变换。两个入口都使用同一台相机。
 
 ## 构建和验证
 
@@ -73,7 +73,7 @@ source "$ORANGE_ROOT"/devel/setup.bash
 python3 "$ORANGE_ROOT"/src/perception/ov13855_apriltag_vision/test/live_camera_check.py
 ```
 
-测试涵盖与 Drone-Vision 原始 solvePnP 调用的数值对照、标签四方向姿态、缩放还原、
+测试涵盖与 Uav-Vision 原始 solvePnP 调用的数值对照、标签四方向姿态、缩放还原、
 固定/最大面积选择、首帧及 ID 切换立即发布、基本无效输入停发、Pose/TF/矩阵一致性。
 合成测试还确认：只要解算结果符合基本有效性条件，不会因为重投影 RMS 大于 1 px 而拒绝。
 

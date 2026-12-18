@@ -3,7 +3,7 @@
        会打开相机，与其他相机任务分开启动；相机和 AprilTag 已在跑时只启动 barcode_reader_camera.launch。
        可选值见下面的 doc。 -->
   <arg name="layout" default="qr_top_tag_bottom"
-       doc="标签版式（视觉和读码共用）：qr_top_tag_bottom（QR 标签，默认）/ dm_top_tag_bottom（DataMatrix 标签）/ drone_vision_default（原版，tag 12 mm）" />
+       doc="标签版式（视觉和读码共用）：qr_top_tag_bottom（QR 标签，默认）/ dm_top_tag_bottom（DataMatrix 标签）/ uav_vision_default（原版，tag 12 mm）" />
   <arg name="save_frames" default="off"
        doc="存图：off（不存，默认）/ failed（只存失败）/ all（都存）；每次读码一个目录，放在本次启动的文件夹里" />
   <arg name="save_dir" default="~/test_data/barcode"

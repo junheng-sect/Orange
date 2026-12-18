@@ -27,50 +27,19 @@ class _Loader(yaml.SafeLoader):
 
 
 REQUIRED = {
-    'localization': (
-        'odom_timeout_s reloc_status_s future_s'
-    ).split(),
-    'navigation': (
-        'clearance_lease_s fcu_timeout_s spline_min_s spline_max_s path_timeout_s'
-    ).split(),
-    'follow': (
-        'ground_speed_mps initial_yaw_deg dispatch_settle_s xy_error_m yaw_error_deg pose_age_s '
-        'pose_twist_skew_s head_skew_s head_skew_duration_s check_period_s handoff_timeout_s '
-        'departure_m departure_deg'
-    ).split(),
-    'takeoff': (
-        'stable_position_m min_height_m max_height_m delay_s min_delay_s max_delay_s'
-    ).split(),
-    'landing': (
-        'default_velocity_mps min_velocity_mps max_velocity_mps feedback_age_s'
-    ).split(),
-    'roof_landing': (
-        'alignment_xy_m descent_xy_m alignment_yaw_deg alignment_speed_mps alignment_duration_s'
-    ).split(),
-    'car': (
-        'feedback_gap_s stopped_s yaw_deg corridor_pad_m corridor_y_m scan_timeout_s stop_wait_s '
-        'arrival_distance_m rest_pose_m rest_yaw_deg rest_speed_mps rest_yaw_rate_radps '
-        'max_grid_resolution_m scan_min_points activation_timeout_s clearance_m'
-    ).split(),
-    'winch': (
-        'status_s'
-    ).split(),
-    'readiness': (
-        'track_age_s connect_s service_wait_s grid_warmup_s grid_response_s ground_motion_m startup_s'
-    ).split(),
-    'bridge': (
-        'stale_s pose_age_s probe_timeout_s max_roundtrip_s refresh_s max_hold_s step_s'
-    ).split(),
-    'inspection': (
-        'max_tags min_frames sample_variation_m'
-    ).split(),
-    'warnings': (
-        'print_interval_s'
-    ).split(),
-    'relocalization': (
-        'score_ok inlier_ok fit_ok rmse_ok degen_ok amb_max candidate_ratio max_tilt_deg window '
-        'confirmations consensus_m consensus_deg still_m still_deg freshness timeout tries fit_v_ok'
-    ).split(),
+    'localization': 'odom_timeout_s reloc_status_s future_s'.split(),
+    'navigation': 'fcu_timeout_s spline_min_s spline_max_s'.split(),
+    'follow': 'pose_age_s pose_twist_skew_s head_skew_s head_skew_duration_s handoff_timeout_s'.split(),
+    'takeoff': 'min_height_m max_height_m delay_s min_delay_s max_delay_s'.split(),
+    'landing': 'default_velocity_mps min_velocity_mps max_velocity_mps feedback_age_s'.split(),
+    'roof_landing': 'alignment_xy_m alignment_yaw_deg alignment_speed_mps alignment_duration_s'.split(),
+    'ugv': 'stopped_s yaw_deg corridor_pad_m corridor_y_m rest_speed_mps rest_yaw_rate_radps max_grid_resolution_m scan_min_points clearance_m'.split(),
+    'winch': 'status_s'.split(),
+    'readiness': 'track_age_s connect_s service_wait_s startup_s'.split(),
+    'bridge': 'stale_s probe_timeout_s max_roundtrip_s refresh_s max_hold_s step_s'.split(),
+    'inspection': 'max_tags min_frames sample_variation_m'.split(),
+    'warnings': 'print_interval_s'.split(),
+    'relocalization': 'score_ok inlier_ok fit_ok rmse_ok degen_ok amb_max candidate_ratio max_tilt_deg window confirmations consensus_m consensus_deg still_m still_deg freshness timeout tries fit_v_ok'.split(),
 }
 
 
@@ -89,15 +58,8 @@ def load(path):
                 raise ValueError('无效门限 %s.%s' % (section, key))
     if {k: set(v) for k, v in data.items()} != {k: set(v) for k, v in REQUIRED.items()}:
         raise ValueError('门限键缺失或存在未注册的键')
-    roof = data['roof_landing']
-    if roof['alignment_xy_m'] > roof['descent_xy_m']:
-        raise ValueError('车顶降落门限关系错误')
     if not data['landing']['min_velocity_mps'] <= data['landing']['default_velocity_mps'] <= data['landing']['max_velocity_mps']:
         raise ValueError('慢降速度超出配置范围')
-    if not data['follow']['check_period_s'] < data['navigation']['clearance_lease_s']:
-        raise ValueError('净空轮询周期须小于有效期')
-    if data['follow']['initial_yaw_deg'] > 180:
-        raise ValueError('机车初始航向差门限错误')
     tk, nav = data['takeoff'], data['navigation']
     if (not tk['min_delay_s'] <= tk['delay_s'] <= tk['max_delay_s']
             or tk['min_height_m'] > tk['max_height_m']

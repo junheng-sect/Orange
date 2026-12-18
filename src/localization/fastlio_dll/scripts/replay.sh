@@ -35,7 +35,7 @@ if [[ -z "$seed" ]]; then
     cp "$map/reloc_cache_v2.npz" "$output/seed_map/"
   fi
   seed="$output/seed.json"
-  rosrun drone_relocalization relocalize --map "$output/seed_map" --bag "$bag" \
+  rosrun uav_relocalization relocalize --map "$output/seed_map" --bag "$bag" \
     --at 0.2 --out "$seed" >"$output/seed.log" 2>&1
 fi
 
@@ -58,7 +58,7 @@ if not filecmp.cmp(seed_map, map_dir / "map_world.pcd", shallow=False):
     def source_frame(folder):
         crop = json.loads((folder / "meta.json").read_text())["shared_outdoor_crop"]
         source = crop["source"]
-        if crop["frame_id"] != "drone_map" or not source["map_sha256"] or not source["meta_sha256"]:
+        if crop["frame_id"] != "uav_map" or not source["map_sha256"] or not source["meta_sha256"]:
             raise ValueError("invalid source frame provenance")
         return source["map_sha256"], source["meta_sha256"]
 

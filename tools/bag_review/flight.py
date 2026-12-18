@@ -14,20 +14,20 @@ LANDED = '/mavros/extended_state'
 ESTIMATOR = '/mavros/estimator_status'
 SYNC = '/mavros/timesync_status'
 SP = '/mavros/setpoint_raw/local'
-PREVIEW = '/drone_nav/setpoint_preview'
-NAV = '/drone_nav/odom'
-COMMAND = '/drone_nav/command'
-ROOF = '/drone_nav/roof_follow_command'
+PREVIEW = '/uav_nav/setpoint_preview'
+NAV = '/uav_nav/odom'
+COMMAND = '/uav_nav/command'
+ROOF = '/uav_nav/roof_follow_command'
 RAW = '/Odometry'
 LIO = '/fastlio/odom_world'
 SPEED = '/fastlio/velocity'
 EV = ('/mavros/odometry/out', '/mavros/vision_pose/pose_cov',
       '/mavros/vision_pose/pose', '/fastlio/vision_odom')
-RELOC = '/drone_reloc/pose'
+RELOC = '/uav_reloc/pose'
 DLL = '/dll_localization/pose'
 DLL_STATUS = '/dll_localization/status'
 CORRECTION = '/dll_localization/correction'
-RELOC_STATUS = '/drone_reloc/status'
+RELOC_STATUS = '/uav_reloc/status'
 
 POS = ('x', 'y', 'z')
 VEL = ('vx', 'vy', 'vz')
@@ -40,7 +40,7 @@ LOCALIZATION = '定位对比'
 HEALTH = '飞行状态'
 TRACKING = frozenset({'position', 'velocity', 'attitude'})
 FLIGHT_SECTIONS = {key for key, spec in SPECS.items() if spec['module'] == 'flight'}
-NEED_NAV = {'navigation', 'localization', 'mission', 'car', 'landing', 'winch'}
+NEED_NAV = {'navigation', 'localization', 'mission', 'ugv', 'landing', 'winch'}
 
 
 def _tracking_fields(sections):
@@ -417,17 +417,17 @@ def _navigation(report, rows, sections):
     if rows.get(NAV):
         fields = TRACKING if show or 'localization' in sections else {'position'}
         velocity = NAV if 'velocity' in fields or 'winch' in sections else None
-        _motion(report, rows, 'nav', '导航估计', NAV, velocity, 'drone_odom', fields)
+        _motion(report, rows, 'nav', '导航估计', NAV, velocity, 'uav_odom', fields)
     if not show:
-        if 'car' in sections and rows.get(ROOF):
-            _commands(report, rows, ROOF, 'roof', '车顶跟随目标', 'drone_odom',
+        if 'ugv' in sections and rows.get(ROOF):
+            _commands(report, rows, ROOF, 'roof', '车顶跟随目标', 'uav_odom',
                       {'position', 'velocity', 'acceleration'})
         return
     targets = []
     for topic, prefix, label in [(COMMAND, 'cmd', '规划目标'), (ROOF, 'roof', '车顶跟随目标')]:
         if rows.get(topic):
             targets.append(prefix)
-            _commands(report, rows, topic, prefix, label, 'drone_odom', TRACKING | {'acceleration'})
+            _commands(report, rows, topic, prefix, label, 'uav_odom', TRACKING | {'acceleration'})
             _errors(report, 'nav', prefix, prefix+'_err', label+'差')
     if not targets:
         _plot(report, NAVIGATION, '导航参考点位置', ['nav.'+k for k in POS])
@@ -523,7 +523,7 @@ def _dll_reference(report, rows):
     if not rows.get(DLL) or not rows.get(CORRECTION) or not rows.get(LIO):
         return None, ''
     _, tr = rows[CORRECTION][0]
-    if _frame(tr) != 'drone_map' or tr.child_frame_id != 'drone_odom':
+    if _frame(tr) != 'uav_map' or tr.child_frame_id != 'uav_odom':
         return None, ''
     if not all('world.'+k in report.series for k in POS) or report.info['world.x']['frame'] != tr.child_frame_id:
         return None, ''
@@ -535,15 +535,15 @@ def _dll_reference(report, rows):
     orientation = r @ rotation([quaternion(poses[ts].orientation) for ts in t])
     yaw = np.rad2deg(np.arctan2(orientation[:, 1, 0], orientation[:, 0, 0]))
     source = LIO+' + '+CORRECTION
-    _vectors(report, 'fixed', t, points, POS, '首帧校正传播', 'm', source, 'drone_map')
-    report.add('fixed.yaw', t, yaw, '首帧校正航向', '°', source, frame='drone_map')
+    _vectors(report, 'fixed', t, points, POS, '首帧校正传播', 'm', source, 'uav_map')
+    report.add('fixed.yaw', t, yaw, '首帧校正航向', '°', source, frame='uav_map')
     return 'fixed', '首次记录的校正固定后传播'
 
 
 def _dll(report, rows):
     for topic, prefix, label in [(RELOC, 'reloc', '重定位传播'), (DLL, 'dll', 'DLL')]:
         if rows.get(topic):
-            _motion(report, rows, prefix, label, topic, frame='drone_map')
+            _motion(report, rows, prefix, label, topic, frame='uav_map')
     reference, title = _dll_reference(report, rows)
     if reference and rows.get(DLL):
         keys = (reference+'.x', 'dll.x')
@@ -604,12 +604,12 @@ def _localization(report, rows):
         _trajectory(report, LOCALIZATION, ['raw'], 'FAST-LIO 原始轨迹')
     _lio_speed(report, rows)
     if rows.get(LIO):
-        _motion(report, rows, 'world', '重力对齐', LIO, frame='drone_odom')
+        _motion(report, rows, 'world', '重力对齐', LIO, frame='uav_odom')
         _plot(report, LOCALIZATION, 'FAST-LIO 重力对齐位置', ['world.'+k for k in POS])
     ev = next((topic for topic in EV if rows.get(topic)), None)
     if ev:
         _motion(report, rows, 'ev', '外部视觉', ev,
-                ev if ev in (EV[0], EV[-1]) else None, 'drone_odom')
+                ev if ev in (EV[0], EV[-1]) else None, 'uav_odom')
         _plot(report, LOCALIZATION, '外部视觉位置', ['ev.'+k for k in POS],
               '本地回显，不能确认飞控收到。' if ev == EV[-1] else '记录的是 MAVROS 输入，不代表飞控已融合。')
         _plot(report, LOCALIZATION, '外部视觉速度', ['ev.'+k for k in VEL],

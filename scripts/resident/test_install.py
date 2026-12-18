@@ -88,17 +88,17 @@ timeout() { printf '/mavros\\n/ugv_bridge\\n'; }
         def resolve(**env):
             out = subprocess.check_output(['bash', str(runner)], text=True,
                                           env=dict(HOME=str(self.root), PATH=os.environ['PATH'], **env))
-            return out.strip().split('car_host:=')[-1]
+            return out.strip().split('ugv_host:=')[-1]
         config = self.root/'.env'
-        config.write_text('CAR_HOST=live\n  # CAR_HOST=old\n# export CAR_ROSBRIDGE_URL=old\n'
-                          'echo CAR_HOST=bad\nCAR_HOST=bad extra\n')
+        config.write_text('UGV_HOST=live\n  # UGV_HOST=old\n# export UGV_ROSBRIDGE_URL=old\n'
+                          'echo UGV_HOST=bad\nUGV_HOST=bad extra\n')
         self.assertEqual(resolve(), 'live')
-        self.assertEqual(resolve(CAR_ROSBRIDGE_URL='ws://env'), 'ws://env')
-        config.write_text(' # export CAR_ROSBRIDGE_URL=disabled\n')
+        self.assertEqual(resolve(UGV_ROSBRIDGE_URL='ws://env'), 'ws://env')
+        config.write_text(' # export UGV_ROSBRIDGE_URL=disabled\n')
         self.assertEqual(resolve(), 'spirit.local:9090')
         legacy = self.root/'.local/share/ugv/env.sh'
         legacy.parent.mkdir(parents=True)
-        legacy.write_text(' export CAR_ROSBRIDGE_URL="ws://vehicle:9000" # 当前地址\n# CAR_HOST=old\n')
+        legacy.write_text(' export UGV_ROSBRIDGE_URL="ws://vehicle:9000" # 当前地址\n# UGV_HOST=old\n')
         self.assertEqual(resolve(), 'ws://vehicle:9000')
-        config.write_text("CAR_HOST = 'workspace' # 当前地址\nCAR_ROSBRIDGE_URL=ws://other\n")
+        config.write_text("UGV_HOST = 'workspace' # 当前地址\nUGV_ROSBRIDGE_URL=ws://other\n")
         self.assertEqual(resolve(), 'workspace')

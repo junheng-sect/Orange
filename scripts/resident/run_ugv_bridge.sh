@@ -16,11 +16,11 @@ import os, re, sys
 from pathlib import Path
 
 def address(env):
-    return env.get('CAR_HOST') or env.get('CAR_ROSBRIDGE_URL')
+    return env.get('UGV_HOST') or env.get('UGV_ROSBRIDGE_URL')
 
 host = address(os.environ)
 assignment = re.compile(
-    r"""\s*(?:export\s+)?(CAR_HOST|CAR_ROSBRIDGE_URL)\s*=\s*("[^"]*"|'[^']*'|[^\s#'"]*)\s*(?:#.*)?""")
+    r"""\s*(?:export\s+)?(UGV_HOST|UGV_ROSBRIDGE_URL)\s*=\s*("[^"]*"|'[^']*'|[^\s#'"]*)\s*(?:#.*)?""")
 for path in map(Path, sys.argv[1:]):
     if host or not path.is_file():
         continue
@@ -33,4 +33,4 @@ for path in map(Path, sys.argv[1:]):
 print(host or 'spirit.local:9090')
 PY
 )" || exit 1
-exec roslaunch --wait ugv_bridge ugv_bridge.launch "car_host:=$host"
+exec roslaunch --wait ugv_bridge ugv_bridge.launch "ugv_host:=$host"

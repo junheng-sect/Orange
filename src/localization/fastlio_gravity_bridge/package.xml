@@ -4,13 +4,13 @@
   <version>0.1.0</version>
 
   <description>
-    把 FAST-LIO2 在 camera_init 下输出的里程计转换为重力对齐的 drone_odom 坐标系输出，
+    把 FAST-LIO2 在 camera_init 下输出的里程计转换为重力对齐的 uav_odom 坐标系输出，
     并给出带协方差的位姿（可选直接发给 MAVROS 外部视觉位姿接口）。
     本次运行的重力对齐旋转由 FAST-LIO2 初始化重力 (/fastlio/gravity_init) 自动确定；
-    输出姿态表示机体 drone_base，安装补偿默认用固定的安装前倾角 (mounting_pitch_deg，
+    输出姿态表示机体 uav_base，安装补偿默认用固定的安装前倾角 (mounting_pitch_deg，
     默认 20 度，与初始化重力无关，初始化时静止即可、无须水平)，
     位置基点仍是雷达 IMU。
-    同时发布 drone_odom -> camera_init 与 body -> drone_base 两段静态 TF。
+    同时发布 uav_odom -> camera_init 与 body -> uav_base 两段静态 TF。
   </description>
 
   <maintainer email="junhengsect+1647307223@qq.com">zjh</maintainer>

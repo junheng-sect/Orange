@@ -18,7 +18,7 @@ def recording_open(session, status, expected):
             and str(Path(path).parent) == expected[0] and (' last='+path+' rc_valid=') in status)
 
 
-def wait_recording(car, *, feedback=report, check_cancel=lambda: None):
+def wait_recording(ugv, *, feedback=report, check_cancel=lambda: None):
     import rospy
     from mavros_msgs.msg import State, ExtendedState
     from std_msgs.msg import String
@@ -37,7 +37,7 @@ def wait_recording(car, *, feedback=report, check_cancel=lambda: None):
             snapshot = latest.copy()
             now = time.monotonic()
             if len(snapshot) != len(kinds):
-                if now-start > LIMITS['readiness']['connect_s'] or car._closed:
+                if now-start > LIMITS['readiness']['connect_s'] or ugv._closed:
                     raise RuntimeError('归位前缺少车桥、飞控、绞盘或录包回执')
                 time.sleep(.05)
                 continue
@@ -52,7 +52,7 @@ def wait_recording(car, *, feedback=report, check_cancel=lambda: None):
                 raise RuntimeError('归位前须保持飞控连接、着地、上锁')
             if fresh('/winch/state', LIMITS['winch']['status_s']).data != 'OFF':
                 raise RuntimeError('归位前绞盘未确认 OFF')
-            car.check_ready()
+            ugv.check_ready()
             session = json.loads(snapshot['/rc_record/session'][1].data)
             status = fresh('/rc_record/status', LIMITS['readiness']['connect_s']).data
             if expected is None:

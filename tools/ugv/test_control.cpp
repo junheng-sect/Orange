@@ -7,43 +7,43 @@ static bool zero(Twist u) { return u.v==0 && u.w==0; }
 static void terminalPreview() {
     Controller c;
     // 沿 +Y 入站，停车朝向 +X。剩 3 cm、横偏 4 mm 时仍按 18 cm 前视纠偏。
-    Pose car{.004,.17,std::acos(-1.)/2}, goal{0,.20,0};
+    Pose ugv{.004,.17,std::acos(-1.)/2}, goal{0,.20,0};
     c.start({},{{},goal});
     c.previous=.10;
     double radius=c.cfg.body_radius+c.cfg.obstacle_margin;
-    Twist u=c.step(car,{.10,0},0,{{0,goal.y+radius+.001}},0);
+    Twist u=c.step(ugv,{.10,0},0,{{0,goal.y+radius+.001}},0);
     assert(u.v>0 && std::abs(u.w/u.v-2*.004/(.18*.18+.004*.004))<1e-9);
     assert(dist(c.path.back(),goal)==0 && c.path.back().yaw==goal.yaw);
     assert(std::abs(c.arc.back()-.20)<1e-9);
-    assert(c.obstacle(car,{{0,goal.y+radius-.001}}));
-    assert(!c.obstacle(car,{{0,goal.y+radius+.001}}));
+    assert(c.obstacle(ugv,{{0,goal.y+radius-.001}}));
+    assert(!c.obstacle(ugv,{{0,goal.y+radius+.001}}));
 
     // 在真实终点前刹车，停下后按目标 yaw 转正。
-    car.y=.19;
-    assert(zero(c.step(car,{.10,0},.2,{},.2)) && c.aligning);
-    u=c.step(car,{},.4,{},.4);
+    ugv.y=.19;
+    assert(zero(c.step(ugv,{.10,0},.2,{},.2)) && c.aligning);
+    u=c.step(ugv,{},.4,{},.4);
     assert(u.v==0 && u.w<0);
 }
 
 // 用差速底盘运动学闭环跑到停车，包含初始朝向偏差与终点转正。
-static void drive(Pose car, Path raw) {
+static void drive(Pose ugv, Path raw) {
     Controller c;
-    c.start(car,raw);
+    c.start(ugv,raw);
     Twist u;
     double stopped=0;
     for (int i=0; i<4000 && c.state=="MOVING"; ++i) {
-        Twist next=c.step(car,u,i*.02,{},i*.02);
+        Twist next=c.step(ugv,u,i*.02,{},i*.02);
         assert(next.v>=0 && next.v<=c.cfg.max_v && std::abs(next.w)<=c.cfg.max_w+1e-9);
         assert(next.v-u.v<=c.cfg.accel_v*.02+1e-9);
         u=next;
         stopped=zero(u) ? stopped+.02 : 0;
-        car.x+=u.v*.02*std::cos(car.yaw+u.w*.01);
-        car.y+=u.v*.02*std::sin(car.yaw+u.w*.01);
-        car.yaw+=u.w*.02;
+        ugv.x+=u.v*.02*std::cos(ugv.yaw+u.w*.01);
+        ugv.y+=u.v*.02*std::sin(ugv.yaw+u.w*.01);
+        ugv.yaw+=u.w*.02;
     }
     assert(c.state=="ARRIVED" && stopped>=1.);
-    assert(dist(car,raw.back())<=.05 && std::abs(wrap(car.yaw-raw.back().yaw))<=3*std::acos(-1.)/180.);
-    assert(zero(c.step(car,{},100,{},100)));
+    assert(dist(ugv,raw.back())<=.05 && std::abs(wrap(ugv.yaw-raw.back().yaw))<=3*std::acos(-1.)/180.);
+    assert(zero(c.step(ugv,{},100,{},100)));
 }
 
 int main() {

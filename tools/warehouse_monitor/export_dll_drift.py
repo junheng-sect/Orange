@@ -101,7 +101,7 @@ def read_rows(bag):
             comparison.feed(topic, msg, now)
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
             comparison.reset()
-        if topic == ODOM and (msg.header.frame_id, msg.child_frame_id) == ("drone_odom", "drone_base"):
+        if topic == ODOM and (msg.header.frame_id, msg.child_frame_id) == ("uav_odom", "uav_base"):
             stamp = msg.header.stamp.to_nsec()
             if stamp > 0 and (not pending or pending[-1][0] != stamp):
                 pending.append((stamp, now))
@@ -128,7 +128,7 @@ def summary(rows):
             gaps.append(dict(segment=seg, first_stamp_ns=group[0]['stamp_ns'],last_stamp_ns=group[-1]['stamp_ns'],
                              frames=len(group),reasons=dict(Counter(r['reason'] for r in group))))
     return dict(frames=len(rows), valid_frames=len(valid), valid_fraction=len(valid)/len(rows) if rows else None,
-                statistics=stats, unavailable_intervals=gaps, direction='DLL minus FAST-LIO2 in drone_map',
+                statistics=stats, unavailable_intervals=gaps, direction='DLL minus FAST-LIO2 in uav_map',
                 meaning='相对先验地图的漂移指标')
 
 
@@ -140,8 +140,8 @@ def checkpoints(bag, folder, rows, seeds, capture_map=None):
     sys.path.insert(0,str(src))
     from aba_reference import static_cloud, register
     from analyze_aba import sensors, stops, initial_guess, window_pose, difference
-    from drone_relocalization.geometry import quat_R, yaw, unpack
-    from drone_relocalization.session import BagSession
+    from uav_relocalization.geometry import quat_R, yaw, unpack
+    from uav_relocalization.session import BagSession
 
     laser, received, coverage = sensors(bag)
     intervals, recorded = stops(bag)
@@ -186,7 +186,7 @@ def checkpoints(bag, folder, rows, seeds, capture_map=None):
                 if direct and capture_map['source_sha256'] != actual_hashes:
                     raise ValueError('原图哈希不一致')
                 if not direct and original not in verified:
-                    if crop.get('frame_id')!='drone_map' or any(hashlib.sha256((original/n).read_bytes()).hexdigest()!=source[k]
+                    if crop.get('frame_id')!='uav_map' or any(hashlib.sha256((original/n).read_bytes()).hexdigest()!=source[k]
                             for n,k in [('map_world.pcd','map_sha256'),('meta.json','meta_sha256')]):
                         raise ValueError('ICP 子图与主定位地图坐标来源不一致')
                     verified.add(original)

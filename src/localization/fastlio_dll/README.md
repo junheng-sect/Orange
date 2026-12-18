@@ -8,7 +8,7 @@
 
 test4～7 使用[同一个观察进程管理器](../../../tools/uav/dll_observer.py)，经主定位确认后以低优先级启动。固定和车载手飞关闭。室内沿用 `config/indoor.yaml`。网页任务在本趟目录写入 `dll.log`、地图与配置指纹 `dll_observer.json`，启动失败时检查 `dll_unavailable.txt`。终端独立任务的观察目录位于 `~/test_data/nav_test/`，由标记的 `run` 字段定位。
 
-原重定位节点独占 `drone_map → drone_odom`。DLL 不修改外部定位、EGO 输入、READY 或中止条件。监控按同一帧比较主定位与 DLL，切换趟次时仅复用同图已确认初值。失锁和退出时对照值不可用，CH6 主录包继续。轻量包增加 `/dll_localization/pose`、`/dll_localization/correction`、`/dll_localization/status` 和 `/nav_test/observer`。原始点云需独立采集。
+原重定位节点独占 `uav_map → uav_odom`。DLL 不修改外部定位、EGO 输入、READY 或中止条件。监控按同一帧比较主定位与 DLL，切换趟次时仅复用同图已确认初值。失锁和退出时对照值不可用，CH6 主录包继续。轻量包增加 `/dll_localization/pose`、`/dll_localization/correction`、`/dll_localization/status` 和 `/nav_test/observer`。原始点云需独立采集。
 
 ## 手持 A → B → A 的单包两组对照
 
@@ -26,7 +26,7 @@ test4～7 使用[同一个观察进程管理器](../../../tools/uav/dll_observer
 
 `aba.json` 记录输入哈希、各传感器时段和断流、共同初值、静止窗口、ICP 五个初值及配准质量，以及两组在 B 刚放稳、B 末段、返回 A 的 XYZ 差、水平误差、有符号高度差和三维距离。B 的前后窗口各 1 秒，参考使用中间 4 秒原始扫描，先依 FAST-LIO 标定转到雷达 IMU 原点。原始观测仅在已测地图体积和室外量程内评分。回 A 用各自出发和返回静止段的中位位置相减。每个窗口都报告同一批预期扫描及有效帧数，DLL 仅采纳 TRACKING 状态。定位缺帧、B 静止段缺失或 ICP 共识/几何质量不足时，对应读数为空，保留其余可用项；完整报告退出码 0，部分报告退出码 2。
 
-时间标注相对包中第一帧原始雷达。记录的本地里程计仅用于识别静止段和传播粗略朝向。B 的默认 ICP 粗位置来自仅按 A 对齐的本地里程计，五种扰动检验局部收敛；独立地标粗值可用 `--b-hint X Y Z IMU_YAW_DEG` 指定（`drone_map` 中的雷达 IMU 原点和航向）。多个中途停顿时，用 `--b-at 秒数` 指认 B 停顿内的时刻。上述参数也可加在完整回放命令的末尾。已有回放可单独重算，例如：
+时间标注相对包中第一帧原始雷达。记录的本地里程计仅用于识别静止段和传播粗略朝向。B 的默认 ICP 粗位置来自仅按 A 对齐的本地里程计，五种扰动检验局部收敛；独立地标粗值可用 `--b-hint X Y Z IMU_YAW_DEG` 指定（`uav_map` 中的雷达 IMU 原点和航向）。多个中途停顿时，用 `--b-at 秒数` 指认 B 停顿内的时刻。上述参数也可加在完整回放命令的末尾。已有回放可单独重算，例如：
 
 ```bash
 source "$ORANGE_ROOT"/devel/setup.bash
@@ -64,7 +64,7 @@ DLL_REPLAY_CONFIG="$ws/src/localization/fastlio_dll/config/outdoor_large_field.y
 
 ## 实机旁路录包
 
-按原有方式启动 FAST-LIO2、重力桥及同一地图的 `drone_reloc`。在香橙派另开终端，加载当前 Orange 检出。
+按原有方式启动 FAST-LIO2、重力桥及同一地图的 `uav_reloc`。在香橙派另开终端，加载当前 Orange 检出。
 
 ```bash
 source "$ORANGE_ROOT/devel/setup.bash"
@@ -105,13 +105,13 @@ rosrun fastlio_dll replay.sh "$bag" "$map" "$output"
 | 接口 | 数据 |
 |---|---|
 | 输入 `/Odometry`、`/cloud_registered_body` | 按扫描结束时间精确配对，点云已去畸变，使用雷达 IMU 原点 |
-| 输入 `/tf_static` | 复用重力桥发布的 `drone_odom→camera_init` |
-| 输入 `/fastlio/odom_world` | 沿用约 10 Hz 本地输出及既有 `drone_base` 语义 |
-| 输入 `/dll_localization/seed` | `TransformStamped`，当前局部会话的 `drone_map→drone_odom` 初值，可替换启动初值 |
-| 输出 `/dll_localization/pose` | `PoseStamped`，地图坐标下的 `drone_base` 位姿，位置仍为雷达 IMU 原点 |
-| 输出 `/dll_localization/correction` 和 `/tf` | `drone_map→drone_odom`，使用校正生效时的本地位姿时间戳 |
+| 输入 `/tf_static` | 复用重力桥发布的 `uav_odom→camera_init` |
+| 输入 `/fastlio/odom_world` | 沿用约 10 Hz 本地输出及既有 `uav_base` 语义 |
+| 输入 `/dll_localization/seed` | `TransformStamped`，当前局部会话的 `uav_map→uav_odom` 初值，可替换启动初值 |
+| 输出 `/dll_localization/pose` | `PoseStamped`，地图坐标下的 `uav_base` 位姿，位置仍为雷达 IMU 原点 |
+| 输出 `/dll_localization/correction` 和 `/tf` | `uav_map→uav_odom`，使用校正生效时的本地位姿时间戳 |
 | 输出 `/dll_localization/status` | `DiagnosticArray`，候选测量、最后接受和生效时间、质量指标与拒绝原因 |
 
 局部姿态与点云沿用已有安装角和激光—IMU 外参，飞控继续负责现有 EV 杆臂补偿。DLL 以当帧雷达 IMU 为 yaw 旋转支点，只估计位置与航向。局部里程计下一帧起采用已接受的校正。初次定位和恢复需要三帧一致的结果。连续拒绝或校正超龄时先保留上一次校正，进入有限范围搜索。搜索失败后，状态进入 `WAITING_FOR_SEED`。恢复诊断时一并查看校正龄期。
 
-普通回放由 DLL 发布 `drone_map→drone_odom`。旁路模式的 `correction` 只作为对照数据，且初值只来自原重定位。回放使用一组新的节点和 master。
+普通回放由 DLL 发布 `uav_map→uav_odom`。旁路模式的 `correction` 只作为对照数据，且初值只来自原重定位。回放使用一组新的节点和 master。

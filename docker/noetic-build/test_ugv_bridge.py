@@ -97,14 +97,14 @@ def exercise():
     start('roscore', '-p', str(port))
     wait(rosgraph.is_master_online)
     rospy.init_node('test_ugv_bridge')
-    start('roslaunch', '--wait', 'ugv_bridge', 'ugv_bridge.launch', 'car_host:=127.0.0.1:%s' % ws_port)
+    start('roslaunch', '--wait', 'ugv_bridge', 'ugv_bridge.launch', 'ugv_host:=127.0.0.1:%s' % ws_port)
     status = rospy.wait_for_message('/ugv/status', UGVStatus, timeout=15)
     assert not status.ws_connected and not status.ugv_alive
     assert rospy.wait_for_message('/ugv/motor_lock', UInt8, timeout=3).data == 0
     offline = rospy.Publisher('/ugv/goal', PoseStamped, queue_size=1)
     wait(offline.get_num_connections)
     goal = PoseStamped()
-    goal.header.frame_id, goal.header.stamp, goal.pose.orientation.w = 'car_map', rospy.Time.now(), 1.
+    goal.header.frame_id, goal.header.stamp, goal.pose.orientation.w = 'ugv_map', rospy.Time.now(), 1.
     offline.publish(goal)
     time.sleep(.15)
     offline.unregister()
@@ -117,7 +117,7 @@ def exercise():
         asyncio.set_event_loop(loop)
         loop.run_forever()
     threading.Thread(target=serve, daemon=True).start()
-    start('python3', 'tools/uav/car_bridge_simple.py')
+    start('python3', 'tools/uav/ugv_bridge_simple.py')
     start('python3', 'tools/uav/node.py', '--relative-follow')
     start('bash', 'scripts/rc_record/start_rc_record.sh', '__name:=rc_bag_recorder')
     channels = [1500]*8
@@ -138,31 +138,31 @@ def exercise():
             pub.publish(msg)
     timer = rospy.Timer(rospy.Duration(.05), emit)
     rospy.wait_for_message('/rc_record/status', String, timeout=15)
-    rospy.wait_for_message('/car/pose', PoseStamped, timeout=15)
+    rospy.wait_for_message('/ugv/pose_map', PoseStamped, timeout=15)
     assert not commands and len(links) == 1
     assert rospy.ServiceProxy('/ugv/set_map', SetMap)(track['map_id'], track['floor_id'], 0).accepted
     assert rospy.ServiceProxy('/ugv/manage_node', ManageNode)('stop', 'a'*32).success
     assert [c['service'] for c in calls] == ['/publish_map', '/robot_ssh']
     assert calls[0]['args']['map_id'] == int(track['map_id'])
-    with UGVRosClient(track, pnc) as car:
-        assert car.connected(recorder=True)
+    with UGVRosClient(track, pnc) as ugv:
+        assert ugv.connected(recorder=True)
         threading.Timer(1., lambda: channels.__setitem__(5, 1900)).start()
-        wait_recording(car)
+        wait_recording(ugv)
         assert channels[5] == 1900 and not commands
-        car.send_goal(*track['points'][0])
-        assert car.wait_arrived(4)
-        preview.exercise(start, wait, car, track['points'])
-        car.stop()
+        ugv.send_goal(*track['points'][0])
+        assert ugv.wait_arrived(4)
+        preview.exercise(start, wait, ugv, track['points'])
+        ugv.stop()
         wait(lambda: len(commands) == 3)
         assert [m['topic'] for m in commands] == ['/ugv/goal', '/ugv/path', '/ugv/stop']
         assert commands[0]['msg']['header']['frame_id'] == 'map'
         assert all(p['header']['frame_id'] == 'map' for p in commands[1]['msg']['poses'])
         assert len(links) == 1
         loop.call_soon_threadsafe(links[0].sendClose)
-        wait(lambda: car._closed)
+        wait(lambda: ugv._closed)
         wait(lambda: len(links) == 2)
         time.sleep(.7)
-        assert car._closed and len(commands) == 3
+        assert ugv._closed and len(commands) == 3
         channels[5] = 1000
         wait(lambda: rospy.wait_for_message('/rc_record/bag_path', String, timeout=3).data.startswith('CLOSED '))
     imu_timer.shutdown()
@@ -173,14 +173,14 @@ def exercise():
         for name in ('goal', 'path', 'stop', 'state', 'status', 'loc_score', 'motor_lock'):
             assert counts['/ugv/'+name] > 0, counts
         assert counts['/ugv/goal'] == counts['/ugv/path'] == counts['/ugv/stop'] == 1
-        assert counts['/car/pose'] and counts['/car/odom']
+        assert counts['/ugv/pose_map'] and counts['/ugv/twist_map']
         for key in ('follow', 'follow_status', 'follow_pose', 'align_goal', 'align_land'):
             assert counts['/uav/'+key] > 0, counts
         assert counts.get('/uav/follow_target', 0) == 0
         assert counts.get('/mavros/setpoint_raw/local', 0) == 0
         commands_by_lease = {}
         for _, m, _ in log.read_messages(topics=['/uav/follow']):
-            assert m.header.frame_id == 'car_base'
+            assert m.header.frame_id == 'ugv_base'
             commands_by_lease.setdefault(m.lease_id, []).append(m.header.stamp.to_sec())
         assert len(commands_by_lease) == 3
         stamps = max(commands_by_lease.values(), key=len)
@@ -189,7 +189,7 @@ def exercise():
         print('随动保活实测 %.2f Hz' % hz)
         events = [row for row in log.read_messages(topics=['/ugv/goal','/ugv/path','/ugv/stop'])]
         assert [row.topic for row in events] == ['/ugv/goal','/ugv/path','/ugv/stop']
-        assert events[0].message.header.frame_id == 'car_map'
+        assert events[0].message.header.frame_id == 'ugv_map'
         print('模拟 M65 单连接、CH6 开包、P1、P2、停车、断线重连通过', counts)
 
 

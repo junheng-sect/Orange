@@ -128,7 +128,7 @@ class P2LandingTest(unittest.TestCase):
         n.measured, n.speed = Z, ZERO
         self.header = {'callerid': '/other_site/inspection'}
 
-    def send(self, key, now, frame='drone_odom', header=None):
+    def send(self, key, now, frame='uav_odom', header=None):
         m = SimpleNamespace(_connection_header=self.header if header is None else header, data=.1,
                             header=SimpleNamespace(frame_id=frame), pose=SimpleNamespace(
                                 position=SimpleNamespace(x=0., y=0., z=1.), orientation=(0., 0., 0., 1.)))
@@ -224,7 +224,7 @@ class P2LandingTest(unittest.TestCase):
         self.assertEqual(self.n.state, 'IDLE')
 
     def test_explicit_alignment_in_all_frames(self):
-        for frame in ('map', 'drone_map', 'drone_odom'):
+        for frame in ('map', 'uav_map', 'uav_odom'):
             self.send('align_land', 9., header={})
             self.assertEqual(self.n.state, 'HOVER')
             self.send('align_goal', 10., frame=frame, header={})
@@ -232,14 +232,14 @@ class P2LandingTest(unittest.TestCase):
             self.n.stop()
 
     def test_invalid_p2_reference(self):
-        car = (1., 2., .2, 90.)
+        ugv = (1., 2., .2, 90.)
         identity = (np.eye(3), ZERO)
         with self.assertRaisesRegex(ValueError, '竖直方向不一致'):
-            return_target(car, ZERO, 0., identity, (np.diag([1., -1., -1.]), ZERO), 1.35)
+            return_target(ugv, ZERO, 0., identity, (np.diag([1., -1., -1.]), ZERO), 1.35)
         with self.assertRaisesRegex(ValueError, '车顶目标无效'):
-            return_target(car, ZERO, 0., identity, identity, math.nan)
+            return_target(ugv, ZERO, 0., identity, identity, math.nan)
 
-    def test_tilt_and_car_offset(self):
+    def test_tilt_and_ugv_offset(self):
         angle = math.radians(3.)
         c, s = math.cos(angle), math.sin(angle)
         r = np.array([[1., 0., 0.], [0., c, -s], [0., s, c]])
@@ -402,8 +402,8 @@ class FollowTest(unittest.TestCase):
     def test_default_stations_match_existing_scan_route(self):
         plan = load_plan()
         self.assertEqual([len(st) for st in plan.stations], [2, 2])
-        self.assertEqual(len(plan.car_legs[0]), 31)
-        self.assertEqual(plan.home_pose, tuple(plan.car_legs[0][0]))
+        self.assertEqual(len(plan.ugv_legs[0]), 31)
+        self.assertEqual(plan.home_pose, tuple(plan.ugv_legs[0][0]))
 
 class ScanTest(unittest.TestCase):
     def new_trip(self):

@@ -24,7 +24,7 @@ class RejectLegacy:
     def find_spec(self, fullname, path=None, target=None):
         if fullname in {'orange_gates.events', 'orange_gates.policy', 'orange_gates.legacy'}:
             raise AssertionError(fullname)
-        if fullname.split('.')[0] in {'drone_navigation', 'tether_winch_control', 'nav_test'} or fullname == 'scripts.nav_test':
+        if fullname.split('.')[0] in {'uav_navigation', 'tether_winch_control', 'nav_test'} or fullname == 'scripts.nav_test':
             raise AssertionError(fullname)
 
 sys.meta_path.insert(0, RejectLegacy())
@@ -39,13 +39,13 @@ with patch('rospy.Subscriber') as subscribe, patch('rospy.Timer'):
     monitor.Monitor(Path('/tmp/maps')).subscribe()
     topics = {call.args[0] for call in subscribe.call_args_list}
     assert {'/winch/duty', '/winch/state', '/winch/endpoints', '/uav/_ego/bspline'} <= topics
-    assert not any(t.startswith(('/tether_winch_control/', '/car_motion/', '/drone_nav/')) for t in topics)
+    assert not any(t.startswith(('/tether_winch_control/', '/ugv_motion/', '/uav_nav/')) for t in topics)
 aux = load_config_default(['scripts/launch/fusion_aux.launch'], 11311, verbose=False)
 assert [node.name for node in aux.nodes] == ['rc_bag_recorder']
 PY
 
 bash scripts/fusion.sh --no-winch --help >/dev/null
-for option in --winch --winch-car --winch-high-duty; do
+for option in --winch --winch-ugv --winch-high-duty; do
     # --help guarantees that even a regression cannot start the fusion stack.
     code=0
     bash scripts/fusion.sh "$option" --help 2>/dev/null || code=$?
@@ -58,12 +58,12 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cp -a --parents config tools/uav tools/ugv tools/winch/winch.yaml \
     scripts/{fusion.sh,flight_profile.py,preflight_probe.py} \
-    src/navigation/orange_gates src/localization/car_bridge \
+    src/navigation/orange_gates src/localization/ugv_bridge \
     src/perception/barcode_reader_camera/config/layouts/qr_top_tag_bottom.yaml "$work"
 cd "$work"
-export PYTHONPATH="/opt/ros/noetic/lib/python3/dist-packages:$work/src/localization/car_bridge/src"
+export PYTHONPATH="/opt/ros/noetic/lib/python3/dist-packages:$work/src/drivers/ugv_bridge/src"
 export ROS_PACKAGE_PATH=/opt/ros/noetic/share
-bash -n tools/uav/missions/manual_car.sh
+bash -n tools/uav/missions/manual_ugv.sh
 bash tools/uav/missions/manual_flight.sh --dry-run
 for mission in shelf_scan test5 test6 test7; do
     python3 -B "tools/uav/missions/mission_$mission.py" --dry-run
@@ -82,11 +82,11 @@ import preflight_probe as probe
 import mission_test5 as straight
 from mission_test6 import legs
 from tools.ugv.clearance import check_corridor
-from tools.ugv.robot_ssh import RobotSshClient, parse_car_endpoint
+from tools.ugv.robot_ssh import RobotSshClient, parse_ugv_endpoint
 from tools.ugv.ugv_client import UGVClient
 
 assert straight.UGVClient is UGVClient
-assert parse_car_endpoint('ws://example.org:9091/') == ('example.org', 9091)
+assert parse_ugv_endpoint('ws://example.org:9091/') == ('example.org', 9091)
 assert RobotSshClient('example.org').url == 'ws://example.org:9090'
 out, back = legs(6)
 assert len(out) == len(back) == 70 and out[-1] == back[0]
@@ -103,7 +103,7 @@ with patch.object(rospy.Time, 'now', return_value=rospy.Time(1)), \
     grid.worker()
 assert grid.result[2], grid.result
 path = check.call_args.args[0]
-assert path.header.frame_id == 'drone_odom'
+assert path.header.frame_id == 'uav_odom'
 assert [p.pose.position.x for p in path.poses] == [0, 1]
 assert all(p.header == path.header and p.pose.orientation.w == 1 for p in path.poses)
 

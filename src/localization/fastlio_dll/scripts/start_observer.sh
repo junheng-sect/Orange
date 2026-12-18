@@ -53,7 +53,7 @@ tracked = origin if target == source else map_hashes(target)
 if source != target:
     manifest = json.loads((target / 'manifest.json').read_text())
     parent = manifest['source']
-    if (manifest['map_frame'] != 'drone_map' or Path(parent['map_dir']) != source
+    if (manifest['map_frame'] != 'uav_map' or Path(parent['map_dir']) != source
             or parent['map_sha256'] != origin['map_world.pcd'] or parent['meta_sha256'] != origin['meta.json']
             or any(manifest['sha256'][n] != v for n, v in tracked.items())):
         raise ValueError('DLL crop/source hash mismatch')
@@ -63,8 +63,8 @@ record = dict(map_dir=str(target), source_map_dir=str(source), map_sha256=tracke
 import rospy
 from std_msgs.msg import String
 rospy.init_node('dll_trip_probe', anonymous=True)
-result = json.loads(rospy.wait_for_message('/drone_reloc/result', String, timeout=5).data)
-status = json.loads(rospy.wait_for_message('/drone_reloc/status', String, timeout=5).data)
+result = json.loads(rospy.wait_for_message('/uav_reloc/result', String, timeout=5).data)
+status = json.loads(rospy.wait_for_message('/uav_reloc/status', String, timeout=5).data)
 if not (result.get('confirmed') and result.get('ok') and result.get('map') == str(source)
         and status.get('state') == 'LOCALIZED' and status.get('valid') and status.get('map') == source.name):
     raise ValueError('DLL requires confirmed localization on the trip map')

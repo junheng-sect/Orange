@@ -173,7 +173,7 @@ class Signals:
         integral = []
         for i, (axis, name) in enumerate(zip(AXES, NAMES)):
             if not self.sections & {'attitude', 'response', 'spectrum'} and not (
-                    'car' in self.sections and axis == 'pitch'):
+                    'ugv' in self.sections and axis == 'pitch'):
                 continue
             angles = [k for k in ('ulog.sp.' + axis, 'ulog.' + axis) if k in self.r.series]
             self.plot(ATT, name + '角', angles, 'PX4 原生 FRD / NED，偏航从北顺时针计，±180° 处换向显示。')
@@ -446,7 +446,7 @@ def load(report: Report, path, offset_ns, sections=None):
     }
     if selected & {'px4', 'hold', 'response'}:
         signals.tracking()
-    if selected & {'attitude', 'response', 'winch', 'car', 'spectrum'}:
+    if selected & {'attitude', 'response', 'winch', 'ugv', 'spectrum'}:
         signals.attitude()
     if 'power' in selected:
         signals.power()

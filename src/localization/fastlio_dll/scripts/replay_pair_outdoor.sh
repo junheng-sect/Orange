@@ -74,7 +74,7 @@ if seed_map != map_dir:
     target = hashes(map_dir)
     crop = json.loads((map_dir / "meta.json").read_text())["shared_outdoor_crop"]
     source = crop["source"]
-    if (crop["frame_id"] != "drone_map" or source["map_sha256"] != origin["map_world.pcd"]
+    if (crop["frame_id"] != "uav_map" or source["map_sha256"] != origin["map_world.pcd"]
             or source["meta_sha256"] != origin["meta.json"]):
         raise SystemExit("Tracking crop does not share the initialization map frame")
 result = seed["result"]

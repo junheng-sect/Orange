@@ -43,7 +43,7 @@ class FlightTest(unittest.TestCase):
         times = np.round(np.arange(11)/10, 2)
         rows = {
             f.POSE: [(t, pose(1., -179.)) for t in times],
-            f.VELOCITY: [(t, Obj(header=header('drone_base'), twist=Obj(linear=vec(.6, .7, .8)))) for t in times],
+            f.VELOCITY: [(t, Obj(header=header('uav_base'), twist=Obj(linear=vec(.6, .7, .8)))) for t in times],
             f.STATE: [(0., Obj(armed=True, mode='POSCTL')), (.1, Obj(armed=True, mode='OFFBOARD')),
                       (.9, Obj(armed=False, mode='OFFBOARD'))],
             f.SP: [(0., sp()), (.1, sp(2048, .2, 179.)), (.2, sp(2500, .5)), (.7, sp()), (.8, sp())],
@@ -92,10 +92,10 @@ class FlightTest(unittest.TestCase):
     def test_navigation_and_dll_not_mixed_with_px4(self):
         r = Report()
         nav = sp()
-        nav.header.frame_id = 'drone_odom'
-        f.analyze(r, {f.NAV: [(0., odom('drone_odom', yaw=90.))], f.ROOF: [(0., nav)],
-                      f.RELOC: [(0., pose(1., 179., 'drone_map')), (.1, pose(3., frame='drone_map'))],
-                      f.DLL: [(0., pose(2., -179., 'drone_map')), (.2, pose(4., frame='drone_map'))]})
+        nav.header.frame_id = 'uav_odom'
+        f.analyze(r, {f.NAV: [(0., odom('uav_odom', yaw=90.))], f.ROOF: [(0., nav)],
+                      f.RELOC: [(0., pose(1., 179., 'uav_map')), (.1, pose(3., frame='uav_map'))],
+                      f.DLL: [(0., pose(2., -179., 'uav_map')), (.2, pose(4., frame='uav_map'))]})
         self.assertNotIn('sp.x', r.series)
         self.assertAlmostEqual(r.series['nav.vy'][1][0], 1.)
         self.assertAlmostEqual(r.series['roof_err.vy'][1][0], .8)
@@ -110,7 +110,7 @@ class FlightTest(unittest.TestCase):
             m.pose.position.y += t
         sync = Obj(round_trip_time_ms=1., observed_offset_ns=10**18+123, estimated_offset_ns=10**18)
         f.analyze(r, {f.POSE: list(zip(times, aircraft)), f.SYNC: [(0., sync)],
-                      f.NAV: [(t, odom('drone_odom', x=t)) for t in times],
+                      f.NAV: [(t, odom('uav_odom', x=t)) for t in times],
                       f.RAW: [(t, odom('camera_init', x=t)) for t in times]})
         np.testing.assert_allclose(r.series['relative.y'][1], 0., atol=1e-12)
         np.testing.assert_allclose(r.series['diff.vx'][0], [.05, .15])
@@ -120,19 +120,19 @@ class FlightTest(unittest.TestCase):
 
     def test_dll_replay_fixes_first_correction_as_reference(self):
         r = Report()
-        corrections = [(t, Obj(header=header('drone_map'), child_frame_id='drone_odom',
+        corrections = [(t, Obj(header=header('uav_map'), child_frame_id='uav_odom',
                                transform=Obj(rotation=quat(), translation=vec(x))))
                        for t, x in [(0., 1.), (1., 2.)]]
         f.analyze(r, {f.CORRECTION: corrections,
-                      f.LIO: [(0., odom('drone_odom')), (1., odom('drone_odom'))],
-                      f.DLL: [(0., pose(1., frame='drone_map')), (1., pose(2., frame='drone_map'))]})
+                      f.LIO: [(0., odom('uav_odom')), (1., odom('uav_odom'))],
+                      f.DLL: [(0., pose(1., frame='uav_map')), (1., pose(2., frame='uav_map'))]})
         np.testing.assert_allclose(r.series['dll_diff.xyz'][1], [0., 1.])
 
 
 class SectionTest(unittest.TestCase):
     def setUp(self):
         roof = sp()
-        roof.header.frame_id = 'drone_odom'
+        roof.header.frame_id = 'uav_odom'
         roof.acceleration = vec(.1)
         self.rows = {
             f.POSE: [(0., pose()), (.1, pose(1., 2.))],
@@ -140,7 +140,7 @@ class SectionTest(unittest.TestCase):
             f.STATE: [(0., Obj(armed=True, mode='OFFBOARD'))],
             f.LANDED: [(0., Obj(landed_state=2))],
             f.SP: [(0., sp(2048)), (.1, sp())],
-            f.NAV: [(0., odom('drone_odom')), (.1, odom('drone_odom', x=1.))],
+            f.NAV: [(0., odom('uav_odom')), (.1, odom('uav_odom', x=1.))],
             f.ROOF: [(0., roof)],
             f.RAW: [(0., odom('camera_init'))],
             f.SYNC: [(0., Obj(round_trip_time_ms=1., observed_offset_ns=120, estimated_offset_ns=110))],
@@ -197,7 +197,7 @@ class SectionTest(unittest.TestCase):
             'response': {'px4.vx', 'err.vx', 'sp.vz'},
             'hold': {'px4.x', 'sp.z', 'err.y'},
             'mission': {'nav.x', 'nav.y', 'nav.z'},
-            'car': {'nav.x', 'roof.x', 'roof.vy', 'roof.ax'},
+            'ugv': {'nav.x', 'roof.x', 'roof.vy', 'roof.ax'},
             'winch': {'px4.z', 'px4.vz', 'sp.z', 'sp.vz', 'nav.z', 'nav.vz'},
             'landing': {'px4.z', 'px4.vx', 'px4.vy', 'px4.vz', 'sp.vz', 'nav.x'},
         }.items():
@@ -223,8 +223,8 @@ class DegeneracyTest(unittest.TestCase):
     def test_spectrum_axis_strength_and_frame_matching(self):
         ts = [0., .1, .2, .3, .4, 1., 1.1]
         frames = [diagnostic(i, valid=i != 2, trans=2. if i == 6 else 1.) for i in range(len(ts))]
-        mount = Obj(header=header('body'), child_frame_id='drone_base', transform=Obj(rotation=quat()))
-        align = Obj(header=header('drone_odom'), child_frame_id='camera_init', transform=Obj(rotation=quat()))
+        mount = Obj(header=header('body'), child_frame_id='uav_base', transform=Obj(rotation=quat()))
+        align = Obj(header=header('uav_odom'), child_frame_id='camera_init', transform=Obj(rotation=quat()))
         rows = {
             dg.DIAGNOSTIC: list(zip(ts, frames)),
             dg.ODOM: [(t, odom('camera_init' if i != 2 else 'other', i, 90.)) for i, t in enumerate(ts[:-1])],

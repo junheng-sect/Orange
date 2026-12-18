@@ -28,7 +28,7 @@
 #      核心起来前停掉 chronyd、收尾后再启动（clock_guard.sh），运行中系统时间不跳、不调速。
 #   3. 进程：roscore 和 MAVROS 是开机常驻的 systemd 服务（scripts/resident/，roscore / mavros），
 #      本脚本只用不起不停，fusion 没跑时也连着飞控（网页状态页靠它）。定位核心（fusion_core.launch）带 required，
-#      任一节点退出整组停下、本脚本以失败退出、不自动重启（重启会重置 drone_odom 原点）；附属（fusion_aux.launch）
+#      任一节点退出整组停下、本脚本以失败退出、不自动重启（重启会重置 uav_odom 原点）；附属（fusion_aux.launch）
 #      里的录包节点 respawn，退出只重启自己，不连带核心。
 #      MAVROS 退出由 systemd 重启；本脚本盯着 mavros_node 的 PID，
 #      运行中变了就告警：重启后与飞控的时间同步要重新收敛，期间外部定位时间戳可能不准，看到告警应降落。
@@ -95,7 +95,7 @@ VOXEL_SIZE=0.2
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-record) DO_RECORD=0 ;;
-    --winch|--winch-car|--winch-high-duty)
+    --winch|--winch-ugv|--winch-high-duty)
       echo "fusion 已移除 $1，请通过系留底座启动绕线器" >&2
       exit 2 ;;
     --no-winch) : ;;
@@ -790,7 +790,7 @@ if core_alive; then
   2) 现场确认极性：rostopic echo /mavros/rc/in 看 channels[5]，
      或另开终端 rostopic echo /rc_record/status 看 state=REC/IDLE。
   3) 飞控 ulog 同向（SDLOG_MODE=3 + RC_MAP_AUX1=6）时，同一个开关同时录 bag 与 ulog。
-  4) 一次测试内不要重启链路：drone_odom 原点绑定 FAST-LIO 首次初始化，重启会跳变。
+  4) 一次测试内不要重启链路：uav_odom 原点绑定 FAST-LIO 首次初始化，重启会跳变。
 TIP
     echo
   fi
@@ -833,7 +833,7 @@ fi
 hr
 # 能走到这里说明没收到过停止信号（收到信号的都在 on_signal 里 exit 掉了），
 # 所以核心 roslaunch 是自己退的：required 之下就是雷达驱动 / FAST-LIO / 重力桥某个先退出，
-# 把整组带下来了。不自动重启（会重置 drone_odom 原点），收掉其余进程后以失败退出。
+# 把整组带下来了。不自动重启（会重置 uav_odom 原点），收掉其余进程后以失败退出。
 # roslaunch 遇到 required 节点退出也给退出码 0，这里补一个非 0，
 # 免得 systemd / 上层脚本把「节点崩了」当成「正常结束」。
 if [ "$RL_RC" -ne 0 ]; then

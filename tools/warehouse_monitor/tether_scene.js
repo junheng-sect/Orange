@@ -1,8 +1,8 @@
 import { Group } from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
-import { carModel, tetherCurvePoints, wideLine } from './scene_parts.js';
-import { carPoseToDroneMap } from './tether_math.js';
+import { ugvModel, tetherCurvePoints, wideLine } from './scene_parts.js';
+import { ugvPoseToUavMap } from './tether_math.js';
 const $ = id => document.getElementById(id);
 function setLine(line, coords) {
   line.visible = coords.length >= 6;
@@ -18,12 +18,12 @@ function tag(text) {
   return new CSS2DObject(element);
 }
 
-// Attach only the car and tether to the scene. Drone rendering and the camera
-// are owned by scene.js, including when the car is disconnected.
+// Attach only the ugv and tether to the scene. Uav rendering and the camera
+// are owned by scene.js, including when the ugv is disconnected.
 export function tetherScene(rig, redraw) {
   if (!rig) return null;
-  const car = carModel(),
-    carTrail = wideLine([0, 0, 0, 0, 0, 0], {
+  const ugv = ugvModel(),
+    ugvTrail = wideLine([0, 0, 0, 0, 0, 0], {
       color: '#ffad69',
       linewidth: 2.4
     });
@@ -32,10 +32,10 @@ export function tetherScene(rig, redraw) {
       linewidth: 2.5
     }),
     label = tag('');
-  const exitRing = car.getObjectByName("cable-exit");
+  const exitRing = ugv.getObjectByName("cable-exit");
   const points = new Group();
-  rig.world.add(car, carTrail, tether, label, points);
-  for (const o of [car, carTrail, tether, label]) o.visible = false;
+  rig.world.add(ugv, ugvTrail, tether, label, points);
+  for (const o of [ugv, ugvTrail, tether, label]) o.visible = false;
   let history = [], motionKey = null, pointSet = null;
   $('show-points').onchange = () => {
     points.visible = $('show-points').checked;
@@ -45,21 +45,21 @@ export function tetherScene(rig, redraw) {
   return function update(vehicle, geometry, alignment, navi, key) {
     if (key !== motionKey || !vehicle) {
       history = [];
-      carTrail.visible = false;
+      ugvTrail.visible = false;
       pointSet = null;
       motionKey = key;
     }
-    car.visible = !!vehicle;
+    ugv.visible = !!vehicle;
     if (vehicle) {
-      exitRing.position.fromArray(alignment.carAnchorOffset);
-      car.position.set(vehicle.x, vehicle.y, vehicle.z);
-      car.rotation.z = vehicle.yawDeg * Math.PI / 180;
+      exitRing.position.fromArray(alignment.ugvAnchorOffset);
+      ugv.position.set(vehicle.x, vehicle.y, vehicle.z);
+      ugv.rotation.z = vehicle.yawDeg * Math.PI / 180;
       const p = [vehicle.x, vehicle.y, vehicle.z],
         last = history.at(-1);
       if (!last || Math.hypot(...p.map((v, i) => v - last[i])) > .035) {
         history.push(p);
         if (history.length > 1200) history.shift();
-        setLine(carTrail, history.flat());
+        setLine(ugvTrail, history.flat());
       }
     }
     if (pointSet !== navi || !vehicle) {
@@ -68,7 +68,7 @@ export function tetherScene(rig, redraw) {
         o.removeFromParent();
       }
       if (vehicle) for (const p of navi) {
-        const q = carPoseToDroneMap(alignment.droneFromCar, p, alignment.carBaseHeight);
+        const q = ugvPoseToUavMap(alignment.uavFromUgv, p, alignment.ugvBaseHeight);
         const o = tag(p.name);
         o.position.set(q.x, q.y, q.z);
         points.add(o);

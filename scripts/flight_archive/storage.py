@@ -112,10 +112,10 @@ class Library:
                 main = doc.get("bag_reference") or next(
                     (f for f in doc.get("files", []) if isinstance(f, dict)
                      and f.get("name") == run.split("/")[1][7:] + ".bag"), None)
-                if (not main or not HEX.fullmatch(main["sha256"]) or run[18:].startswith("car_")
+                if (not main or not HEX.fullmatch(main["sha256"]) or run[18:].startswith("ugv_")
                         or not isinstance(doc.get("window", {}), dict)
                         or not isinstance(doc.get("pairing", {}), dict)
-                        or not isinstance(doc.get("car_pairing", {}), dict)):
+                        or not isinstance(doc.get("ugv_pairing", {}), dict)):
                     continue
                 primary = child(self.logs, main["path"]) if "bag_reference" in doc else child(path.parent, main["name"])
                 if primary.is_file() and primary.stat().st_size == main.get("size", primary.stat().st_size):

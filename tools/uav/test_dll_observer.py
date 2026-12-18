@@ -18,7 +18,7 @@ class TripTests(unittest.TestCase):
         self.addCleanup(root.cleanup)
         self.folder = Path(root.name)
         self.owner = dll.Observer()
-        self.mapping = Path(dll.yaml.safe_load((dll.ROOT/'config/indoor3_route.yaml').read_text())['map_id'])
+        self.mapping = Path(dll.yaml.safe_load((dll.ROOT/'config/routes/indoor_fly/scan.yaml').read_text())['map_id'])
         self.ros = Mock()
         self.pub = self.ros.Publisher.return_value
         imports = patch.dict(sys.modules, {'rospy': self.ros, 'std_msgs.msg': Mock()})
@@ -30,7 +30,7 @@ class TripTests(unittest.TestCase):
         with patch.object(dll.subprocess, 'Popen') as launch, patch.object(os, 'killpg') as killpg:
             child = launch.return_value
             child.poll.return_value = None
-            self.owner.start('uav_test4', self.folder, self.mapping)
+            self.owner.start('uav_test7', self.folder, self.mapping)
             marker = json.loads(self.pub.publish.call_args.args[0])
             self.assertEqual(marker['run'], str(self.folder))
             self.assertEqual(marker['mode'], 'dll')
@@ -44,7 +44,7 @@ class TripTests(unittest.TestCase):
             killpg.assert_called_once_with(child.pid, dll.signal.SIGINT)
             child.wait.assert_called_once()
             self.assertEqual(json.loads(self.pub.publish.call_args.args[0])['mode'], 'off')
-            for task in ('uav_manual_car', 'uav_manual_fixed'):
+            for task in ('uav_manual_ugv', 'uav_manual_fixed'):
                 self.owner.start(task, self.folder, self.mapping)
             launch.assert_called_once()
 
@@ -76,7 +76,7 @@ exit 1
         probe.chmod(0o700)
         env = dict(PROBE_DIR=str(self.folder), PATH=str(self.folder)+os.pathsep+os.environ['PATH'])
         with patch.dict(os.environ, env), patch.object(dll, 'LAUNCH', launcher):
-            self.owner.start('uav_test4', self.folder, self.mapping)
+            self.owner.start('uav_test7', self.folder, self.mapping)
             deadline = time.monotonic()+3
             while not (self.folder/'ready').exists() and time.monotonic() < deadline:
                 time.sleep(.01)
@@ -90,7 +90,7 @@ exit 1
 
     def test_map_mismatch_and_absent_package_do_not_abort(self):
         with patch.object(dll.subprocess, 'Popen', side_effect=FileNotFoundError('missing')) as launch:
-            self.owner.start('uav_test6', self.folder, Path('another-map'))
+            self.owner.start('uav_test7', self.folder, Path('another-map'))
             launch.assert_not_called()
             self.assertIn('不一致', self.owner.marker['note'])
             self.owner.close()

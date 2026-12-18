@@ -15,15 +15,15 @@ from orange_gates import LIMITS
 ROOF = LIMITS['roof_landing']
 
 
-def return_target(car, offset, yaw_offset, odom_from_map, drone_map_from_odom, height):
-    """先将车顶落点转入 drone_odom，再沿重力竖直方向升至指定地图高度。"""
+def return_target(ugv, offset, yaw_offset, odom_from_map, uav_map_from_odom, height):
+    """先将车顶落点转入 uav_odom，再沿重力竖直方向升至指定地图高度。"""
     r, t = odom_from_map
-    map_r, map_t = drone_map_from_odom
+    map_r, map_t = uav_map_from_odom
     if not map_r[2, 2] > 0:
         raise ValueError('地图与里程计竖直方向不一致')
-    point = r @ (np.asarray(car[:3]) + rz(radians(car[3])) @ offset) + t
+    point = r @ (np.asarray(ugv[:3]) + rz(radians(ugv[3])) @ offset) + t
     point[2] += (height - (map_r @ point + map_t)[2]) / map_r[2, 2]
-    heading = yaw(r @ rz(radians(car[3] + yaw_offset)))
+    heading = yaw(r @ rz(radians(ugv[3] + yaw_offset)))
     if not np.isfinite(point).all() or not np.isfinite(heading):
         raise ValueError('车顶目标无效')
     return (*point, degrees(heading))

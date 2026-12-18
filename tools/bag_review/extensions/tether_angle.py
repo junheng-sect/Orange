@@ -14,8 +14,8 @@ def _stamped(msg):
 
 
 def _delta(msg):
-    # tether_winch_control/node.py publishes (car anchor, drone attachment)
-    # after car interpolation to the drone stamp. Poses carry no rope attitude.
+    # tether_winch_control/node.py publishes (ugv anchor, uav attachment)
+    # after ugv interpolation to the uav stamp. Poses carry no rope attitude.
     poses = getattr(msg, 'poses', ())
     if poses and len(poses) == 2 and getattr(getattr(msg, 'header', None), 'frame_id', '') == 'map':
         anchor, attach = (p.position for p in poses)
@@ -24,7 +24,7 @@ def _delta(msg):
 
 
 def _match_status(report, group, status, t, distance):
-    # car_controller._pair records the same math.dist as is recoverable from
+    # ugv_controller._pair records the same math.dist as is recoverable from
     # the two poses. WinchStatus has a publication stamp, no source sequence.
     stamps, ages = [], []
     for stamp, msg in status:

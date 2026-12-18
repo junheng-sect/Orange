@@ -43,7 +43,7 @@ class Node {
     ros::Subscriber path_sub=nh.subscribe("/ugv/path",1,&Node::path,this);
     ros::Subscriber stop_sub=nh.subscribe("/ugv/stop",1,&Node::stop,this);
     Controller control;
-    Pose car;
+    Pose ugv;
     Twist measured;
     Path hits, pending;
     bool have_pose=false, have_score=false, score_sent=false;
@@ -63,8 +63,8 @@ class Node {
     }
     void pose(const Stamped& msg) {
         pose_pub.publish(msg);
-        car=planar(msg);
-        have_pose=finite(car);
+        ugv=planar(msg);
+        have_pose=finite(ugv);
     }
     void odom(const Odom& msg) {
         odom_pub.publish(msg);
@@ -82,8 +82,8 @@ class Node {
             if (!(r>=msg.range_min)) continue;
             valid=true;  // +inf 表示该方向没有回波
             if (r>6. || r>msg.range_max) continue;
-            double a=car.yaw+msg.angle_min+i*msg.angle_increment;
-            points.push_back({car.x+r*std::cos(a),car.y+r*std::sin(a)});
+            double a=ugv.yaw+msg.angle_min+i*msg.angle_increment;
+            points.push_back({ugv.x+r*std::cos(a),ugv.y+r*std::sin(a)});
         }
         if (valid) {
             hits.swap(points);
@@ -142,10 +142,10 @@ public:
             Twist u;
             if (before=="MOVING" && have_pose && scan_time>=0 && odom_time>=0) {
                 if (!pending.empty()) {
-                    control.start(car,std::move(pending));
+                    control.start(ugv,std::move(pending));
                     pending.clear();
                 }
-                u=control.step(car,measured,odom_time,hits,scan_time);
+                u=control.step(ugv,measured,odom_time,hits,scan_time);
             }
             double now=ros::SteadyTime::now().toSec();
             if (before!=control.state) zero_until=now+control.cfg.zero_hold_s;

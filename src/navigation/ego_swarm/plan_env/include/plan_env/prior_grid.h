@@ -11,8 +11,8 @@ namespace plan_env {
 
 enum class PriorCell : std::uint8_t { Unknown, Free, Occupied };
 
-// The prior stores 5 cm axis-aligned cells in drone_map. Navigation continues to
-// use its existing drone_odom grid and collision inflation.
+// The prior stores 5 cm axis-aligned cells in uav_map. Navigation continues to
+// use its existing uav_odom grid and collision inflation.
 class PriorGrid {
  public:
   static constexpr double resolution = 0.05;

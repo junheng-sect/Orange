@@ -30,10 +30,10 @@ class ArchiveTest(unittest.TestCase):
     def manifest(self, **data):
         (self.folder / "manifest.json").write_text(json.dumps(data))
 
-    def test_manifest_index_skips_large_files_and_car_bag(self):
-        car = record(self.folder, "car_m65_000001.bag")
+    def test_manifest_index_skips_large_files_and_ugv_bag(self):
+        ugv = record(self.folder, "ugv_m65_000001.bag")
         self.manifest(window=dict(start_ns=100, end_ns=2500000100), mission=dict(task_id="flight"),
-                      files=[car, self.bag])
+                      files=[ugv, self.bag])
         original = Path.read_bytes
 
         def read_manifest(path):
@@ -111,7 +111,7 @@ class ArchiveTest(unittest.TestCase):
         return path
 
     def options(self, **details):
-        data = {"mapId": "demo", "frame": "drone_map", **details}
+        data = {"mapId": "demo", "frame": "uav_map", **details}
         return archive.maps(self.root, self.cache, data)
 
     def test_match_only_same_version_and_id(self):
@@ -136,7 +136,7 @@ class ArchiveTest(unittest.TestCase):
 
     def test_pcd_digest_suffices_without_a_mounted_archive(self):
         path = self.display(sha="b" * 64)
-        data = dict(mapId="demo", frame="drone_map", pcdSha="b" * 64)
+        data = dict(mapId="demo", frame="uav_map", pcdSha="b" * 64)
         self.assertEqual(archive.maps(None, self.cache, data)["mapKey"], path.stem)
         data["pcdSha"] = "a" * 64
         self.assertTrue(archive.maps(None, self.cache, data)["maps"][0]["conflict"])
@@ -153,7 +153,7 @@ class ArchiveTest(unittest.TestCase):
         unknown = self.options(mapId="")
         self.assertEqual(unknown["mapKey"], "")
         self.assertTrue(all(not m["conflict"] and not m["verified"] for m in unknown["maps"]))
-        for frame in ("map", "drone_odom"):
+        for frame in ("map", "uav_odom"):
             self.assertEqual(self.options(frame=frame), dict(maps=[], mapKey=""))
 
     def test_archive_generation_isolated_and_reused(self):

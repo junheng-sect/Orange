@@ -160,7 +160,7 @@ def build_fault_summary(flight):
     if isinstance(first, dict):
         for event in _rows(first.get('error_event')):
             collect(dict(event, phase=first.get('phase', last_phase)))
-    for group in (first, flight.get('roof_recovery_error'), flight.get('car_clearance_stop'),
+    for group in (first, flight.get('roof_recovery_error'), flight.get('ugv_clearance_stop'),
                   handover, flight.get('errors'), flight.get('error')):
         for item in _rows(group):
             if group is handover and item.get('code') not in names:
@@ -203,7 +203,7 @@ def build_fault_summary(flight):
             collect(item, node, warning=True)
     for report in _rows(flight.get('m65')) + _rows(flight.get('approach')):
         for item in _rows(report.get('warnings')):
-            collect(item, 'car_motion', warning=True)
+            collect(item, 'ugv_motion', warning=True)
     if not current and not any(row['code'] == 'I03' for row in infos):
         for i, attempt in enumerate(attempts[1:], 1):
             previous = attempts[i - 1]

@@ -94,7 +94,7 @@ rostopic echo -n 1 /rc_record/health # 实时接收、写入计数和封包验�
 
 ## 按分析专题录包
 
-新版任务使用 [rc_record_simple.yaml](../../tools/uav/rc_record_simple.yaml)。精简主包选取 `/ugv/goal`、`/ugv/path`、`/ugv/stop`、`/ugv/state`、`/ugv/loc_score`、`/ugv/status` 和 `/ugv/motor_lock`。位姿和里程计沿用 `/car/pose` 与 `/car/odom`。命令只在实际发布时写入，test7 等待本趟开包后再归位。默认录包和专题选择均不会订阅旧控制节点的话题。历史消息类型和诊断规则保留在 profiles，供 Bag Review 与归档分析读取。
+新版任务使用 [rc_record_simple.yaml](../../tools/uav/rc_record_simple.yaml)。精简主包选取 `/ugv/goal`、`/ugv/path`、`/ugv/stop`、`/ugv/state`、`/ugv/loc_score`、`/ugv/status` 和 `/ugv/motor_lock`。位姿和里程计沿用 `/ugv/pose_map` 与 `/ugv/twist_map`。命令只在实际发布时写入，test7 等待本趟开包后再归位。默认录包和专题选择均不会订阅旧控制节点的话题。历史消息类型和诊断规则保留在 profiles，供 Bag Review 与归档分析读取。
 
 默认不设置 `RC_RECORD_SECTIONS`，保持完整的日常轻量清单。需要收窄时，可在 Bag Review 勾选专题，点「录包清单」复制变量。在仓库根目录可先运行以下**离线预览**，不需要 ROS 或板端。
 
@@ -174,7 +174,7 @@ python3 scripts/rc_record/recording_registry.py --sections lambda --json
 
 ## 新版车机与 DLL 记录
 
-车载任务记录 `/car/pose`、`/car/odom`、`/car/status`、`/car/loc_score` 及 `/winch/*`。绞盘 duty 是发送值，不能作为电机实际反馈。历史机包的 `/car_motion/status`、`/drone_nav/*`、旧系留任务状态及 `/tether_winch_control/*` 仍按原注册类型解读。
+车载任务记录 `/ugv/pose_map`、`/ugv/twist_map`、`/map/status`、`/ugv/loc_score` 及 `/winch/*`。绞盘 duty 是发送值，不能作为电机实际反馈。历史机包的 `/ugv_motion/status`、`/uav_nav/*`、旧系留任务状态及 `/tether_winch_control/*` 仍按原注册类型解读。
 
 同一录包器复用订阅。自动任务通过 `/nav_test/observer` 标记本趟，将标记和 `/dll_localization/{pose,correction,status}` 写入轻量机包。网页派发时核对任务前缀与目录，终端独立入口保留原有包前缀。手飞不写这四路，自动任务也不默认打开原始雷达。需要重新配准或 ICP 时使用[独立室外对照](../../src/localization/fastlio_dll/README.md)。
 

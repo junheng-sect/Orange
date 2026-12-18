@@ -25,8 +25,8 @@ python3 -B -m unittest discover -s tools/bag_review/tests
 | `record` | `true` 加入默认轻量机包，按专题录制时仅保留选中依赖与公共话题。省略为 `false` |
 | `latched` | 开包时补写最近的静态消息，默认关闭 |
 | `label`、`hz` | 监控标签和最低诊断频率。0 表示事件流，仅检查是否收到 |
-| `required_for` | 任一匹配即为该任务必录。可用 `always`、`flight`、`mavros`、`nav`、`lio`、`imu`、`tether`、`car`、`motion`、`follow`、`raw` 或精确前缀 `task:tether_test5` |
-| `source` | 默认 `bag`。内置车包字段使用 `car`，不会订阅到机包 |
+| `required_for` | 任一匹配即为该任务必录。可用 `always`、`flight`、`mavros`、`nav`、`lio`、`imu`、`tether`、`ugv`、`motion`、`follow`、`raw` 或精确前缀 `task:tether_test5` |
+| `source` | 默认 `bag`。内置车包字段使用 `ugv`，不会订阅到机包 |
 
 | 专题项 | 含义 |
 |---|---|
@@ -38,7 +38,7 @@ python3 -B -m unittest discover -s tools/bag_review/tests
 | `module` | `fields` 表示按字段绘图；其他扩展使用本地 Python 文件名，不带后缀 |
 | `plots` | 只用于 `fields`。每张指定 `topic`、`title`、`unit` 及 `fields`。例如 `fields: {vector.x: X, vector.y: Y}`。同图各字段须使用相同单位 |
 
-显式按专题录制时，单项必需话题会参与本段检查。多个可替代输入由离线预检按组合判断。实际下发目标仅在已解锁且连续 OFFBOARD 时检查。点云与图像不允许自动订阅。当前通用扩展读取机包轻量数值消息。内置专题还可以声明 `'@ulog'`、`'@flight'`、`'@goal'`、`'@car'` 及 `ulog` 数据集列表，沿用文件校验和对时流程。
+显式按专题录制时，单项必需话题会参与本段检查。多个可替代输入由离线预检按组合判断。实际下发目标仅在已解锁且连续 OFFBOARD 时检查。点云与图像不允许自动订阅。当前通用扩展读取机包轻量数值消息。内置专题还可以声明 `'@ulog'`、`'@flight'`、`'@goal'`、`'@ugv'` 及 `ulog` 数据集列表，沿用文件校验和对时流程。
 
 ## Python 接口
 

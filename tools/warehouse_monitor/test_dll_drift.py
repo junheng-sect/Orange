@@ -27,17 +27,17 @@ class DriftTests(unittest.TestCase):
         self.send(RESULT, String(data=json.dumps(self.seed)))
         self.send(RELOC,String(data=json.dumps(dict(valid=True,state='LOCALIZED',stamp=99.9))))
         self.tr=TransformStamped()
-        self.tr.header.frame_id='drone_map'
-        self.tr.child_frame_id='drone_odom'
+        self.tr.header.frame_id='uav_map'
+        self.tr.child_frame_id='uav_odom'
         self.tr.header.stamp=rospy.Time(100)
         self.tr.transform.rotation.w=1
         self.send('/tf',TFMessage([self.tr]));self.send(EDGE,self.tr)
         od=Odometry()
-        od.header.frame_id='drone_odom';od.child_frame_id='drone_base';od.header.stamp=rospy.Time(100)
+        od.header.frame_id='uav_odom';od.child_frame_id='uav_base';od.header.stamp=rospy.Time(100)
         self.send(ODOM,od)
         for topic,deg,x,y,z in [(BASE,179.,1.,1.,1.),(DLL,-179.,1.3,.6,.8)]:
             msg=PoseStamped()
-            msg.header.frame_id='drone_map';msg.header.stamp=rospy.Time(100)
+            msg.header.frame_id='uav_map';msg.header.stamp=rospy.Time(100)
             msg.pose.position.x=x;msg.pose.position.y=y;msg.pose.position.z=z
             msg.pose.orientation.w=math.cos(math.radians(deg)/2)
             msg.pose.orientation.z=math.sin(math.radians(deg)/2)
@@ -107,13 +107,13 @@ class DriftTests(unittest.TestCase):
         self.assertTrue(mon.dll_mode())
         mon.solution = (np.array([0.,0.,0.,1.]), np.zeros(3))
         msg = Odometry()
-        msg.header.frame_id = 'drone_odom'
+        msg.header.frame_id = 'uav_odom'
         msg.header.stamp = rospy.Time(100)
         msg.pose.pose.orientation.w = 1.
         with patch.object(mon, 'valid_alignment', return_value=True):
-            msg.child_frame_id = 'uav_base'
+            msg.child_frame_id = 'uav_control'
             mon.on_pose(msg, 'uav')
-            msg.child_frame_id = 'drone_base'
+            msg.child_frame_id = 'uav_base'
             mon.on_pose(msg, 'fastlio')
         self.assertEqual(mon.source, 'uav')
         self.assertEqual(self.s.mode_topic, NAV_MODE)

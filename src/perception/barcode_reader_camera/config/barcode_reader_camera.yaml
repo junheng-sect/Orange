@@ -1,5 +1,5 @@
 # 相机读码参数（decode_image 和 ROS 节点共用，修改后重启节点生效）。
-# 结构与 Drone-Vision config.json 的 tag / detector / barcode_decoder 一致，默认值取自板端 publish/config.json。
+# 结构与 Uav-Vision config.json 的 tag / detector / barcode_decoder 一致，默认值取自板端 publish/config.json。
 
 # 标签版式（tag 边长、标签纸宽高、tag 位置/偏移、formats、expected_codes）不在这里，
 # 见 config/layouts/<名字>.yaml，启动时用 layout:=<名字> 选择；节点没给版式时用代码默认值。

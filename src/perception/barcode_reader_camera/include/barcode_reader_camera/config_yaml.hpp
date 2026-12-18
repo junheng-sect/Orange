@@ -1,5 +1,5 @@
 #pragma once
-// YAML loading shared by decode_image and the ROS node. Keys mirror the Drone-Vision
+// YAML loading shared by decode_image and the ROS node. Keys mirror the Uav-Vision
 // config.json sections `tag`, `detector` and `barcode_decoder`.
 #include <string>
 
@@ -16,7 +16,7 @@ struct TagConfig {
   double quad_decimate = 1.5;
   int nthreads = 4;
   bool refine_edges = true;
-  int max_dimension = 1280;  // Drone-Vision tag_long
+  int max_dimension = 1280;  // Uav-Vision tag_long
 };
 
 // Throws std::runtime_error with the offending key on invalid values.

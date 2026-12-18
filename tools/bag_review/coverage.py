@@ -75,10 +75,10 @@ def preview(entry, solo=False):
         for key in ('flight', 'goal'):
             if sum(name.startswith(key+'_') and name.endswith('.json') for name in files) == 1:
                 pending.add('@'+key)
-        car = doc.get('car_pairing') or {}
-        if car.get('method') and any(f.startswith('car_') and f.endswith('_meta.json') for f in files):
-            if any(f.startswith('car_') and f.endswith('.bag') for f in files):
-                pending.add('@car')
+        ugv = doc.get('ugv_pairing') or {}
+        if ugv.get('method') and any(f.startswith('ugv_') and f.endswith('_meta.json') for f in files):
+            if any(f.startswith('ugv_') and f.endswith('.bag') for f in files):
+                pending.add('@ugv')
         if doc.get('status') == 'paired' and '/mavros/timesync_status' in available:
             name = (doc.get('pairing') or {}).get('ulog') or doc.get('ulog')
             if (name in files if name else sum(f.endswith('.ulg') for f in files) == 1):

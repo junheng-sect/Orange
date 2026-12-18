@@ -16,8 +16,8 @@ from scan_records import run_detail, run_ids
 
 class Simulator:
     def __init__(self):
-        self.car_state = 'IDLE'
-        self.car_pose = [1., 1., 0.]
+        self.ugv_state = 'IDLE'
+        self.ugv_pose = [1., 1., 0.]
         self.landed = self.still = self.closed = self.written = True
         self.mode, self.duty = 'LOW', 0
         self.starts, self.releases, self.executions = [], [], []
@@ -80,7 +80,7 @@ class SessionTests(unittest.TestCase):
         paths.start()
         self.addCleanup(paths.stop)
         self.sim = Simulator()
-        self.app = cs.Session(self.sim, 'car', 'f'*32)
+        self.app = cs.Session(self.sim, 'ugv', 'f'*32)
         self.app.tick()
 
     def body(self, task):
@@ -132,7 +132,7 @@ class SessionTests(unittest.TestCase):
             self.assertTrue(doc['phases'])
             self.assertTrue(all({'phase', 'wall', 'message'} <= p.keys() for p in doc['phases']))
 
-    def test_cancel_unknown_ground_car_and_winch(self):
+    def test_cancel_unknown_ground_ugv_and_winch(self):
         body = self.dispatch('uav_test6')
         self.sim.landed = self.sim.still = self.sim.written = False
         self.app.command('cancel',{k:body[k] for k in ('session','protocol','id')})
@@ -147,7 +147,7 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.app.recent[0]['state'],'cancelled')
 
     def test_both_manual_sessions(self):
-        for profile in ('fixed','car'):
+        for profile in ('fixed','ugv'):
             self.app = cs.Session(self.sim, profile, uuid.uuid4().hex)
             body = self.dispatch('uav_manual_'+profile)
             self.assertIsNone(self.app.child)

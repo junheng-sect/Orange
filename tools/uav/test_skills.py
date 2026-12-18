@@ -15,8 +15,8 @@ import yaml
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE/'missions')]
 import mission_test7 as mission
-from skills import (MissionContext, RoofBinding, follow_leg, home_car, land_on_roof, mission_guard,
-                    prewind, return_to_roof, scan_station, takeoff_from_car)
+from skills import (MissionContext, RoofBinding, follow_leg, home_ugv, land_on_roof, mission_guard,
+                    prewind, return_to_roof, scan_station, takeoff_from_ugv)
 from tether_inspection import inspect_stations
 from math_util import rz
 
@@ -24,12 +24,12 @@ from math_util import rz
 class SkillsTest(unittest.TestCase):
     def setUp(self):
         self.log = Mock()
-        self.uav, self.car, self.winch, self.scan = u, car, w, s = MagicMock(), Mock(), Mock(), Mock()
-        self.ctx = MissionContext(u, car, w, s, feedback=self.log.feedback)
-        for name, item in (('uav', u), ('car', car), ('winch', w), ('scanner', s)):
+        self.uav, self.ugv, self.winch, self.scan = u, ugv, w, s = MagicMock(), Mock(), Mock(), Mock()
+        self.ctx = MissionContext(u, ugv, w, s, feedback=self.log.feedback)
+        for name, item in (('uav', u), ('ugv', ugv), ('winch', w), ('scanner', s)):
             self.log.attach_mock(item, name)
-        car._closed, car.state, car.loc_score = False, 'ARRIVED', .9
-        car.wait_arrived.return_value = True
+        ugv._closed, ugv.state, ugv.loc_score = False, 'ARRIVED', .9
+        ugv.wait_arrived.return_value = True
         u.fcu.connected, u.fcu.armed, u.ext.landed_state = True, False, 1
         self.roof = RoofBinding((.1, .02, .3), 10.)
         u.measure_roof_offset.return_value = self.roof.offset, self.roof.yaw_offset_deg
@@ -48,37 +48,37 @@ class SkillsTest(unittest.TestCase):
                 yield NS(lease_id=lease)
             finally:
                 self.log.hover(lease)
-        u.follow_car.side_effect = follow
+        u.follow_ugv.side_effect = follow
 
     def test_test7_order_once_per_dispatch(self):
-        def recording(car, **kwargs):
+        def recording(ugv, **kwargs):
             self.log.recording()
         with patch.object(mission, 'wait_recording', recording):
             for _ in range(2):
                 self.log.reset_mock()
                 mission.run_test7(self.ctx, self.plan)
                 events = [c[0] for c in self.log.mock_calls]
-                expected = ['uav.wait_ready', 'winch.prewind', 'winch.mode', 'recording', 'car.send_goal',
-                            'car.wait_arrived', 'uav.wait_ready', 'uav.wait_follow_ready', 'uav.measure_roof_offset',
-                            'car.check_ready', 'uav.wait_arm', 'uav.takeoff', 'uav.hover', 'winch.mode',
-                            'scanner.scan_here', 'scanner.scan_here', 'uav.follow_car', 'active', 'car.send_path',
-                            'car.wait_arrived', 'hover', 'scanner.scan_here', 'scanner.scan_here',
+                expected = ['uav.wait_ready', 'winch.prewind', 'winch.mode', 'recording', 'ugv.send_goal',
+                            'ugv.wait_arrived', 'uav.wait_ready', 'uav.wait_follow_ready', 'uav.measure_roof_offset',
+                            'ugv.check_ready', 'uav.wait_arm', 'uav.takeoff', 'uav.hover', 'winch.mode',
+                            'scanner.scan_here', 'scanner.scan_here', 'uav.follow_ugv', 'active', 'ugv.send_path',
+                            'ugv.wait_arrived', 'hover', 'scanner.scan_here', 'scanner.scan_here',
                             'uav.return_to_roof', 'uav.land', 'winch.mode']
                 pos = -1
                 for name in expected:
                     pos = events.index(name, pos+1)
                 self.winch.prewind.assert_called_once()
                 self.assertEqual(self.winch.mode.call_args_list, [call('OFF'),call('AUTO'),call('OFF')])
-                self.car.send_goal.assert_called_once_with(*self.plan.home_pose)
-                self.car.send_path.assert_called_once_with(self.plan.car_legs[0])
+                self.ugv.send_goal.assert_called_once_with(*self.plan.home_pose)
+                self.ugv.send_path.assert_called_once_with(self.plan.ugv_legs[0])
                 self.uav.wait_arm.assert_called_once_with(prompt='请保持 CH6 高位录包，在 POSCTL 人工解锁')
                 self.uav.takeoff.assert_called_once_with(.7)
                 self.uav.hover.assert_called_once_with(3.)
-                self.uav.follow_car.assert_called_once_with((.1,.02), 1.35, height_frame='drone_map',
-                    yaw_mode='map_fixed', yaw_frame='drone_map', yaw_deg=-89.5)
+                self.uav.follow_ugv.assert_called_once_with((.1,.02), 1.35, height_frame='uav_map',
+                    yaw_mode='map_fixed', yaw_frame='uav_map', yaw_deg=-89.5)
                 self.assertEqual(self.uav.goto.call_args_list[2], call(1.,2.,1.5,-89.5,frame='map'))
                 self.uav.return_to_roof.assert_called_once_with((.1,.02,.3),10.,1.35,
-                    height_frame='drone_map',precision=True)
+                    height_frame='uav_map',precision=True)
                 self.uav.land.assert_called_once_with(.1,precision=True)
                 finish = [item.args[2] for item in self.scan.scan_here.call_args_list]
                 np.testing.assert_allclose(finish[1], [-.8,-1.9,1.35])
@@ -92,7 +92,7 @@ class SkillsTest(unittest.TestCase):
                 self.winch.prewind.side_effect = KeyboardInterrupt
                 with self.assertRaises((KeyboardInterrupt, RuntimeError)):
                     mission.run_test7(self.ctx, self.plan)
-                self.car.send_goal.assert_not_called()
+                self.ugv.send_goal.assert_not_called()
                 self.uav.takeoff.assert_not_called()
                 recording.assert_not_called()
                 self.winch.mode.assert_called_with('OFF')
@@ -129,7 +129,7 @@ class SkillsTest(unittest.TestCase):
         manual = [v for k,v,_ in events[:i-2] if k=='duty']
         self.assertEqual(set(manual),{cfg['duty']})
         self.assertGreaterEqual(events[i-2][2]-events[2][2],cfg['duration_s'])
-        self.car.send_goal.assert_not_called()
+        self.ugv.send_goal.assert_not_called()
 
     def test_prewind_early_arm_after_zero(self):
         self.winch.prewind.side_effect = lambda **kw: setattr(self.uav.fcu, 'armed', True)
@@ -141,17 +141,17 @@ class SkillsTest(unittest.TestCase):
         with mission_guard(self.ctx):
             pass
         self.assertEqual(self.log.mock_calls, [])
-        self.car.stop.side_effect = RuntimeError('断开')
+        self.ugv.stop.side_effect = RuntimeError('断开')
         with self.assertRaisesRegex(InterruptedError, '原始取消'), mission_guard(self.ctx):
             raise InterruptedError('原始取消')
-        self.car.stop.assert_called_once()
+        self.ugv.stop.assert_called_once()
         self.uav.stop.assert_called_once()
         self.winch.mode.assert_called_once_with('OFF')
 
     def test_cancellation_callback_each_action(self):
         self.ctx.cancelled = lambda: True
-        for fn, args, kw in [(prewind, (), {}), (home_car, (self.plan.home_pose,), {}),
-                (takeoff_from_car, (.7,), {}), (follow_leg, (self.roof, [1]), dict(height=1.)),
+        for fn, args, kw in [(prewind, (), {}), (home_ugv, (self.plan.home_pose,), {}),
+                (takeoff_from_ugv, (.7,), {}), (follow_leg, (self.roof, [1]), dict(height=1.)),
                 (scan_station, (self.plan.stations[0],), {}), (return_to_roof, (self.roof,1.), {}),
                 (land_on_roof, (self.roof,1.), {})]:
             with self.subTest(fn=fn), self.assertRaises(InterruptedError):
@@ -159,33 +159,33 @@ class SkillsTest(unittest.TestCase):
         self.assertEqual(self.log.mock_calls, [])
 
     def test_home_and_lost_feedback(self):
-        self.assertEqual(home_car(self.ctx, self.plan.home_pose), .9)
-        self.car._closed = True
-        self.car.wait_arrived.return_value = False
+        self.assertEqual(home_ugv(self.ctx, self.plan.home_pose), .9)
+        self.ugv._closed = True
+        self.ugv.wait_arrived.return_value = False
         with self.assertRaises(RuntimeError):
-            home_car(self.ctx, self.plan.home_pose)
+            home_ugv(self.ctx, self.plan.home_pose)
         self.uav.wait_follow_ready.side_effect = TimeoutError()
         with self.assertRaises(TimeoutError):
-            takeoff_from_car(self.ctx, .7)
+            takeoff_from_ugv(self.ctx, .7)
         self.uav.wait_arm.assert_not_called()
 
     def test_no_departure_without_receipt(self):
-        self.uav.follow_car.side_effect = TimeoutError
+        self.uav.follow_ugv.side_effect = TimeoutError
         with self.assertRaises(TimeoutError):
             follow_leg(self.ctx, self.roof, [1], height=1.)
-        self.car.send_path.assert_not_called()
+        self.ugv.send_path.assert_not_called()
 
     def test_abort_after_moving_and_disconnect(self):
         for closed in (True, False):
-            self.car.state = 'MOVING'
+            self.ugv.state = 'MOVING'
             def wait(_):
-                self.car.state = 'IDLE'
-                self.car._closed = closed
+                self.ugv.state = 'IDLE'
+                self.ugv._closed = closed
                 return False
-            self.car.wait_arrived.side_effect = wait
+            self.ugv.wait_arrived.side_effect = wait
             with self.assertRaises(RuntimeError), mission_guard(self.ctx):
                 follow_leg(self.ctx, self.roof, [1], height=1.)
-            self.car.stop.assert_called()
+            self.ugv.stop.assert_called()
             self.uav.stop.assert_called()
             self.winch.mode.assert_called_with('OFF')
 
@@ -193,15 +193,15 @@ class SkillsTest(unittest.TestCase):
         self.ctx.scanner = None
         with mission_guard(self.ctx):
             prewind(self.ctx)
-            home_car(self.ctx, self.plan.home_pose)
-            roof = takeoff_from_car(self.ctx, .7)
+            home_ugv(self.ctx, self.plan.home_pose)
+            roof = takeoff_from_ugv(self.ctx, .7)
             for a,b in [(1,2),(2,3),(3,1)]:
                 follow_leg(self.ctx, roof, [a,b], height=1.35, pause_s=0.)
             land_on_roof(self.ctx, roof, 1.35)
         self.assertEqual(self.sessions, ['1','2','3'])
         self.assertEqual(self.log.hover.call_count, 3)
-        self.assertEqual(self.car.send_path.call_count, 3)
-        self.assertEqual(self.uav.follow_car.call_args.kwargs['yaw_deg'], 10.)
+        self.assertEqual(self.ugv.send_path.call_count, 3)
+        self.assertEqual(self.uav.follow_ugv.call_args.kwargs['yaw_deg'], 10.)
         self.scan.scan_here.assert_not_called()
         self.uav.land.assert_called_once_with(.1,precision=True)
 
@@ -215,12 +215,12 @@ class SkillsTest(unittest.TestCase):
                             points=[[i,0.,0.] for i in range(count)])
                 track.write_text(json.dumps(data))
                 plan = mission.load_plan(route, track, transfer_pause_s=0.)
-                self.assertEqual(len(plan.car_legs), count-1)
+                self.assertEqual(len(plan.ugv_legs), count-1)
                 inspect_stations(self.ctx, plan, self.roof)
-                self.assertEqual(self.car.send_path.call_count, count-1)
+                self.assertEqual(self.ugv.send_path.call_count, count-1)
                 if count > 1:
-                    self.assertEqual(plan.car_legs[0][-1],plan.car_legs[1][0])
-            for bad in (dict(breaks=[0,2]),dict(breaks=[0,0,2]),dict(drone_map_sha256='mismatch')):
+                    self.assertEqual(plan.ugv_legs[0][-1],plan.ugv_legs[1][0])
+            for bad in (dict(breaks=[0,2]),dict(breaks=[0,0,2]),dict(uav_map_sha256='mismatch')):
                 track.write_text(json.dumps(dict(data,**bad)))
                 with self.assertRaises(ValueError):
                     mission.load_plan(route, track)

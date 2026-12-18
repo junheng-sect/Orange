@@ -33,19 +33,19 @@ export function matrixToSe2(m) {
   };
 }
 export const poseMatrix = p => se2Matrix(p.x, p.y, p.z, p.yawDeg);
-export function carPoseToDroneMap(transform, car, height) {
+export function ugvPoseToUavMap(transform, ugv, height) {
   return matrixToSe2(mulMat4(poseMatrix(transform), poseMatrix({
-    ...car,
+    ...ugv,
     z: height
   })));
 }
 
-export function solveCoLocatedAlignment(drone, car, offset = [0, 0, .35], height = .2, relativeYawDeg = 0) {
+export function solveCoLocatedAlignment(uav, ugv, offset = [0, 0, .35], height = .2, relativeYawDeg = 0) {
   const reference = mulMat4(poseMatrix({
-    ...car,
+    ...ugv,
     z: height
   }), se2Matrix(...offset, relativeYawDeg));
-  return matrixToSe2(mulMat4(poseMatrix(drone), invertRigid(reference)));
+  return matrixToSe2(mulMat4(poseMatrix(uav), invertRigid(reference)));
 }
 
 function attachment(p, offset) {
@@ -61,15 +61,15 @@ function attachment(p, offset) {
   return [p.x + Math.cos(a) * x - Math.sin(a) * y, p.y + Math.sin(a) * x + Math.cos(a) * y, p.z + z];
 }
 
-export function computeRelativeTether(drone, car, droneOffset, carOffset) {
-  const attachPos = attachment(drone, droneOffset),
-    anchorPos = attachment(car, carOffset);
-  return relativeEndpoints(anchorPos, attachPos, car.yawDeg, drone.yawDeg);
+export function computeRelativeTether(uav, ugv, uavOffset, ugvOffset) {
+  const attachPos = attachment(uav, uavOffset),
+    anchorPos = attachment(ugv, ugvOffset);
+  return relativeEndpoints(anchorPos, attachPos, ugv.yawDeg, uav.yawDeg);
 }
 
-export function relativeEndpoints(anchorPos, attachPos, carYaw, droneYaw) {
+export function relativeEndpoints(anchorPos, attachPos, ugvYaw, uavYaw) {
   const [dx, dy, dz] = attachPos.map((v, i) => v - anchorPos[i]),
-    a = rad(carYaw);
+    a = rad(ugvYaw);
   return {
     attachPos,
     anchorPos,
@@ -78,9 +78,9 @@ export function relativeEndpoints(anchorPos, attachPos, carYaw, droneYaw) {
     dz,
     horizM: Math.hypot(dx, dy),
     dist3dM: Math.hypot(dx, dy, dz),
-    carForward: dx * Math.cos(a) + dy * Math.sin(a),
-    carLeft: -dx * Math.sin(a) + dy * Math.cos(a),
-    relYawDeg: wrap(droneYaw - carYaw)
+    ugvForward: dx * Math.cos(a) + dy * Math.sin(a),
+    ugvLeft: -dx * Math.sin(a) + dy * Math.cos(a),
+    relYawDeg: wrap(uavYaw - ugvYaw)
   };
 }
 export class RadialVelocityEstimator {
@@ -113,11 +113,11 @@ export class RadialVelocityEstimator {
   }
 }
 
-export function boardTetherGeometry(points, transform, carYaw, droneYaw) {
+export function boardTetherGeometry(points, transform, ugvYaw, uavYaw) {
   if (!transform || !Array.isArray(points) || points.length !== 2 ||
       !points.every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite))) return null;
   const inv = invertRigid(poseMatrix(transform));
   const [anchor, attach] = points.map(([x,y,z]) =>
     [0,4,8].map(i => inv[i]*x + inv[i+1]*y + inv[i+2]*z + inv[i+3]));
-  return relativeEndpoints(anchor, attach, carYaw, droneYaw);
+  return relativeEndpoints(anchor, attach, ugvYaw, uavYaw);
 }
