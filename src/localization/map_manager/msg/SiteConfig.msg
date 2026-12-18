@@ -1,0 +1,13 @@
+std_msgs/Header header
+string session_id
+string site_id
+string site_signature
+string thresholds_sha256
+bool has_ugv_map
+string ugv_map_id
+string ugv_floor_id
+string uav_map_id
+string uav_map_sha256
+float64 ugv_base_height
+geometry_msgs/Transform map_from_ugv_map
+geometry_msgs/Transform map_from_uav_map

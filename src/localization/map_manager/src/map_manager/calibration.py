@@ -14,6 +14,8 @@ import numpy as np
 import yaml
 
 from . import calib
+from .site import ROOT, load_site
+from .validator import extrinsic
 from ugv_bridge.telemetry import Bridge, location_ok
 
 
@@ -53,7 +55,9 @@ def solve_map_from_ugv_map(map_uav, uavs, ugvs, relative_xy=(0.0, 0.0), relative
 def write_frames(path, original, ugv_id, transform):
     path = Path(path)
     data = yaml.safe_load(original)
-    data.update(ugv_map_id=ugv_id, map_from_ugv_map=transform)
+    if not data.get('ugv') or str(data['ugv']['map_id']) != str(ugv_id):
+        raise ValueError('拒绝写入不同车图')
+    data['ugv']['map_from_ugv_map'] = extrinsic(transform)
     with tempfile.NamedTemporaryFile(dir=str(path.parent), mode='w', delete=False) as f:
         name = f.name
     try:
@@ -61,7 +65,6 @@ def write_frames(path, original, ugv_id, transform):
             yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
             f.flush()
             os.fsync(f.fileno())
-        calib.load(name)
         os.chmod(name, path.stat().st_mode)
         directory = os.open(str(path.parent), os.O_RDONLY | os.O_DIRECTORY)
         try:
@@ -87,7 +90,7 @@ def row(p, q):
     return p + [math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))]
 
 
-def collect(expected, url, duration, timeout):
+def collect(expected, url, duration, timeout, identity):
     import rospy
     from geometry_msgs.msg import PoseStamped
     from std_msgs.msg import String
@@ -112,7 +115,7 @@ def collect(expected, url, duration, timeout):
             or now - health.get('receipt', 0) > 2.5
         ):
             return '等待当前无人机地图的有效重定位'
-        if health.get('floor') is None or (ugv_id is not None and health['floor'] != ugv_id):
+        if health.get('map_pair') != identity or health.get('floor') is None or (ugv_id is not None and health['floor'] != ugv_id):
             return '车图未知或已切换'
         if not location_ok(health.get('loc'), health.get('android_loc')):
             return '等待小车定位正常'
@@ -167,6 +170,7 @@ def collect(expected, url, duration, timeout):
                         row(msg['pose']['position'], msg['pose']['orientation']),
                     )
                 elif topic == '/current_floormap':
+                    health['map_pair'] = str(msg['mapId']), str(msg['floorId'])
                     health['floor'] = int(msg['mapId'])
                     if health['floor'] <= 0:
                         health['floor'] = None
@@ -221,7 +225,7 @@ def main():
     import rospy
 
     parser = argparse.ArgumentParser(description='车机静止同位标定，默认只预览')
-    parser.add_argument('--frames', type=Path, required=True)
+    parser.add_argument('--site')
     parser.add_argument('--ugv', default=os.environ.get('UGV_HOST', 'spirit.local') + ':9090')
     parser.add_argument('--duration', type=float, default=1.0)
     parser.add_argument('--timeout', type=float, default=30.0)
@@ -236,13 +240,18 @@ def main():
     ):
         parser.error('需要 0 < duration < timeout')
     rospy.init_node('calibrate_ugv_map', anonymous=True)
+    cfg = load_site(args.site, validate_routes=False)
+    if not cfg.ugv:
+        parser.error('需要配置 UGV 图号和楼层')
+    args.frames = ROOT / 'config/sites' / (cfg.site_id+'.yaml')
     original = args.frames.read_bytes()
-    site = calib.load(args.frames)
-    ugv_id, samples = collect(site['uav_map'], 'ws://' + args.ugv, args.duration, args.timeout)
+    site = dict(uav_map=cfg.uav['map_id'], map_uav=calib.se2(**cfg.uav['map_from_uav_map']))
+    ugv_id, samples = collect(site['uav_map'], 'ws://' + args.ugv, args.duration, args.timeout,
+                              (cfg.ugv['map_id'], cfg.ugv['floor_id']))
     value, quality = solve_map_from_ugv_map(
         site['map_uav'], samples['uav'], samples['ugv'], args.relative_xy, args.relative_yaw_deg
     )
-    old = yaml.safe_load(original)['map_from_ugv_map']
+    old = cfg.ugv['map_from_ugv_map']
     delta = {k: value[k] - old[k] for k in value} if old else None
     if delta:
         delta['yaw_deg'] = (delta['yaw_deg'] + 180) % 360 - 180
@@ -262,4 +271,4 @@ def main():
     )
     if args.write:
         write_frames(args.frames, original, ugv_id, value)
-        print('已保存。下一次启动车桥时加载。')
+        print('已保存。需重新校验车轨标定指纹后在地面重启底座。')

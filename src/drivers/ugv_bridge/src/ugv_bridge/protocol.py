@@ -134,7 +134,13 @@ class Protocol:
                 return
             if topic in STREAMS:
                 self.publish(topic, msg)  # 转换校验失败的帧不计入新鲜度
+            old = self.latest.get(topic, (None, {}))[1]
             self.latest[topic] = self.clock(), msg
+            keys = {'/current_floormap': ('mapId','floorId'), '/location_status': ('data',),
+                    '/androidmsg_locationstatus': ('data',)}.get(topic, ())
+            notify = any(old.get(k) != msg.get(k) for k in keys)
+        if notify:
+            self.changed()  # 快照会取协议锁，发布必须在锁外
 
     def command(self, topic, msg, stamp_ns=0):
         if topic not in COMMANDS:

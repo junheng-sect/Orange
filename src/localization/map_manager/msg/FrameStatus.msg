@@ -1,0 +1,14 @@
+std_msgs/Header header
+string session_id
+string site_id
+string site_signature
+string thresholds_sha256
+bool configured
+uint32 connection_gen
+bool ugv_pose_valid
+bool ugv_twist_valid
+bool uav_pose_valid
+time ugv_pose_stamp
+time ugv_twist_stamp
+time uav_pose_stamp
+string why

@@ -17,8 +17,9 @@ from urllib.parse import urlsplit
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "src/drivers/ugv_bridge/src"))
-from ugv_bridge import calib
+sys.path.insert(0, str(ROOT / "src/localization/map_manager/src"))
+from map_manager import calib
+from map_manager.site import load_site
 
 DEFAULTS = dict(ugvBaseHeight=.20, ugvAnchorOffset=[0, 0, .08], uavAttachOffset=[0, 0, 0],
                 uavInUgvOffset=[0, 0, .35], relativeYawDeg=0)
@@ -84,14 +85,14 @@ def pair_key(uav, ugv):
 
 def load_site_calibrations(repo_root):
     sites = {}
-    for path in sorted((Path(repo_root) / "src/localization/ugv_bridge/config").glob("map_frame*.yaml")):
-        site = calib.load(path)
-        if site["map_ugv"] is None:
+    for path in sorted((Path(repo_root) / "config/sites").glob("*.yaml")):
+        site = load_site(path.stem, Path(repo_root), validate_routes=False)
+        if not site.ugv:
             continue
-        m = np.linalg.inv(site["map_uav"]) @ site["map_ugv"]
-        sites[pair_key(site["uav_map"], site["ugv_map_id"])] = dict(
+        m = np.linalg.inv(calib.se2(**site.uav['map_from_uav_map'])) @ calib.se2(**site.ugv['map_from_ugv_map'])
+        sites[pair_key(site.uav["map_id"], site.ugv["map_id"])] = dict(
             uavFromUgv=dict(zip(FIELDS, [*m[:3, 3], math.degrees(calib.yaw(m))])),
-            ugvBaseHeight=site["height"], source="site")
+            ugvBaseHeight=site.ugv["ugv_base_height"], source="site")
     return sites
 
 

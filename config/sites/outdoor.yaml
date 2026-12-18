@@ -1,0 +1,12 @@
+site_id: outdoor
+title: 室外无人机定位
+mode: uav_only
+uav:
+  map_id: 20261105_114605_outdoor
+  map_sha256: d21384ad3b4ff40cf3d7b79443e89a68fcc74ff2e8f84c9b9b36f9ef2666b11e
+  prior_grid: prior_grid.bin
+  reloc_config: src/localization/uav_relocalization/config/outdoor.yaml
+  map_from_uav_map: {x: 0.0, y: 0.0, z: 0.151, yaw_deg: 0.0}
+ugv: null
+routes: {}
+uav_overrides: {}

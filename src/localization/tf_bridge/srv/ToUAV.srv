@@ -1,0 +1,5 @@
+geometry_msgs/PoseStamped[] poses
+---
+bool ok
+string reason
+geometry_msgs/PoseStamped[] poses

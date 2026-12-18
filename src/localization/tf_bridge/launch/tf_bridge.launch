@@ -1,0 +1,6 @@
+<launch>
+  <arg name="session"/>
+  <node pkg="tf_bridge" type="tf_bridge_node" name="tf_bridge" output="screen">
+    <param name="session" type="str" value="$(arg session)"/>
+  </node>
+</launch>

@@ -1,11 +1,12 @@
-"""TF frame names. Bags and nodes from before the 10-21 rename publish the same two gravity-bridge edges as
-world->camera_init and body->base_link; init_edge() maps them to the current names."""
-ODOM,BASE='uav_odom','uav_base'  # FAST-LIO's gravity-aligned odometry origin; uav body, origin = lidar IMU
-ODOM_EDGE,MOUNT_EDGE=(ODOM,'camera_init'),('body',BASE)
-LEGACY={('world','camera_init'):ODOM_EDGE,('body','base_link'):MOUNT_EDGE}
+"""在线只接受当前帧名，旧包名称只在 BagSession 解码。"""
+ODOM, BASE = 'uav_odom', 'uav_base'
+ODOM_EDGE, MOUNT_EDGE = (ODOM, 'camera_init'), ('body', BASE)
+LEGACY = {('world','camera_init'):ODOM_EDGE, ('body','base_link'):MOUNT_EDGE,
+          ('drone_odom','camera_init'):ODOM_EDGE, ('body','drone_base'):MOUNT_EDGE}
 
 
-def init_edge(parent,child):
-    """Gravity-bridge static edge (parent, child) under the current names, or None for any other edge."""
-    key=parent.strip('/'),child.strip('/');key=LEGACY.get(key,key)
-    return key if key in (ODOM_EDGE,MOUNT_EDGE) else None
+def init_edge(parent, child, *, offline=False):
+    key = parent.strip('/'), child.strip('/')
+    if offline:
+        key = LEGACY.get(key, key)
+    return key if key in (ODOM_EDGE, MOUNT_EDGE) else None

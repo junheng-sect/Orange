@@ -1,0 +1,19 @@
+site_id: indoor_fly
+title: 室内测试场地
+mode: ugv_and_uav
+uav:
+  map_id: 20261114_101654_indoor_fly_raw_000001
+  map_sha256: 6935f02bebc51734a2ffd9c47a9b114932528bfd911df162160b6baf8b914c52
+  prior_grid: prior_grid.bin
+  reloc_config: src/localization/uav_relocalization/config/indoor.yaml
+  map_from_uav_map: {x: 0.0, y: 0.0, z: 0.156832916873914, yaw_deg: 0.0}
+ugv:
+  map_id: "1792549441088"
+  floor_id: "1780824994131"
+  ugv_base_height: 0.2
+  map_from_ugv_map: {x: -0.6809399816960429, y: -0.9078904515674759, z: 0.0, yaw_deg: 1.254076043862467}
+routes:
+  scan: config/routes/indoor_fly/scan.yaml
+  test7_track: config/routes/indoor_fly/test7.json
+  ugv_grid: config/routes/indoor_fly/ugv_grid.json
+uav_overrides: {}

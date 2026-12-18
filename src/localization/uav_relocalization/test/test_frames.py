@@ -8,8 +8,8 @@ OLD=[('world','camera_init'),('body','base_link')]  # bags recorded before the 1
 
 class InitEdgeTests(unittest.TestCase):
     def test_new_and_old_names(self):
-        self.assertEqual(init_edge('uav_odom','camera_init'),ODOM_EDGE);self.assertEqual(init_edge('/world','camera_init'),ODOM_EDGE)
-        self.assertEqual(init_edge('body','uav_base'),MOUNT_EDGE);self.assertEqual(init_edge('body','/base_link'),MOUNT_EDGE)
+        self.assertEqual(init_edge('uav_odom','camera_init'),ODOM_EDGE);self.assertEqual(init_edge('/world','camera_init',offline=True),ODOM_EDGE)
+        self.assertEqual(init_edge('body','uav_base'),MOUNT_EDGE);self.assertEqual(init_edge('body','/base_link',offline=True),MOUNT_EDGE)
     def test_other_edges(self):
         for a,b in [('map','odom'),('world','body'),('base_footprint','base_link'),('camera_init','body'),('uav_base','uav_base_frd')]:
             self.assertIsNone(init_edge(a,b))

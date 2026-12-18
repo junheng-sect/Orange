@@ -22,7 +22,7 @@ class BagSession:
                 for tr in m.transforms:
                     a,b=tr.header.frame_id.strip('/'),tr.child_frame_id.strip('/');q,p=tr.transform.rotation,tr.transform.translation
                     val=(np.array([q.x,q.y,q.z,q.w]),np.array([p.x,p.y,p.z]))
-                    key=init_edge(a,b) or (a,b)  # bags from before 10-21 use world / base_link
+                    key=init_edge(a,b,offline=True) or (a,b)  # bags from before 10-21 use world / base_link
                     if key in transforms and any(not np.allclose(x,y,atol=1e-10,rtol=0) for x,y in zip(val,transforms[key])):raise ValueError('bag initialization TF changes')
                     transforms[key]=val
         if len(od)<2 or ODOM_EDGE not in transforms or MOUNT_EDGE not in transforms:raise ValueError('bag needs Odometry, uav_odom->camera_init and body->uav_base (or the old world / base_link)')

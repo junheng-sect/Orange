@@ -43,7 +43,7 @@ def read_bag(path):
             if topic == '/tf_static':
                 for tr in m.transforms:
                     # 10-21 起叫 uav_odom，之前的包叫 world
-                    if tr.header.frame_id.strip('/') in ('uav_odom', 'world') and tr.child_frame_id.strip('/') == 'camera_init':
+                    if tr.header.frame_id.strip('/') in ('uav_odom', 'drone_odom', 'world') and tr.child_frame_id.strip('/') == 'camera_init':
                         q, t = tr.transform.rotation, tr.transform.translation
                         tf = ((q.x, q.y, q.z, q.w), (t.x, t.y, t.z))
             elif topic == '/fastlio/gravity_init':

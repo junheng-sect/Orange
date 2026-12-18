@@ -1,0 +1,6 @@
+<launch>
+  <arg name="site" default="$(optenv ORANGE_SITE indoor_fly)"/>
+  <arg name="session"/>
+  <node name="map_manager" pkg="map_manager" type="map_manager_node" output="screen"
+        args="--site $(arg site) --session $(arg session)"/>
+</launch>
