@@ -112,6 +112,17 @@ class ReplayBagTests(unittest.TestCase):
         self.assertEqual(result["channels"]["/winch/duty"][0][1],-1)
         self.assertIsNone(result["channels"]["/winch/distance"][0][1])
 
+    def test_relative_follow_and_alignment_goals(self):
+        self.tf()
+        self.tf(.01, (2.,1.,.5), static=False)
+        for topic, t, frame in [(replay.POSE,.1,'drone_map'), (replay.GOAL,.11,'drone_map'),
+                                (replay.FOLLOW_POSE,.2,'map'), (replay.ALIGN_GOAL,.3,'drone_odom')]:
+            self.emit(t, topic, self.cls["geometry_msgs/msg/PoseStamped"](
+                self.header(t, frame), self.pose((1.,0.,1.))))
+        data = self.parse()
+        np.testing.assert_allclose(data["goals"], [[1.,0.,1.], [2.,2.,1.5]])
+        np.testing.assert_allclose(data["target"][0][1:4], [-1.,4.,.8])
+
     def test_projection_targets_and_real_events(self):
         self.solution()
         self.tf()

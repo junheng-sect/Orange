@@ -106,6 +106,26 @@ class Loopback(unittest.TestCase):
         self.assertAlmostEqual(view['winch']['distanceM'],1.)
         self.assertTrue(view['uav']['ready'])
         self.assertEqual(view['ugvState'],'IDLE')
+        # 新随动优先，停更后旧协议仍可显示。两种固定目标按消息时间而非到达次序显示。
+        src['/uav/follow_pose'] = pose('map', 1.6)
+        pubs['/uav/follow_pose'] = rospy.Publisher('/uav/follow_pose',PoseStamped,queue_size=1)
+        until(lambda v: (v.get('target') or {}).get('xyz') == [0.,0.,1.6])
+        del src['/uav/follow_pose']
+        until(lambda v: (v.get('target') or {}).get('xyz') == [0.,0.,1.4])
+        src['/uav/state'] = String('MOVING')
+        until(lambda v: not v.get('target') and v['uav']['state'] == 'MOVING')
+        for key, z in [('/uav/goal',.8),('/uav/align_goal',1.35)]:
+            src[key] = pose('drone_odom', z)
+            pubs[key] = rospy.Publisher(key,PoseStamped,queue_size=1)
+            until(lambda v: (v.get('target') or {}).get('xyz') == [0.,0.,z])
+            del src[key]
+        stale = pose('drone_map', .1)
+        stale.header.stamp = rospy.Time.now()-rospy.Duration(1.)
+        pubs['/uav/goal'].publish(stale)
+        src['/uav/state'] = String('HOVER')
+        until(lambda v: v['uav']['state'] == 'HOVER' and (v.get('target') or {}).get('xyz') == [0.,0.,1.35])
+        src['/uav/state'] = String('LANDING')
+        until(lambda v: not v.get('target') and v['uav']['state'] == 'LANDING')
         mode.publish('OFF')
         until(lambda v: v['winch'] and v['winch']['mode']=='OFF' and v['winch']['lastSentDuty']==0)
         hold.publish(120)

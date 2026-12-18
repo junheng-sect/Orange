@@ -80,6 +80,11 @@ topics:
   /uav/takeoff: {type: std_msgs/Float32}
   /uav/goal: {type: geometry_msgs/PoseStamped}
   /uav/follow_target: {type: geometry_msgs/PoseStamped}
+  /uav/follow: {type: uav_msgs/FollowCommand, record: false}
+  /uav/follow_status: {type: uav_msgs/FollowStatus, record: false}
+  /uav/follow_pose: {type: geometry_msgs/PoseStamped, record: false}
+  /uav/align_goal: {type: geometry_msgs/PoseStamped, record: false}
+  /uav/align_land: {type: std_msgs/Float32, record: false}
   /uav/land: {type: std_msgs/Float32}
   /uav/stop: {type: std_msgs/Empty}
   /uav/setpoint_preview: {type: mavros_msgs/PositionTarget}

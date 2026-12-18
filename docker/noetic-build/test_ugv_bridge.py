@@ -36,6 +36,7 @@ from ugv_bridge.msg import UGVStatus
 from ugv_bridge.srv import SetMap, ManageNode
 from ugv_bridge.ros_client import UGVRosClient
 from test7_recording import wait_recording
+from uav_follow_fixture import Preview
 
 track = json.loads(Path('config/tether_test7.json').read_text())
 pnc = yaml.safe_load(Path('tools/ugv/pnc.yaml').read_text())
@@ -117,6 +118,7 @@ def exercise():
         loop.run_forever()
     threading.Thread(target=serve, daemon=True).start()
     start('python3', 'tools/uav/car_bridge_simple.py')
+    start('python3', 'tools/uav/node.py', '--relative-follow')
     start('bash', 'scripts/rc_record/start_rc_record.sh', '__name:=rc_bag_recorder')
     channels = [1500]*8
     signals = [('/mavros/state', State(connected=True)), ('/mavros/extended_state', ExtendedState(landed_state=1)),
@@ -126,10 +128,12 @@ def exercise():
                 ('/mavros/local_position/velocity_local', TwistStamped()), ('/fastlio/odom_world', Odometry()),
                 ('/fastlio/degeneracy', DegeneracyStatus()), ('/Odometry', Odometry()),
                 ('/fastlio/velocity', Vector3Stamped())]
+    preview = Preview(signals)
     imu = rospy.Publisher('/livox/imu', Imu, queue_size=10)
     imu_timer = rospy.Timer(rospy.Duration(.005), lambda _: imu.publish(Imu()))
     pubs = [(rospy.Publisher(k, type(m), queue_size=1), m) for k, m in signals]
     def emit(event):
+        preview.emit()
         for pub, msg in pubs:
             pub.publish(msg)
     timer = rospy.Timer(rospy.Duration(.05), emit)
@@ -147,8 +151,7 @@ def exercise():
         assert channels[5] == 1900 and not commands
         car.send_goal(*track['points'][0])
         assert car.wait_arrived(4)
-        car.send_path(track['points'])
-        assert car.wait_arrived(4)
+        preview.exercise(start, wait, car, track['points'])
         car.stop()
         wait(lambda: len(commands) == 3)
         assert [m['topic'] for m in commands] == ['/ugv/goal', '/ugv/path', '/ugv/stop']
@@ -171,6 +174,19 @@ def exercise():
             assert counts['/ugv/'+name] > 0, counts
         assert counts['/ugv/goal'] == counts['/ugv/path'] == counts['/ugv/stop'] == 1
         assert counts['/car/pose'] and counts['/car/odom']
+        for key in ('follow', 'follow_status', 'follow_pose', 'align_goal', 'align_land'):
+            assert counts['/uav/'+key] > 0, counts
+        assert counts.get('/uav/follow_target', 0) == 0
+        assert counts.get('/mavros/setpoint_raw/local', 0) == 0
+        commands_by_lease = {}
+        for _, m, _ in log.read_messages(topics=['/uav/follow']):
+            assert m.header.frame_id == 'car_base'
+            commands_by_lease.setdefault(m.lease_id, []).append(m.header.stamp.to_sec())
+        assert len(commands_by_lease) == 3
+        stamps = max(commands_by_lease.values(), key=len)
+        hz = (len(stamps)-1)/(stamps[-1]-stamps[0])
+        assert 8 < hz < 12, hz
+        print('随动保活实测 %.2f Hz' % hz)
         events = [row for row in log.read_messages(topics=['/ugv/goal','/ugv/path','/ugv/stop'])]
         assert [row.topic for row in events] == ['/ugv/goal','/ugv/path','/ugv/stop']
         assert events[0].message.header.frame_id == 'car_map'
@@ -183,6 +199,7 @@ with tempfile.TemporaryDirectory() as folder:
                       RC_RECORD_CONFIG=str(Path('tools/uav/rc_record_simple.yaml').resolve()))
     def start(*args):
         children.append(subprocess.Popen(args, start_new_session=True))
+        return children[-1]
     try:
         exercise()
     finally:

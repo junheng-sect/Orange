@@ -11,6 +11,8 @@ from statistics import median
 UAV = "/uav/odom"
 POSE = "/uav/pose"
 GOAL = "/uav/goal"
+ALIGN_GOAL = "/uav/align_goal"
+FOLLOW_POSE = "/uav/follow_pose"
 FOLLOW = "/uav/follow_target"
 CABLE = "/winch/endpoints"
 CHANNELS = {"/uav/state", "/winch/state", "/winch/duty", "/winch/distance"}
@@ -25,7 +27,7 @@ CAR_STATUS = "/car/status"
 ENDS = "/tether_winch_control/endpoints"
 EXTENDED = "/mavros/extended_state"
 STATE = "/mavros/state"
-TOPICS = CHANNELS | {UAV, POSE, GOAL, FOLLOW, CABLE, NAV, ODOM, RELOC_POSE, RESULT, STATUS, TARGET, CAR, CAR_STATUS, ENDS,
+TOPICS = CHANNELS | {UAV, POSE, GOAL, ALIGN_GOAL, FOLLOW, FOLLOW_POSE, CABLE, NAV, ODOM, RELOC_POSE, RESULT, STATUS, TARGET, CAR, CAR_STATUS, ENDS,
           EXTENDED, STATE, "/tf_static", "/tf"}
 NS = 1_000_000_000
 BAD_DATA = (ValueError, TypeError, AttributeError, IndexError, KeyError, OverflowError)
@@ -108,7 +110,7 @@ def _decode(topic, msg):
         if topic.endswith("state"):
             return str(msg.data)
         return msg.data if math.isfinite(msg.data) else None
-    if topic in (UAV, POSE, GOAL, FOLLOW, NAV, ODOM, CAR, RELOC_POSE):
+    if topic in (UAV, POSE, GOAL, ALIGN_GOAL, FOLLOW, FOLLOW_POSE, NAV, ODOM, CAR, RELOC_POSE):
         pose = msg.pose.pose if topic in (NAV, ODOM, UAV) else msg.pose
         return _frame(msg.header), (_point(pose.position), _quat(pose.orientation))
     if topic == TARGET:
@@ -404,10 +406,11 @@ def _coordinates(rows, consistent, warn):
         return (tf if valid else None), (epoch, revision)
 
     goals, target = [], []
+    follow = FOLLOW_POSE if rows.get(FOLLOW_POSE) else FOLLOW
     if drone:
         transforms = ({"drone_map": direct, "map": project_world, "drone_odom": odom_to_map}
                       if frame == "drone_map" else {"drone_odom": raw})
-        for t, value in rows.get(GOAL, []):
+        for t, value in sorted(rows.get(GOAL, [])+rows.get(ALIGN_GOAL, []), key=lambda row: row[0]):
             if not value or value[0] not in transforms:
                 warn("目标坐标系无法转换，已跳过对应航点")
                 continue
@@ -416,13 +419,13 @@ def _coordinates(rows, consistent, warn):
                 goals.append(list(tf.apply(value[1][0])))
             else:
                 warn("目标时刻缺少有效变换，已跳过对应航点")
-        if rows.get(FOLLOW):
+        if rows.get(follow):
             for origin, project in transforms.items():
-                target.extend(_track(rows, FOLLOW, origin, project))
+                target.extend(_track(rows, follow, origin, project))
             target.sort(key=lambda p: p[0])
             if not target:
                 warn("随动目标缺少有效变换")
-    if drone and not rows.get(FOLLOW):
+    if drone and not rows.get(follow):
         target = _track(rows, TARGET, "drone_odom", localized if frame == "drone_map" else raw)
     if not drone and not car:
         raise ValueError("未找到可回放的无人机或小车位姿，请检查话题和坐标系")

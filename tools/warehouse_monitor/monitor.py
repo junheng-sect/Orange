@@ -207,7 +207,7 @@ class Monitor(LiveTopics):
         self.epoch = uuid.uuid4().hex
         self.pose = self.cloud = None
         self.trail.clear()
-        for key in ('spline', '/uav/goal', '/uav/follow_target'):
+        for key in ('spline', '/uav/goal', '/uav/align_goal', '/uav/follow_target', '/uav/follow_pose'):
             self.live.pop(key, None)
         self.source = None
         self.aligned = False

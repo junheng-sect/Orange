@@ -31,7 +31,8 @@ class LiveTopics:
         from nav_msgs.msg import Odometry
         from std_msgs.msg import Bool, String, Int32, Float32
         types = {'/uav/pose': PoseStamped, '/uav/state': String, '/uav/ready': Bool,
-                 '/uav/goal': PoseStamped, '/uav/follow_target': PoseStamped,
+                 '/uav/goal': PoseStamped, '/uav/align_goal': PoseStamped,
+                 '/uav/follow_target': PoseStamped, '/uav/follow_pose': PoseStamped,
                  '/uav/setpoint_preview': PositionTarget, '/uav/_ego/status': String,
                  '/car/pose': PoseStamped, '/car/odom': Odometry, '/car/loc_score': Float32,
                  '/winch/state': String, '/winch/duty': Int32, '/winch/distance': Float32,
@@ -44,13 +45,15 @@ class LiveTopics:
             value = getattr(msg, 'data', msg)
             if isinstance(value, float) and not math.isfinite(value):
                 value = None
-            if key == '/uav/state' and value in ('IDLE', 'LANDING', 'FOLLOWING'):
-                self.live.pop('/uav/goal', None)
-                self.live.pop('spline', None)
-            if key == '/uav/state' and now_expired(self.live.get(key)):
-                self.live.pop('/uav/goal', None)
-                self.live.pop('spline', None)
-            if key == '/uav/goal':
+            if key == '/uav/state':
+                expired = now_expired(self.live.get(key))
+                if expired or value in ('IDLE', 'LANDING', 'FOLLOWING'):
+                    for topic in ('/uav/goal', '/uav/align_goal', 'spline'):
+                        self.live.pop(topic, None)
+                if expired or value != 'FOLLOWING':
+                    for topic in ('/uav/follow_target', '/uav/follow_pose'):
+                        self.live.pop(topic, None)
+            if key in ('/uav/goal', '/uav/align_goal'):
                 self.live.pop('spline', None)
             self.live[key] = time.monotonic(), value, caller
 
@@ -128,8 +131,12 @@ class LiveTopics:
         if not result['aligned'] or not state:
             return
         follow = state == 'FOLLOWING'
-        target = self.sample_live('/uav/follow_target' if follow else '/uav/goal', now,
-                                  POSE_AGE if follow else math.inf)
+        if follow:
+            target = self.sample_live('/uav/follow_pose', now) or self.sample_live('/uav/follow_target', now)
+        else:
+            goals = (self.live[k] for k in ('/uav/goal', '/uav/align_goal') if k in self.live)
+            latest = max(goals, key=lambda row: (row[1].header.stamp.to_nsec(), row[0]), default=None)
+            target = latest[1] if latest else None
         if not target or state not in ('MOVING', 'FOLLOWING', 'HOVER'):
             return
         p, frame = point(target.pose.position), target.header.frame_id

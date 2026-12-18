@@ -54,6 +54,11 @@ sections:
         self.assertFalse(topics & registry.CLOUDS)
         signals = {cfg['rc_topic']: 'mavros_msgs/RCIn', '/winch/state': 'std_msgs/String',
                    '/winch/duty': 'std_msgs/Int32', '/winch/distance': 'std_msgs/Float32'}
+        signals.update({'/uav/follow': 'uav_msgs/FollowCommand',
+                        '/uav/follow_status': 'uav_msgs/FollowStatus',
+                        '/uav/follow_pose': 'geometry_msgs/PoseStamped',
+                        '/uav/align_goal': 'geometry_msgs/PoseStamped',
+                        '/uav/align_land': 'std_msgs/Float32'})
         for name, kind in signals.items():
             self.assertIn(name, topics)
             self.assertEqual(registry.TOPICS[name]['type'], kind)

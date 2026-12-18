@@ -31,6 +31,11 @@ rc_bag_recorder:
     - /uav/takeoff
     - /uav/goal
     - /uav/follow_target
+    - /uav/follow
+    - /uav/follow_status
+    - /uav/follow_pose
+    - /uav/align_goal
+    - /uav/align_land
     - /uav/land
     - /uav/stop
     - /uav/setpoint_preview
