@@ -1,0 +1,224 @@
+"""无 ROS 环境验证相对随动、控制坐标与会话隔离。"""
+import math
+from pathlib import Path
+import sys
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+import yaml
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import node
+from math_util import rz, wrap
+from node import Control, ZERO, Z
+from roof_feed import RoofFeed
+
+C = NS(**yaml.safe_load((HERE/'uav.yaml').read_text()))
+IDENTITY = np.eye(3), ZERO
+
+
+def vector(x=0., y=0., z=0.):
+    return NS(x=x, y=y, z=z)
+
+
+def message(t, frame='map', **fields):
+    return NS(header=NS(frame_id=frame, stamp=NS(to_sec=lambda: t)), **fields)
+
+
+def feed(f, t, x=0., heading=0., speed=.15, omega=.2):
+    f.receive(message(t, pose=NS(position=vector(x, 0., .2),
+              orientation=[0., 0., math.sin(heading/2), math.cos(heading/2)])), '/car/pose', t)
+    f.receive(message(t, child_frame_id='map', twist=NS(twist=NS(
+              linear=vector(speed), angular=vector(z=omega)))), '/car/odom', t)
+
+
+def command(t=10., lease='a', yaw=0., mode=0, frame='car_base', dx=.1, dz=.8):
+    return message(t, frame, lease_id=lease, yaw_mode=mode, yaw_rad=yaw, offset=vector(dx, 0., dz))
+
+
+class RelativeTest(unittest.TestCase):
+    def setUp(self):
+        n = self.n = Control(C)
+        n.warn, n.cancel = Mock(), Mock()
+        n.mode, n.state = 'OFFBOARD', 'HOVER'
+        n.ready = n.connected = n.armed = n.air = True
+        n.p, n.actual = Z, (Z, ZERO, 0.)
+        feed(n.rel_feed, 10.)
+
+    def test_pair_without_static_offset(self):
+        f = self.n.rel_feed
+        self.assertTrue(f.ready(10.))
+        self.assertIsNone(f.offset)
+        self.assertFalse(f.ready(10.36))
+        f.wheels.clear()
+        self.assertFalse(f.ready(10.))
+        f.wheels.append((10.18, ZERO[:2], 0.))
+        self.assertFalse(f.ready(10.18))
+
+    def test_equivalent_target_and_feed(self):
+        f, old = self.n.rel_feed, RoofFeed(Mock())
+        transform = rz(.9), np.array([.3, -.1, .2])
+        old.frame, old.offset = (*transform, 1.), np.array([.1, 0.])
+        for i in range(60):
+            t = 10.+i*.02
+            if i % 3 == 0:
+                for obj in (f, old):
+                    feed(obj, t, i*.003, i*.02, .15 if i < 30 else 0.)
+            a = f.sample_relative(t, .02, [.1,0.,.8], transform)
+            np.testing.assert_allclose(a[:2], old.sample(t, .02))
+            self.assertAlmostEqual(a[2][2], 1.)
+        self.assertIsNone(f.sample_relative(12., .02, [.1,0.,.8], transform))
+
+    def test_tangent_and_history(self):
+        f = self.n.rel_feed
+        f.wheels.append((10.1, np.zeros(2), .5))
+        p, v, m, h = f.sample_relative(10.2, .02, [.1, 0., .8], (rz(math.pi/2), ZERO))
+        self.assertAlmostEqual(h, .07)
+        arm = rz(h)[:,0]*.1
+        np.testing.assert_allclose(m, [.015,0.,1.]+arm)
+        np.testing.assert_allclose(p, rz(math.pi/2) @ m)
+        np.testing.assert_allclose(v, -.5*arm)
+
+    def test_yaw_modes_and_live_transform(self):
+        n = self.n
+        for i, mode in enumerate([0, 1]):
+            t = 11.+i
+            feed(n.rel_feed, t, heading=2.9)
+            n.relative_command(t, command(t, str(i), .5, mode), IDENTITY)
+            for j in range(3):
+                tf = rz(.7+j*.1), ZERO
+                n.relative_inputs(True, tf)
+                n.follow(t+.02*j, .02)
+                m, angle = n.follow_pose
+                expected = wrap(2.9+.004*j+.5) if mode == 0 else .5
+                self.assertAlmostEqual(angle, expected)
+                self.assertAlmostEqual(n.yaw_target, wrap(expected+.7+j*.1))
+                self.assertEqual(m[2], 1.)
+            n.stop()
+
+    def test_reject_invalid_command(self):
+        n = self.n
+        for msg in (command(9.), command(11.), command(frame='map'), command(lease=''),
+                    command(dx=math.nan), command(dz=math.inf), command(mode=2), command(yaw=math.nan)):
+            n.relative_command(10., msg, IDENTITY)
+            self.assertEqual(n.state, 'HOVER')
+        n.relative_command(10., command(), None)
+        n.relative_command(11., command(11.), IDENTITY)
+        self.assertFalse(n.follow_lease)
+        n.relative_command(10., command(dx=5.), IDENTITY)
+        self.assertEqual(n.state, 'HOVER')
+        self.assertIn('a', n.revoked_leases)
+
+    def test_no_competing_goals_and_replay(self):
+        n = self.n
+        n.relative_command(10., command(), IDENTITY)
+        n.relative_command(10.1, command(10.1, 'b', dx=-1.), IDENTITY)
+        n.relative_command(10.1, command(9.9, dx=-1.), IDENTITY)
+        n.command(10.1, 'follow_target', (Z, 1.))
+        self.assertEqual((n.follow_lease, n.begin, n.phase), ('a', 10., 'follow_rel'))
+        n.command(10.1, 'stop')
+        n.relative_command(10.2, command(10.2), IDENTITY)
+        n.relative_command(10.2, command(10., 'late'), IDENTITY)
+        self.assertEqual(n.state, 'HOVER')
+        n.relative_command(10.2, command(10.2, 'b'), IDENTITY)
+        self.assertEqual(n.follow_lease, 'b')
+        n.relative_command(10.3, command(10.3, 'b', dx=.2, dz=.7), IDENTITY)
+        n.follow(10.3, .02)
+        self.assertAlmostEqual(n.follow_pose[0][2], .9)
+        n.command(10.31, 'stop')
+        self.assertEqual(n.revoked_leases, {'a','b'})
+
+    def test_gap_brakes_without_delayed_revive(self):
+        n = self.n
+        n.relative_command(10., command(), IDENTITY)
+        n.follow(10., .02)
+        with patch.object(node, 'follow_step', wraps=node.follow_step) as step:
+            n.follow(10.31, .02)
+            np.testing.assert_array_equal(step.call_args.args[5], ZERO)
+            self.assertIsNone(n.follow_pose)
+            self.assertEqual(n.state, 'FOLLOWING')
+        feed(n.rel_feed, 10.51)
+        n.follow(10.51, .02)
+        self.assertEqual((n.state,n.phase), ('HOVER','brake'))
+        n.relative_command(10.51, command(10.51), IDENTITY)
+        self.assertEqual(n.state, 'HOVER')
+        n.relative_command(10.51, command(10.51,'b'), IDENTITY)
+        n.relative_command(11.02, command(11.02,'b'), IDENTITY)
+        self.assertIn('b', n.revoked_leases)
+
+    def test_disconnect_tf_and_bounds(self):
+        n = self.n
+        for i in range(4):
+            t = 10.+i
+            feed(n.rel_feed, t)
+            n.relative_command(t, command(t, str(i)), IDENTITY)
+            self.assertEqual(n.state, 'FOLLOWING')
+            if i == 0:
+                n.relative_inputs(False, IDENTITY)
+            elif i == 1:
+                n.relative_inputs(True, None)
+            elif i == 2:
+                n.relative_inputs(True, (np.eye(3), 4*Z))
+                n.follow(t, .02)
+            else:
+                n.relative_command(t+.01, command(t+.01, str(i), dx=9.), IDENTITY)
+            self.assertEqual((n.state,n.phase), ('HOVER','brake'))
+            self.assertIn(str(i), n.revoked_leases)
+            self.assertIsNone(n.follow_pose)
+
+
+class ClientGeometryTest(unittest.TestCase):
+    def setUp(self):
+        fake = {k:Mock() for k in ('rospy', 'tf2_ros', 'tf2_geometry_msgs', 'geometry_msgs.msg',
+                                    'std_msgs.msg', 'mavros_msgs.msg', 'uav_msgs.msg')}
+        stub = patch.dict(sys.modules, fake)
+        stub.start()
+        self.addCleanup(stub.stop)
+        from uav_client import UAVClient
+        self.uav = UAVClient.__new__(UAVClient)
+        self.uav.relative = True
+        self.uav.wait_follow_ready = Mock()
+        self.uav.pose = Mock(side_effect=lambda frame, car=False:
+                             (1., 2., .2, 90.) if car else (1.04, 2.06, .5, 100.))
+        self.uav.goto = Mock()
+        self.ros = fake['rospy']
+
+    def test_fixed_yaw_and_height_conversion(self):
+        u = self.uav
+        r, t = rz(math.pi/2), np.array([.1,.2,.3])
+        u.transform = Mock(side_effect=lambda p, c: (r, t) if p == 'map' else (r.T, -r.T@t))
+        binding, angle = u.measure_roof_offset()
+        np.testing.assert_allclose(binding, [.06,-.04,.3])
+        self.assertAlmostEqual(angle, 10.)
+        session = u.follow_car(binding, 1.35, height_frame='drone_map',
+                               yaw_mode='map_fixed', yaw_frame='drone_map', yaw_deg=-89.5)
+        self.assertEqual(session.msg.yaw_mode, session.msg.YAW_MAP_FIXED)
+        self.assertAlmostEqual(session.msg.yaw_rad, math.radians(.5))
+        self.assertAlmostEqual(session.msg.offset.z, 1.45)
+        session = u.follow_car(binding, .7, yaw_deg=angle)
+        self.assertEqual(session.msg.yaw_mode, session.msg.YAW_CAR_RELATIVE)
+        self.assertAlmostEqual(session.msg.yaw_rad, math.radians(10.))
+        self.assertAlmostEqual(session.msg.offset.z, .7)
+
+    def test_return_once_restores_heading(self):
+        u = self.uav
+        offset, angle = u.measure_roof_offset()
+        u.pose.side_effect = None
+        u.pose.return_value = (1.,2.,.2,175.)
+        u.transform = Mock(side_effect=[IDENTITY, (rz(math.pi),np.array([.2,.1,-.15]))])
+        goal = u.return_to_roof(offset, angle, 1.35)
+        u.goto.assert_called_once_with(*goal,frame='drone_odom',precision=True)
+        self.assertAlmostEqual(goal[2],1.5)
+        self.assertAlmostEqual(goal[3],-175.)
+
+    def test_status_freshness(self):
+        u = self.uav
+        u.c = C
+        self.ros.get_time.return_value = 10.
+        for stamp, ready, active, expected in [(9.,True,False,False), (10.,False,False,False),
+                                               (10.,True,True,False), (10.,True,False,True)]:
+            u.receipt = message(stamp, feed_ready=ready, active=active)
+            self.assertEqual(u.follow_idle(), expected)

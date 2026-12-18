@@ -25,12 +25,13 @@ class WinchClient:
         pub.publish(duty if name == 'MANUAL' else name)
         time.sleep(.05)
 
-    def prewind(self):
+    def prewind(self, *, check_cancel=lambda: None):
         c = yaml.safe_load((Path(__file__).resolve().parents[1]/'winch/winch.yaml').read_text())['prewind']
         self.mode('OFF')
         end = time.monotonic()+c['duration_s']
         try:
             while not rospy.is_shutdown() and time.monotonic() < end:
+                check_cancel()
                 self.mode('MANUAL', c['duty'])
                 time.sleep(min(c['interval_s'], max(0., end-time.monotonic())))
         finally:

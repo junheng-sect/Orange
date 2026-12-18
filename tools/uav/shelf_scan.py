@@ -81,6 +81,7 @@ class ShelfScan:
         from barcode_reader_camera.srv import DecodeBarcodes, SetSession
         from std_srvs.srv import Trigger
         self.ros, self.uav = rospy, uav
+        self.feedback, self.check_cancel = report, lambda: None
         tf = yaml.safe_load((ROOT/'config/ov13855_camera_tf.yaml').read_text())
         self.layout = yaml.safe_load((ROOT/'src/perception/barcode_reader_camera/config/layouts/qr_top_tag_bottom.yaml').read_text())
         self.lever = np.subtract(tf['translation'], uav.c.lever_body)
@@ -151,7 +152,8 @@ class ShelfScan:
     def scan_here(self, name, yaw_deg, finish, retry=False):
         """用下一航点作为排序终点，返回是否实际飞往读码点。"""
         heading = np.deg2rad(yaw_deg)
-        report('SCAN', name + ' · 观察扫码')
+        self.check_cancel()
+        self.feedback('SCAN', name + ' · 观察扫码')
         axes = paper_axes(heading)
         self.ros.sleep(1.)
         self.frames.clear()
@@ -160,6 +162,7 @@ class ShelfScan:
             self.ros.sleep(2.)
         finally:
             self.active = None
+        self.check_cancel()
         samples, goals = defaultdict(dict), {}
         for tag_id, t, point in list(self.frames):
             samples[FAMILY, tag_id][t] = point
@@ -188,13 +191,36 @@ class ShelfScan:
             self.read_label(name, axes, key[1], retry)
         return True
 
+    def decode_once(self, *, tag_id=None, yaw_deg=None):
+        """原地解码。独立调用可指定标签与观察航向来提供 ROI。"""
+        self.check_cancel()
+        if tag_id is not None:
+            if yaw_deg is None or self.active is not None:
+                raise ValueError('指定标签解码需要观察航向和空闲相机')
+            self.frames.clear()
+            self.active = self.ros.Time.now(), paper_axes(np.deg2rad(yaw_deg)), tag_id
+        try:
+            if tag_id is not None:
+                self.ros.sleep(.25)
+                self.check_cancel()
+            return call(self.decode)
+        except (TimeoutError, KeyboardInterrupt, InterruptedError):
+            try:
+                call(self.cancel)
+            except (RuntimeError, TimeoutError) as error:
+                self.ros.logwarn(str(error))
+            raise
+        finally:
+            if tag_id is not None:
+                self.active = None
+
     def read_label(self, name, axes, key, retry):
         for attempt in range(2 if retry else 1):
             self.frames.clear()
             self.active = self.ros.Time.now(), axes, key
             try:
                 self.ros.sleep(.25)
-                response = call(self.decode)
+                response = self.decode_once()
                 if not response.success:
                     raise RuntimeError(response.error or '解码失败')
                 t = response.header.stamp.to_sec()
@@ -203,12 +229,7 @@ class ShelfScan:
                     raise RuntimeError(response.error or '无法匹配目标标签')
                 return self.record(point=name, tag=key, code=response.codes[0].code)
             except (RuntimeError, TimeoutError) as exc:
-                if isinstance(exc, TimeoutError):
-                    try:
-                        call(self.cancel)
-                    except (RuntimeError, TimeoutError) as error:
-                        self.ros.logwarn(str(error))
-                elif retry and attempt == 0:
+                if not isinstance(exc, TimeoutError) and retry and attempt == 0:
                     continue
                 return self.record(point=name, tag=key, error=str(exc))
             finally:
