@@ -16,7 +16,7 @@ import numpy as np
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src'))
-from uav_mapping import assemble, build, mapio, voxelslam  # noqa: E402
+from uav_mapping import assemble, build, mapio, prior_grid, voxelslam  # noqa: E402
 
 
 def rotz(a):
@@ -225,6 +225,115 @@ class TestAssemble(unittest.TestCase):
                 self.assertTrue(keep[g].all(), g)
         self.assertEqual(cs['windows_s'], [[0.0, 9.6]])     # 9.6 s 时往后 0.5 s 只走了 2 cm，还算静止
         self.assertEqual((cs['cells_candidate'], cs['cells_dropped'], cs['points_dropped']), (3, 1, 30))
+
+    def test_carve_transient_removes_moving_noise_keeps_static_and_canopy(self):
+        """走动中短暂出现的悬空动态点在其余时间被静态射线跨多秒穿通后去掉；
+        贴墙点、地面点、无地面柱的高空树冠点全部保留"""
+        tt = np.linspace(0, 20, 201)
+        tw = np.c_[tt * 0.2, np.zeros_like(tt), np.full_like(tt, 1.0)]
+        P, T = [], []
+        # 地面柱 (x=2.0, y=1.5, z=0.0) 放 30 个持续可见点
+        for t in np.linspace(0, 19.5, 30):
+            P.append([2.0, 1.5, 0.0]); T.append(t)
+            P.append([2.0, 1.6, 1.0]); T.append(t)  # 墙面
+        # 动态悬空人影 (x=2.0, y=1.0, z=1.0)，只在 t=5.1~5.6 出现（1 个秒），所在地面柱需有地面点
+        for t in np.linspace(0, 19.5, 30):
+            P.append([2.0, 1.0, 0.0]); T.append(t)
+        n_ground_wall = len(P)
+        # 1) 动态点（应删）
+        dyn_idx = len(P)
+        for t in np.linspace(5.1, 5.6, 8):
+            P.append([2.0, 1.0, 1.0]); T.append(t)
+        dyn_end = len(P)
+        # 2) 贴墙短暂边缘点 (x=2.0, y=1.51, z=1.0) 挨着静态墙 (2.0, 1.6, 1.0)（应留）
+        edge_idx = len(P)
+        for t in np.linspace(5.1, 5.6, 8):
+            P.append([2.0, 1.51, 1.0]); T.append(t)
+        edge_end = len(P)
+        # 3) 无地面柱的高空树冠点 (x=2.0, y=-3.0, z=4.5)（应留）
+        canopy_idx = len(P)
+        for t in np.linspace(5.1, 5.6, 8):
+            P.append([2.0, -3.0, 4.5]); T.append(t)
+        canopy_end = len(P)
+        # 固定背景墙在 y=2.5，从轨迹沿射线方向延伸到固定背景（真实静止墙面，跨多秒被同一 0.1 m 格观测）
+        for t in np.arange(10.025, 14.0, 0.05):
+            o = np.array([t * 0.2, 0.0, 1.0])
+            for target in ([2.0, 1.0, 1.0], [2.0, 1.51, 1.0], [2.0, -3.0, 4.5]):
+                u = np.array(target) - o
+                # 背景点定在离目标后方 1.0 m 且量化到固定墙面柱上，确保每格跨多秒可见
+                bg = o + u * (1.0 + 1.0 / np.linalg.norm(u))
+                P.append(bg); T.append(t)
+                # 同一个背景格在另一秒也被扫到，模拟真实静止背景墙
+                P.append(bg); T.append(t + 3.0)
+                P.append(bg); T.append(t + 6.0)
+        P = np.asarray(P, np.float32)
+        T = np.asarray(T, np.float32)
+        keep, ct = assemble.carve_transient(P, T, tt, tw)
+        self.assertTrue(keep[:n_ground_wall].all())
+        self.assertFalse(keep[dyn_idx:dyn_end].any())
+        self.assertTrue(keep[edge_idx:edge_end].all())
+        self.assertTrue(keep[canopy_idx:canopy_end].all())
+        self.assertEqual(ct['cells_dropped'], 1)
+
+    def test_prior_grid_auto_bounds_alignment(self):
+        traj = np.array([[0.0, 0.12, -0.37, 0.03, 0, 0, 0, 1],
+                         [10.0, 26.83, 1.91, 1.48, 0, 0, 0, 1]])
+        bounds = prior_grid.auto_bounds(traj, np.eye(3), np.zeros(3))
+        limits = np.asarray(bounds).reshape(2, 3) / prior_grid.RESOLUTION
+        np.testing.assert_allclose(limits, np.rint(limits), atol=1e-7)
+        self.assertLessEqual(bounds[0], 0.12 - 3.0)
+        self.assertGreaterEqual(bounds[3], 26.83 + 3.0)
+
+    def test_prior_grid_raycast_carved_vs_static(self):
+        """验证 C++ prior_grid_raycast 的 8 字段协议：
+        - 动态剔除终点被静态射线跨 ≥2 秒且余量 ≥0.15 m 穿通后恢复空闲 (1)
+        - 动态剔除终点仅被短余量 (<0.15 m) 射线穿通时保持未知 (0)
+        - 静态未剔除终点哪怕有大量穿透射线也永不判空闲 (0)
+        - 动态射线自身不雕刻沿途空闲格"""
+        import shutil
+        import subprocess
+        cxx = shutil.which('clang++') or shutil.which('g++')
+        if not cxx:
+            self.skipTest('需要 C++ 编译器')
+        cpp = Path(__file__).resolve().parents[1] / 'src' / 'prior_grid_raycast.cpp'
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'prior_grid_raycast'
+            subprocess.run([cxx, '-std=c++14', '-O2', str(cpp), '-o', str(exe)], check=True)
+            # 网格 origin=(0, 0, 0), shape=(80, 10, 10) -> X∈[0, 4.0), Y∈[0, 0.5), Z∈[0, 0.5)
+            # 全部射线沿 Y=0.225, Z=0.225 (格 iy=4, iz=4)，起点 X=0.025，blind=0.2
+            rays = [
+                # 1) ix=20 (x=1.025) 放动态剔除点，后在 t=1,2 发射终点 x=2.525 的静态穿透射线（余量 1.5 m >= 0.15 m）
+                [0.025, 0.225, 0.225, 1.025, 0.225, 0.225, 0.0, 1.0],
+                [0.025, 0.225, 0.225, 2.525, 0.225, 0.225, 1.0, 0.0],
+                [0.025, 0.225, 0.225, 2.525, 0.225, 0.225, 2.0, 0.0],
+                # 2) ix=48 (x=2.425) 放动态剔除点，穿透终点 2.525 仅余量 0.10 m < 0.15 m -> 应保持未知 0
+                [0.025, 0.225, 0.225, 2.425, 0.225, 0.225, 0.0, 1.0],
+                # 3) ix=30 (x=1.525) 放未剔除静态点，尽管 t=1,2 射线穿过它 -> 必须保持未知 0
+                [0.025, 0.225, 0.225, 1.525, 0.225, 0.225, 3.0, 0.0],
+                # 4) 另一条通道 (iy=7) 仅发射 2 秒动态射线到 x=2.525 -> 沿途 ix=20 绝不能被雕为空闲
+                [0.025, 0.375, 0.225, 2.525, 0.375, 0.225, 4.0, 1.0],
+                [0.025, 0.375, 0.225, 2.525, 0.375, 0.225, 5.0, 1.0],
+            ]
+            arr = np.asarray(rays, dtype=np.float64)
+            res = subprocess.run([str(exe), '0', '0', '0', '80', '10', '10', '0.2'],
+                                 input=arr.tobytes(), stdout=subprocess.PIPE, check=True)
+            grid = np.frombuffer(res.stdout, dtype=np.uint8).reshape(80, 10, 10)
+            self.assertEqual(grid[20, 4, 4], 1, '动态剔除格应被后续高余量静态射线恢复为空闲')
+            self.assertEqual(grid[48, 4, 4], 0, '余量不足 0.15 m 的动态剔除格应保持未知')
+            self.assertEqual(grid[30, 4, 4], 0, '静态未剔除终点格绝不可判为空闲')
+            self.assertEqual(grid[25, 4, 4], 1, '普通无终点穿透格应为空闲')
+            self.assertEqual(grid[20, 7, 4], 0, '动态射线自身绝不可雕刻空闲格')
+
+            def long_ray(seconds, *reach):
+                data = np.asarray([[0., .225, .225, 9., .225, .225, t, 0.] for t in seconds],dtype=np.float64)
+                raw = subprocess.check_output([str(exe), '0','0','0','190','10','10','0.2', *reach],
+                                              input=data.tobytes())
+                return np.frombuffer(raw, dtype=np.uint8).reshape(190,10,10)[:,4,4]
+            self.assertEqual(long_ray([1.,2.])[110],0)
+            self.assertEqual(long_ray([1.,1.],'8')[110],0)
+            high = long_ray([1.,2.],'8')
+            self.assertEqual(high[110],1)
+            self.assertEqual(high[161],0)
 
     def test_launch_xml_well_formed(self):
         """生成的 launch 和包里的 launch 都要是合法 XML（注释里写 -- 会让 roslaunch 解析失败，10-20 踩过）"""

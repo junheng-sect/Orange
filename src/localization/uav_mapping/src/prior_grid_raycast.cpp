@@ -11,16 +11,24 @@ namespace {
 using Point = std::array<double, 3>;
 using Index = std::array<int, 3>;
 constexpr double kResolution = 0.05;
-constexpr double kRange = 4.5;
+constexpr double kDefaultRange = 4.5;
 constexpr double kReturnMargin = 0.05;
+constexpr double kCarvedMargin = 0.15;
 constexpr double kEpsilon = 1e-9;
+
+constexpr unsigned char kPlainFree = 1u << 0;
+constexpr unsigned char kStaticEnd = 1u << 1;
+constexpr unsigned char kCarvedEnd = 1u << 2;
+constexpr unsigned char kCarvedFree = 1u << 3;
 
 struct Evidence {
   Point origin;
   Index size;
   double blind;
-  std::vector<unsigned char> states;
+  double max_range = kDefaultRange;
+  std::vector<unsigned char> flags;
   std::vector<std::int32_t> first_second;
+  std::vector<std::int32_t> carved_first_second;
 
   std::size_t address(const Index& id) const {
     return (std::size_t(id[0]) * size[1] + id[1]) * size[2] + id[2];
@@ -32,7 +40,7 @@ struct Evidence {
     return true;
   }
 
-  void trace(const std::array<double, 7>& ray) {
+  void trace(const std::array<double, 8>& ray) {
     Point start, direction;
     double range = 0.0;
     for (int i = 0; i < 3; ++i) {
@@ -43,13 +51,21 @@ struct Evidence {
     range = std::sqrt(range);
     if (!std::isfinite(range) || range <= blind) return;
 
+    const bool carved = ray[7] != 0.0;
     Index end;
     for (int i = 0; i < 3; ++i)
       end[i] = std::floor(start[i] + direction[i] / kResolution);
-    // Keep raw ends out of the free class, including returns removed from the PCD.
-    if (inside(end)) states[address(end)] = 2;
+    if (carved) {
+      // Dynamic points removed by carve/carve_still/carve_transient do not permanently
+      // lock the voxel out of free space, nor do they carve free space along their own ray.
+      if (inside(end)) flags[address(end)] |= kCarvedEnd;
+      return;
+    }
+    // Keep uncarved static ends out of the free class.
+    if (inside(end)) flags[address(end)] |= kStaticEnd;
 
-    double enter = blind, leave = std::min(kRange, range - kReturnMargin);
+    double enter = blind, leave = std::min(max_range, range - kReturnMargin);
+    const double carved_leave = std::min(max_range, range - kCarvedMargin);
     for (int i = 0; i < 3; ++i) {
       direction[i] /= range * kResolution;
       if (std::abs(direction[i]) < kEpsilon) {
@@ -81,9 +97,16 @@ struct Evidence {
       const double next = std::min({crossing[0], crossing[1], crossing[2], leave});
       if (next - enter > kEpsilon) {
         const auto adr = address(id);
-        if (states[adr] == 0) {
-          if (first_second[adr] == -1) first_second[adr] = second;
-          else if (first_second[adr] != second) states[adr] = 1;
+        unsigned char& cell = flags[adr];
+        if (!(cell & kStaticEnd)) {
+          if (!(cell & kPlainFree)) {
+            if (first_second[adr] == -1) first_second[adr] = second;
+            else if (first_second[adr] != second) cell |= kPlainFree;
+          }
+          if (!(cell & kCarvedFree) && next <= carved_leave + kEpsilon) {
+            if (carved_first_second[adr] == -1) carved_first_second[adr] = second;
+            else if (carved_first_second[adr] != second) cell |= kCarvedFree;
+          }
         }
       }
       if (next >= leave - kEpsilon) break;
@@ -101,7 +124,7 @@ struct Evidence {
 
 int main(int argc, const char* const* argv) {
   try {
-    if (argc != 8) throw std::runtime_error("expected origin xyz, dimensions xyz and blind range");
+    if (argc != 8 && argc != 9) throw std::runtime_error("expected origin xyz, dimensions xyz, blind range and optional ray range");
     Evidence grid;
     std::size_t cells = 1;
     for (int i = 0; i < 3; ++i) {
@@ -112,18 +135,26 @@ int main(int argc, const char* const* argv) {
       cells *= grid.size[i];
     }
     grid.blind = std::stod(argv[7]);
-    if (!std::isfinite(grid.blind) || grid.blind < 0 || grid.blind >= kRange || cells > 25000000)
+    if (argc == 9) grid.max_range = std::stod(argv[8]);
+    if (!std::isfinite(grid.max_range) || !std::isfinite(grid.blind) || grid.blind < 0 ||
+        grid.blind >= grid.max_range || cells > 25000000)
       throw std::runtime_error("invalid blind range or grid size");
-    grid.states.assign(cells, 0);
+    grid.flags.assign(cells, 0);
     grid.first_second.assign(cells, -1);
+    grid.carved_first_second.assign(cells, -1);
 
     std::ios::sync_with_stdio(false);
-    std::array<double, 7> ray;
+    std::array<double, 8> ray;
     while (std::cin.read(reinterpret_cast<char*>(ray.data()), sizeof(ray))) grid.trace(ray);
     if (!std::cin.eof() || std::cin.gcount()) throw std::runtime_error("truncated ray stream");
-    for (auto& state : grid.states)
-      if (state == 2) state = 0;
-    std::cout.write(reinterpret_cast<const char*>(grid.states.data()), grid.states.size());
+    std::vector<unsigned char> states(cells, 0);
+    for (std::size_t i = 0; i < cells; ++i) {
+      const unsigned char f = grid.flags[i];
+      if (f & kStaticEnd) states[i] = 0;
+      else if (f & kCarvedEnd) states[i] = (f & kCarvedFree) ? 1 : 0;
+      else states[i] = (f & kPlainFree) ? 1 : 0;
+    }
+    std::cout.write(reinterpret_cast<const char*>(states.data()), states.size());
     return std::cout ? 0 : 1;
   } catch (const std::exception& error) {
     std::cerr << "prior_grid_raycast: " << error.what() << '\n';

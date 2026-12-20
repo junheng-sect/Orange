@@ -40,8 +40,15 @@ STILL_SECS = 3.0    # 去静止旁人：设备至少静止这么久（前后 0.5
 STILL_MOVE = 0.03
 STILL_PAD = 5.0     # 静止前后各放宽这么多秒：拿起、放下那几秒人就在旁边
 STILL_R = 8.0       # 只看静止位置水平这么远以内
-STILL_Z = (0.25, 2.2)   # 只看离当地地面（0.5 m 柱子里最低 1% 的点）这个高度范围：地面、树冠不动
+STILL_Z = (0.15, 2.2)   # 只看离当地地面（0.5 m 柱子里最低 1% 的点）这个高度范围：地面、树冠不动
 STILL_SEEN = 5      # 其余时间至少这么多次（每 0.05 s 一组）射线穿过格子、打到它后面 0.15 m 以外
+TRANSIENT_MAX_SECS = 3      # 去行进中孤立动态噪点：只在少于这么多不同秒里出现
+TRANSIENT_MAX_SPAN_S = 3.0  # 且总出现时间跨度不超过该值（排除反复经过的静态边缘）
+TRANSIENT_PAD_S = 1.0       # 避开自身出现时段前后各 1 s 后再统计穿通射线
+TRANSIENT_Z = (0.20, 2.2)   # 仅处理有可靠地面支撑柱内该离地高度范围（防误删地面与高空树冠）
+TRANSIENT_GROUND_MIN = 20   # 0.5 m 柱内至少有这么多点才认为当地地面估计有效
+TRANSIENT_MIN_SEEN = 5      # 其余时间至少穿通这么多 0.05 s 窗
+TRANSIENT_MIN_SECONDS = 2   # 且穿通至少覆盖这么多不同的整数秒
 
 
 def read_state(path):
@@ -88,29 +95,42 @@ def to_world(xyz, T, traj, Rg):
     return (np.einsum('nij,nj->ni', R, xyz) + pos) @ Rg.T
 
 
-def iter_scan_points(bag, traj, prm):
-    """Yield filtered lidar coordinates, intensities and acquisition times by scan."""
-    import rosbag
-    t_lo, t_hi = traj[0, 0], traj[-1, 0]
+def _iter_lidar_raw(bag):
+    """Yield raw CustomMsg bytes from a ROS1 bag (prefer rosbag, fallback to rosbags offline)."""
+    try:
+        import rosbag
+    except ImportError:
+        from rosbags.rosbag1 import Reader
+        with Reader(bag) as reader:
+            conns = [c for c in reader.connections if c.topic == '/livox/lidar']
+            for _, _, raw in reader.messages(connections=conns):
+                yield raw
+        return
     with rosbag.Bag(bag) as b:
         for _, raw, _ in b.read_messages(topics=['/livox/lidar'], raw=True):
-            d = raw[1]
-            secs, nsecs = struct.unpack_from('<II', d, 4)
-            tb = secs + nsecs * 1e-9
-            if tb + 0.11 < t_lo or tb > t_hi:
-                continue
-            off = 12 + 4 + struct.unpack_from('<I', d, 12)[0]      # header
-            off += 8 + 4 + 4                                       # timebase, point_num, lidar_id + rsvd
-            n = struct.unpack_from('<I', d, off)[0]
-            c = np.frombuffer(d, PT, count=n, offset=off + 4)
-            tg = c['tag'] & 0x30
-            c = c[(tg == 0x00) | (tg == 0x10)][::prm['every']]
-            xyz = np.stack([c['x'], c['y'], c['z']], 1).astype(np.float64)
-            times = tb + c['t'] * 1e-9
-            keep = ((np.einsum('ij,ij->i', xyz, xyz) > prm['blind'] ** 2)
-                    & np.isfinite(xyz).all(axis=1) & (times >= t_lo) & (times <= t_hi))
-            if keep.any():
-                yield xyz[keep], c['r'][keep], times[keep]
+            yield raw[1]
+
+
+def iter_scan_points(bag, traj, prm):
+    """Yield filtered lidar coordinates, intensities and acquisition times by scan."""
+    t_lo, t_hi = traj[0, 0], traj[-1, 0]
+    for d in _iter_lidar_raw(bag):
+        secs, nsecs = struct.unpack_from('<II', d, 4)
+        tb = secs + nsecs * 1e-9
+        if tb + 0.11 < t_lo or tb > t_hi:
+            continue
+        off = 12 + 4 + struct.unpack_from('<I', d, 12)[0]      # header
+        off += 8 + 4 + 4                                       # timebase, point_num, lidar_id + rsvd
+        n = struct.unpack_from('<I', d, off)[0]
+        c = np.frombuffer(d, PT, count=n, offset=off + 4)
+        tg = c['tag'] & 0x30
+        c = c[(tg == 0x00) | (tg == 0x10)][::prm['every']]
+        xyz = np.stack([c['x'], c['y'], c['z']], 1).astype(np.float64)
+        times = tb + c['t'] * 1e-9
+        keep = ((np.einsum('ij,ij->i', xyz, xyz) > prm['blind'] ** 2)
+                & np.isfinite(xyz).all(axis=1) & (times >= t_lo) & (times <= t_hi))
+        if keep.any():
+            yield xyz[keep], c['r'][keep], times[keep]
 
 
 def gather(bag, traj, prm, Rg):
@@ -259,6 +279,129 @@ def carve_still(P, T, tt, tw, cell=CARVE_CELL, sub=0.05, ang=math.radians(0.5), 
     return keep, stat
 
 
+def carve_transient(P, T, tt, tw, cell=CARVE_CELL, sub=0.05, ang=math.radians(0.5), margin=0.15, blind=0.5):
+    """去行进中孤立动态噪点/短时人影：只在极短时间内出现、有可靠局部地面支撑、
+    不挨着（26 邻域）持续可见静态格，且在自身出现窗口之外被静态射线跨多秒穿通的格子整格去掉。"""
+    stat = dict(max_secs=TRANSIENT_MAX_SECS, max_span_s=TRANSIENT_MAX_SPAN_S, pad_s=TRANSIENT_PAD_S,
+                height_m=list(TRANSIENT_Z), min_seen=TRANSIENT_MIN_SEEN, min_seconds=TRANSIENT_MIN_SECONDS,
+                cell_m=cell, cells_candidate=0, cells_dropped=0, points_dropped=0)
+    if len(P) == 0 or len(tt) < 2:
+        return np.ones(len(P), bool), stat
+    k = np.floor(P / cell).astype(np.int64)
+    k -= k.min(axis=0) - 1      # 四周空一格，26 邻域不回绕
+    m = k.max(axis=0) + 2
+    key, inv, cnt = np.unique(k[:, 0] + m[0] * (k[:, 1] + m[1] * k[:, 2]), return_inverse=True, return_counts=True)
+    c = np.stack([np.bincount(inv, P[:, j], len(cnt)) for j in range(3)], 1) / cnt[:, None]
+
+    sec = np.floor(T).astype(np.int64)
+    sec_off = int(sec.min())
+    s_norm = sec - sec_off
+    w = int(s_norm.max()) + 1
+    nsec = np.bincount(np.unique(inv * w + s_norm) // w, minlength=len(cnt))
+    t_min = np.full(len(cnt), np.inf, dtype=np.float64)
+    t_max = np.full(len(cnt), -np.inf, dtype=np.float64)
+    np.minimum.at(t_min, inv, T)
+    np.maximum.at(t_max, inv, T)
+    static = nsec >= TRANSIENT_MAX_SECS
+    if not static.any():
+        return np.ones(len(P), bool), stat
+
+    # 局部地面：每个 0.5 m 柱子需有足够点数且最低 1% 低于轨迹最高点，避免无地面柱的高空树冠被误判
+    kc = np.floor(P[:, :2] / 0.5).astype(np.int64)
+    kc -= kc.min(axis=0)
+    col = kc[:, 0] * (kc[:, 1].max() + 1) + kc[:, 1]
+    o = np.lexsort((P[:, 2], col))
+    first = np.flatnonzero(np.r_[True, col[o][1:] != col[o][:-1]])
+    col_cnt = np.diff(np.r_[first, len(o)])
+    col_id = col[o[first]]
+    ground = np.full(int(col.max()) + 1, np.nan, dtype=np.float64)
+    valid_col = col_cnt >= TRANSIENT_GROUND_MIN
+    g_z = P[o[first + (col_cnt * 0.01).astype(np.int64)], 2]
+    # 地面必须位于轨迹上方以下（留出雷达离地高度，高于轨迹的悬浮柱不可能包含地面）
+    valid_col &= g_z < float(tw[:, 2].max()) - 0.05
+    ground[col_id[valid_col]] = g_z[valid_col]
+    col_cell = np.zeros(len(cnt), np.int64)
+    col_cell[inv] = col
+    hg = c[:, 2] - ground[col_cell]
+
+    raw_cand = np.flatnonzero((~static) & ((t_max - t_min) <= TRANSIENT_MAX_SPAN_S)
+                              & np.isfinite(hg) & (hg > TRANSIENT_Z[0]) & (hg < TRANSIENT_Z[1]))
+    if not len(raw_cand):
+        return np.ones(len(P), bool), stat
+    off = np.array([i + m[0] * (j + m[1] * l) for i in (-1, 0, 1) for j in (-1, 0, 1) for l in (-1, 0, 1) if i or j or l])
+    tied = np.isin(key[raw_cand][:, None] + off[None], key[static]).any(axis=1)
+    cand = raw_cand[~tied]
+    stat['cells_candidate'] = int(len(cand))
+    if not len(cand):
+        return np.ones(len(P), bool), stat
+
+    # 仅用持续可见静态点作为穿通背景，按 0.05 s 方向格检查是否跨多秒穿通候选格后方 margin
+    cp = c[cand]
+    cand_lo = t_min[cand] - TRANSIENT_PAD_S
+    cand_hi = t_max[cand] + TRANSIENT_PAD_S
+    through = np.zeros(len(cand), np.int32)
+    last_sec = np.full(len(cand), -10**9, dtype=np.int64)
+    seen_secs = np.zeros(len(cand), np.int32)
+
+    bg_mask = static[inv]
+    P_bg, T_bg = P[bg_mask], T[bg_mask]
+    ne = int(math.ceil(math.pi / ang)) + 2
+    g = np.floor(T_bg / sub).astype(np.int64)
+    o = np.argsort(g, kind='stable')
+    Po, g = P_bg[o], g[o]
+    st = np.flatnonzero(np.r_[True, g[1:] != g[:-1]])
+    for s, e in zip(st, np.r_[st[1:], len(g)]):
+        t_mid = (g[s] + 0.5) * sub
+        active = (t_mid < cand_lo) | (t_mid > cand_hi)
+        if not active.any():
+            continue
+        org = np.array([np.interp(t_mid, tt, tw[:, j]) for j in range(3)])
+        v = Po[s:e] - org
+        r = np.linalg.norm(v, axis=1)
+        b = dir_bin(v, r, ang, ne)
+        oo = np.lexsort((r, b))
+        b, r = b[oo], r[oo]
+        f = np.r_[True, b[1:] != b[:-1]]
+        ub, mr = b[f], r[f]
+        vc = cp[active] - org
+        rc = np.linalg.norm(vc, axis=1)
+        bc = dir_bin(vc, rc, ang, ne)
+        idx = np.clip(np.searchsorted(ub, bc), 0, len(ub) - 1)
+        hit = (ub[idx] == bc) & (mr[idx] > rc + margin) & (rc > blind)
+        if hit.any():
+            hit_pos = np.flatnonzero(active)[hit]
+            through[hit_pos] += 1
+            cur_sec = int(math.floor(t_mid))
+            new_sec = last_sec[hit_pos] != cur_sec
+            seen_secs[hit_pos[new_sec]] += 1
+            last_sec[hit_pos[new_sec]] = cur_sec
+
+    drop = np.zeros(len(cnt), bool)
+    drop[cand[(through >= TRANSIENT_MIN_SEEN) & (seen_secs >= TRANSIENT_MIN_SECONDS)]] = True
+    keep = ~drop[inv]
+    stat.update(cells_dropped=int(drop.sum()), points_dropped=int((~keep).sum()))
+    return keep, stat
+
+
+def filter_dynamic(P, T, tt, tw, carve_r=CARVE_R, blind=0.5):
+    """统一的动态点过滤入口：assemble 与 prior_grid 共用，返回相对原始 P 的布尔 keep 掩码及三步统计。"""
+    if carve_r <= 0 or len(P) == 0:
+        return np.ones(len(P), bool), dict(radius_m=0), {}, {}
+    keep = np.ones(len(P), bool)
+    idx = np.arange(len(P))
+    k1, cv = carve(P, T, tw, carve_r)
+    keep[idx[~k1]] = False
+    idx = idx[k1]
+    P1, T1 = P[idx], T[idx]
+    k2, cs = carve_still(P1, T1, tt, tw, blind=blind)
+    keep[idx[~k2]] = False
+    idx = idx[k2]
+    P2, T2 = P[idx], T[idx]
+    k3, ct = carve_transient(P2, T2, tt, tw, blind=blind)
+    keep[idx[~k3]] = False
+    return keep, cv, cs, ct
+
+
 def build(d, bag, state, config, voxel, meta=None, say=print, carve_r=CARVE_R):
     """在目录 d 里写 map_world.pcd / preview.png / meta.json；meta 里已有的键（run、voxelslam 等）保留。
     carve_r：去人的水平半径，0 不去"""
@@ -266,23 +409,25 @@ def build(d, bag, state, config, voxel, meta=None, say=print, carve_r=CARVE_R):
     meta = dict(meta or {})
     traj, g = read_state(state)
     Rg = mapio.R_from_gravity(g)
-    P, I, T, n_msg = gather(bag, traj, load_params(config), Rg)
+    prm = load_params(config)
+    P, I, T, n_msg = gather(bag, traj, prm, Rg)
     n_raw = len(P)
     tw = traj[:, 1:4] @ Rg.T
-    cv, cs = dict(radius_m=0), {}
+    keep, cv, cs, ct = filter_dynamic(P, T, traj[:, 0] - traj[0, 0], tw, carve_r=carve_r, blind=prm['blind'])
     if carve_r > 0:
-        keep, cv = carve(P, T, tw, carve_r)
-        P, I, T = P[keep], I[keep], T[keep]
+        P, I = P[keep], I[keep]
         say('去人：轨迹附近 %d 个 %.2f m 格子里去掉 %d 个、%d 点（水平 %.2f m、上下 %.2f m 以内，只在不到 %d 个不同的秒里被看到）'
             % (cv['cells_near_path'], cv['cell_m'], cv['cells_dropped'], cv['points_dropped'], carve_r, cv['half_height_m'],
                cv['min_secs']))
-        keep, cs = carve_still(P, T, traj[:, 0] - traj[0, 0], tw)
-        P, I = P[keep], I[keep]
         win = '、'.join('%.1f–%.1f' % tuple(w) for w in cs['windows_s']) or '无'
         say('去静止旁人：设备静止 %d 段（%s s），附近 %d 个候选格子里去掉 %d 个、%d 点（只在静止前后 %.0f s 内出现过、'
             '其余时间被看穿 ≥ %d 次、不挨着其他时间也看得到的格子）'
             % (len(cs['windows_s']), win, cs['cells_candidate'], cs['cells_dropped'], cs['points_dropped'], cs['pad_s'],
                cs['min_seen']))
+        say('去孤立动态噪点：候选 %d 个 %.2f m 格子里去掉 %d 个、%d 点（出现 < %d 秒、跨度 ≤ %.0f s、'
+            '其余时间被静态射线跨 ≥ %d 秒看穿 ≥ %d 次、不挨着静态格）'
+            % (ct['cells_candidate'], ct['cell_m'], ct['cells_dropped'], ct['points_dropped'], ct['max_secs'],
+               ct['max_span_s'], ct['min_seconds'], ct['min_seen']))
     n_carved = n_raw - len(P)
     q, qi = mapio.voxel_down(P, I, voxel)
     mapio.write_pcd(os.path.join(d, 'map_world.pcd'), q, qi)
@@ -300,6 +445,7 @@ def build(d, bag, state, config, voxel, meta=None, say=print, carve_r=CARVE_R):
                                   source='Voxel-SLAM 估计的重力（位姿文件第 18–20 列均值）转到 -z 的最小旋转'),
         gravity_voxelslam=g.tolist(), lidar_msgs_used=n_msg,
         voxel_m=voxel, points_raw=int(n_raw), points_world=int(len(q)), carve=cv, carve_still=cs,
+        carve_transient=ct,
         extent_world=dict(min=q.min(axis=0).tolist(), max=q.max(axis=0).tolist()), floor=fl,
         trajectory=dict(n=int(len(traj)), duration_s=float(traj[-1, 0] - traj[0, 0]), path_m=float(step.sum()),
                         start_world=tw[0].tolist(), end_world=tw[-1].tolist(), end_minus_start_m=(tw[-1] - tw[0]).tolist(),

@@ -20,8 +20,36 @@ MAGIC = 'EGO_PRIOR_1'
 FRAME = 'uav_map'
 RESOLUTION = 0.05
 DEFAULT_BOUNDS = (-8, -8, -2, 8, 8, 5)
+AUTO_PAD = (3.0, 3.0, 1.2, 3.8)  # auto_bounds: xy 外扩、下方余量、上方余量（m）
 MAX_CELLS = 25_000_000
 MAX_HEADER = 1024
+
+
+def auto_bounds(traj, rotation, translation, pad_xy=AUTO_PAD[0], pad_z_below=AUTO_PAD[2], pad_z_above=AUTO_PAD[3]):
+    """按世界系轨迹包围盒外扩安全余量并对齐到 5 cm 网格，供长走廊与大场地使用。"""
+    tw = traj[:, 1:4] @ rotation.T + translation
+    t_min, t_max = tw.min(axis=0), tw.max(axis=0)
+    last_shape = None
+    for scale in (1.0, 0.8, 0.65):
+        px = max(2.0, pad_xy * scale)
+        zb = max(1.0, pad_z_below * scale)
+        za = max(3.0, pad_z_above * scale)
+        lo = np.floor((t_min - [px, px, zb]) / RESOLUTION) * RESOLUTION
+        hi = np.ceil((t_max + [px, px, za]) / RESOLUTION) * RESOLUTION
+        shape = tuple(int(round(v)) for v in (hi - lo) / RESOLUTION)
+        last_shape = shape
+        try:
+            geometry(lo, shape)
+            return tuple(round(float(v), 6) for v in (*lo, *hi))
+        except ValueError:
+            continue
+    raise ValueError(f'自动边界超出先验上限（shape={last_shape}），请用 --bounds 指定子区域')
+
+
+def _raycast_command(origin, shape, blind, raycast_bin=None):
+    exe = raycast_bin or os.environ.get('ORANGE_PRIOR_RAYCAST_BIN')
+    args = [str(x) for x in (*origin, *shape, blind)]
+    return [str(exe), *args] if exe else ['rosrun', 'uav_mapping', 'prior_grid_raycast', *args]
 
 
 def sha256(path):
@@ -66,7 +94,7 @@ def verify(folder, path=None):
     return map_sha
 
 
-def build(folder, bag_override, bounds):
+def build(folder, bag_override, bounds, *, raycast_bin=None, high_prior=None):
     meta_path = folder / 'meta.json'
     pcd_path = folder / 'map_world.pcd'
     config_path = folder / 'voxelslam.yaml'
@@ -84,30 +112,72 @@ def build(folder, bag_override, bounds):
             or not np.isfinite(traj).all() or not np.all(np.diff(traj[:, 0]) > 0)):
         raise ValueError('建图位姿或地图变换非法')
     params = assemble.load_params(config_path)
+    out = folder / 'prior_grid.bin'
+    if high_prior is not None:
+        from orange_gates import LIMITS
+        reach = LIMITS['prior_fusion']['high_ray_range_m']
+        if not math.isfinite(reach) or reach <= params['blind']:
+            raise ValueError('高处先验射线范围必须大于雷达盲区')
+        if not re.fullmatch(r'[a-zA-Z0-9_-]+\.bin', high_prior) or high_prior == out.name:
+            raise ValueError('高处先验须写入独立文件')
+        out = folder / high_prior
     if params['every'] < 1 or not np.isfinite(params['R']).all() or not np.isfinite(params['T']).all():
         raise ValueError('建图雷达参数非法')
 
+    if bounds is None:
+        bounds = auto_bounds(traj, rotation, translation)
     limits = np.asarray(bounds).reshape(2, 3) / RESOLUTION
     if not np.isfinite(limits).all() or not np.allclose(limits, np.rint(limits), atol=1e-7, rtol=0):
         raise ValueError('先验边界必须对齐到 5 cm 网格')
     origin = np.rint(limits[0]) * RESOLUTION
     shape = tuple(int(n) for n in np.rint(limits[1] - limits[0]))
     geometry(origin, shape)
+
+    carve_r = float((meta.get('carve') or {}).get('radius_m', 0.0))
+    if not math.isfinite(carve_r) or carve_r < 0:
+        raise ValueError('建图去人半径无效')
+    rot = not np.array_equal(params['R'], np.eye(3))
+    origins_list, ends_list, times_list = [], [], []
     count = 0
+    for xyz, _, times in assemble.iter_scan_points(str(bag_path), traj, params):
+        offsets = np.broadcast_to(params['T'], xyz.shape)
+        imu_points = (xyz @ params['R'].T if rot else xyz) + offsets
+        origins_list.append(assemble.to_world(offsets, times, traj, rotation) + translation)
+        ends_list.append(assemble.to_world(imu_points, times, traj, rotation) + translation)
+        times_list.append(times - traj[0, 0])
+        count += 1
+    if count != meta['lidar_msgs_used']:
+        raise ValueError('重放帧数与建图记录不符 (%s 帧)' % count)
+
+    tw = traj[:, 1:4] @ rotation.T + translation
+    tt = traj[:, 0] - traj[0, 0]
+    if carve_r > 0 and ends_list:
+        all_ends = np.concatenate(ends_list).astype(np.float32)
+        all_times = np.concatenate(times_list).astype(np.float32)
+        keep_all, _, _, _ = assemble.filter_dynamic(all_ends, all_times, tt, tw,
+                                                    carve_r=carve_r, blind=params['blind'])
+    else:
+        keep_all = None
+
     with tempfile.TemporaryFile() as ray_result:
-        cmd = ['rosrun', 'uav_mapping', 'prior_grid_raycast',
-               *(str(x) for x in (*origin, *shape, params['blind']))]
+        cmd = _raycast_command(origin, shape, params['blind'], raycast_bin=raycast_bin)
+        if high_prior is not None:
+            cmd.append(str(reach))
         with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=ray_result) as worker:
             try:
-                for xyz, _, times in assemble.iter_scan_points(str(bag_path), traj, params):
-                    rays = np.empty((len(xyz), 7), dtype=np.float64)
-                    offsets = np.broadcast_to(params['T'], xyz.shape)
-                    imu_points = xyz @ params['R'].T + offsets
-                    rays[:, :3] = assemble.to_world(offsets, times, traj, rotation) + translation
-                    rays[:, 3:6] = assemble.to_world(imu_points, times, traj, rotation) + translation
-                    rays[:, 6] = np.floor(times - traj[0, 0])
+                cursor = 0
+                for orig, end, rel_t in zip(origins_list, ends_list, times_list):
+                    n = len(end)
+                    rays = np.empty((n, 8), dtype=np.float64)
+                    rays[:, :3] = orig
+                    rays[:, 3:6] = end
+                    rays[:, 6] = np.floor(rel_t)
+                    if keep_all is None:
+                        rays[:, 7] = 0.0
+                    else:
+                        rays[:, 7] = (~keep_all[cursor:cursor + n]).astype(np.float64)
+                    cursor += n
                     worker.stdin.write(rays.tobytes())
-                    count += 1
             except BaseException:
                 worker.kill()
                 raise
@@ -117,8 +187,8 @@ def build(folder, bag_override, bounds):
                 raise ValueError('离线射线遍历失败')
         ray_result.seek(0)
         cells = np.frombuffer(ray_result.read(), dtype=np.uint8).copy()
-    if count != meta['lidar_msgs_used'] or cells.size != math.prod(shape):
-        raise ValueError('重放帧数或栅格大小与建图记录不符 (%s 帧)' % count)
+    if cells.size != math.prod(shape):
+        raise ValueError('栅格大小与期望不符 (%s)' % cells.size)
 
     points, _ = mapio.read_pcd(pcd_path)
     points = points[np.isfinite(points).all(axis=1)]
@@ -131,7 +201,6 @@ def build(folder, bag_override, bounds):
     hashes = [sha256(path) for path in (pcd_path, bag_path, state_path, config_path, meta_path)]
     hashes.insert(1, hashlib.sha256(cells).hexdigest())
     header = ' '.join(map(str, (MAGIC, FRAME, RESOLUTION, *origin, *shape, *hashes))) + '\n'
-    out = folder / 'prior_grid.bin'
     fd, tmp = tempfile.mkstemp(prefix='.prior_grid-', dir=str(folder))
     try:
         with os.fdopen(fd, 'wb') as stream:
@@ -151,14 +220,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('map_dir', type=Path)
     parser.add_argument('--bag', type=Path, help='原始包移到别处时指定路径')
-    parser.add_argument('--bounds', nargs=6, type=float, default=DEFAULT_BOUNDS,
+    parser.add_argument('--bounds', nargs=6, type=float, default=None,
                         metavar=('XMIN', 'YMIN', 'ZMIN', 'XMAX', 'YMAX', 'ZMAX'))
+    parser.add_argument('--auto-bounds', action='store_true', help='按轨迹包围盒自动外扩并对齐 5 cm 网格')
     parser.add_argument('--verify', action='store_true', help='检查先验文件和当前地图，输出地图 SHA-256')
     args = parser.parse_args()
+    if args.bounds is not None and args.auto_bounds:
+        parser.error('--bounds 与 --auto-bounds 不能同时指定')
+    bounds = None if args.auto_bounds else (DEFAULT_BOUNDS if args.bounds is None else args.bounds)
     try:
         if args.verify:
             print(verify(args.map_dir.resolve()))
         else:
-            build(args.map_dir.resolve(), args.bag, args.bounds)
+            build(args.map_dir.resolve(), args.bag, bounds)
     except (OSError, ValueError, KeyError, RuntimeError) as error:
         sys.exit('先验栅格 %s: %s' % (args.map_dir, error))
