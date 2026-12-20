@@ -1,0 +1,10 @@
+# 只追加第 04–08 行。站位、前两行、地面斜率及悬停时间与四站低空任务共用。
+additional_rows_agl_m: [2.85, 3.61, 4.37, 5.13, 5.89]
+planning:
+  prior_grid: prior_grid_28.bin
+  prior_sha256: 0b2353f807d478302bae31560fe13bda1d379121710224d733bedb22ffc7e7a4
+  # 175804 原生 uav_map，保留原 XY 和下界，向上覆盖高位换列及机体。
+  prior_bounds_m: [-3.85, -3.95, -1.25, 30.05, 5.65, 6.5]
+  # 仅本趟局部栅格，底面 -1 m，顶面 6 m。沿用低空任务的 0.30 m 顶部预留。
+  ego_ceil_z_m: 6.0
+  local_max_z_m: 5.7

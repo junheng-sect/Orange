@@ -1,0 +1,22 @@
+site_id: mn_point1
+title: MN 走廊 · 点1驻车
+mode: ugv_and_uav
+# 联合 map 以地图2的系统初始点地面为原点。点1是本次停车位，二者不同。
+uav:
+  map_id: 20261219_105647_warehouse
+  map_sha256: d2896fc8845da26b1e1ad096a16a3dc8350c0d67d01eb61c830f89f8d1402bc3
+  prior_grid: prior_grid.bin
+  reloc_config: src/localization/uav_relocalization/config/outdoor.yaml
+  # 车顶静置验证的起始区域中心，使用原始 uav_map 坐标，不平移发布的位姿。
+  reloc_center_xy_m: [5.515, -0.697]
+  reloc_pipeline_workers: 4
+  map_from_uav_map: {x: 1.682865062498587, y: -1.0514288937135652, z: 0.6982125642815846, yaw_deg: 89.2377962848488}
+ugv:
+  map_id: "1797652541960"
+  floor_id: "1797649731878"
+  ugv_base_height: 0.2
+  parked_only: true
+  map_from_ugv_map: {x: 2.357254804870064, y: 4.459545491630229, z: 0.0, yaw_deg: -87.86988830566406}
+# 车载系留手飞，停车后启动，无自动归位或巡检车轨。
+routes: {}
+uav_overrides: {}

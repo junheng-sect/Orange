@@ -5,6 +5,7 @@ from uav_relocalization.geometry import exp,quat_R,R_quat,transform,mapped_pose
 from uav_relocalization.controller import BufferedStartupController, StartupController
 from uav_relocalization.settings import load
 from uav_relocalization.matching import cache_key,cache_valid,NNField,MapModel,relocalize,rank_hypotheses
+from uav_relocalization.matching import _zone_errors
 
 
 def result(t=(0,0,0),rv=(0,0,0)):
@@ -235,6 +236,73 @@ class OutdoorTests(unittest.TestCase):
         self.assertTrue(r['ok'],r['why']);np.testing.assert_allclose(r['uav_map'],p,atol=.03)
     def test_outside_zone_rejected(self):
         r=relocalize(self.M,self.look(np.array([6.,1.,0.])),np.zeros(3));self.assertFalse(r['ok'])
+
+    def test_offset_zone_preserves_map_coordinates(self):
+        from uav_mapping import mapio
+        offset = np.array([5.515, -.697, 0.])
+        cfg = load(overrides=self.cfg, zone_center_xy_m=offset[:2].tolist())
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            shutil.copy(Path(self.tmp.name)/'meta.json', folder)
+            mapio.write_pcd(folder/'map_world.pcd', self.P+offset, np.zeros(len(self.P)))
+            model = MapModel(folder, cfg)
+            self.assertFalse(cache_valid(folder, self.cfg))
+            self.assertTrue(cache_valid(folder, cfg))
+            self.assertLessEqual(np.linalg.norm(model.P[:,:2]-offset[:2], axis=1).max(), 12+1e-6)
+            i,j = np.nonzero(model.cand)
+            self.assertLessEqual(np.hypot(model.ox+(j+.5)*cfg['res']-offset[0],
+                                          model.oy+(i+.5)*cfg['res']-offset[1]).max(), 3.5+1e-6)
+            model.configure_search(2)
+            p = np.array([1., -.5, 0.])
+            first = relocalize(model, self.look(p), np.zeros(3))
+            self.assertTrue(first['ok'], first['why'])
+            np.testing.assert_allclose(first['uav_map'], offset+p, atol=.03)
+            # 确认阶段使用候选复核也必须检查起飞区，不能把建图原点误当停车位。
+            hint = dict(candidates=[result()])
+            wrong = relocalize(model, self.look(-offset), np.zeros(3), hint)
+            self.assertFalse(wrong['ok'])
+            self.assertIn('在起飞区外', wrong['why'])
+
+    def test_center_requires_active_zone_and_two_finite_coordinates(self):
+        with self.assertRaises(ValueError):
+            load(zone_center_xy_m=[1., 2.])
+        for xy in ([], [1], [0., True], ['1', 2.], [0., math.nan], [math.inf, 0.]):
+            with self.subTest(xy=xy), self.assertRaises(ValueError):
+                load(overrides=self.cfg, zone_center_xy_m=xy)
+
+    def test_roof_zone_height_limits(self):
+        cfg = load(overrides=self.cfg, zone_center_z_m=.54)
+        self.assertEqual(cfg['zone_height'], .5)
+        self.assertNotIn('zone_center_z_m', self.cfg)
+        self.assertTrue(_zone_errors(self.cfg, (0, 0, .54)))
+        for z in (.04, .54, 1.04):
+            self.assertEqual(_zone_errors(cfg, (0, 0, z)), [])
+        for z in (.0399, 1.0401):
+            self.assertIn('中心 +0.540 m', _zone_errors(cfg, (0, 0, z))[0])
+        self.assertIn('水平', _zone_errors(cfg, (3.01, 0, .54))[0])
+        self.assertEqual(load(overrides=self.cfg, zone_center_z_m=-.1)['zone_center_z_m'], -.1)
+        with self.assertRaises(ValueError):
+            load(zone_center_z_m=.54)
+        for z in (True, '0.54', math.inf, math.nan):
+            with self.subTest(z=z), self.assertRaises(ValueError):
+                load(overrides=self.cfg, zone_center_z_m=z)
+
+    def test_roof_zone_preserves_pose_and_checks_confirmation(self):
+        import copy
+        model = copy.copy(self.M)
+        model.cfg = load(overrides=self.cfg, zone_center_z_m=.54)
+        target = np.array([1., -.5, .54])
+        cloud = self.look(target)
+        first = relocalize(model, cloud, np.zeros(3))
+        self.assertTrue(first['ok'], first['why'])
+        np.testing.assert_allclose(first['uav_map'], target, atol=.03)
+        accepted = relocalize(model, cloud, np.zeros(3), hint=first)
+        self.assertTrue(accepted['ok'], accepted['why'])
+        rejected = relocalize(self.M, cloud, np.zeros(3), hint=first)
+        self.assertFalse(rejected['ok'])
+        self.assertIn('在起飞区外', rejected['why'])
+        np.testing.assert_allclose(accepted['uav_map'], rejected['uav_map'])
+
     def test_zero_switches_and_zone_inside_crop(self):
         c=load();self.assertEqual((c['crop_radius'],c['zone_radius'],c['split_ground']),(0.,0.,0))
         with self.assertRaises(ValueError):load(overrides=dict(crop_radius=3.,zone_radius=3.))

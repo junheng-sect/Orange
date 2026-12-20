@@ -29,6 +29,10 @@ def main(entry=None):
     from .offline import startup
     p=argparse.ArgumentParser(description='一次性SE3全局重定位（室内小图；室外大图按起飞区裁图），双静止窗口确认，不接飞控')
     p.add_argument('--map',required=True);p.add_argument('--config',default='')
+    p.add_argument('--zone-center-xy-m', type=float, nargs=2, metavar=('X', 'Y'),
+                   help='裁图及起飞区中心，单位 m，使用原始 uav_map 坐标')
+    p.add_argument('--zone-center-z-m', type=float, metavar='Z',
+                   help='起飞区高度中心，原始 uav_map 坐标（m），默认 0，仅用于验收匹配结果')
     p.add_argument('--bag',default='');p.add_argument('--at',type=float,default=1.)
     p.add_argument('--eval',action='store_true');p.add_argument('--startup-eval',action='store_true')
     p.add_argument('--step',type=float,default=5.);p.add_argument('--yaw-perturb',action='store_true')
@@ -43,7 +47,12 @@ def main(entry=None):
     if (args.eval or args.startup_eval or args.yaw_perturb) and not args.bag:p.error('offline options require --bag')
     args.map=os.path.abspath(os.path.expanduser(args.map));args.startup_started=time.monotonic()
     try:
-        cfg=load(args.config or None,dict(window=args.window,tries=args.tries,timeout=args.still_timeout))
+        cfg=load(args.config or None,dict(window=args.window,tries=args.tries,timeout=args.still_timeout),
+                 zone_center_xy_m=args.zone_center_xy_m, zone_center_z_m=args.zone_center_z_m)
+        if args.zone_center_xy_m is not None or args.zone_center_z_m is not None:
+            print('重定位中心 uav_map (%.3f, %.3f) m，水平半径 %.2f m，原图 Z 中心 %+.3f m，容差 ±%.2f m' %
+                  (*cfg.get('zone_center_xy_m', (0., 0.)), cfg['zone_radius'],
+                   cfg.get('zone_center_z_m', 0.), cfg['zone_height']), flush=True)
         M=MapModel(args.map,cfg)
         if args.search_workers:
             M.configure_search(args.search_workers)

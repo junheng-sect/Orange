@@ -14,7 +14,7 @@ DEFAULTS=dict(LIMITS['relocalization'], res=.05, sigma=.05, max_cands=6000, yaw_
 ZERO_OFF={'crop_radius','map_voxel','ground_voxel','zone_radius','max_range','split_ground'}
 
 
-def load(path=None,overrides=None):
+def load(path=None,overrides=None, *, zone_center_xy_m=None, zone_center_z_m=None):
     c=dict(DEFAULTS)
     if path:
         with open(os.path.expanduser(path)) as f:
@@ -31,4 +31,18 @@ def load(path=None,overrides=None):
     if c['confirmations']<2 or c['confirmations']>c['tries']:raise ValueError('require 2 <= confirmations <= tries')
     if c['n_candidates']>8 or c['max_tilt_deg']>10:raise ValueError('candidate/tilt budget exceeded')
     if c['crop_radius'] and c['zone_radius']>=c['crop_radius']:raise ValueError('require zone_radius < crop_radius')
+    if zone_center_xy_m is not None:
+        if (not isinstance(zone_center_xy_m, (tuple, list)) or len(zone_center_xy_m) != 2
+                or not all(type(x) in (int, float) and math.isfinite(x) for x in zone_center_xy_m)):
+            raise ValueError('重定位中心须为两个有限坐标（m）')
+        if not c['zone_radius']:
+            raise ValueError('重定位中心要求启用起飞区')
+        # 指定中心纳入索引指纹。未指定时沿用已有场地的缓存。
+        c['zone_center_xy_m'] = tuple(map(float, zone_center_xy_m))
+    if zone_center_z_m is not None:
+        if type(zone_center_z_m) not in (int, float) or not math.isfinite(zone_center_z_m):
+            raise ValueError('起飞区高度中心须为有限坐标（m）')
+        if not c['zone_radius']:
+            raise ValueError('指定高度中心要求启用起飞区')
+        c['zone_center_z_m'] = float(zone_center_z_m)
     return c

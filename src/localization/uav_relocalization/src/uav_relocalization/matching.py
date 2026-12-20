@@ -107,7 +107,14 @@ class MapModel:
         floor=meta.get('floor') or bm.floor_fit(P)
         if not floor or not floor.get('trusted',False):raise ValueError('地图没有可信的地面记录')
         self.zf=-float(floor['height_m'])
-        if c['crop_radius']>0:P=self._crop(P)
+        cx,cy=c.get('zone_center_xy_m',(0.,0.))
+        if c['crop_radius']>0:
+            # 局部地面拟合的截距和体素网格都以停车位为中心。索引和所有输出仍在原图系。
+            if cx or cy:
+                P[:,:2] -= (cx,cy)
+            P=self._crop(P)
+            if cx or cy:
+                P[:,:2] += (cx,cy)
         lo,hi=np.percentile(P,.5,axis=0)-2,np.percentile(P,99.5,axis=0)+2
         P=P[((P>=lo)&(P<=hi)).all(1)].astype(float);self.P=P
         dims=np.ceil((np.ptp(P,axis=0)+2*c['nn_reach']+.2)/c['res']).astype('i8')
@@ -131,9 +138,9 @@ class MapModel:
         fm=np.zeros((self.H,self.W),'u1');ij=self._ij(ground);fm[ij[:,1],ij[:,0]]=1
         self.cand=(cv2.dilate(fm,np.ones((7,7),'u1'))>0)&(self.dist>=.15)
         if c['zone_radius']>0:
-            # 起飞区：候选只在原点 zone_radius 内（多留 0.5 m 给精配），远处长得像的地方不参与
+            # 起飞区边缘多留 0.5 m 给精配，最终位姿仍按实际半径检查。
             jj,ii=np.meshgrid(np.arange(self.W),np.arange(self.H))
-            self.cand&=np.hypot(self.ox+(jj+.5)*c['res'],self.oy+(ii+.5)*c['res'])<=c['zone_radius']+.5
+            self.cand&=np.hypot(self.ox+(jj+.5)*c['res']-cx,self.oy+(ii+.5)*c['res']-cy)<=c['zone_radius']+.5
         if not self.cand.any():raise ValueError('地图没有可搜索的地面候选'+('（起飞区内）' if c['zone_radius']>0 else ''))
         self.load_s=time.monotonic()-tic
 
@@ -151,7 +158,7 @@ class MapModel:
             return list(pool.map(function, items))
 
     def _crop(self,P):
-        """室外大图：只留地图原点（起飞区）水平 crop_radius 内、地面 −crop_below～+crop_above 的点；
+        """大图：只留起飞区中心水平 crop_radius 内、地面 −crop_below～+crop_above 的点；
         地面在这一块里重新拟合（局部地面），地面点和其余点分别按 ground_voxel / map_voxel 降采样（0 不降）"""
         c=self.cfg
         P=P[(np.hypot(P[:,0],P[:,1])<=c['crop_radius'])&(P[:,2]>self.zf-c['crop_below'])&(P[:,2]<self.zf+c['crop_above'])]
@@ -269,6 +276,23 @@ def rank_hypotheses(trials,vertical=False):
     return unique,ambiguity
 
 
+def _zone_errors(cfg, position):
+    """在原图中检查精配后的雷达位置，起飞区中心不参与位姿变换。"""
+    if not cfg['zone_radius']:
+        return []
+    cx, cy = cfg.get('zone_center_xy_m', (0., 0.))
+    cz = cfg.get('zone_center_z_m', 0.)
+    x, y, z = position
+    d = math.hypot(x - cx, y - cy)
+    errors = []
+    if d > cfg['zone_radius']:
+        errors.append('在起飞区外：离起飞区中心水平 %.2f m > %.1f m' % (d, cfg['zone_radius']))
+    if abs(z - cz) > cfg['zone_height']:
+        errors.append('在起飞区外：原图高度 %+.3f m，中心 %+.3f m，偏差 %+.3f m 超过 ±%.2f m'
+                      % (z, cz, z - cz, cfg['zone_height']))
+    return errors
+
+
 def relocalize(M,cloud,c,hint=None):
     tic=time.monotonic();cfg=M.cfg
     def fail(why):return dict(schema_version=2,ok=False,why=why,secs=time.monotonic()-tic)
@@ -305,10 +329,7 @@ def relocalize(M,cloud,c,hint=None):
         if ic['rmse']>cfg['rmse_ok']:b.append('ICP残差超限')
         if ic['tilt_deg']>cfg['max_tilt_deg']:b.append('相对倾角 %.2f° 超限'%ic['tilt_deg'])
         if s2<cfg['score_ok']:b.append('二维得分不足')
-        if cfg['zone_radius']>0:
-            d=math.hypot(ic['t'][0],ic['t'][1])
-            if d>cfg['zone_radius']:b.append('在起飞区外：离原点水平 %.2f m > %.1f m'%(d,cfg['zone_radius']))
-            if abs(ic['t'][2])>cfg['zone_height']:b.append('在起飞区外：高度 %+.2f m 超过 ±%.1f m'%(ic['t'][2],cfg['zone_height']))
+        b.extend(_zone_errors(cfg, ic['t']))
         return b
     ki='inlier_v' if cfg['split_ground'] else 'inlier'
     def fit_seed(job):

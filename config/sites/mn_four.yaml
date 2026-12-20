@@ -1,0 +1,39 @@
+site_id: mn_four
+title: MN 走廊 · 右排四站与十站（175804 单包图）
+mode: ugv_and_uav
+# 联合 map 以地图2的系统初始点地面为原点。点1是本次停车位，二者不同。
+uav:
+  # 使用 175804 原生点云和单包先验。通过外参对齐联合 map，保留地图 2 的车图标定。
+  map_id: 20261219_175804_warehouse
+  map_sha256: 49fe54968fd39a7c0512322cbc0b8e55dd285741fe32a32af9f2599ac015c8ca
+  prior_grid: prior_grid.bin
+  prior_sha256: c49929b715d97263ec2f7dd25c0929a598d267d92c8b5a175c8aca0c349ed13b
+  # 联合 map 外边界按仓库点云内收取整。局部规划仍逐段检查，不把外接框当空闲栅格。
+  warehouse_min_m: [-12.0, -30.0, 0.0]
+  warehouse_max_m: [35.0, 7.0, 7.0]
+  # 局部 uav_odom 范围限在 EGO 20×20×6 m 内，预留规划体半径和半高。
+  local_min_m: [-9.6, -9.6, -0.5]
+  local_max_m: [9.6, 9.6, 4.7]
+  reloc_config: src/localization/uav_relocalization/config/outdoor.yaml
+  # 点 1 在 175804 原生 uav_map 中的重定位搜索中心。
+  reloc_center_xy_m: [0.052, 0.003]
+  # 车顶静置时雷达 IMU 在 175804 原图中的 Z，沿用 outdoor.yaml 的 ±0.50 m 容差。
+  reloc_center_z_m: 0.54
+  reloc_pipeline_workers: 4
+  map_from_uav_map: {x: 2.453358391334146, y: 4.505597090659556, z: 0.3480674627343434, yaw_deg: -92.98356147486795}
+ugv:
+  map_id: "1797652541960"
+  floor_id: "1797649731878"
+  ugv_base_height: 0.2
+  roof_only: true
+  map_from_ugv_map: {x: 2.357254804870064, y: 4.459545491630229, z: 0.0, yaw_deg: -87.86988830566406}
+routes:
+  roof_follow: config/routes/mn_follow/four_point1.yaml
+  four_stations: config/routes/mn_follow/four_stations.yaml
+  four_28: config/routes/mn_follow/four_28.yaml
+  four_20: config/routes/mn_follow/four_20.yaml
+  ugv_grid_20: config/routes/mn_follow/four_20_grid.json
+  ugv_grid: config/routes/mn_follow/point1_grid.json
+  roundtrip: config/routes/mn_follow/roundtrip.yaml
+  ugv_grid_roundtrip: config/routes/mn_follow/roundtrip_grid.json
+uav_overrides: {}

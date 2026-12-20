@@ -27,7 +27,8 @@ def coarse_to_fine(model, x, y, rows, cols, stride, likelihood, px, py, angles, 
     if not coarse.any() or len(angles) < 3 or max(model.H, model.W) >= 16000:
         return None
     # Start inside 2 m, but obtain an actual lower bound from the whole map.
-    origin = np.hypot(x, y) <= 2.
+    cx, cy = model.cfg.get('zone_center_xy_m', (0., 0.))
+    origin = np.hypot(x - cx, y - cy) <= 2.
     coarse_idx = np.r_[np.flatnonzero(coarse & origin), np.flatnonzero(coarse & ~origin)]
     def coarse_peak(angle):
         return model.score(x[coarse_idx], y[coarse_idx], angle, px, py, likelihood).max()

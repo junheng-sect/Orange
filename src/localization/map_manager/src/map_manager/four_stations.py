@@ -1,0 +1,118 @@
+"""MN 右排的统一几何定义。Web、空车和载机任务共用，不依赖 ROS。"""
+import math
+import re
+from dataclasses import replace
+import numpy as np
+
+from . import calib
+from .roof import load_roof
+from .validator import digest, finite, read
+
+FOUR = 'uav_mn_four'
+FOUR_28 = 'uav_mn_four_28'
+FOUR_20 = 'uav_mn_four_20'
+POINT_TASKS = {8: FOUR, 20: FOUR_20, 28: FOUR_28}
+FOUR_TASKS = frozenset(POINT_TASKS.values())
+OPTIONAL_ROUTES = {FOUR_20: 'four_20', FOUR_28: 'four_28'}
+
+
+def flight_site(site, track):
+    """每趟单独选择先验和窗口，底座的地图、标定和场地签名保持不变。"""
+    plan = track.get('planning')
+    if plan is None:
+        return site
+    uav = dict(site.uav, prior_grid=plan['prior_grid'], prior_sha256=plan['prior_sha256'])
+    if 'local_max_z_m' in plan:
+        uav['local_max_m'] = [*site.uav['local_max_m'][:2], plan['local_max_z_m']]
+    return replace(site, uav=uav)
+
+
+# 两端使用不同的 BLAS。派发前哈希比较完整任务，统一计算结果的小数位，保留原始配置签名。
+def coordinates(values):
+    return [round(float(x), 9) for x in values]
+
+
+def load_four(site, task=FOUR, *, geometry_only=False):
+    if task not in FOUR_TASKS or (task in OPTIONAL_ROUTES and OPTIONAL_ROUTES[task] not in site.paths):
+        raise ValueError('当前场地未配置此右排任务')
+    if task == FOUR_20 and not geometry_only:
+        extra = read(site.paths['four_20'])
+        base, reference, _ = load_roof(site, grid_key='ugv_grid_20', grid_digest=extra['grid_digest'])
+        plan = extra['planning']
+        if (not isinstance(plan, dict) or set(plan) != {'prior_grid','prior_sha256'}
+                or plan['prior_grid'] != 'prior_grid_20.bin'
+                or not isinstance(plan['prior_sha256'],str)
+                or not re.fullmatch('[0-9a-f]{64}', plan['prior_sha256'])):
+            raise ValueError('20 点独立先验文件或指纹无效')
+    else:
+        base, reference, _ = load_roof(site)
+    if geometry_only:
+        # 仅供专用车图损坏时显示点序，无可执行车轨或派发版本。
+        reference['grid'] = None
+    cfg = read(site.paths['four_stations'])
+    heights = cfg['rows_agl_m']
+    floor = cfg['floor_uv_plane']
+    step = cfg['spacing_m']
+    if (not isinstance(heights, list) or len(heights) != 2 or
+            not isinstance(floor, list) or len(floor) != 3 or
+            not all(map(finite, [*heights, *floor, step, cfg['s29_u_m'], cfg['control_v_m'],
+                                 cfg['aisle_yaw_deg'], cfg['initial_hover_s'], cfg['point_hover_s']])) or
+            not 0 < heights[0] < heights[1] or min(step, cfg['initial_hover_s'], cfg['point_hover_s']) <= 0):
+        raise ValueError('四站高度、站距、地面标定或悬停时间无效')
+
+    if task == FOUR_28:
+        extra = read(site.paths['four_28'])
+        more, plan = extra['additional_rows_agl_m'], extra['planning']
+        if not isinstance(more, list) or len(more) != 5 or not all(map(finite, more)):
+            raise ValueError('28 点任务须配置第 04–08 行离地高度')
+        heights = cfg['rows_agl_m'] = heights + more
+        if not all(x < y for x, y in zip(heights, heights[1:])):
+            raise ValueError('28 点任务各行高度须严格递增')
+        if (not isinstance(plan, dict) or plan.get('prior_grid') == site.uav['prior_grid']
+                or not isinstance(plan.get('prior_grid'), str) or not isinstance(plan.get('prior_sha256'), str)
+                or not re.fullmatch(r'[A-Za-z0-9_-]+\.bin', plan['prior_grid'])
+                or not re.fullmatch('[0-9a-f]{64}', plan['prior_sha256'])
+                or not isinstance(plan.get('prior_bounds_m'), list) or len(plan['prior_bounds_m']) != 6
+                or not all(map(finite,plan['prior_bounds_m']))
+                or not all(finite(plan[k]) for k in ('local_max_z_m','ego_ceil_z_m'))
+                or not site.uav['local_max_m'][2] < plan['local_max_z_m'] < plan['ego_ceil_z_m']):
+            raise ValueError('28 点独立先验或局部规划范围无效')
+
+    world = calib.se2(**site.uav['map_from_uav_map'])
+    car = np.linalg.inv(calib.se2(**site.ugv['map_from_ugv_map']))
+    aisle = calib.se2(0, 0, 0, cfg['aisle_yaw_deg'])
+    # 车朝 -U，机头朝 -V。地图中两者的航向相差 90°。
+    direction = (car @ world @ aisle)[:2, 0]
+    heading = round(math.atan2(-direction[1], -direction[0]), 9)
+    yaw = round(math.degrees(calib.yaw(world @ aisle)) - 90., 9)
+    a, b, c = floor
+    points = [base['start']]
+    stations = []
+    rows = list(enumerate(heights, start=2))
+    last_col = 20 if task == FOUR_20 else 26
+    for i, col in enumerate(range(29, last_col-1, -1)):
+        u, v = cfg['s29_u_m'] - i*step, cfg['control_v_m']
+        center = aisle @ [u, v, a*u+b*v+c, 1.]
+        xy = coordinates((car @ world @ center)[:2])
+        points.append([*xy, heading])
+        targets = []
+        for row, h in (rows if i % 2 == 0 else reversed(rows)):
+            raw = center.copy()
+            raw[2] += h*(1-a*a-b*b)
+            xyz = (world @ raw)[:3]
+            if not (np.all(xyz > site.uav['warehouse_min_m']) and np.all(xyz < site.uav['warehouse_max_m'])):
+                raise ValueError(f'R{col}-{row:02} 超出仓库范围')
+            targets.append(dict(name=f'R{col}-{row:02}', agl=h, xyz=coordinates(xyz), uav_map=coordinates(raw[:3])))
+        stations.append(dict(name=f'S{col}', targets=targets))
+    track = {k:reference[k] for k in ('map_id','floor_id','grid','calibration_sha256')}
+    track.update(track_id=site.site_id+'_'+base['point_id'], labels=['点 1']+[s['name'] for s in stations],
+                 points=points, breaks=list(range(len(points))), length_m=(len(stations)-1)*step,
+                 approach_m=round(math.dist(points[0][:2], points[1][:2]), 9), stations=stations, yaw_deg=yaw)
+    if geometry_only:
+        return cfg, track, None
+    if task == FOUR_20:
+        track['check_roof_volume'] = True
+    if task in OPTIONAL_ROUTES:
+        track['track_id'] += '_' + task.rsplit('_',1)[1]
+        track['planning'] = plan
+    return cfg, track, digest([site.signature, base, cfg, track])

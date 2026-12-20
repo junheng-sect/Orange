@@ -1,15 +1,96 @@
 """场地签名、车图一致性及断线保护。"""
 from pathlib import Path
+import hashlib
+from dataclasses import replace
 import json
+import shutil
+import yaml
 from types import SimpleNamespace as NS
 import tempfile
 import unittest
 
-from map_manager.site import load_site
+from map_manager.site import ROOT, load_site
 from map_manager.manager import decide
 
 
 class SiteTest(unittest.TestCase):
+    def test_four_station_prior_bound_even_with_identical_cloud(self):
+        site = load_site('mn_four')
+        self.assertNotEqual(site.mapping, load_site('mn_follow').mapping)
+        self.assertNotEqual(site.paths['roof_follow'], load_site('mn_follow').paths['roof_follow'])
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)/site.mapping.name
+            folder.mkdir()
+            (folder/'map_world.pcd').write_bytes(b'cloud')
+            prior = folder/site.uav['prior_grid']
+            prior.write_bytes(b'paired')
+            obj = replace(site, uav=dict(site.uav, map_sha256=hashlib.sha256(b'cloud').hexdigest(),
+                                         prior_sha256=hashlib.sha256(b'paired').hexdigest()))
+            self.assertEqual(obj.verify_map(folder), prior.resolve())
+            wrong = folder/'prior_grid.bin' if prior.name != 'prior_grid.bin' else folder/'single.bin'
+            wrong.write_bytes(b'single')
+            with self.assertRaisesRegex(ValueError, '先验栅格指纹'):
+                obj.verify_map(folder, prior_path=wrong)
+            wrong.replace(prior)
+            with self.assertRaisesRegex(ValueError, '先验栅格指纹'):
+                obj.verify_map(folder)
+
+    def test_four_roof_height_is_site_specific(self):
+        site = load_site('mn_four')
+        self.assertEqual(site.reloc_args()[4:], [
+            '--zone-center-xy-m', '0.052', '0.003', '--zone-center-z-m', '0.54',
+            '--pipeline', '--search-workers', '4'])
+        for name in ('mn_point1', 'mn_follow', 'outdoor', 'indoor_fly'):
+            self.assertNotIn('--zone-center-z-m', load_site(name).reloc_args())
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root/'config/sites/mn_four.yaml'
+            path.parent.mkdir(parents=True)
+            data = yaml.safe_load((ROOT/'config/sites/mn_four.yaml').read_text())
+            config = root/data['uav']['reloc_config']
+            config.parent.mkdir(parents=True)
+            shutil.copy(site.reloc_config, config)
+            del data['uav']['reloc_center_z_m']
+            path.write_text(yaml.safe_dump(data))
+            original = load_site('mn_four', root, validate_routes=False)
+            self.assertNotEqual(site.signature, original.signature)
+            self.assertEqual(site.calibration_sha256, original.calibration_sha256)
+            for z in (True, None, '0.54', float('nan'), float('inf')):
+                data['uav']['reloc_center_z_m'] = z
+                path.write_text(yaml.safe_dump(data))
+                with self.subTest(z=z), self.assertRaisesRegex(ValueError, '高度中心'):
+                    load_site('mn_four', root, validate_routes=False)
+
+    def test_point1_config_and_signature(self):
+        site = load_site('mn_point1')
+        self.assertEqual(site.reloc_args(), [
+            '--map', str(site.mapping), '--config', str(site.reloc_config),
+            '--zone-center-xy-m', '5.515', '-0.697', '--pipeline', '--search-workers', '4'])
+        self.assertEqual(site.reloc_config, load_site('outdoor').reloc_config)
+        self.assertNotIn('--zone-center-xy-m', load_site('outdoor').reloc_args())
+        self.assertNotIn('--pipeline', load_site('indoor_fly').reloc_args())
+        with self.assertRaises(ValueError):
+            site.route()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root/'config/sites/mn_point1.yaml'
+            path.parent.mkdir(parents=True)
+            data = yaml.safe_load((ROOT/'config/sites/mn_point1.yaml').read_text())
+            config = root/data['uav']['reloc_config']
+            config.parent.mkdir(parents=True)
+            shutil.copy(site.reloc_config, config)
+            data['uav']['reloc_center_xy_m'] = [0., 0.]
+            path.write_text(yaml.safe_dump(data))
+            self.assertNotEqual(load_site('mn_point1', root).signature, site.signature)
+            for key, value in [('reloc_center_xy_m', [1]), ('reloc_center_xy_m', [True, 0]),
+                               ('reloc_center_xy_m', [1, float('nan')]), ('reloc_pipeline_workers', 3)]:
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    path.write_text(yaml.safe_dump(dict(data, uav={**data['uav'], key:value})))
+                    load_site('mn_point1', root)
+            path.write_text(yaml.safe_dump(dict(data, routes={'scan':'unused'})))
+            with self.assertRaisesRegex(ValueError, '驻车'):
+                load_site('mn_point1', root)
+
     def test_indoor(self):
         s = load_site('indoor_fly')
         self.assertEqual(s.calibration_sha256, '7a44dfd2a0b7c293eb8066975af1e7dd325cf4ab5312a5e2a74e7995ebc8cd4a')

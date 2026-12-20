@@ -127,6 +127,14 @@ roslaunch uav_relocalization relocalize.launch map_dir:=$HOME/test_data/mapping/
   config:=$(rospack find uav_relocalization)/config/outdoor.yaml
 ```
 
+## MN 走廊点1附近启动
+
+[mn_point1 场地](../../../config/sites/mn_point1.yaml) 在仓库原图上复用大图配置。底座将场地的 `uav.reloc_center_xy_m` 传为 `--zone-center-xy-m 5.515 -0.697`，以该车位为中心裁图、拟合局部地面、筛选候选并复核最终水平距离。高度界限仍相对原图 Z=0。候选半径 3.5 m，最终解半径 3 m。中心进入缓存指纹，未指定中心的场地沿用原缓存规则。
+
+[mn_four 场地](../../../config/sites/mn_four.yaml) 使用 175804 原生图。车顶静置时雷达 IMU 的原图 Z 约为 +0.54 m。底座把 `uav.reloc_center_z_m` 传为 `--zone-center-z-m 0.54`，在全局搜索和双窗确认时都按该中心检查精配位置。沿用 `zone_height` 的 ±0.50 m 容差，接受范围为 +0.04 至 +1.04 m，含边界。未配置高度中心的场地仍以 Z=0 为中心。该参数不参与点云裁剪、地面拟合或位姿变换。
+
+图、结果和 TF 始终使用原始 `uav_map`。小车「初始点」地面是联合 `map` 的原点，和「点1」不同。启动区域只约束重定位，不能当作飞行范围。场地设置的 `reloc_pipeline_workers` 启用双窗缓冲和并行搜索。操作流程见[点1驻车手飞](../../../tools/warehouse_monitor/README.md#mn-走廊点1驻车手飞)。
+
 ## 输入、输出与失效
 
 | 接口 | 类型 / 语义 |
