@@ -43,6 +43,24 @@ class Link(unittest.TestCase):
             self.p.call('/publish_map', {}, 1)
         self.assertFalse(self.p.outgoing)
 
+    def test_subscribe_before_ugv_start_and_after_reconnect(self):
+        # 车桥常驻，M65 的 /ugv 发布者要等底座启动才出现。
+        types = {'/ugv/pose': 'geometry_msgs/PoseStamped', '/ugv/odom': 'nav_msgs/Odometry',
+                 '/ugv/state': 'std_msgs/String', '/ugv/loc_score': 'std_msgs/Float32',
+                 '/ugv/roof_state': 'std_msgs/String'}
+        for ws in (self.ws, Mock()):
+            self.p.connect(ws)
+            packets = [json.loads(call.args[0]) for call in ws.send.call_args_list]
+            subscriptions = {m['topic']: m.get('type') for m in packets
+                             if m['op']=='subscribe' and m['topic'].startswith('/ugv/')}
+            self.assertEqual(subscriptions, types)
+            self.assertNotIn('/ugv/roof_state', self.p.latest)
+            self.p.receive(ws, dict(op='publish', topic='/ugv/roof_state', msg=dict(data='v1 0 READY')))
+            self.out.assert_called_with('/ugv/roof_state', dict(data='v1 0 READY'))
+            self.assertFalse(self.p.snapshot()[0]['ugv_alive'])
+            self.p.disconnect(ws)
+            self.out.reset_mock()
+
     def test_telemetry(self):
         self.p.connect(self.ws)
         setup = [json.loads(c.args[0]) for c in self.ws.send.call_args_list]
@@ -348,6 +366,7 @@ class Feedback(unittest.TestCase):
 
     def test_entry_waits_for_all_recorder_subscriptions(self):
         c = UGVRosClient.__new__(UGVRosClient)
+        c.roof = False
         c.dead, c.status = False, NS(pose_fresh=True, odom_fresh=True)
         c.state, c.pose, c.odom = 'IDLE', self.pose, self.twist
         c.subs, c.pub = [], {topic: Mock() for topic in ('goal', 'path', 'stop')}

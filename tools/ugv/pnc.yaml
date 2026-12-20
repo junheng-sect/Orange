@@ -1,7 +1,7 @@
-max_v: 0.15
-max_w: 0.40
+max_v: 0.30
+max_w: 0.60
 min_turn_w: 0.06
-accel_v: 0.24
+accel_v: 0.30
 resample_ds: 0.05
 goal_xy_tol: 0.05
 goal_yaw_tol_deg: 3.0

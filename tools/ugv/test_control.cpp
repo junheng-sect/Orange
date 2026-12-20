@@ -47,6 +47,22 @@ static void drive(Pose ugv, Path raw) {
 }
 
 int main() {
+    for (bool first : {true,false}) {
+        Controller car;
+        RoofTrip roof;
+        assert(!roof.begin(1,false) && roof.result=="REJECTED");
+        assert(roof.begin(2,true) && !roof.begin(3,true));
+        car.start({},{{},{2,0}});
+        if (!first) assert(roof.observe(car,car.step({}, {},0,{},0)).v>0);
+        assert(zero(roof.observe(car,car.step({}, {},1,{{1,0}},1))));
+        assert(roof.result=="OBSTACLE" && car.path.empty() && car.state=="IDLE");
+        assert(!roof.begin(2,true) && zero(car.step({}, {},6,{},6)));
+        roof.cancel(car,"CANCELLED");
+        assert(roof.result=="OBSTACLE");
+        assert(roof.begin(4,true));
+        car.state="ARRIVED";
+        assert(zero(roof.observe(car,{})) && roof.result=="ARRIVED");
+    }
     terminalPreview();
     Controller c;
     assert(c.state=="IDLE" && zero(c.step({}, {},0,{},0)));

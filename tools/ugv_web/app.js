@@ -575,12 +575,19 @@ function verifyTrackGrid() {
   st.map.matchesTrack = {};
   for (const [name, spec] of Object.entries(trackSpecs)) {
     const g = spec?.grid;
-    st.map.matchesTrack[name] = g && (['map', '/map'].includes(st.map.frame)
+    if (!g) continue;
+    // MN 任务只保存整格裁图。叠加前逐格比对车端原图的对应区域，其他路线仍要求全图一致。
+    const x = Math.round((g.origin[0] - p.x) / i.resolution);
+    const y = Math.round((g.origin[1] - p.y) / i.resolution);
+    st.map.matchesTrack[name] = (['map', '/map'].includes(st.map.frame)
       || (st.map.frame === '' && p.z === 0))
-      && i.width === g.width && i.height === g.height && Math.abs(i.resolution - g.resolution) < 1e-8
-      && Math.abs(p.x - g.origin[0]) < 1e-6 && Math.abs(p.y - g.origin[1]) < 1e-6
-      && Math.abs(yawOf(i.origin.orientation)) < 1e-6
-      && st.map.data.length === g.data.length && st.map.data.every((v, i) => v === g.data[i]);
+      && (spec.stations || (i.width === g.width && i.height === g.height))
+      && Math.abs(i.resolution - g.resolution) < 1e-8 && Math.abs(yawOf(i.origin.orientation)) < 1e-6
+      && x >= 0 && y >= 0 && x + g.width <= i.width && y + g.height <= i.height
+      && Math.abs(p.x + x*i.resolution - g.origin[0]) < 1e-6
+      && Math.abs(p.y + y*i.resolution - g.origin[1]) < 1e-6
+      && st.map.data.length === i.width*i.height && g.data.length === g.width*g.height
+      && g.data.every((v,k) => v === st.map.data[(y + Math.floor(k/g.width))*i.width + x + k%g.width]);
   }
 }
 
@@ -607,7 +614,8 @@ function drawTrack(name) {
     ctx.fill();
     ctx.restore();
   }
-  const labels = transfer ? ['P1 左站', 'P2 右站'] : ['P 起终点', 'B', 'C', 'Q 停车', 'D', 'A'];
+  const labels = trackSpecs[name].stations ? trackSpecs[name].labels
+    : transfer ? ['P1 左站', 'P2 右站'] : ['P 起终点', 'B', 'C', 'Q 停车', 'D', 'A'];
   for (const [i, text] of labels.entries()) {
     const [x, y] = w2s(...points[breaks[i]]);
     ctx.beginPath();
@@ -616,7 +624,7 @@ function drawTrack(name) {
     ctx.arc(x, y, stop ? 5 : 3, 0, 2 * Math.PI);
     ctx.fill();
     if (transfer || stop || view.scale >= 55) {
-      const below = transfer ? i : [0, 4, 5].includes(i);
+      const below = trackSpecs[name].stations ? !i : transfer ? i : [0, 4, 5].includes(i);
       label(text, x + 6, y + (below ? 16 : -6), ctx.fillStyle);
     }
   }

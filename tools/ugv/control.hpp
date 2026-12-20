@@ -7,7 +7,7 @@
 
 namespace ugv {
 struct Params {
-    double max_v=.15, max_w=.40, min_turn_w=.06, accel_v=.24, resample_ds=.05;
+    double max_v=.30, max_w=.60, min_turn_w=.06, accel_v=.30, resample_ds=.05;
     double goal_xy_tol=.05, goal_yaw_tol_deg=3.;
     double body_radius=.436, obstacle_margin=.10, lookahead_obs_m=1.50, obstacle_hold_s=2.;
     double rest_speed=.01, rest_yaw_rate=.05, rest_hold_s=1., zero_hold_s=.6;
@@ -176,6 +176,28 @@ struct Controller {
                            std::max(.035,1.65*remaining), cfg.max_w/std::max(.001,std::abs(k))});
         previous=v;
         return {v,v*k};
+    }
+};
+// 专用短程命令只接受一次。普通导航保留原来的清障续走策略。
+struct RoofTrip {
+    unsigned long long id=0;
+    std::string result="READY";
+    bool active() const { return result=="MOVING"; }
+    bool begin(unsigned long long stamp, bool ready) {
+        if (!stamp || stamp<=id || active()) return false;
+        id=stamp;
+        result=ready ? "MOVING" : "REJECTED";
+        return ready;
+    }
+    Twist cancel(Controller& control, const std::string& reason) {
+        if (active()) result=reason;
+        return control.stop();
+    }
+    Twist observe(Controller& control, Twist u) {
+        if (!active()) return u;
+        if (control.blocked) return cancel(control,"OBSTACLE");
+        if (control.state=="ARRIVED") result="ARRIVED";
+        return u;
     }
 };
 } // namespace ugv

@@ -41,6 +41,9 @@ class Node {
     ros::Subscriber score_sub=nh.subscribe("/local_global_score",1,&Node::score,this);
     ros::Subscriber goal_sub=nh.subscribe("/ugv/goal",1,&Node::goal,this);
     ros::Subscriber path_sub=nh.subscribe("/ugv/path",1,&Node::path,this);
+    ros::Subscriber roof_sub=nh.subscribe("/ugv/roof_path",1,&Node::roofPath,this);
+    ros::Publisher roof_pub=nh.advertise<std_msgs::String>("/ugv/roof_state",1);
+    RoofTrip roof;
     ros::Subscriber stop_sub=nh.subscribe("/ugv/stop",1,&Node::stop,this);
     Controller control;
     Pose ugv;
@@ -54,6 +57,8 @@ class Node {
         std_msgs::String msg;
         msg.data=control.state;
         state_pub.publish(msg);
+        msg.data="v1 "+std::to_string(roof.id)+" "+roof.result;
+        roof_pub.publish(msg);
     }
     void command(Twist u) {
         geometry_msgs::Twist msg;
@@ -96,6 +101,10 @@ class Node {
         have_score=true;
     }
     void accept(Path points) {
+        if (roof.active()) return;
+        acceptPath(std::move(points));
+    }
+    void acceptPath(Path points) {
         if (points.empty() || !std::all_of(points.begin(),points.end(),finite)) return;
         pending=std::move(points);
         control.state="MOVING";
@@ -107,9 +116,19 @@ class Node {
         for (const auto& p : msg.poses) points.push_back(planar(p));
         accept(std::move(points));
     }
+    void roofPath(const nav_msgs::Path& msg) {
+        if (msg.poses.size()!=2 || msg.header.frame_id!="map") return;
+        const Pose start=planar(msg.poses.front()), end=planar(msg.poses.back());
+        const bool ready=control.state!="MOVING" && have_pose && scan_time>=0 && odom_time>=0
+            && finite(start) && finite(end) && dist(ugv,start)<=control.cfg.goal_xy_tol
+            && std::abs(wrap(ugv.yaw-start.yaw))<=control.cfg.goal_yaw_tol_deg*std::acos(-1.)/180
+            && std::abs(measured.v)<=control.cfg.rest_speed && std::abs(measured.w)<=control.cfg.rest_yaw_rate;
+        if (roof.begin(msg.header.stamp.toNSec(),ready)) acceptPath({start,end});
+        else publishState();
+    }
     void stop(const std_msgs::Empty&) {
         pending.clear();
-        command(control.stop());
+        command(roof.cancel(control,"CANCELLED"));
         zero_until=ros::SteadyTime::now().toSec()+control.cfg.zero_hold_s;
         publishState();
     }
@@ -140,12 +159,15 @@ public:
             ros::spinOnce();
             auto before=control.state;
             Twist u;
-            if (before=="MOVING" && have_pose && scan_time>=0 && odom_time>=0) {
+            if (roof.active() && (!have_pose || scan_time<0 || odom_time<0 || !roof_sub.getNumPublishers())) {
+                pending.clear();
+                u=roof.cancel(control,"CANCELLED");
+            } else if (before=="MOVING" && have_pose && scan_time>=0 && odom_time>=0) {
                 if (!pending.empty()) {
                     control.start(ugv,std::move(pending));
                     pending.clear();
                 }
-                u=control.step(ugv,measured,odom_time,hits,scan_time);
+                u=roof.observe(control,control.step(ugv,measured,odom_time,hits,scan_time));
             }
             double now=ros::SteadyTime::now().toSec();
             if (before!=control.state) zero_until=now+control.cfg.zero_hold_s;

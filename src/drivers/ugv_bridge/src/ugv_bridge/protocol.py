@@ -9,8 +9,14 @@ import time
 from urllib.parse import urlsplit
 
 COMMANDS = {'/ugv/goal': 'geometry_msgs/PoseStamped', '/ugv/path': 'nav_msgs/Path',
+            '/ugv/roof_path': 'nav_msgs/Path',
             '/ugv/stop': 'std_msgs/Empty'}
-STREAMS = ('/ugv/pose', '/ugv/odom', '/ugv/state', '/ugv/loc_score')
+# 常驻车桥先于 M65 运动节点连接。未发布的话题无法由 rosbridge 推断类型，
+# 订阅失败后即使发布者上线也不会自动补订。首次连接和重连都显式声明。
+STREAM_TYPES = {'/ugv/pose': 'geometry_msgs/PoseStamped', '/ugv/odom': 'nav_msgs/Odometry',
+                '/ugv/state': 'std_msgs/String', '/ugv/loc_score': 'std_msgs/Float32',
+                '/ugv/roof_state': 'std_msgs/String'}
+STREAMS = tuple(STREAM_TYPES)
 TOPICS = STREAMS + ('/current_floormap', '/androidmsg_mapstatus', '/location_status',
                     '/androidmsg_locationstatus', '/driver_info')
 
@@ -87,7 +93,10 @@ class Protocol:
             for topic, kind in COMMANDS.items():
                 ws.send(encode(dict(op='advertise', topic=topic, type=kind, latch=False)))
             for topic in TOPICS:
-                ws.send(encode(dict(op='subscribe', topic=topic, queue_length=1)))
+                packet = dict(op='subscribe', topic=topic, queue_length=1)
+                if topic in STREAM_TYPES:
+                    packet['type'] = STREAM_TYPES[topic]
+                ws.send(encode(packet))
             with self.cv:
                 if self.quit.is_set():
                     raise InterruptedError('车桥已关闭')
