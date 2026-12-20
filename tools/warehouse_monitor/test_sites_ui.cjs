@@ -72,6 +72,7 @@ test('多场地预览、显式错图确认、多页会话锁、历史地图与�
   assert.match(await page.textContent('#track-geometry'),/5.89 → 1.33 → 5.89 m/);
   assert.match(await page.innerText('#mission-brief'),/不拍照、不扫码/);
   await page.selectOption('#mission-choice','uav_mn_four_20');
+  assert.match(await page.innerText('#mission-brief'),/每点拍一张全分辨率灰度图，缺拍继续/);
   assert.match(await page.innerText('#site-pair'),/S29 → S20 · 十站 20 点/);
   assert.match(await page.innerText('#mission-outcome'),/1.33 \/ 2.09 m.*每点 1 s.*9.18 m/);
   assert.match(await page.textContent('#track-title'),/S29.*S20 回收/);

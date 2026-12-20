@@ -67,6 +67,8 @@ class FourStations(unittest.TestCase):
         self.assertTrue(self.simulate())
         self.assertEqual(self.points, [f'R{col}-{row:02d}' for col in range(29,19,-1)
                                       for row in ((2,3) if col%2 else (3,2))])
+        self.assertEqual([(p['index'], p['point']) for p in self.photos], list(enumerate(self.points, 1)))
+        self.assertTrue(all(p['photo_start_ns'] > 0 and p['photo_end_mono'] > 0 for p in self.photos))
         self.assertEqual([a.args[0] for a in self.uav.hover.call_args_list], [3.]+[1.]*20)
         self.assertEqual([e[1] for e in self.events if e[0]=='follow'],
                          [s['targets'][-1]['uav_map'][2] for s in t['stations'][:-1]])
@@ -436,8 +438,12 @@ class FourStations(unittest.TestCase):
             data['/winch/state']=NS(data='LOW' if value=='AUTO' else 'OFF')
             inputs.latest={k:(0. if fault=='stale' else task.time.monotonic(),v) for k,v in data.items()}
         winch.mode.side_effect=mode
-        self.points=[]
+        self.points, self.photos = [], []
         def report(phase, message, **kw):
+            if phase == 'POINT':
+                self.assertEqual('photo_start_ns' in kw, self.task == FOUR_20)
+                if self.task == FOUR_20:
+                    self.photos.append(kw)
             if phase == 'POINT_DONE':
                 self.points.append(kw['point'])
                 self.assertTrue(message.startswith(f"{len(self.points)}/{len(self.cfg['rows_agl_m'])*len(self.track['stations'])} · "))

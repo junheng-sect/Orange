@@ -132,7 +132,10 @@ class BoardAdapter(unittest.TestCase):
                 hw.prepare(ten,root)
             self.assertEqual(proc.call_count,2)
             prior.write_bytes(b'EGO_PRIOR_1 uav_map 0.05 -3 -2 -1 250 90 90\n'+bytes([1])*(250*90*90))
-            hw.prepare(ten,root)
+            with patch.object(h, 'PhotoTrip') as photo:
+                hw.prepare(ten,root)
+                photo.assert_called_once_with(root, ten['stops'])
+                photo.return_value.start.assert_called_once_with(hw.out)
             ctx.callback(hw.out.close)
             self.assertEqual(proc.call_count,3)
             self.assertNotIn('ego_ceil_z:=6.0',proc.call_args.args[0])

@@ -225,12 +225,12 @@ ssh -t orange 'cd ~/catkin_ws && bash tools/uav/missions/manual_ugv.sh --site mn
 | 任务 | 车机行为 |
 |---|---|
 | test7 | 起飞 0.70 m，两站扫码、随车转场、P2 精准返顶 |
-| 右排测试 | `/stack?siteId=mn_four`，默认 8 点离地 1.33 / 2.09 m，28 点离地 1.33–5.89 m。选择「右排低空 20 点」可预览 S29 至 S20 的 9 次换列，离地 1.33 / 2.09 m，随车共 9.18 m。切换任务同步更新预览和换列高度。每点悬停 1 秒，无扫码或拍照。开包后自动发车，遇障取消，不自动续走 |
+| 右排测试 | `/stack?siteId=mn_four`，默认 8 点离地 1.33 / 2.09 m，28 点离地 1.33–5.89 m。选择「右排低空 20 点」可预览 S29 至 S20 的 9 次换列，离地 1.33 / 2.09 m，随车共 9.18 m。切换任务同步更新预览和换列高度。每点悬停 1 秒，均不扫码。仅低空 20 点各取一张全分辨率灰度图，缺拍继续。着地上锁并关包后查看已保存张数，再断电。照片及清单仅保存在本趟板端 `photos/` 目录。开包后自动发车，遇障取消，不自动续走 |
 | 点 1 自动 | `/stack?siteId=mn_follow`，点 1 起飞后单段直行 2 m |
 
 任务接口依次为 `/task/prepare` 和 `/task/submit`，两次携带同一请求 ID、底座会话、地图和任务版本。板端控制入口为 `console_rpc.py`，仅显式启动时创建 `warehouse-uav` 会话。与终端共用启动逻辑及占用锁。终端独立运行的任务可以监看，网页不能接管。
 
-网页通过 `/recorder/set_session` 切至本趟目录 `~/test_data/nav_test/<时间>_<任务>_<请求短码>`。使用 `uav_mn_four`、`uav_mn_four_28`、`uav_mn_follow`、`uav_test7`、`uav_manual_fixed` 和 `uav_manual_ugv` 前缀。任务文件记录地图、阶段、路线及扫码会话。没有独立车包时只展示机包。终端保留原有前缀。
+网页通过 `/recorder/set_session` 切至本趟目录 `~/test_data/nav_test/<时间>_<任务>_<请求短码>`。使用 `uav_mn_four`、`uav_mn_four_28`、`uav_mn_four_20`、`uav_mn_follow`、`uav_test7`、`uav_manual_fixed` 和 `uav_manual_ugv` 前缀。任务文件记录地图、阶段、路线及扫码会话。没有独立车包时只展示机包。终端保留原有前缀。
 
 ## 空地系留联合视图
 

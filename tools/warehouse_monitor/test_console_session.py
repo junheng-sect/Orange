@@ -241,6 +241,42 @@ class SessionTests(unittest.TestCase):
             self.assertIsNone(app.active)
             self.assertEqual(app.flight['end'],'ABORTED')
 
+    def test_photos_wait_for_ground_winch_and_recorder_after_takeover(self):
+        with patch.dict(cs.os.environ, ORANGE_SITE='mn_four'):
+            self.sim.photos = photos = Mock()
+            self.app = app = cs.Session(self.sim,'ugv','f'*32)
+            app.tick()
+            self.dispatch('uav_mn_four_20')
+            point = dict(phase='POINT', point='R29-02', index=1, message='到位')
+            (app.folder/'progress.jsonl').write_text(json.dumps(point)+'\n')
+            self.sim.landed = self.sim.closed = False
+            self.sim.takeover_healthy = lambda: True
+            self.sim.mode = 'AUTO'
+            app.tick()
+            photos.observe.assert_called_once_with(point)
+            app.child.poll.return_value = cs.PILOT_TAKEOVER_EXIT
+            app.tick()
+            photos.stop_capture.assert_called_once()
+            self.assertEqual(self.sim.mode, 'AUTO')
+            self.sim.landed, self.sim.written = True, False
+            app.tick()
+            app.tick()
+            self.assertEqual(self.sim.mode, 'OFF')
+            self.sim.written = True
+            app.tick()
+            photos.finish.assert_not_called()
+            self.sim.closed = True
+            summary = dict(saved=1, total=20, missed=[], write_failed=[], not_reached=['R29-03'])
+            photos.finish.side_effect = [None, summary]
+            app.tick()
+            self.assertFalse(self.sim.releases)
+            self.assertIn('请勿断电', app.active['message'])
+            app.tick()
+            self.assertEqual(app.flight['photos'], summary)
+            self.assertEqual(app.flight['end'], 'ABORTED')
+            self.assertIn('已保存 1/20', app.flight['reason'])
+            self.assertEqual(len(self.sim.releases), 1)
+
     def test_low_takeover_fault_never_restarts_auto(self):
         with patch.dict(cs.os.environ, ORANGE_SITE='mn_four'):
             self.app = app = cs.Session(self.sim,'ugv','f'*32)

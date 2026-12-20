@@ -1,0 +1,6 @@
+<launch>
+  <!-- 仅为低空 20 点保持主路出流。按点订阅灰度原图，不启动扫码和 AprilTag。 -->
+  <node pkg="ov13855_cam" type="ov13855_cam_node" name="ov13855_full_cam" output="screen">
+    <rosparam command="load" file="$(find ov13855_cam)/config/ov13855_full.yaml"/>
+  </node>
+</launch>

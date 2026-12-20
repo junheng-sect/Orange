@@ -3,7 +3,7 @@ import math
 import time
 from functools import partial
 
-from map_manager.four_stations import FOUR as TASK, load_four
+from map_manager.four_stations import FOUR as TASK, FOUR_20, load_four
 from orange_gates import LIMITS
 from base_inputs import PILOT_TAKEOVER_EXIT
 from ugv_bridge.ros_client import RoofObstacle
@@ -15,13 +15,17 @@ from skills import (PilotTakeover, RoofBinding, check_ground, follow_leg, land_o
 from test7_recording import wait_recording
 
 
-def hover_point(ctx, index, total, target, yaw, seconds):
+def hover_point(ctx, index, total, target, yaw, seconds, *, photo=False):
     uav = ctx.uav
     xyz, name = target['xyz'], target['name']
     ctx.check_cancel()
     uav.goto(*xyz, yaw, frame='map')
     begin = time.monotonic()
-    ctx.feedback('POINT', f'{index}/{total} · {name} 到位，悬停 {seconds:g} 秒', target=xyz, yaw_deg=yaw)
+    # 复用原有到位事件。即使底座稍后才读到，也不能把拍摄窗口向后平移。
+    fields = dict(index=index, point=name, photo_start_ns=time.time_ns(),
+                  photo_end_mono=begin+seconds) if photo else {}
+    ctx.feedback('POINT', f'{index}/{total} · {name} 到位，悬停 {seconds:g} 秒',
+                 target=xyz, yaw_deg=yaw, **fields)
     uav.hover(seconds)
     actual = uav.pose('map')
     distance = math.dist(actual[:3], xyz)
@@ -129,7 +133,7 @@ def run(ctx, route, corridor, inputs, *, task=TASK):
             corridor.check_station(i, actual, roof.offset, odom())
             for target in station['targets']:
                 index += 1
-                hover_point(ctx, index, total, target, yaw, route['point_hover_s'])
+                hover_point(ctx, index, total, target, yaw, route['point_hover_s'], photo=task == FOUR_20)
             if i == len(stations)-1:
                 break
             path = corridor.check_leg(i, confirmed_endpoint(car, car.goal), roof.offset, odom())

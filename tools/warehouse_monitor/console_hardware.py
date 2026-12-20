@@ -24,7 +24,8 @@ from base_inputs import Inputs
 from tools.uav.dll_observer import Observer
 from tools.uav.camera_scan_health import CameraScanTelemetry, SERVICES
 from tools.warehouse_common import fingerprint
-from console_protocol import ROOT, SCAN, FOUR_TASKS, ROOF_TASKS, ROUNDTRIP
+from console_protocol import ROOT, SCAN, FOUR_20, FOUR_TASKS, ROOF_TASKS, ROUNDTRIP
+from point_photos import PhotoTrip
 from map_manager.four_stations import flight_site
 from recording_status import recorder_snapshot, inspect_trip_bags
 
@@ -43,6 +44,7 @@ class Hardware:
                 raise ValueError('场地签名已变化或无车图')
         self.inputs = Inputs(None if self.fixed else base.mapping)
         self.camera = None
+        self.photos = None
         self.ugv_gen = None
         self.rest_since = None
         self.mode = None
@@ -354,6 +356,10 @@ class Hardware:
             launch('tether_scan_camera', 'pose_topic:=/uav/_scan/pose')
         launch('uav', 'map_dir:='+str(base.mapping), 'prior_grid_file:='+str(prior), 'enable_output:=true',
                'relative_follow:='+('true' if task['id'] in (SCAN | ROOF_TASKS) else 'false'), *extra)
+        if task['id'] == FOUR_20:
+            # 可选的拍照进程不加入飞行就绪和解锁检查，也不启动扫码链路。
+            self.photos = PhotoTrip(folder, task['stops'])
+            self.photos.start(self.out)
 
     def execute(self, task, folder):
         if not task['automatic']:
@@ -377,6 +383,10 @@ class Hardware:
         if self.camera:
             self.camera.close()
             self.camera = None
+        if self.photos:
+            if self.photos.driver:
+                self.aux['point_camera'] = self.photos.driver
+            self.photos = None
         for p in self.aux.values():
             if p.poll() is None:
                 p.send_signal(signal.SIGINT)

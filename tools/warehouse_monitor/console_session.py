@@ -46,6 +46,7 @@ class Session:
         self.safe = self.available = self.holding = False
         self.window = 0.
         self.finishing = None
+        self.photos = None
         self.seen = set()
         self.release_requested = False
 
@@ -113,6 +114,7 @@ class Session:
                 self.window = self.hw.switch('OFF')
                 self.phase('WINCH_OFF', '准备地面往返，等待绞盘 OFF 和零输出')
             self.hw.prepare(task, self.folder)
+            self.photos = getattr(self.hw, 'photos', None)
             self.deadline = time.monotonic()+LIMITS['readiness']['startup_s']
         except Exception as exc:
             self.finish('failed', str(exc))
@@ -211,6 +213,8 @@ class Session:
         self.after = time.monotonic()
         self.off_at = None
         self.active.update(state='finishing', canStop=False, canCancel=False)
+        if self.photos:
+            self.photos.stop_capture()
         self.phase('FINISH', reason)
 
     def events(self):
@@ -223,6 +227,8 @@ class Session:
                         break
                     self.progress += len(raw)
                     event = json.loads(raw)
+                    if self.photos:
+                        self.photos.observe(event)
                     if event['phase'] == 'ROUTE' and self.task['id'] == ROUNDTRIP:
                         track = self.flight['track']
                         track['nominal_points'] = track['points']
@@ -234,6 +240,20 @@ class Session:
 
     def complete(self):
         outcome, reason = self.finishing
+        if self.photos:
+            summary = self.photos.finish()
+            if summary is None:
+                self.active['message'] = '已落地上锁，正在保存照片，请勿断电'
+                return
+            self.photos = None
+            self.flight['photos'] = self.active['photos'] = summary
+            if 'saved' in summary:
+                reason += f" · 照片已保存 {summary['saved']}/{summary['total']}"
+                for key, label in [('missed','缺拍'), ('write_failed','写盘失败'), ('not_reached','未到达')]:
+                    if summary[key]:
+                        reason += ' · ' + label + ' ' + '、'.join(summary[key])
+            if summary.get('error'):
+                reason += ' · ' + summary['error']
         self.hw.release()
         self.available = False
         self.active.update(state=outcome, endedAt=time.time(), message=reason)
