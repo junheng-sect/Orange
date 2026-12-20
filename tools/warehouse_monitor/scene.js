@@ -1,8 +1,10 @@
-import { Mesh, MeshBasicMaterial, SphereGeometry, BufferGeometry, Float32BufferAttribute, Quaternion, Vector3 } from "three";
+import { ArrowHelper, Group, Mesh, MeshBasicMaterial, SphereGeometry, BufferGeometry, Float32BufferAttribute, Quaternion, Vector3 } from "three";
+import { CSS2DObject } from "three/addons/renderers/CSS2DRenderer.js";
 import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import { createMapScene } from "../warehouse_common/map_scene.js";
 import { decodeMap, asFloats, indoorMap, previousIndoorMap, mapNames } from "../warehouse_common/map_layers.js";
 import { createLayers } from "../warehouse_common/map_viewer.js";
+import { warehouseAisle } from "./warehouse_aisle.js";
 import { createInspection } from "./inspection.js";
 import { createRoutes } from "./tasks.js";
 import { createTether } from "./tether.js";
@@ -41,7 +43,7 @@ export function createScene({onCamera, onTelemetry, onMap}) {
   let telemetryTimer, telemetryRequest;
   let epoch = "", trailId = 0, cloudId = 0, planId = 0;
   let pose, pending, trail = [], plan = new Float32Array(0), cloud = new Float32Array(0);
-  let view = "room", focus = {}, previousGroup;
+  let view = "room", focus = {}, previousGroup, aisleBounds, registration, originMarker;
 
   function redraw() {
     if (frame || !active || document.hidden || !rig) return;
@@ -84,7 +86,38 @@ export function createScene({onCamera, onTelemetry, onMap}) {
   }
   for (const button of panels) button.onclick = () => showPanel(button.dataset.panel);
   for (const button of views) button.onclick = () => setView(button.dataset.view);
-  byId("focus-room").onclick = () => setView("room", true, true);
+  byId("focus-room").onclick = () => setView("room", true, "indoor");
+  byId("show-racks").onclick = () => {
+    layers.showOnly("rackLeft", "rackRight");
+    setView("room", true);
+    byId("viewport").scrollIntoView({block: "nearest"});
+  };
+  function showRegistration(region) {
+    layers.showOnly("uavSlice", "ugvGrid");
+    setView("top", true, region);
+    byId("viewport").scrollIntoView({block: "nearest"});
+  }
+  byId("focus-registration").onclick = () => showRegistration("grid");
+  byId("focus-origin").onclick = () => showRegistration("origin");
+  byId("show-origin").onchange = showOrigin;
+
+  function showOrigin() {
+    if (!rig) return;
+    if (registration && !originMarker) {
+      originMarker = new Group();
+      const tag = document.createElement("span");
+      tag.className = "initial-origin";
+      tag.textContent = "初始点 · 0, 0";
+      const label = new CSS2DObject(tag);
+      label.center.set(0, 1);
+      originMarker.add(label,
+        new ArrowHelper(new Vector3(1,0,0), new Vector3(), 1, 0xf87379, .24, .17),
+        new ArrowHelper(new Vector3(0,1,0), new Vector3(), 1, 0x98efad, .24, .17));
+      rig.world.add(originMarker);
+    }
+    if (originMarker) originMarker.visible = !!registration && byId("show-origin").checked;
+    redraw();
+  }
 
   // Only fresh, aligned telemetry for the exact selected revision belongs here.
   function wrongMap() {
@@ -103,13 +136,19 @@ export function createScene({onCamera, onTelemetry, onMap}) {
     return Boolean(!wrongMap() && sessionMatches() && online && lastResult?.aligned && loadedMap && loadedMap.key === lastResult.mapKey);
   }
 
-  function setView(mode, fitMap = false, roomOnly = false) {
+  function setView(mode, fitMap = false, region = "") {
     view = mode;
     views.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.view === mode)));
     if (!rig) return;
     const {camera, controls, uav} = rig;
     const room = mixedMapRooms[loadedMap?.id]?.bounds ?? loadedMap?.focusBounds;
-    const bounds = (roomOnly || layers.indoorOnly()) && room ? room : loadedMap?.bounds;
+    const rackView = aisleBounds && !["floor", "structure", "roof"].some(layers.isVisible);
+    let bounds = (region === "indoor" || layers.indoorOnly()) && room ? room : loadedMap?.bounds;
+    if (rackView) bounds = aisleBounds;
+    if (registration && rackView && ["ugvGrid", "uavSlice"].some(layers.isVisible)) {
+      bounds = registration.compareBounds;
+      if (region === "origin") bounds = [[-3, -4, 0], [5, 4, 0]];
+    }
     const target = bounds ? new Vector3(...bounds[0]).lerp(new Vector3(...bounds[1]), .5) : new Vector3();
     const extent = bounds ? new Vector3(...bounds[1]).sub(new Vector3(...bounds[0])) : new Vector3(5,4,3);
     const width = Math.max(2.5, extent.x, extent.y, extent.z);
@@ -131,7 +170,12 @@ export function createScene({onCamera, onTelemetry, onMap}) {
       offset = new Vector3(.79, 1.01, .69).multiplyScalar(width * scale);
     } else {
       // Fit the full bounding box, including its depth in the oblique view.
-      const direction = (mode === "top" ? new Vector3(0, -.001, 1) : new Vector3(.79, 1.01, .69)).normalize();
+      const direction = (mode === "top" ? new Vector3(0, -.001, 1)
+        : rackView ? new Vector3(-1, .4, 1.45) : new Vector3(.79, 1.01, .69)).normalize();
+      if (registration) {
+        if (mode === "top") direction.set(-.001, 0, 1).normalize();
+        else direction.applyAxisAngle(camera.up, -registration.uavFromHome.yaw_deg * Math.PI / 180);
+      }
       const right = new Vector3().crossVectors(camera.up, direction).normalize();
       const up = new Vector3().crossVectors(direction, right);
       const tanY = Math.tan(camera.fov * Math.PI / 360), tanX = tanY * camera.aspect;
@@ -229,13 +273,21 @@ export function createScene({onCamera, onTelemetry, onMap}) {
   }
 
   function setMap(map) {
+    const aisle = warehouseAisle(map);
     loadedMap = map;
-    layers.setMap(map);
+    aisleBounds = aisle?.bounds;
+    registration = aisle?.registration;
+    layers.setMap(aisle ?? map, aisle?.preset);
+    byId("registration-panel").hidden = !registration;
+    byId("show-origin").checked = true;
+    showOrigin();
+    byId("show-racks").hidden = byId("aisle-note").hidden = !aisle;
+    if (aisle) byId("scene-walls").hidden = true;
     byId("inspection-panel").hidden = boardOnly || !map;
     inspection.setMap(boardOnly ? null : map);
     byId("focus-room").hidden = !(map?.focusBounds || mixedMapRooms[map?.id]);
     if (map) {
-      if (!map.comparisonGroup || map.comparisonGroup !== previousGroup) setView("room", true);
+      if (!map.comparisonGroup || map.comparisonGroup !== previousGroup) setView(registration ? "top" : "room", true);
       previousGroup = map.comparisonGroup;
     }
     routes.setMap(map);

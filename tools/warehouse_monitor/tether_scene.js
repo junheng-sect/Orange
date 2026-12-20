@@ -42,7 +42,7 @@ export function tetherScene(rig, redraw) {
     redraw();
   };
 
-  return function update(vehicle, geometry, alignment, navi, key) {
+  return function update(vehicle, geometry, alignment, navi, key, ugvMapId) {
     if (key !== motionKey || !vehicle) {
       history = [];
       ugvTrail.visible = false;
@@ -68,6 +68,8 @@ export function tetherScene(rig, redraw) {
         o.removeFromParent();
       }
       if (vehicle) for (const p of navi) {
+        // MN 走廊「地图2」的点1遮挡车模。仅跳过实时态势标签，保留控制台导航点。
+        if (String(ugvMapId) === '1797652541960' && String(p.id) === '1797652500302') continue;
         const q = ugvPoseToUavMap(alignment.uavFromUgv, p, alignment.ugvBaseHeight);
         const o = tag(p.name);
         o.position.set(q.x, q.y, q.z);

@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import time
+import yaml
 
 import rosgraph
 import rosnode
@@ -23,7 +24,8 @@ from base_inputs import Inputs
 from tools.uav.dll_observer import Observer
 from tools.uav.camera_scan_health import CameraScanTelemetry, SERVICES
 from tools.warehouse_common import fingerprint
-from console_protocol import ROOT, SCAN
+from console_protocol import ROOT, SCAN, FOUR_TASKS, ROOF_TASKS, ROUNDTRIP
+from map_manager.four_stations import flight_site
 from recording_status import recorder_snapshot, inspect_trip_bags
 
 UGV = LIMITS['ugv']
@@ -51,13 +53,15 @@ class Hardware:
         self.trip_directory = None
         self.out = None
         self.ugv_pose = self.ugv_state = self.ugv_map = self.ugv_floor = None
-        for key, typ in (('/uav/state', String), ('/uav/ready', Bool), ('/uav/_ego/status', String), ('/fastlio/odom_world', Odometry)):
+        for key, typ in (('/uav/state', String), ('/uav/ready', Bool), ('/uav/_ego/status', String), ('/fastlio/odom_world', Odometry),
+                          ('/mavros/local_position/odom', Odometry)):
             self.inputs.ttl[key] = FRESH
             self.inputs.subs.append(rospy.Subscriber(key, typ, self.receive, key, queue_size=1))
         if not self.fixed:
             from ugv_bridge.msg import UGVStatus
             from map_manager.msg import MapStatus
             for key, typ in (('/map/status', MapStatus), ('/ugv/status', UGVStatus), ('/ugv/state', String),
+                             ('/ugv/roof_state', String),
                              ('/ugv/pose', PoseStamped), ('/ugv/odom', Odometry)):
                 self.inputs.ttl[key] = LIMITS['bridge']['stale_s'] if key in ('/ugv/status','/map/status') else FRESH
                 self.inputs.subs.append(rospy.Subscriber(key, typ, self.receive, key, queue_size=1))
@@ -234,7 +238,12 @@ class Hardware:
             if (session.get('bag_prefix') != task['id'] or session.get('bag_dir') != str(self.trip_directory)
                     or session.get('pending_bag_dir')):
                 raise ValueError('等待本趟录包会话回读')
+        if task and task['id'] == ROUNDTRIP:
+            self.inputs.get('/mavros/local_position/odom')
+            return
         if task and task['automatic']:
+            if task['id'] in ROOF_TASKS and not self.prior_ready:
+                raise ValueError('等待本趟 EGO 先验栅格投影完成')
             if self.inputs.get('/mavros/state').mode != 'POSCTL':
                 raise ValueError('等待 POSCTL 模式')
             if (not self.inputs.get('/uav/ready').data or self.inputs.get('/uav/state').data != 'IDLE'
@@ -255,6 +264,46 @@ class Hardware:
         status = self.inputs.get('/ugv/status')
         if (status.map_id, status.floor_id) != (str(track['map_id']), str(track['floor_id'])):
             raise ValueError('车图或楼层与路线不一致')
+        if task['id'] in ROOF_TASKS or task['id'] == ROUNDTRIP:
+            from ugv_bridge.ros_client import xyyaw, roof_result
+            from map_manager.roof import check_start_heading
+            from roof_route import config
+            roof_result(self.inputs.get('/ugv/roof_state').data)
+            pose = xyyaw(self.inputs.get('/ugv/pose'))
+            pnc = config('tools/ugv/pnc.yaml')
+            if task['id'] == ROUNDTRIP:
+                from map_manager.roundtrip import check_route
+                check_route(track, pose, pnc)
+            elif task['id'] in FOUR_TASKS:
+                from four_route import check_ground_route
+                check_ground_route(track, pose, pnc)
+            else:
+                check_start_heading(pose, track['points'][0][2], pnc)
+
+    def takeover_status(self):
+        try:
+            state = self.inputs.get('/uav/state').data
+            mode, duty, distance = self.winch()
+            mode = ('AUTO' if mode in AUTOMATIC and duty >= 0 and math.isfinite(distance)
+                    else 'OFF' if mode == 'OFF' and duty == 0 else '待核对')
+            return f'无人机 {state} · 绞盘 {mode}'
+        except (ValueError, RuntimeError, KeyError):
+            return '机端或绞盘反馈待核对'
+
+    def takeover_healthy(self):
+        """接管后只监护正在运行的 AUTO，不补发 AUTO，不依赖 OFFBOARD 就绪。"""
+        try:
+            fcu = self.inputs.get('/mavros/state')
+            landed = self.inputs.get('/mavros/extended_state').landed_state
+            self.inputs.get('/ugv/pose_map')
+            self.inputs.get('/uav/odom')
+            mode, duty, distance = self.winch()
+            return (fcu.connected and fcu.mode == 'POSCTL' and landed in (1, 2, 4)
+                    and (fcu.armed or landed == 1) and self.inputs.localized()
+                    and base.map_valid(self.inputs.get('/map/status'))
+                    and mode in AUTOMATIC and duty >= 0 and math.isfinite(distance))
+        except (ValueError, RuntimeError, KeyError, TypeError, AttributeError):
+            return False
 
     def recorder(self, directory, prefix):
         response = rospy.ServiceProxy('/recorder/set_session', SetRecorderSession)(str(directory), prefix)
@@ -266,18 +315,35 @@ class Hardware:
         self.ready()
         names = set(rosnode.get_node_names())
         busy = names & {'/uav', '/uav_simple', '/uav_ego', '/offboard_gateway',
-                        '/mission_test7', '/ov13855_cam',
+                        '/mission_test7', '/mission_mn_follow', '/mission_mn_roundtrip', *('/mission_'+key[4:] for key in FOUR_TASKS), '/ov13855_cam',
                         '/ov13855_full_cam', '/barcode_reader_camera', '/ov13855_apriltag_vision_node'}
         if busy or dict(rosgraph.Master('/warehouse_base').getSystemState()[0]).get('/mavros/setpoint_raw/local'):
             raise ValueError('外部节点占用，请先结束外部会话')
         self.recorder(folder, task['id'])
         self.trip_directory = folder
-        if not task['automatic']:
+        if not task['automatic'] or task['id'] == ROUNDTRIP:
             return
-        prior = base.site.verify_map(base.mapping)
+        site = flight_site(base.site, task['ugvTrack']) if task['id'] in FOUR_TASKS else base.site
+        prior = site.verify_map(base.mapping)
         verify(base.mapping, prior)
         if task.get('ugvTrack'):
             self.check_track(task)
+        extra = []
+        if task['id'] in ROOF_TASKS:
+            from roof_route import Corridor
+            from ugv_bridge.ros_client import xyyaw
+            from four_route import FourCorridor
+            kind = FourCorridor if task['id'] in FOUR_TASKS else Corridor
+            corridor = kind(site, task['ugvTrack'], prior)
+            corridor.check(xyyaw(self.inputs.get('/ugv/pose')))
+            path = folder/'uav.yaml'
+            path.write_text(yaml.safe_dump(corridor.cfg))
+            extra.append('config:='+str(path))
+            if 'ego_ceil_z_m' in task['ugvTrack'].get('planning', {}):
+                extra.append('ego_ceil_z:='+str(task['ugvTrack']['planning']['ego_ceil_z_m']))
+            self.prior_ready = False
+            self.prior_sub = rospy.Subscriber('/uav_ego/grid_map/prior_ready', Bool,
+                lambda m: setattr(self, 'prior_ready', m.data), queue_size=1)
         self.observer.start(task['id'], folder, base.mapping, site=base.site)
         self.out = (folder/'modules.log').open('ab')
         def launch(name, *args):
@@ -287,7 +353,7 @@ class Hardware:
             self.camera = CameraScanTelemetry()
             launch('tether_scan_camera', 'pose_topic:=/uav/_scan/pose')
         launch('uav', 'map_dir:='+str(base.mapping), 'prior_grid_file:='+str(prior), 'enable_output:=true',
-               'relative_follow:='+('true' if task['id'] == 'uav_test7' else 'false'))
+               'relative_follow:='+('true' if task['id'] in (SCAN | ROOF_TASKS) else 'false'), *extra)
 
     def execute(self, task, folder):
         if not task['automatic']:
@@ -304,6 +370,9 @@ class Hardware:
         return evidence
 
     def release(self):
+        if getattr(self, 'prior_sub', None):
+            self.prior_sub.unregister()
+            self.prior_sub = None
         self.observer.close()
         if self.camera:
             self.camera.close()

@@ -7,7 +7,9 @@ import re
 
 import yaml
 from tether_tracks import load_site
+from map_manager.four_stations import FOUR, FOUR_20, FOUR_28, FOUR_TASKS, OPTIONAL_ROUTES, load_four
 from map_manager.validator import digest, read
+from map_manager.roundtrip import ROUNDTRIP, load_roundtrip, preview as trip_preview
 
 ROOT = Path(__file__).resolve().parents[2]
 REMOTE = "tools/warehouse_monitor/console_rpc.py"
@@ -15,12 +17,20 @@ PROTOCOL = "orange-console-3"
 ID = re.compile(r"[0-9a-f]{32}")
 PROFILES = {"ugv": "车载系留", "fixed": "固定系留"}
 TASKS = {
+    FOUR: ("四站测试", "右排低空 8 点", "从实测车位载机归位 S29 → 人工解锁 → S29 ↑ S28 ↓ S27 ↑ S26 ↓ → 精准返顶 · 不拍照", "mission_mn_four"),
+    FOUR_28: ("四站测试", "右排 28 点", "从实测车位载机归位 S29 → 人工解锁 → 第 2–8 行逐点悬停，S29 ↑ S28 ↓ S27 ↑ S26 ↓ → 精准返顶 · 不拍照、不扫码", "mission_mn_four"),
+    FOUR_20: ("十站测试", "右排低空 20 点", "从实测车位载机归位 S29 → 人工解锁 → S29 至 S20 逐列往返第 2、3 行 → S20 精准返顶 · 不拍照、不扫码", "mission_mn_four"),
+    ROUNDTRIP: ("地面测试", "载机长距离往返", "实测车位 → 第 1 列走廊中央 → 原地掉头 → 回到出发车位和朝向 · 全程上锁", "mission_mn_roundtrip"),
+    "uav_mn_follow": ("点 1 自动", "车顶起降与跟随 2 m", "预紧 → CH6 开包 → 人工解锁 → 车顶起飞 → 直行跟随 → 停稳返顶降落", "mission_mn_follow"),
     "uav_test7": ("test7", "双站扫码", "预紧一次 → CH6 开包确认 → 载机归位 P1，左站扫码 → 随动至 P2 → 右站扫码，精准返顶", "mission_test7"),
     "uav_manual_fixed": ("手飞", "固定系留手飞", "固定锚点自动收线，飞手控制起降", None),
     "uav_manual_ugv": ("手飞", "车载系留手飞", "移动锚点自动收线，小车驻车，飞手控制起降", None),
 }
 SCAN = {"uav_test7"}
-HOME = {"uav_test7"}
+HOME = {"uav_test7"} | FOUR_TASKS
+ROOF = "uav_mn_follow"
+ROOF_TASKS = {ROOF} | FOUR_TASKS
+PREWIND = HOME | ROOF_TASKS
 
 
 SITE_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError, yaml.YAMLError)
@@ -78,11 +88,24 @@ def _catalog(root, cache, site):
                     floorId=site.ugv["floor_id"] if site.ugv else None,
                     calibration=site.calibration_sha256 if site.ugv else None,
                     cacheOk=None if cache is None else cache_matches(cache, version))
+        if site.ugv and site.ugv.get('parked_only'):
+            info['parkedOnly'] = True
+        if site.ugv and site.ugv.get('roof_only'):
+            info.update(roofOnly=True, warehouseBounds=[site.uav['warehouse_min_m'],site.uav['warehouse_max_m']])
     tasks = []
     for key, (label, title, text, script) in TASKS.items():
         fixed = key == "uav_manual_fixed"
         if not fixed and (not site or not site.ugv or (script and not site.paths)):
             continue
+        if not fixed:
+            if site.ugv.get("roof_only"):
+                allowed = FOUR_TASKS if "four_stations" in site.paths else {ROOF}
+                if "roundtrip" in site.paths:
+                    allowed = allowed | {ROUNDTRIP}
+                if key not in allowed or (key in OPTIONAL_ROUTES and OPTIONAL_ROUTES[key] not in site.paths):
+                    continue
+            elif key in ROOF_TASKS or key == ROUNDTRIP:
+                continue
         task = dict(id=key, title=title, label=label, route=text, automatic=bool(script),
                     manual=not script, attachProfile="fixed" if fixed else "ugv",
                     mapId=None if fixed else name, mapKey=None if fixed else version["key"],
@@ -90,11 +113,43 @@ def _catalog(root, cache, site):
         if not fixed:
             task.update(siteId=site.site_id, siteSignature=site.signature)
         task["dllObserver"] = key in {"uav_test7"}
-        if script:
+        if key == ROUNDTRIP:
+            task.update(groundOnly=True, fixed=True)
+            try:
+                track, revision = load_roundtrip(site)
+                task.update(ugvTrack=track, routeRevision=revision, dwell=track['sample_s'],
+                            points=trip_preview(site, track),
+                            stops=[dict(index=i, name=name, seconds=track['sample_s']) for i,name in
+                                   enumerate(('点 1 出发', '第 1 列掉头', '点 1 返回'))])
+            except SITE_ERRORS as exc:
+                task['blocked'] = '地面往返不可用。' + site_error(exc)
+        elif script:
             task.update(height=.7, hover=3, landVel=.1,
                         delay=3, prewind=key in HOME, returnBeforeArm=key in HOME)
-        if key == "uav_test7":
+        if key in HOME:
             task["recordBeforeHome"] = True
+        if key in FOUR_TASKS:
+            try:
+                route, track, revision = load_four(site, key)
+            except SITE_ERRORS as exc:
+                if key != FOUR_20:
+                    raise
+                route, track, revision = load_four(site, key, geometry_only=True)
+                task['blocked'] = '20 点仅供预览，禁止启动。' + site_error(exc)
+            targets = [p for s in track['stations'] for p in s['targets']]
+            info['fourStations'] = True
+            task.update(ugvTrack=track, routeRevision=revision, fixed=True, heightFrame='agl',
+                        height=route['rows_agl_m'][0], rows=route['rows_agl_m'],
+                        hover=route['initial_hover_s'], dwell=route['point_hover_s'],
+                        points=[p['uav_map'] for p in targets],
+                        stops=[dict(index=i, name=p['name'], seconds=route['point_hover_s'])
+                               for i,p in enumerate(targets)])
+        if key == ROOF:
+            from map_manager.roof import flight_preview, load_roof
+            route, track, revision = load_roof(site)
+            task.update(ugvTrack=track, routeRevision=revision, height=route['height_map_m'],
+                        fixed=True, points=flight_preview(site, track),
+                        heightFrame='map', hover=route['hover_s'], prewind=True)
         if key in SCAN:
             route, track = site.route()
             task["ugvTrack"] = track
@@ -109,8 +164,10 @@ def _catalog(root, cache, site):
         tasks.append(task)
     if info:
         info.update(taskIds=[t["id"] for t in tasks if t.get("siteId") == site.site_id],
-                    trackPoints=sum(len(t["ugvTrack"]["points"]) for t in tasks if t.get("ugvTrack")),
-                    revision=digest([site.signature, version, [t["revision"] for t in tasks]]))
+                    trackPoints=max((len(t["ugvTrack"]["points"]) for t in tasks if t.get("ugvTrack")), default=0),
+                    # 单项专用文件异常不改变共用底座版本。prepare 和 submit 分别核验所选任务完整版本。
+                    revision=digest([site.signature, version, [
+                        t["id"] if t["id"] in (FOUR_20, ROUNDTRIP) else t["revision"] for t in tasks]]))
     return dict(protocol=PROTOCOL, tasks=tasks, site=info, maps={name: version} if site else {},
                 siteId=site.site_id if site else None, siteSignature=site.signature if site else None)
 
@@ -166,6 +223,8 @@ def validate(data, verb, body):
         task = next((t for t in data["tasks"] if body.get("taskId") == t["id"]), None)
         if not task or set(body) != common | {"taskId", "revision", "mapKey", "confirmed"}:
             raise ValueError("请选择新版任务")
+        if task.get("blocked"):
+            raise ValueError(task["blocked"])
         if (body["revision"] != task["revision"] or body["mapKey"] != task["mapKey"]
                 or body["confirmed"] is not True):
             raise ValueError("任务配置或确认已失效")

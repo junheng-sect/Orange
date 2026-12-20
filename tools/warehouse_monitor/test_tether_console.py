@@ -61,6 +61,18 @@ class TetherConfigTests(unittest.TestCase):
                 list(workers.map(save_separate, range(1, 9)))
             self.assertEqual(len(store.read()), 9)
 
+    def test_registered_pair_retains_map_fingerprint_and_floor(self):
+        with TemporaryDirectory() as tmp:
+            store = AlignmentStore(Path(tmp) / "state.json", temporary_path)
+            data = dict(sample(), source="registered", uavSha256="a"*64, floorId="35")
+            store.write("warehouse", 12, data)
+            for field, invalid in [("uavSha256", "bad"), ("floorId", "0")]:
+                with self.assertRaises(ValueError):
+                    store.write("warehouse", 12, {**data, field: invalid})
+            saved = store.read()["warehouse::12"]
+            for field in ["uavSha256", "floorId", "source"]:
+                self.assertEqual(saved[field], data[field])
+
     def test_local_http_csp_origin_crud_and_tcp(self):
         frames=Queue()
         class Receiver(socketserver.StreamRequestHandler):

@@ -81,8 +81,8 @@ async function connectDevices() {
   }
 }
 
-function updateDevices({stack: status, task, catalog, summary, checks, canCancel, canStop}) {
-  snapshot = {stack: status, task, catalog};
+function updateDevices({stack: status, task, catalog, track, summary, checks, canCancel, canStop}) {
+  snapshot = {stack: status, task, catalog, track};
   const ready = status?.online && status.readyProfiles?.length;
   const active = status?.online && status.state !== "stopped";
   const up = status?.online || task?.online;
@@ -112,7 +112,7 @@ function updateWinch() {
   ugvUI?.setMapLocked?.(!canSwitchMap(status));
   const data = snapshot?.catalog;
   const consistent = !status?.profile || (status.profile === "ugv" && status.siteRevision === data?.site?.revision);
-  ugvUI?.setSiteTrack?.(consistent ? data?.tasks?.find(t => t.ugvTrack)?.ugvTrack ?? null : null);
+  ugvUI?.setSiteTrack?.(consistent ? snapshot?.track ?? null : null);
   ugvUI?.setLocked?.(!status?.online || !!status.active || !!snapshot?.task?.board?.active ||
     status.state === "starting" || status.state === "stopping" ||
     (!status.profile && !!status.stackHealth?.uav) || (status.profile && !status.driveAllowed));

@@ -11,7 +11,10 @@ export function createLayers(rig, redraw, onRegion) {
   const showAll = el("show-all");
   const controls = new Map(), regions = new Map();
   const layers = [], parts = [];
+  let preset;
   const indoorOnly = () => !!regions.get("indoor")?.checked && !regions.get("outdoor")?.checked;
+  const isVisible = kind => parts.some(part => part.kind === kind && part.visible);
+  const visibleByDefault = kind => preset ? !!preset[kind]?.visible : !["near", "roof", "rear"].includes(kind);
 
   function update() {
     let count = 0;
@@ -49,8 +52,14 @@ export function createLayers(rig, redraw, onRegion) {
     for (const part of parts) part.visible = true;
     for (const box of regions.values()) box.checked = true;
     update();
-    if (fit) onRegion();
+    if (fit || preset) onRegion();
   };
+
+  function showOnly(...kinds) {
+    if (!preset) return;
+    for (const part of parts) part.visible = kinds.includes(part.kind);
+    update();
+  }
 
   function checkbox(container, title, key, members) {
     if (members && !members.length) return;
@@ -58,6 +67,8 @@ export function createLayers(rig, redraw, onRegion) {
     const box = document.createElement("input");
     box.type = "checkbox";
     if (key) box.dataset.layer = key;
+    const color = preset?.[key]?.style?.[0];
+    if (color !== undefined) box.style.accentColor = "#" + color.toString(16).padStart(6, "0");
     if (members) controls.set(box, members);
     else {
       box.checked = true;
@@ -72,7 +83,8 @@ export function createLayers(rig, redraw, onRegion) {
     el(container).append(label);
   }
 
-  function setMap(map) {
+  function setMap(map, layerPreset = null) {
+    preset = layerPreset;
     for (const {cloud} of layers) {
       cloud?.removeFromParent();
       cloud?.geometry.dispose();
@@ -86,12 +98,13 @@ export function createLayers(rig, redraw, onRegion) {
     for (const [key, coords] of Object.entries(map?.layers ?? {})) {
       if (!coords.length) continue;
       const [kind, region] = key.split(".");
-      const cloud = rig && makeCloud(coords, ...(styles[kind] ?? styles.structure));
+      const style = preset?.[kind]?.style ?? styles[kind] ?? styles.structure;
+      const cloud = rig && makeCloud(coords, ...style);
       const owners = new Map();
       const segments = map.wallRuns?.[key] ?? [[coords.length / 3, null]];
       const runs = segments.map(([end, wall]) => {
         if (!owners.has(wall)) {
-          const part = {kind, wall, visible: !["near", "roof", "rear"].includes(kind)};
+          const part = {kind, wall, visible: visibleByDefault(kind)};
           owners.set(wall, part);
           parts.push(part);
         }
@@ -111,8 +124,8 @@ export function createLayers(rig, redraw, onRegion) {
       floor: "地面", structure: map?.layers.rear ? "室外结构" : map?.layers.near ? "室内陈设" : "环境结构",
       rear: "后方树木与高处点云", walls: "外侧墙", near: "近侧墙", roof: "顶棚",
     };
-    for (const [key, title] of Object.entries(names)) {
-      checkbox("map-layer-list", title, key, parts.filter(part => part.kind === key));
+    for (const key of Object.keys(preset ?? names)) {
+      checkbox("map-layer-list", preset?.[key].title ?? names[key], key, parts.filter(part => part.kind === key));
     }
     for (const [wall, title] of Object.entries(map?.wallNames ?? {})) {
       checkbox("wall-list", title, null, parts.filter(part => part.wall === wall));
@@ -121,5 +134,5 @@ export function createLayers(rig, redraw, onRegion) {
     update();
   }
 
-  return { setMap, indoorOnly };
+  return { setMap, indoorOnly, isVisible, showOnly };
 }

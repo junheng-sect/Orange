@@ -77,7 +77,7 @@ export function createRoutes({rig, focusRoute, redraw}) {
                                 new MeshBasicMaterial({ color: stop ? "#fff0bc" : purple }));
         marker.position.fromArray(point);
         overlay.add(marker);
-        const badge = index === 0 && closes ? "起/返"
+        const badge = task.groundOnly ? (index === 0 ? "点 1 · 起终点" : "第 1 列 · 掉头") : index === 0 && closes ? "起/返"
           : stop?.badge || (index === 0 ? "起" : last ? "终" : "");
         if (badge) {
           const span = document.createElement("span");

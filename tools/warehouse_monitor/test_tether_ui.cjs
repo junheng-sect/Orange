@@ -95,7 +95,7 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   let boardPoints = null;
   let bridge = null,
     automatic = false,
-    ugvMap = 88,
+    ugvMap = 1797652541960,
     activeMap = indoor,
     valid = true,
     floor,
@@ -168,6 +168,12 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
             point_id: 7,
             point_name: '库位 A',
             x: 2,
+            y: 1,
+            z: 0
+          }, {
+            point_id: '1797652500302',
+            point_name: '点1',
+            x: 1,
             y: 1,
             z: 0
           }],
@@ -265,7 +271,10 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   await page.waitForFunction(() => document.querySelector('#align-open').textContent.includes('本地校准'));
   assert.equal(await page.textContent('#dist'), '0.27');
   const stored = JSON.parse(await fs.readFile(path.join(cache, 'tether_alignment.json')));
-  assert.equal(stored[indoor + '::88'].source, 'colocated');
+  assert.equal(stored[indoor + '::' + ugvMap].source, 'colocated');
+  const tags = page.locator('#scene-view .world-tag');
+  await tags.filter({hasText: '库位 A'}).waitFor({state: 'attached'});
+  assert.equal(await tags.filter({hasText: '点1'}).count(), 0);
   assert.equal(commands.filter(c => c.op === 'publish').length, 0);
   await page.click('#c-winch');
   assert.equal(await page.isVisible('#auto-warning'), false);
@@ -274,7 +283,8 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
   await page.click('#winch-close');
   await page.click('#tabs [href="/ugv"]');
   await page.click('#b-nav');
-  await page.click('#point-list button');
+  assert.ok(await page.locator('#point-list button', {hasText: '点1'}).isVisible());
+  await page.locator('#point-list button', {hasText: '库位 A'}).click();
   assert.match(await page.textContent('#cf-info'), /1.00 m/);
   assert.equal(commands.filter(m => m.service === '/navi_targegoalplan').length, 0);
   // The synthetic fixture supplies no 2D grid. Confirm the missing-grid warning.
@@ -328,7 +338,7 @@ test('真实桌面后端与模拟设备 · 校准、地图隔离、3D、回执�
       map_ok: true,
       uav_map_ok: true,
       uav_map: indoor,
-      map_id: 88
+      map_id: ugvMap
     },
     mapFromUavMap: {
       x: 0,

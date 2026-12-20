@@ -35,6 +35,13 @@ export function createTether(rig, redraw, refresh) {
     };
   }
 
+  function localAlignment() {
+    const local = config?.localAlignments[pair()];
+    if (local?.source === 'registered' && (local.uavSha256 !== selected.sha256 ||
+        local.floorId !== String(ugv.floor.floorId))) return null;
+    return local;
+  }
+
   function alignment() {
     if (!pair() || !config) return null;
     const candidates = Object.entries(config.siteCalibrations).filter(([id, item]) =>
@@ -42,7 +49,7 @@ export function createTether(rig, redraw, refresh) {
       item.floorId === String(ugv.floor.floorId) && (!binding ||
         (id === binding.siteId && item.signature === binding.siteSignature)));
     const site = candidates.length === 1 ? candidates[0][1] : null;
-    const local = config.localAlignments[pair()];
+    const local = localAlignment();
     const bridge = result?.ugvBridge,
       s = bridge?.status;
     let transform, source, height;
@@ -60,7 +67,7 @@ export function createTether(rig, redraw, refresh) {
       height = site.ugvBaseHeight;
     } else if (local && !candidates.length) {
       transform = local.uavFromUgv;
-      source = '本地校准';
+      source = local.source === 'registered' ? '地图配准' : '本地校准';
       height = local.ugvBaseHeight;
     }
     if (!validTransform(transform)) return null;
@@ -101,7 +108,7 @@ export function createTether(rig, redraw, refresh) {
       sample = uav.stamp + '/' + native.at;
       estimator.update(performance.now() / 1000, geometry.dist3dM);
     }
-    updateOverlay?.(vehicle, geometry, calibration, ugv?.points || [], key);
+    updateOverlay?.(vehicle, geometry, calibration, ugv?.points || [], key, ugv?.floor?.mapId);
     document.querySelector('.legend .ugv-key').hidden = !vehicle;
     document.querySelector('.legend .line-key').hidden = !geometry;
     const state = auto ? {
@@ -159,7 +166,7 @@ export function createTether(rig, redraw, refresh) {
     if (!config) return;
     formPair = pair();
     const a = alignment(),
-      v = config.localAlignments[formPair] || a || config.defaults;
+      v = localAlignment() || a || config.defaults;
     put('align-pair', (selected?.id || '未选择无人机地图') + ' / ' + (ugv?.floor?.mapName || '车图未知'));
     put('align-source', '当前来源 · ' + (a?.source || '未标定'));
     fields.forEach(k => transfer('a-' + k, v.uavFromUgv?.[k] || 0));

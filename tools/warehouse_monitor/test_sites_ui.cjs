@@ -12,7 +12,7 @@ test('多场地预览、显式错图确认、多页会话锁、历史地图与�
   t.after(() => browser.close());
   const ctx = await browser.newContext({viewport:{width:1440,height:900}});
   const catalogs = JSON.parse(execFileSync('python3',['-B','-c',
-    'import json, console_protocol as c; print(json.dumps({k:c.catalog(site_id=k) for k in ("indoor_fly","outdoor")}))'],
+    'import json, console_protocol as c; print(json.dumps({k:c.catalog(site_id=k) for k in ("indoor_fly","outdoor","mn_point1","mn_follow","mn_four")}))'],
     {cwd:__dirname}));
   const sites = Object.values(catalogs).map(c => Object.assign(c.site,{cacheOk:true}));
   const [site,outdoor] = sites, protocol = catalogs.indoor_fly.protocol;
@@ -54,6 +54,89 @@ test('多场地预览、显式错图确认、多页会话锁、历史地图与�
   await page.goto('http://localhost/stack');
   await page.waitForSelector('#site-select');
   assert.equal(await page.isDisabled('#btn-profile-up'),true);
+  await page.selectOption('#site-select','mn_point1');
+  await page.waitForFunction(() => document.querySelector('#site-map').textContent.includes('20261219_105647_warehouse'));
+  assert.match(await page.innerText('#site-ugv'),/1797652541960.*1797649731878/);
+  assert.equal(await page.inputValue('#profile-select'),'ugv');
+  assert.equal(await page.inputValue('#mission-choice'),'uav_manual_ugv');
+  assert.equal(await page.locator('#mission-choice option[value=uav_test7]').count(),0);
+  assert.equal(await page.isHidden('#site-preview'),true);
+  assert.deepEqual(posts,[]);
+  await page.selectOption('#site-select','mn_four');
+  await page.waitForFunction(() => document.querySelector('#mission-choice').value==='uav_mn_four');
+  assert.match(await page.innerText('#mission-outcome'),/1.33 \/ 2.09 m.*3.06 m/);
+  assert.match(await page.textContent('#track-geometry'),/2.09 → 1.33 → 2.09 m/);
+  await page.selectOption('#mission-choice','uav_mn_four_28');
+  assert.match(await page.innerText('#site-pair'),/四站 28 点/);
+  assert.match(await page.innerText('#mission-outcome'),/1.33–5.89 m.*每点 1 s.*3.06 m/);
+  assert.match(await page.textContent('#track-geometry'),/5.89 → 1.33 → 5.89 m/);
+  assert.match(await page.innerText('#mission-brief'),/不拍照、不扫码/);
+  await page.selectOption('#mission-choice','uav_mn_four_20');
+  assert.match(await page.innerText('#site-pair'),/S29 → S20 · 十站 20 点/);
+  assert.match(await page.innerText('#mission-outcome'),/1.33 \/ 2.09 m.*每点 1 s.*9.18 m/);
+  assert.match(await page.textContent('#track-title'),/S29.*S20 回收/);
+  assert.match(await page.textContent('#track-geometry'),/随车 9 段.*S20 返顶.*\n换列离地 2.09 \/ 1.33 m 交替/);
+  assert.equal(await page.isDisabled('#btn-mission-dispatch'),true);
+  await page.selectOption('#mission-choice','uav_mn_roundtrip');
+  assert.match(await page.innerText('#mission-outcome'),/27.76 m.*55.52 m.*5 段 × 5 s/);
+  assert.match(await page.innerText('#site-pair'),/地面往返/);
+  assert.match(await page.textContent('#mission-trigger'),/CH6.*自动出发/);
+  assert.match(await page.textContent('#track-title'),/点 1.*第 1 列/);
+  assert.match(await page.textContent('#track-geometry'),/折返点.*\n.*恢复出发朝向/);
+  assert.equal(await page.isVisible('#mission-preview'),true);
+  await page.selectOption('#mission-choice','uav_mn_four');
+  assert.match(await page.textContent('#track-geometry'),/2.09 → 1.33 → 2.09 m/);
+  assert.match(await page.textContent('#track-start'),/点 1 参考距离 0.85 m.*S29 停稳后切 AUTO/);
+  assert.match(await page.textContent('#mission-brief'),/从实测车位/);
+  assert.match(await page.textContent('#track-title'),/S29.*S28.*S27.*S26/);
+  assert.equal(await page.locator('#mission-choice option[value=uav_test7]').count(),0);
+  assert.equal(await page.isDisabled('#btn-mission-dispatch'),true);
+  assert.deepEqual(posts,[]);
+  const four = catalogs.mn_four.site;
+  assert.equal(four.mapId, '20261219_175804_warehouse');
+  assert.notEqual(four.mapKey, catalogs.mn_follow.site.mapKey);
+  assert.match(await page.innerText('#site-map'), /20261219_175804_warehouse/);
+  const [,s29] = catalogs.mn_four.tasks.find(t=>t.id==='uav_mn_four').ugvTrack.points;
+  const idle = {...stack};
+  Object.assign(stack,{profile:'ugv',siteId:four.siteId,site:four,siteSignature:four.siteSignature,
+    siteRevision:four.revision,readyProfiles:['ugv'],state:'ready',canOperate:false,
+    ugv:{state:'IDLE',mapId:four.ugvMapId,floorId:four.floorId,pose:[s29[0]+.72,s29[1],Math.PI]},
+    active:{id:'c'.repeat(32),taskId:'uav_mn_four',state:'prepared',phase:'PREPARED'}});
+  await page.waitForSelector('#btn-mission-dispatch:enabled');
+  assert.match(await page.textContent('#track-start'),/实测车位至 S29 0.72 m/);
+  await page.click('#btn-mission-dispatch');
+  assert.match(await page.innerText('#mission-confirm-safety'),/点 1 仅供参考/);
+  assert.match(await page.innerText('#mission-confirm-safety'),/自动转向.*S29.*AUTO.*人工解锁/);
+  assert.doesNotMatch(await page.innerText('#mission-confirm-safety'),/归位 P1/);
+  await page.keyboard.press('Escape');
+  assert.deepEqual(posts,[]);
+  stack.active = {...stack.active,taskId:'uav_mn_roundtrip'};
+  await page.waitForFunction(() => document.querySelector('#mission-choice').value==='uav_mn_roundtrip');
+  await page.click('#btn-mission-dispatch');
+  assert.match(await page.innerText('#mission-confirm-safety'),/上锁.*OFF.*CH6.*自动发车/);
+  assert.doesNotMatch(await page.innerText('#mission-confirm-safety'),/起飞|解锁|预紧/);
+  await page.keyboard.press('Escape');
+  assert.deepEqual(posts,[]);
+  stack = idle;
+  await page.waitForSelector('#site-select:enabled');
+  await page.selectOption('#site-select','mn_follow');
+  await page.waitForFunction(() => document.querySelector('#mission-choice').value==='uav_mn_follow');
+  assert.match(await page.innerText('#mission-outcome'),/离地 2.50 m/);
+  assert.match(await page.textContent('#track-geometry'),/从实测车位直行 2.00 m/);
+  assert.match(await page.textContent('#track-title'),/点 1/);
+  stack.recent = [{id:'d336462f'+'0'.repeat(24),taskId:'uav_mn_follow',
+    state:'failed',message:'/ugv/roof_state缺少反馈'}];
+  await page.waitForFunction(() => document.querySelector('#mission-finish-hint').textContent
+    === '上一趟 d336462f · /ugv/roof_state缺少反馈');
+  stack.recent = [];
+  const direct = await ctx.newPage();
+  await direct.goto('http://localhost/stack?siteId=mn_follow');
+  await direct.waitForFunction(() => document.querySelector('#mission-choice').value==='uav_mn_follow');
+  assert.equal(await direct.inputValue('#site-select'),'mn_follow');
+  assert.equal(await direct.inputValue('#profile-select'),'ugv');
+  assert.equal(await direct.isHidden('#site-preview'),false);
+  await direct.close();
+  assert.deepEqual(posts,[]);
   await page.selectOption('#site-select','outdoor');
   await page.waitForFunction(() => document.querySelector('#site-pair').textContent.includes('仅无人机定位'));
   assert.equal(await page.locator('#mission-choice option').count(),1);

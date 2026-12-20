@@ -129,6 +129,17 @@
       <div class="pose-title dim"><span id="map-status"></span><button type="button" id="focus-room" hidden>室内范围</button></div>
       <p class="dim">定位地图 <span id="map-id">—</span></p>
     </section>
+    <section id="registration-panel" class="scene-card" hidden>
+      <div class="pose-title">
+        <h2>车图配准</h2>
+        <div class="group">
+          <button type="button" id="focus-registration">配准俯视</button>
+          <button type="button" id="focus-origin">初始点近景</button>
+        </div>
+      </div>
+      <label><input type="checkbox" id="show-origin" checked>初始点 (0, 0, 0) · +X 朝车头，+Y 朝左</label>
+      <p class="dim">橙色为车图占据栅格，蓝色为离地 0.15–0.49 m 的点云投影。两层均为静态快照。</p>
+    </section>
     <section id="inspection-panel" class="scene-card" hidden>
       <details id="manual-preview">
         <summary>巡检点与路线</summary>
@@ -172,7 +183,14 @@
       </details>
     </section>
     <section class="scene-card" id="map-layers" hidden>
-      <div class="pose-title"><h2>地图图层</h2><button type="button" id="show-all">全部显示</button></div>
+      <div class="pose-title">
+        <h2>地图图层</h2>
+        <div class="group">
+          <button type="button" id="show-racks" hidden>只看货架</button>
+          <button type="button" id="show-all">全部显示</button>
+        </div>
+      </div>
+      <p class="dim" id="aisle-note" hidden>从通道入口往里看，左侧为蓝色，右侧为橙色。</p>
       <div id="map-regions" class="layers"></div>
       <div id="map-layer-list" class="layers" role="group" aria-label="地图显示图层"></div>
       <label><input type="checkbox" id="show-points" checked>车点位</label>

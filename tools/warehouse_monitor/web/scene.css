@@ -34,6 +34,14 @@
 #scene-view .scene-card label { cursor: pointer; font-size: 14px; display: flex; align-items: center; gap: 8px; min-height: 23px; }
 #scene-view .scene-card input[type=checkbox] { accent-color: var(--cyan); margin: 0; width: 15px; height: 15px; }
 #scene-view .waypoint-overlay { position: absolute; inset: 0; pointer-events: none; }
+#scene-view .initial-origin {
+  padding: 3px 6px; border-radius: 5px; background: #102a24ed; color: #baf8cc;
+  border: 1px solid #5fa483; white-space: nowrap; font-size: 12px; line-height: 1.3;
+}
+#scene-view .initial-origin::after {
+  content: ""; position: absolute; left: -5px; bottom: -5px; width: 7px; height: 7px;
+  border-radius: 50%; border: 1px solid white; background: #92ecaf;
+}
 #scene-view .world-tag { padding: 2px 5px; color: #d9f3f1; background: #17232deb; border-radius: 4px; font-size: 11px; }
 #scene-view .task-waypoint {
   display: grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px;

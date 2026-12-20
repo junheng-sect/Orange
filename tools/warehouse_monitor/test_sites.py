@@ -62,6 +62,44 @@ class SiteTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             catalog(self.root, site_id="../indoor_fly")
 
+    def test_mn_point1_parked_manual_only(self):
+        data = catalog(site_id='mn_point1')
+        site = data['site']
+        self.assertEqual((site['ugvMapId'], site['floorId']), ('1797652541960', '1797649731878'))
+        self.assertEqual(site['mapId'], '20261219_105647_warehouse')
+        self.assertEqual(site['taskIds'], ['uav_manual_ugv'])
+        self.assertTrue(site['parkedOnly'])
+        self.assertEqual(site['trackPoints'], 0)
+        task, = [t for t in data['tasks'] if t['attachProfile'] == 'ugv']
+        self.assertTrue(task['manual'])
+        self.assertFalse(task['automatic'])
+        self.assertNotIn('ugvTrack', task)
+        tf = load_site_calibrations(ROOT)['mn_point1']['uavFromUgv']
+        for key, value in dict(x=5.519458, y=-.601020, z=-.698213, yawDeg=-177.107685).items():
+            self.assertAlmostEqual(tf[key], value, places=5)
+        with patch.dict('os.environ', ORANGE_SITE='mn_point1'), \
+                patch.multiple(cs, STATE=self.root, TRIPS=self.root/'trips'):
+            sim = Simulator()
+            app = cs.Session(sim, 'ugv', self.up['session'])
+            app.tick()
+            self.assertFalse(app.status()['driveAllowed'])
+            cmd = dict(protocol=PROTOCOL, session=app.session, id='a'*32)
+            body = dict(cmd, taskId=task['id'], revision=task['revision'], mapKey=task['mapKey'], confirmed=True)
+            app.command('prepare', body)
+            app.tick()
+            app.command('submit', body)
+            app.tick()
+            self.assertEqual(sim.executions, ['uav_manual_ugv'])
+            self.assertEqual(sim.mode, 'AUTO')
+            self.assertIsNone(app.child)
+            self.assertFalse(app.status()['driveAllowed'])
+            app.command('stop', cmd)
+            app.tick()
+            app.tick()
+            self.assertIsNone(app.active)
+            self.assertEqual(sim.mode, 'OFF')
+            self.assertFalse(app.status()['driveAllowed'])
+
     def test_map_confirmation_is_exact(self):
         validate(self.data, "up", self.up)
         other = dict(self.observed, floorId="19")

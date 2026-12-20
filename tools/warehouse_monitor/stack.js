@@ -84,7 +84,11 @@ export function createStack({onUpdate, onPreview}) {
     put("site-map", site && site.mapId+(stack.actualUavMap && stack.actualUavMap !== site.mapId ?
       " · 实际 "+stack.actualUavMap : ""));
     put("site-ugv", mobile ? site.ugvMapId+" / 楼层 "+site.floorId : "无");
-    put("site-pair", mobile ? "已配置联合标定 · "+(site.trackPoints ? "test7 · "+site.trackPoints+" 点" : "无巡检路线")
+    const route = selected()?.ugvTrack ? selected() : catalog.tasks.find(t => t.ugvTrack);
+    const stations = route?.ugvTrack?.stations;
+    const stationText = route?.groundOnly ? "点 1 ⇄ 第 1 列 · 地面往返" : stations && stations[0].name+" → "+stations.at(-1).name+" · "+
+      (stations.length === 4 ? "四站" : "十站")+" "+route.points.length+" 点";
+    put("site-pair", mobile ? "已配置联合标定 · "+(site.fourStations ? stationText : site.roofOnly ? "点 1 · 车顶起降" : site.trackPoints ? "test7 · "+site.trackPoints+" 点" : "无巡检路线")
       : site ? "仅无人机定位预览" : "不可用");
     $("site-pair").title = site?.calibration || "";
     put("site-actual", actual ? actual.mapId+" / 楼层 "+actual.floorId : "等待车桥回读");
@@ -139,7 +143,7 @@ export function createStack({onUpdate, onPreview}) {
     const t = selected();
     if (!t) return;
     const {conflict,canStart} = paintSite(live);
-    const ready = live && stack.readyProfiles?.includes(t.attachProfile) && !stale && !conflict &&
+    const ready = !t.blocked && live && stack.readyProfiles?.includes(t.attachProfile) && !stale && !conflict &&
       (t.attachProfile === "fixed" || catalog.site?.cacheOk);
     const idle = live && stack.canOperate && !busy && !a && !stack.pending;
     const canStop = !!(live && a?.canStop && !busy);
@@ -160,6 +164,7 @@ export function createStack({onUpdate, onPreview}) {
       if (key === "recorder") paintRecorderModule(card.firstElementChild,{ros:v,detail},live);
       if (["winch","uav","ugv"].includes(key)) checks[key] = {state,detail};
     }
+    if (t.groundOnly) checks.uav = {state:"na",detail:"全程上锁 · 不启用飞行控制"};
     for (const [key,id] of Object.entries({uav:"configure",winch:"prewind",ugv:"ugvstop",recording:"recording"})) {
       const card = $("check-"+id), value = checks[key];
       card.dataset.state = value?.state || "pending";
@@ -182,6 +187,8 @@ export function createStack({onUpdate, onPreview}) {
     $("btn-mission-dispatch").disabled = !ready || a?.state !== "prepared" || busy;
     $("btn-mission-cancel").hidden = !canCancel;
     $("btn-mission-stop").hidden = !canStop;
+    put("mission-preview",t.groundOnly ? "查看参考车轨" : "查看 3D 航线");
+    $("mission-trigger").previousElementSibling.textContent = t.groundOnly ? "发车" : "起飞";
     $("mission-preview").hidden = !t.points.length;
     $("mission-preview").disabled = conflict || !catalog.site?.cacheOk;
     const waiting = a?.phase === "WAIT_ARM";
@@ -196,21 +203,25 @@ export function createStack({onUpdate, onPreview}) {
     const need = stack.profiles?.[t.attachProfile] || t.attachProfile;
     const hint = live ? (stack.profile && stack.profile !== t.attachProfile ? "请先停用当前底座，切换到"+need :
       stack.profile ? stack.message : "先启动"+need+"底座，再准备本趟") : stack.error || "离线预览 · 不能派发";
-    put("base-gate-text",a ? summary : hint);
+    put("base-gate-text",t.blocked || (a ? summary : hint));
     $("btn-select-profile").hidden = !!stack.profile || t.attachProfile === profile.value;
     const alert = live ? (!stack.profile && stack.message !== "底座未启动" ? stack.message : "") : stack.error;
     $("stack-alert").hidden = !alert;
     put("stack-alert",alert);
     put("mission-phase",a ? phases[a.state] : "待命");
-    put("mission-brief",t.route);
-    const params = t.automatic ? `相对起飞 ${t.height.toFixed(2)} m · 悬停 ${t.hover} s · 慢降 ${t.landVel.toFixed(2)} m/s`
+    put("mission-brief",t.blocked || t.route);
+    const params = t.groundOnly ? (t.ugvTrack ?
+      `参考单程 ${(t.ugvTrack.length_m/2).toFixed(2)} m · 往返 ${t.ugvTrack.length_m.toFixed(2)} m · 静止 5 段 × ${t.dwell} s · 绞盘 OFF`
+      : "请核对地面路线和车图") : t.heightFrame === "agl" ?
+      `离地 ${t.rows.length > 2 ? t.rows[0].toFixed(2)+"–"+t.rows.at(-1).toFixed(2) : t.rows.map(h => h.toFixed(2)).join(" / ")} m · 每点 ${t.dwell} s · 随车 ${t.ugvTrack.length_m.toFixed(2)} m`
+      : t.automatic ? `${t.heightFrame === "map" ? "离地" : "相对起飞"} ${t.height.toFixed(2)} m · 悬停 ${t.hover} s · 慢降 ${t.landVel.toFixed(2)} m/s`
       : "飞手操作 · 不启动 OFFBOARD 任务";
     put("mission-outcome",params);
-    put("mission-trigger",t.automatic ? "POSCTL 地面人工解锁，倒计时 "+t.delay+" s" : "手飞");
+    put("mission-trigger",t.groundOnly ? `CH6 开包，确认数据写入并静止 ${t.dwell} 秒后自动出发` : t.automatic ? "POSCTL 地面人工解锁，倒计时 "+t.delay+" s" : "手飞");
     put("mission-map",t.mapId || "固定锚点 · 无需先验地图");
     put("mission-route",t.route+" · "+params);
     put("mission-finish","着地上锁、停车、关包、绞盘 OFF 并写零，保留底座");
-    const opening = a?.phase === "WAIT_RECORD" || (t.recordBeforeHome && a?.phase === "PREWIND");
+    const opening = a?.phase === "WAIT_RECORD" || a?.phase === "PREWIND";
     notice.hidden = !waiting && !opening;
     if (homeWait) {
       notice.dataset.level = "waiting";
@@ -223,13 +234,14 @@ export function createStack({onUpdate, onPreview}) {
     }
     put("checks-trip-tag",current?.id?.slice(0,8) || "等待派发");
     $("mission-finish-hint").hidden = !current || homeWait;
-    put("mission-finish-hint",a ? summary : current?.message);
+    put("mission-finish-hint",a ? summary : current ? `上一趟 ${current.id.slice(0,8)} · ${current.message}` : "");
     history(recent);
     const entries = lines => (lines || []).map(text => typeof text === "string" ? {text} : text);
     baseLog.render(entries(stack.logs),"等待启动底座");
     missionLog.render(entries(current?.logs),"等待本趟任务");
-    paintTrackMap(conflict ? null : t.ugvTrack, live ? ugv : null);
-    onUpdate({task, stack, catalog, summary, checks, canCancel, canStop});
+    const beforeDispatch = ready && (!a || a.state === "prepared");
+    paintTrackMap(conflict || t.blocked ? null : t.ugvTrack, live ? ugv : null, beforeDispatch, a?.groundPoints);
+    onUpdate({task, stack, catalog, track:t.blocked ? null : t.ugvTrack, summary, checks, canCancel, canStop});
   }
   function select(id) {
     if (!catalog) { requested = id; return; }
@@ -268,7 +280,7 @@ export function createStack({onUpdate, onPreview}) {
         if (n !== version) return;
         if (result.protocol !== protocol) throw Error("控制台版本已变更，请刷新");
         index = result;
-        const saved = sessionStorage.getItem("orange-site");
+        const saved = new URLSearchParams(location.search).get("siteId") || sessionStorage.getItem("orange-site");
         chosen = index.sites.some(site => site.siteId === saved) ? saved : index.defaultSite;
         for (const row of index.sites) {
           const label = row.title === row.siteId ? row.title : row.title+" · "+row.siteId;
@@ -321,7 +333,7 @@ export function createStack({onUpdate, onPreview}) {
     paint();
   };
   $("site-view").onclick = () => onPreview(null,catalog.site.mapKey);
-  $("site-preview").onclick = () => onPreview(catalog.tasks.find(t => t.ugvTrack),catalog.site.mapKey);
+  $("site-preview").onclick = () => onPreview(selected()?.ugvTrack ? selected() : catalog.tasks.find(t => t.ugvTrack),catalog.site.mapKey);
   $("btn-profile-up").onclick = () => {
     const fields = {id:token(),profile:profile.value,confirmed:true};
     let message = "启动"+stack.profiles[profile.value]+"底座？";
@@ -349,10 +361,17 @@ export function createStack({onUpdate, onPreview}) {
     const t = selected();
     confirmation = {...fields(t,active().id), session:stack.session};
     put("mission-confirm-mode",t.label+" · "+t.title);
-    put("mission-confirm-summary",t.route);
+    put("mission-confirm-summary",t.heightFrame === "agl" ?
+      t.route+" · 最高离地 "+t.rows.at(-1).toFixed(2)+" m" : t.route);
     put("mission-confirm-safety",(t.returnBeforeArm ? "注意！人工解锁前小车将自动发车归位。请确认全程净空与现场急停监护，保持上锁，等归位后再解锁。" : "")+
       (t.automatic ? "请等解锁提示，在 POSCTL 人工解锁，3 秒后自动起飞。" : "手飞由飞手负责起降。")+
       (t.recordBeforeHome ? " 派发后绞盘先预紧一次，请保持 CH6 低位。等预紧归零、出现开包提示后再拨高 CH6。开包确认后自动归位 P1。" : " 请用 CH6 录包。"));
+    if (t.heightFrame === "map") put("mission-confirm-safety",
+      `确认点 1 车头朝向、前方 ${t.ugvTrack.length_m} m、上方和系留线净空。保持上锁及 CH6 低位，预紧后按提示开包。在 POSCTL 人工解锁，倒计时 ${t.delay} 秒后自动升至离地 ${t.height} m。进入跟随后自动发车。遇障停车，悬停等接管。`);
+    if (t.heightFrame === "agl") put("mission-confirm-safety",
+      "点 1 仅供参考。确认从当前车位到 S29 的通道、转向范围、车顶及系留线净空，现场有人监护急停。着地上锁，CH6 低位，预紧后按提示开包。小车会自动转向并载机驶至 S29。停稳且绞盘 AUTO 确认后，等提示在 POSCTL 人工解锁，3 秒后起飞。遇障取消，请核实停车并接管。");
+    if (t.groundOnly) put("mission-confirm-safety",
+      `小车在点 1 附近停稳，按实测车位往返。无人机固定并保持上锁，绞盘 OFF。确认全程和两端转向净空，现场监护急停。派发后按提示拨高 CH6，录包并静止 ${t.dwell} 秒后自动发车。单程连续行驶，不设整段超时。断网时须现场核实停车。`);
     if (t.ugvTrack) dialog.querySelector("form").insertBefore($("track-map"),dialog.querySelector(".group"));
     dialog.returnValue = "";
     dialog.showModal();
@@ -365,7 +384,7 @@ export function createStack({onUpdate, onPreview}) {
   };
   function control(verb) {
     const id = active()?.id;
-    if (id && confirm(verb === "cancel" ? "确认取消本趟？请现场核对停车，空中由飞手接管。" : "确认结束手飞并保留底座？"))
+    if (id && confirm(verb === "cancel" ? (selected()?.groundOnly ? "取消地面往返？请现场确认小车已停稳。" : "确认取消本趟？请现场核对停车，空中由飞手接管。") : "确认结束手飞并保留底座？"))
       post("/task/"+verb,{id});
   }
   $("btn-mission-stop").onclick = () => control("stop");

@@ -147,13 +147,18 @@ class AlignmentStore:
                 entries.pop(key, None)
             else:
                 source = data.get("source", "manual")
-                if source not in ("manual", "colocated"):
+                if source not in ("manual", "colocated", "registered"):
                     raise ValueError("校准来源无效")
                 entries[key] = dict(uavFromUgv={k: number(data["uavFromUgv"][k]) for k in FIELDS},
                                     ugvBaseHeight=number(data["ugvBaseHeight"]),
                                     ugvAnchorOffset=offset(data["ugvAnchorOffset"]),
                                     uavAttachOffset=offset(data["uavAttachOffset"]),
                                     updatedAt=time.time(), source=source)
+                if source == "registered":
+                    if (not re.fullmatch(r"[a-f0-9]{64}", data["uavSha256"]) or
+                            not re.fullmatch(r"[1-9][0-9]{0,18}", data["floorId"])):
+                        raise ValueError("配准地图指纹或楼层无效")
+                    entries[key].update(uavSha256=data["uavSha256"], floorId=data["floorId"])
             with self.temporary_path(self.path.parent) as tmp:
                 tmp.write_text(json.dumps(entries, allow_nan=False) + "\n")
                 tmp.replace(self.path)

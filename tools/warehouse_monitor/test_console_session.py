@@ -103,9 +103,217 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(app.active['state'],'running')
         return body
 
+    def test_four_station_session(self):
+        with patch.dict(cs.os.environ, ORANGE_SITE='mn_four'):
+            self.app = app = cs.Session(self.sim, 'ugv', 'f'*32)
+            app.tick()
+            self.assertFalse(app.status()['driveAllowed'])
+            self.assertEqual(app.data['site']['taskIds'], ['uav_mn_four', 'uav_mn_four_28', 'uav_mn_four_20', 'uav_mn_roundtrip'])
+            self.dispatch('uav_mn_four')
+            self.assertEqual(self.sim.mode, 'OFF')
+            self.assertEqual(app.task['rows'], [1.33, 2.09])
+            self.assertTrue(app.task['recordBeforeHome'] and app.task['returnBeforeArm'])
+            self.assertEqual(len(app.task['points']), 8)
+            self.assertFalse(app.task['dllObserver'])
+            self.assertEqual(app.flight['track']['labels'], ['点 1','S29','S28','S27','S26'])
+            self.sim.landed = self.sim.still = False
+            self.sim.mode = 'AUTO'
+            self.sim.takeover_status = lambda: '无人机 HOVER · 绞盘 AUTO'
+            (app.folder/'progress.jsonl').write_text('{"phase":"OBSTACLE","message":"遇障"}\n')
+            app.child.poll.return_value = 1
+            app.tick()
+            self.assertEqual(self.sim.mode, 'AUTO')
+            self.assertIn('等待飞手接管', app.active['message'])
+
+    def test_ground_roundtrip(self):
+        with patch.dict(cs.os.environ, ORANGE_SITE='mn_four'):
+            self.app = app = cs.Session(self.sim, 'ugv', 'f'*32)
+            app.tick()
+            task = next(t for t in app.data['tasks'] if t.get('groundOnly'))
+            self.assertFalse(task['dllObserver'])
+            self.assertFalse(task.get('prewind'))
+            self.assertNotIn('height',task)
+            self.assertEqual(task['points'][0],task['points'][-1])
+            self.assertAlmostEqual(task['ugvTrack']['length_m'],55.5236,places=3)
+            self.sim.mode = 'AUTO'
+            self.sim.written = False
+            body = self.body(task['id'])
+            app.command('prepare',body)
+            app.tick()
+            self.assertEqual(self.sim.mode, 'OFF')
+            self.assertEqual(app.active['state'],'preparing')
+            self.sim.written = True
+            app.tick()
+            self.sim.mode = 'AUTO'
+            with self.assertRaisesRegex(ValueError,'OFF'):
+                app.command('submit',body)
+            self.assertEqual(self.sim.executions,[])
+            self.sim.mode = 'OFF'
+            app.command('submit',body)
+            app.tick()
+            self.assertEqual(self.sim.executions,[task['id']])
+            self.assertEqual(self.sim.mode,'OFF')
+            self.assertFalse(app.status()['armPrompt'])
+            self.assertEqual(app.flight['track']['sample_s'],5.)
+            self.sim.closed = False
+            app.child.poll.return_value = 0
+            app.tick()
+            app.tick()
+            self.assertIn('关包',app.active['message'])
+            self.sim.closed = True
+            app.tick()
+            self.assertIsNone(app.active)
+            self.assertEqual(self.sim.mode,'OFF')
+
+    def test_ground_grid_isolation(self):
+        from map_manager.validator import read
+        normal = catalog(site_id='mn_four')
+        def missing(path):
+            if path.name == 'roundtrip_grid.json':
+                raise FileNotFoundError(2,'missing',str(path))
+            return read(path)
+        with patch('map_manager.roof.read',side_effect=missing):
+            current = catalog(site_id='mn_four')
+        self.assertEqual(normal['tasks'][:3],current['tasks'][:3])
+        self.assertEqual(normal['site']['revision'],current['site']['revision'])
+        self.assertTrue(current['tasks'][3]['blocked'])
+
+    def test_ten_station_session_and_grid_isolation(self):
+        with patch.dict(cs.os.environ, ORANGE_SITE='mn_four'):
+            self.app = app = cs.Session(self.sim, 'ugv', 'f'*32)
+            app.tick()
+            low,high,ten = app.data['tasks'][:3]
+            self.assertEqual([len(t['points']) for t in (low,high,ten)],[8,28,20])
+            self.assertEqual(ten['stops'][-1]['name'],'R20-02')
+            self.assertFalse(ten['dllObserver'])
+            self.assertEqual(ten['rows'],[1.33,2.09])
+            self.assertEqual(len({t['routeRevision'] for t in (low,high,ten)}),3)
+            from map_manager.validator import read
+            def missing(path):
+                if path.name == 'four_20_grid.json':
+                    raise FileNotFoundError(2,'missing',str(path))
+                return read(path)
+            with patch('map_manager.roof.read', side_effect=missing):
+                degraded = catalog(site_id='mn_four')
+                self.assertEqual(degraded['site']['revision'],app.data['site']['revision'])
+                self.assertEqual(degraded['tasks'][:2],[low,high])
+                unavailable = degraded['tasks'][2]
+                self.assertEqual(unavailable['points'],ten['points'])
+                self.assertIsNone(unavailable['ugvTrack']['grid'])
+                for verb in ('prepare','submit'):
+                    with self.assertRaisesRegex(ValueError,'仅供预览'):
+                        validate(degraded,verb,self.body(ten['id']))
+                validate(degraded,'prepare',self.body(low['id']))
+                validate(degraded,'prepare',self.body(high['id']))
+            self.dispatch(ten['id'])
+            self.assertEqual(app.active['bagPrefix'],ten['id'])
+            self.assertEqual(app.flight['track']['planning']['prior_grid'],'prior_grid_20.bin')
+            self.assertEqual(app.flight['track']['labels'][-1],'S20')
+            self.assertEqual(len(app.flight['track']['stations']),10)
+
+    def test_28_task_and_pilot_takeover(self):
+        with patch.dict(cs.os.environ, ORANGE_SITE='mn_four'):
+            self.app = app = cs.Session(self.sim,'ugv','f'*32)
+            app.tick()
+            low, high = app.data['tasks'][:2]
+            self.assertEqual((low['id'],high['id']),('uav_mn_four','uav_mn_four_28'))
+            self.assertNotEqual(low['routeRevision'], high['routeRevision'])
+            self.assertEqual([s['seconds'] for s in high['stops']], [1.]*28)
+            self.assertFalse(high['dllObserver'])
+            self.assertTrue(high['recordBeforeHome'] and high['returnBeforeArm'])
+            self.dispatch(high['id'])
+            self.assertEqual(self.sim.mode,'OFF')
+            self.assertEqual(app.active['bagPrefix'],high['id'])
+            self.assertEqual(app.flight['track']['planning']['prior_grid'],'prior_grid_28.bin')
+            self.sim.landed = self.sim.still = False
+            self.sim.mode = 'AUTO'
+            self.sim.takeover_healthy = lambda:True
+            app.child.poll.return_value = cs.PILOT_TAKEOVER_EXIT
+            app.tick()
+            self.assertIn('飞手接管',app.active['message'])
+            self.assertEqual(self.sim.mode,'AUTO')
+            self.sim.landed = True
+            app.tick()
+            self.assertEqual(self.sim.mode,'OFF')
+            self.assertIsNotNone(app.active)
+            self.sim.still=True
+            app.tick()
+            self.assertIsNone(app.active)
+            self.assertEqual(app.flight['end'],'ABORTED')
+
+    def test_low_takeover_fault_never_restarts_auto(self):
+        with patch.dict(cs.os.environ, ORANGE_SITE='mn_four'):
+            self.app = app = cs.Session(self.sim,'ugv','f'*32)
+            app.tick()
+            self.dispatch('uav_mn_four')
+            self.sim.landed = False
+            self.sim.mode = 'AUTO'
+            self.sim.takeover_healthy = lambda:False
+            app.child.poll.return_value = cs.PILOT_TAKEOVER_EXIT
+            app.tick()
+            self.assertEqual(self.sim.mode,'OFF')
+            self.sim.takeover_healthy = lambda:True
+            app.tick()
+            self.assertEqual(self.sim.mode,'OFF')
+            self.assertIn('反馈异常',app.finishing[1])
+
+    def test_short_follow_obstacle_preserves_auto_until_landed(self):
+        with patch.dict(cs.os.environ, ORANGE_SITE='mn_follow'):
+            self.app = app = cs.Session(self.sim, 'ugv', 'f'*32)
+            app.tick()
+            self.assertFalse(app.status()['driveAllowed'])
+            self.dispatch('uav_mn_follow')
+            self.assertEqual(self.sim.mode, 'OFF')  # 子进程将预紧一次
+            self.sim.landed = self.sim.closed = self.sim.still = False
+            self.sim.mode = 'AUTO'
+            self.sim.takeover_status = lambda: '无人机 HOVER · 绞盘 AUTO'
+            (app.folder/'progress.jsonl').write_text('{"phase":"OBSTACLE","message":"遇障"}\n')
+            app.child.poll.return_value = 1
+            app.tick()
+            self.assertIn('等待飞手接管', app.active['message'])
+            self.assertIn('AUTO', app.active['message'])
+            self.assertEqual(self.sim.mode, 'AUTO')
+            self.assertFalse(self.sim.releases)
+            self.sim.landed = True
+            app.tick()
+            self.assertEqual(self.sim.mode, 'OFF')
+            self.assertFalse(self.sim.releases)
+            self.sim.still = self.sim.closed = True
+            app.tick()
+            self.assertIsNone(app.active)
+            self.assertEqual(app.recent[0]['state'],'failed')
+            self.assertTrue(app.recent[0]['obstacle'])
+
+    def test_follow_terminal_starts_only_base_after_confirmation(self):
+        import mn_follow as entry
+        data = catalog(site_id='mn_follow')
+        site = data['site']
+        site['cacheOk'] = True
+        stack = dict(protocol=PROTOCOL, online=True, state='stopped', canOperate=True,
+                     session='a'*32, actualMap=dict(mapId=site['ugvMapId'],floorId=site['floorId'],generation=1))
+        posts = []
+        def server(path, body=None):
+            if body is None:
+                return stack if path == '/api/stack' else data
+            self.assertEqual(path, '/api/stack/up')
+            validate(data,'up',body)
+            posts.append(body)
+        with patch.object(entry,'request',server), patch.object(entry.webbrowser,'open') as browser, \
+                patch('sys.argv',['mn_follow.py','--start-base']), patch('builtins.input',side_effect=['no','YES']):
+            entry.main()
+            self.assertFalse(posts)
+            entry.main()
+            self.assertEqual(len(posts),1)
+            self.assertFalse(posts[0]['switchMap'])
+            browser.assert_called_once_with(entry.URL)
+            stack['actualMap']['mapId'] = '999'
+            with self.assertRaises(RuntimeError):
+                entry.main()
+            self.assertEqual(len(posts),1)
+
     def test_site_contract(self):
         data = catalog()
-        self.assertEqual(set(TASKS), {'uav_test7','uav_manual_fixed','uav_manual_ugv'})
+        self.assertEqual(set(TASKS), {'uav_test7','uav_manual_fixed','uav_manual_ugv','uav_mn_follow','uav_mn_four','uav_mn_four_28','uav_mn_four_20','uav_mn_roundtrip'})
         self.assertEqual([t['id'] for t in catalog(site_id='outdoor')['tasks']], ['uav_manual_fixed'])
         body = dict(protocol=PROTOCOL, session=self.app.session, id=uuid.uuid4().hex, profile='ugv',
                     observedMap=dict(mapId=data["site"]["ugvMapId"], floorId=data["site"]["floorId"], generation=1),

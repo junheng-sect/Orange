@@ -17,6 +17,150 @@ except ImportError:
 
 @unittest.skipIf(rospy is None, '仅隔离 Noetic')
 class BoardAdapter(unittest.TestCase):
+    def test_roundtrip_uses_measured_start_without_uav_launch(self):
+        import console_session
+        import console_hardware as h
+        from console_protocol import ROUNDTRIP, catalog
+        from geometry_msgs.msg import PoseStamped
+        task = next(t for t in catalog(site_id='mn_four')['tasks'] if t['id']==ROUNDTRIP)
+        track = task['ugvTrack']
+        pose = PoseStamped()
+        pose.pose.position.x, pose.pose.position.y = track['points'][0][:2]
+        pose.pose.orientation.w = 1.
+        feedback = {'/ugv/status': NS(map_id=track['map_id'],floor_id=track['floor_id']),
+                    '/ugv/roof_state': NS(data='v1 0 READY'), '/ugv/pose':pose}
+        hw = h.Hardware.__new__(h.Hardware)
+        hw.inputs = NS(get=feedback.__getitem__)
+        hw.ready, hw.recorder, hw.observer, hw.aux = Mock(), Mock(), Mock(), {}
+        with patch.object(h.rosnode,'get_node_names',return_value=[]), patch.object(h.rosgraph,'Master') as master, \
+                patch.object(h.subprocess,'Popen') as proc:
+            master.return_value.getSystemState.return_value = [[],[],[]]
+            hw.prepare(task, Path('/trip'))
+            hw.recorder.assert_called_once_with(Path('/trip'),ROUNDTRIP)
+            hw.observer.start.assert_not_called()
+            proc.assert_not_called()
+        hw.check_track(task)
+        pose.pose.position.x += .15
+        hw.check_track(task)
+        pose.pose.orientation.w, pose.pose.orientation.z = 0.,1.
+        with self.assertRaisesRegex(ValueError,'车头方向'):
+            hw.check_track(task)
+
+    def test_follow_prepare_uses_live_position_and_keeps_heading_guard(self):
+        import console_session
+        import console_hardware as h
+        from geometry_msgs.msg import PoseStamped
+        from console_protocol import ROOF, catalog
+        task = next(t for t in catalog(site_id='mn_follow')['tasks'] if t['id']==ROOF)
+        track = task['ugvTrack']
+        pose = PoseStamped()
+        pose.pose.position.x, pose.pose.position.y = .036, .101
+        pose.pose.orientation.w = 1.
+        feedback = {'/ugv/status': NS(map_id=track['map_id'], floor_id=track['floor_id']),
+                    '/ugv/roof_state': NS(data='v1 0 READY'), '/ugv/pose': pose}
+        hw = h.Hardware.__new__(h.Hardware)
+        hw.inputs = NS(get=feedback.__getitem__)
+        hw.check_track(task)
+        pose.pose.orientation.w, pose.pose.orientation.z = 0., 1.
+        with self.assertRaisesRegex(ValueError, '车头方向'):
+            hw.check_track(task)
+
+    def test_four_station_preflight_before_launch(self):
+        import math
+        import console_session
+        import console_hardware as h
+        from map_manager.site import load_site
+        from console_protocol import FOUR, catalog
+        from geometry_msgs.msg import PoseStamped
+        task = next(t for t in catalog(site_id='mn_four')['tasks'] if t['id'] == FOUR)
+        site = load_site('mn_four')
+        track = task['ugvTrack']
+        pose = PoseStamped()
+        x, y, a = track['points'][0]
+        # 位置、车头均偏离保存点，仍须走到 S26 的空间检查。
+        pose.pose.position.x, pose.pose.position.y = x+.062, y
+        a += math.pi
+        pose.pose.orientation.z, pose.pose.orientation.w = math.sin(a/2), math.cos(a/2)
+        feedback = {'/ugv/status': NS(map_id=track['map_id'], floor_id=track['floor_id']),
+                    '/ugv/roof_state': NS(data='v1 0 READY'), '/ugv/pose': pose}
+        hw = h.Hardware.__new__(h.Hardware)
+        hw.inputs = NS(get=feedback.__getitem__)
+        hw.ready, hw.recorder, hw.observer, hw.aux = Mock(), Mock(), Mock(), {}
+        with ExitStack() as ctx:
+            root = Path(ctx.enter_context(tempfile.TemporaryDirectory()))
+            prior = root/'prior_grid.bin'
+            cells = bytearray([1])*(140*90*90)
+            header = b'EGO_PRIOR_1 uav_map 0.05 -3 -2 -1 140 90 90\n'
+            ctx.enter_context(patch.multiple(h.base,site=site,mapping=root))
+            ctx.enter_context(patch.object(type(site),'verify_map',return_value=prior))
+            ctx.enter_context(patch.object(h,'verify'))
+            ctx.enter_context(patch.object(h.rosnode,'get_node_names',return_value=[]))
+            master = ctx.enter_context(patch.object(h.rosgraph,'Master'))
+            master.return_value.getSystemState.return_value = [[],[],[]]
+            ctx.enter_context(patch.object(rospy,'Subscriber'))
+            proc = ctx.enter_context(patch.object(h.subprocess,'Popen'))
+            target = track['stations'][-1]['targets'][0]['uav_map']
+            ix, iy, iz = (math.floor((p-o)/.05) for p, o in zip(target, (-3, -2, -1)))
+            bad = (ix*90+iy)*90+iz
+            cells[bad] = 0
+            prior.write_bytes(header+cells)
+            with self.assertRaisesRegex(ValueError,'S26.*未观测'):
+                hw.prepare(task,root)
+            proc.assert_not_called()
+            cells[bad] = 1
+            prior.write_bytes(header+cells)
+            hw.prepare(task,root)
+            ctx.callback(hw.out.close)
+            self.assertEqual(proc.call_count,1)
+            self.assertEqual(set(hw.aux),{'uav'})
+            self.assertIn('relative_follow:=true',proc.call_args.args[0])
+            self.assertFalse(hw.prior_ready)
+            self.assertTrue((root/'uav.yaml').is_file())
+            high = next(t for t in catalog(site_id='mn_four')['tasks'] if t['id']=='uav_mn_four_28')
+            hw.aux.clear()
+            hw.out.close()
+            prior.write_bytes(b'EGO_PRIOR_1 uav_map 0.05 -3 -2 -1 140 90 150\n'+bytes([1])*(140*90*150))
+            hw.prepare(high, root)
+            ctx.callback(hw.out.close)
+            self.assertIn('ego_ceil_z:=6.0',proc.call_args.args[0])
+            self.assertEqual(h.yaml.safe_load((root/'uav.yaml').read_text())['bounds_max'][2],5.7)
+            self.assertEqual(site.uav['local_max_m'][2],4.7)
+            ten = next(t for t in catalog(site_id='mn_four')['tasks'] if t['id']=='uav_mn_four_20')
+            hw.aux.clear()
+            hw.out.close()
+            with self.assertRaisesRegex(ValueError, 'S20.*先验栅格'):
+                hw.prepare(ten,root)
+            self.assertEqual(proc.call_count,2)
+            prior.write_bytes(b'EGO_PRIOR_1 uav_map 0.05 -3 -2 -1 250 90 90\n'+bytes([1])*(250*90*90))
+            hw.prepare(ten,root)
+            ctx.callback(hw.out.close)
+            self.assertEqual(proc.call_count,3)
+            self.assertNotIn('ego_ceil_z:=6.0',proc.call_args.args[0])
+            self.assertEqual(h.yaml.safe_load((root/'uav.yaml').read_text())['bounds_max'][2],4.7)
+
+    def test_takeover_rechecks_fresh_inputs_without_reactivating_winch(self):
+        import console_session
+        import console_hardware as h
+        hw = h.Hardware.__new__(h.Hardware)
+        hw.inputs = Mock()
+        hw.inputs.localized.return_value = True
+        hw.switch = Mock()
+        state = NS(mode='POSCTL',armed=True,connected=True)
+        data = {'/mavros/state':state,'/mavros/extended_state':NS(landed_state=2),
+                '/ugv/pose_map':NS(),'/uav/odom':NS(),'/map/status':NS(),
+                '/winch/state':NS(data='MID'),'/winch/duty':NS(data=130),'/winch/distance':NS(data=1.2)}
+        hw.inputs.get.side_effect=data.__getitem__
+        with patch.object(h.base,'map_valid',return_value=True):
+            self.assertTrue(hw.takeover_healthy())
+            for name,value in [('state','OFF'),('duty',-1),('distance',float('nan'))]:
+                with patch.object(data['/winch/'+name],'data',value):
+                    self.assertFalse(hw.takeover_healthy())
+            with patch.object(state,'connected',False):
+                self.assertFalse(hw.takeover_healthy())
+            hw.inputs.get.side_effect=RuntimeError('过期')
+            self.assertFalse(hw.takeover_healthy())
+        hw.switch.assert_not_called()
+
     def test_arm_prompt_uses_map_only_on_mobile_base(self):
         import console_session
         import console_hardware as h
@@ -316,6 +460,57 @@ class MapSwitch(unittest.TestCase):
         self.manage.assert_not_called()
         self.assertFalse(self.base.own_ugv)
         self.assertEqual(self.ros.Subscriber.return_value.unregister.call_count, 5)
+
+    def test_parked_site_must_wait_even_when_map_matches(self):
+        with self.base.parking_feedback() as samples:
+            self.assertTrue(self.base.wait_parked(samples, self.initial))
+        self.assertGreaterEqual(self.now-10., self.base.LIMITS['ugv']['stopped_s'])
+        self.assertEqual(self.ros.Subscriber.return_value.unregister.call_count, 5)
+        self.request.assert_not_called()
+        self.manage.assert_not_called()
+
+    def test_point1_start_checks_wheels_before_auto_without_driving(self):
+        base = self.base
+        for moving in (True, False):
+            with self.subTest(moving=moving), ExitStack() as ctx:
+                ctx.enter_context(patch.object(base, 'mapping', None))
+                site = base.select_site('mn_point1')
+                self.now = 10.
+                self.events = self.samples(('/ugv/odom', 11.1, self.odom(11.1, .2)) if moving else None)
+                initial = self.health(10.)
+                def fill_map(msg):
+                    msg.map_id, msg.floor_id = site.ugv['map_id'], site.ugv['floor_id']
+                    return msg
+                stream = self.events
+                self.events = ((topic, ts, fill_map(msg) if topic == '/ugv/status' else msg)
+                               for topic, ts, msg in stream)
+                ctx.enter_context(patch.dict(base.os.environ, RC_RECORD_CONFIG='mock'))
+                ctx.enter_context(patch.object(Path, 'is_file', return_value=True))
+                ctx.enter_context(patch.object(base.rosnode, 'get_node_names', return_value=[]))
+                for name in ('banner', 'ground', 'show_pair', 'check_ugv'):
+                    ctx.enter_context(patch.object(base, name))
+                launch = ctx.enter_context(patch.object(base, 'launch'))
+                def wait(topic, *args, **kwargs):
+                    if topic == '/map/frame_status':
+                        return NS(configured=True)
+                    if topic == '/ugv/status':
+                        return fill_map(initial)
+                ctx.enter_context(patch.object(base, 'wait_for', side_effect=wait))
+                written = self.ros.Publisher.return_value.publish
+                written.reset_mock()
+                if moving:
+                    with self.assertRaisesRegex(RuntimeError, '未停稳'):
+                        base.start()
+                    self.assertEqual(written.call_args_list, [call('OFF')])
+                else:
+                    base.start()
+                    self.assertEqual(written.call_args_list, [call('OFF'), call('AUTO')])
+                self.assertEqual([c.args[0] for c in launch.call_args_list],
+                                 ['场地管理', '坐标桥', '绕线器', '手飞定位', '重定位'])
+                self.assertEqual(launch.call_args.args[4:], tuple(site.reloc_args()))
+                self.ros.Publisher.assert_called_with('/winch/mode', base.String, queue_size=1)
+                self.request.assert_not_called()
+                self.manage.assert_not_called()
 
     def test_abort_even_if_next_sample_recovers(self):
         for fault, reason in [

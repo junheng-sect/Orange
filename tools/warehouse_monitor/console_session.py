@@ -10,13 +10,14 @@ import time
 import traceback
 import yaml
 
-from console_protocol import ROOT, PROTOCOL, ID, HOME, binding, catalog, validate
+from console_protocol import ROOT, PROTOCOL, ID, PREWIND, ROUNDTRIP, ROOF_TASKS, FOUR_TASKS, binding, catalog, validate
 from console_rpc import SOCKET, STATE, read, terminal, write
 from console_events import BaseEvents
 
 sys.path[:0] = [str(ROOT), str(ROOT/'tools/uav'), str(ROOT/'tools/uav/missions')]
 from scripts.flight_profile import LIMITS
 from orange_gates import DIGEST
+from base_inputs import PILOT_TAKEOVER_EXIT
 
 MANUAL_TIMEOUT = yaml.safe_load((ROOT/'tools/winch/winch.yaml').read_text())['manual_timeout_s']
 TRIPS = Path.home()/'test_data/nav_test'
@@ -57,7 +58,9 @@ class Session:
                     message=self.message, recent=self.recent, active=self.active,
                     logs=terminal(STATE, self.session).get('logs', []),
                     manualAllowed=self.safe and not self.active and self.state == 'ready',
-                    driveAllowed=self.hw.ground() and not self.active and self.state == 'ready' and not self.manual,
+                    driveAllowed=(not (self.data.get('site') or {}).get('parkedOnly')
+                                  and not (self.data.get('site') or {}).get('roofOnly')
+                                  and self.hw.ground() and not self.active and self.state == 'ready' and not self.manual),
                     ugv=dict(state=self.hw.ugv_state, pose=self.hw.ugv_pose, mapId=getattr(self.hw,'ugv_map',None),
                              floorId=getattr(self.hw,'ugv_floor',None)))
 
@@ -90,14 +93,25 @@ class Session:
                            session_id=self.session, revision=task['revision'], route_revision=task.get('routeRevision'), request_id=key, start_wall=time.time(), phases=[], end='RUNNING',
                            map_id=task['mapId'], map_sha256=self.data['maps'].get(task['mapId'], {}).get('sha256'),
                            dll_observer=task['dllObserver'],
-                           parameters={k: task[k] for k in ('height','hover','landVel','delay') if k in task})
+                           parameters={k: task[k] for k in ('height','hover','landVel','delay','rows','dwell','heightFrame') if k in task})
         if task.get('ugvTrack'):
             track = task['ugvTrack']
             self.flight['track'] = dict(track_id=track['track_id'], ugv_map_id=track['map_id'],
                                         grid_sha256=track['grid']['sha256'], floor_id=track['floor_id'],
                                         calibration_sha256=track['calibration_sha256'])
+            if task['id'] == ROUNDTRIP:
+                self.flight['track'].update(points=track['points'], labels=track['labels'],
+                                            length_m=track['length_m'], sample_s=track['sample_s'])
+            if 'stations' in track:
+                self.flight['track'].update(stations=track['stations'], points=track['points'],
+                                            labels=track['labels'], yaw_deg=track['yaw_deg'])
+                if 'planning' in track:
+                    self.flight['track']['planning'] = track['planning']
         self.phase('PREPARE', '准备本趟资源，保持上锁')
         try:
+            if task['id'] == ROUNDTRIP:
+                self.window = self.hw.switch('OFF')
+                self.phase('WINCH_OFF', '准备地面往返，等待绞盘 OFF 和零输出')
             self.hw.prepare(task, self.folder)
             self.deadline = time.monotonic()+LIMITS['readiness']['startup_s']
         except Exception as exc:
@@ -131,9 +145,11 @@ class Session:
             if task != self.task or self.active['state'] != 'prepared':
                 raise ValueError('本趟未经准备或已经派发')
             self.hw.ready(task)
+            if task['id'] == ROUNDTRIP and not self.hw.confirmed('OFF', self.window):
+                raise ValueError('绞盘 OFF 或零输出未确认')
             self.active.update(state='starting')
             self.phase('STARTING', '复核本趟设备状态')
-            self.window = self.hw.switch('AUTO' if task['id'] not in HOME else 'OFF')
+            self.window = self.hw.switch('OFF' if task['id'] in PREWIND or task['id'] == ROUNDTRIP else 'AUTO')
             self.deadline = self.window + LIMITS['readiness']['connect_s']
         elif verb in ('cancel','stop'):
             if verb == 'stop' and not self.active['canStop']:
@@ -207,6 +223,11 @@ class Session:
                         break
                     self.progress += len(raw)
                     event = json.loads(raw)
+                    if event['phase'] == 'ROUTE' and self.task['id'] == ROUNDTRIP:
+                        track = self.flight['track']
+                        track['nominal_points'] = track['points']
+                        track['points'] = self.active['groundPoints'] = event['points']
+                        track['length_m'] = event['length_m']
                     if 'scanId' in event:
                         self.flight['scanId'] = self.active['scanId'] = event['scanId']
                     self.phase(event['phase'], event['message'])
@@ -260,8 +281,11 @@ class Session:
         if state in ('preparing','prepared','starting'):
             try:
                 self.hw.ready(self.task)
-                if state == 'starting':
-                    mode = 'OFF' if self.task['id'] in HOME else 'AUTO'
+                if self.task['id'] == ROUNDTRIP:
+                    if not self.hw.confirmed('OFF', self.window):
+                        raise ValueError('等待绞盘 OFF 和零输出回执')
+                elif state == 'starting':
+                    mode = 'OFF' if self.task['id'] in PREWIND else 'AUTO'
                     if not self.hw.confirmed(mode, self.window):
                         raise ValueError('等待收线模式确认')
             except (ValueError, RuntimeError) as exc:
@@ -281,8 +305,36 @@ class Session:
             rc = self.child.poll()
             if rc is not None:
                 self.events()
-                self.finish('failed' if rc else 'done', '任务异常，请核对停车和飞手接管' if rc else '任务完成')
+                if self.task['id'] in FOUR_TASKS and rc == PILOT_TAKEOVER_EXIT:
+                    a['takeover'] = True
+                    self.phase('TAKEOVER', '空中切回 POSCTL，已请求停车，底座监护绞盘 AUTO')
+                    self.finish('failed', '飞手接管，自动任务已中止')
+                elif self.task['id'] in ROOF_TASKS and a.get('phase') == 'OBSTACLE':
+                    a['obstacle'] = True
+                    self.finish('failed', '遇障中止，路线已取消，请飞手接管')
+                else:
+                    failed = '地面往返中止，请核实停车' if self.task['id'] == ROUNDTRIP else '任务异常，请核对停车和飞手接管'
+                    self.finish('failed' if rc else 'done', failed if rc else '任务完成')
         if self.finishing:
+            if a.get('takeover') and self.off_at is None:
+                if not self.hw.ground(self.after):
+                    if self.hw.takeover_healthy():
+                        a['message'] = ('飞手接管，保持绞盘 AUTO，等待着地上锁 · '
+                                        + ('车已停稳' if self.hw.parked() else '停车待核实'))
+                        return
+                    self.phase('TAKEOVER_FAULT', '接管后反馈异常，请核查绞盘，已请求 OFF')
+                    self.finishing = ('failed', '飞手接管后反馈异常，已请求绞盘 OFF')
+                self.off_at = self.hw.switch('OFF')
+                return
+            if a.get('obstacle'):
+                parked = self.hw.parked()
+                if not self.hw.ground(self.after):
+                    a['message'] = ('遇障中止，等待飞手接管 · ' + ('车已停稳' if parked else '停车待核实')
+                                    + ' · ' + self.hw.takeover_status())
+                    return
+                if self.off_at is None:
+                    self.off_at = self.hw.switch('OFF')
+                    return
             if self.child and self.child.poll() is None:
                 a['message'] = '等待任务退出，请核对停车、着地上锁和 CH6 关包'
             elif not self.hw.ground(self.after) or not self.hw.parked():

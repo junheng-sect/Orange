@@ -25,15 +25,47 @@ const mixed = payload({
   // Original order: outdoor, indoor, outdoor, indoor. The first two belong to the same wall.
   wallRuns: {structure: [[2, 'shelf'], [4, null]]},
 }, [0,0,30, 7,0,31, 1,0,31, 8,0,31, 1,1,31]);
+const warehouseId = '20261219_105647_warehouse';
+const warehouseSha = 'd2896fc8845da26b1e1ad096a16a3dc8350c0d67d01eb61c830f89f8d1402bc3';
+const warehouse = sha256 => payload({
+  sha256, bounds: [[-35,-34,-1],[8.3,14,10]], counts: {floor: 3, structure: 7},
+}, [
+  0,-1,-.7, -12,-9,-.7, 0,.7,.34, // 通道地面、其他地面及旧缓存中落在地面层的横梁
+  -20,2,5.5, -22,-5,2, 0,-2.5,2.1, -10,-3.5,3.9, // 左排及旋转到货架轴内的右排
+  0,2.3,4, 8.2,.8,4, 0,-1,8.9, // 背面隔墙、端墙和顶棚
+]);
 const maps = [
   {id: 'room', key: 'room-2-1', version: '2'},
   {id: 'room', key: 'room-1-8', version: '1'},
   {id: mixedId, key: mixedId + '-1-5', version: '1'},
+  {id: warehouseId, key: warehouseId + '-2-10', version: '2'},
+  {id: warehouseId, key: warehouseId + '-1-10', version: '1'},
+  {id: warehouseId + '_m65', key: warehouseId + '_m65-1-6', version: '1'},
+  {id: warehouseId + '_m65_2', key: warehouseId + '_m65_2-2-6', version: '2'},
+  {id: warehouseId + '_m65_2', key: warehouseId + '_m65_2-1-6', version: '1'},
 ];
+function registeredMap(ugvMapId, initialId, gridSha256) {
+  return payload({
+    bounds: [[-5,-5,0],[5,5,8]], counts: {floor: 1, structure: 2, uavSlice: 2, ugvGrid: 1},
+    registration: {
+      sourceSha256: warehouseSha, floorId: '1797649731878', ugvMapId, initialId, gridSha256,
+      uavFromHome: {x: 1, y: 1, z: -.7, yaw_deg: -90},
+      aisleBounds: [[-3,-3,0],[4,4,7]], compareBounds: [[-3,-3,0],[4,4,0]],
+    },
+  }, [2,0,0, 0,-1,1, 4,-1,2, 0,-1,0, 4,-1,0, 4,-1,0]);
+}
+const firstRegistration = registeredMap('1797649731878', '1797649700581',
+  'b3cc6ff412dd48959c1701d265112474e4d8c0f9e750962b4d870ac1558f378b');
 const versions = new Map([
   [maps[0].key, payload({bounds: [[0,0,0],[1,1,1]], counts: {floor: 1}}, [0,0,0])],
   [maps[1].key, room],
   [maps[2].key, mixed],
+  [maps[3].key, warehouse(warehouseSha)],
+  [maps[4].key, warehouse('a'.repeat(64))],
+  [maps[5].key, firstRegistration],
+  [maps[6].key, registeredMap('1797652541960', '1797652526441',
+    '89a183f6180c06e19a42222b67b799c0d67e6ba8347448a01211d2c9c154978f')],
+  [maps[7].key, firstRegistration], // 模拟同楼层串用了旧车图
 ]);
 
 test('实时态势 · 离线只看图、逐墙和图层联动、完整版本与混合图切换', async t => {
@@ -179,6 +211,67 @@ test('实时态势 · 离线只看图、逐墙和图层联动、完整版本与�
   await page.click('#manual-preview summary');
   await page.locator('.preview-key').waitFor({state: 'hidden'});
   assert.equal(await page.locator('.waypoint-label').count(), 0);
+
+  await page.selectOption('#display-map', maps[3].key);
+  await box('左侧货架').waitFor();
+  await count(5);
+  assert.equal(await box('通道地面').isChecked(), false);
+  await box('右侧货架').uncheck();
+  await count(2);
+  await box('左侧货架').uncheck();
+  await count(0);
+  await box('通道地面').check();
+  await count(1);
+  await box('周边货架与墙体').check();
+  await count(3);
+  await page.click('#show-all');
+  await count(10);
+  await page.click('#show-racks');
+  await count(5);
+  assert.equal(await box('右侧货架').isChecked(), true);
+  assert.equal(await box('顶棚与高处结构').isChecked(), false);
+  assert.equal(loads.filter(key => key === maps[3].key).length, 1);
+
+  // 投影层不参与货架分割。货架在原图坐标分类，在车初始点坐标显示。
+  await page.selectOption('#display-map', maps[5].key);
+  await page.locator('.initial-origin').waitFor();
+  await count(3);
+  await box('无人机近地投影').uncheck();
+  await count(1);
+  await page.click('#focus-origin');
+  await count(3);
+  await page.click('#show-racks');
+  await count(2);
+  assert.equal(await box('M65 占据栅格').isChecked(), false);
+  await box('右侧货架').uncheck();
+  await count(1);
+  await page.click('#show-all');
+  await count(6);
+  await page.click('#focus-registration');
+  await count(3);
+  await page.uncheck('#show-origin');
+  await page.locator('.initial-origin').waitFor({state:'hidden'});
+  await page.check('#show-origin');
+  await page.locator('.initial-origin').waitFor();
+
+  await page.selectOption('#display-map', maps[7].key);
+  await page.locator('#map-status', {hasText: '仓库配准版本与点云或车图不符'}).waitFor();
+  assert.equal(await page.isHidden('#registration-panel'), true);
+  await page.selectOption('#display-map', maps[6].key);
+  await page.locator('.initial-origin').waitFor();
+  await count(3);
+  await box('M65 占据栅格').uncheck();
+  await count(2);
+
+  // 同名重建图不能沿用原图的货架范围。
+  await page.selectOption('#display-map', maps[4].key);
+  await box('环境结构').waitFor();
+  await page.locator('.initial-origin').waitFor({state:'hidden'});
+  assert.equal(await page.isHidden('#registration-panel'), true);
+  await count(10);
+  assert.equal(await page.isHidden('#show-racks'), true);
+  assert.equal(await box('左侧货架').count(), 0);
+  assert.equal(await page.isVisible('#scene-walls'), true);
   assert.deepEqual(unexpected, []);
   assert.deepEqual(errors, []);
 });
