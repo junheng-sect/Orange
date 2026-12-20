@@ -1,19 +1,89 @@
 from pathlib import Path
 from threading import Event
+import io
 import json
 import os
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import board_connection
 import desktop
+import telemetry_session
 from camera_view import Camera, REMOTE
 from console_dispatch import Dispatch, PROTOCOL
 
 
 class BoardConnectionTests(unittest.TestCase):
+    def test_mac_reuse_requires_same_user_checkout_and_read_only_flags(self):
+        monitor = Path("/workspace/tools/warehouse_monitor/monitor.py")
+        flags = ["--port", "8767", "--telemetry-only", "--stop-on-stdin-close", "--board-status"]
+        row = 'LISTEN 0 5 127.0.0.1:8767 0.0.0.0:* users:(("python3",pid=123,fd=3))'
+        cmd = b"\0".join(os.fsencode(x) for x in ["python3", str(monitor), *flags]) + b"\0"
+        with patch.object(subprocess, "check_output", return_value="") as ss, \
+                patch.object(Path, "stat", return_value=SimpleNamespace(st_uid=os.getuid())) as stat, \
+                patch.object(Path, "read_bytes", return_value=cmd) as args:
+            self.assertIsNone(telemetry_session.listener("8767", monitor, flags))
+            ss.return_value = row
+            self.assertEqual(telemetry_session.listener("8767", monitor, flags), Path("/proc/123/fd/3"))
+            for other in (row.replace("127.0.0.1", "0.0.0.0"), row + "\n" + row, row.split(" users")[0]):
+                ss.return_value = other
+                with self.assertRaises(SystemExit):
+                    telemetry_session.listener("8767", monitor, flags)
+            ss.return_value = row
+            for other in (cmd.replace(b"workspace", b"other"), cmd.replace(b"--telemetry-only\0", b"")):
+                args.return_value = other
+                with self.assertRaises(SystemExit):
+                    telemetry_session.listener("8767", monitor, flags)
+            args.return_value = cmd
+            stat.return_value = SimpleNamespace(st_uid=os.getuid()+1)
+            with self.assertRaises(SystemExit):
+                telemetry_session.listener("8767", monitor, flags)
+
+    def test_mac_only_forwards_after_verified_monitor_is_ready(self):
+        telemetry = desktop.Telemetry("board", 8766, 8767, Event())
+        telemetry.control_path = "/tmp/private/telemetry"
+        ready = "只读仓库监看 http://127.0.0.1:8767/\n".encode()
+        for data, count in ((b"busy\n", 0), (ready.replace(b"8767", b"8765"), 0),
+                            (b"ATTACHED 8767\n", 1), (b"ATTACHED 8765\n", 0),
+                            (b"log\n" + ready + ready, 1)):
+            with self.subTest(data=data), patch.object(subprocess, "run") as run:
+                r, w = os.pipe()
+                with os.fdopen(r, "rb") as stream:
+                    with os.fdopen(w, "wb") as writer:
+                        writer.write(data)
+                    telemetry.watch()
+                    channel = SimpleNamespace(stdout=stream, stdin=io.BytesIO(), poll=lambda: None)
+                    telemetry.watch_connection(channel)
+                    self.assertEqual(channel.stdin.getvalue(), b"\n" if data == b"ATTACHED 8767\n" else b"")
+                self.assertEqual(run.call_count, count)
+                if count:
+                    self.assertEqual(run.call_args.args[0][-7:], [
+                        "-S", telemetry.control_path, "-O", "forward", "-L",
+                        "127.0.0.1:8766:127.0.0.1:8767", "board"])
+
+    def test_attached_channel_exits_on_socket_change_or_expired_view(self):
+        with patch.object(telemetry_session.select, "select", return_value=([], [], [])), \
+                patch.object(os, "readlink", side_effect=["socket:[1]", "socket:[2]"]) as link:
+            telemetry_session.follow("fd", 15)
+            self.assertEqual(link.call_count, 2)
+        with patch.object(telemetry_session.time, "monotonic", side_effect=[0, 1, 16]), \
+                patch.object(telemetry_session.select, "select", return_value=([], [], [])), \
+                patch.object(os, "readlink", return_value="socket:[1]"):
+            telemetry_session.follow("fd", 15)
+
+    def test_mac_reconnect_does_not_change_other_tunnels(self):
+        for platform, port, reuse in (("darwin", 8767, True), ("linux", 8765, False),
+                                      ("darwin", 8769, False)):
+            with patch.object(desktop, "sys", platform=platform), patch.object(subprocess, "Popen") as launch, \
+                    desktop.tunnel("board", 8766, port, control_path="/tmp/private/telemetry"):
+                args = launch.call_args.args[0]
+                self.assertEqual("-L" not in args, reuse)
+                self.assertEqual(launch.call_args.kwargs["stdout"] == subprocess.PIPE, reuse)
+                self.assertIn(f"--port {port} --telemetry-only --stop-on-stdin-close --board-status", args[-1])
+
     def test_status_reuses_the_private_telemetry_socket(self):
         stopped = Event()
         stopped.set()  # No worker connections.

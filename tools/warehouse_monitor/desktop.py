@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shlex
 import signal
 import subprocess
@@ -41,6 +42,8 @@ REMOTE_MAPS = "test_data/mapping"
 MAP_ID = re.compile(r"[A-Za-z0-9_-]{1,160}")
 MAP_KEY = re.compile(r"([A-Za-z0-9_-]{1,160})-(\d{1,24})-(\d{1,15})")
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
+VIEW_LEASE_S = 15
+SSH_ALIVE_S = 3
 HEALTH_CACHE_S = 1.2
 HEALTH_REQUEST_S = .45
 HTTP = build_opener(ProxyHandler({}))
@@ -144,7 +147,7 @@ class Telemetry:
 
     def wanted(self):
         with self.lock:
-            return time.monotonic() - self.last_view < 15
+            return time.monotonic() - self.last_view < VIEW_LEASE_S
 
     def run(self):
         while not self.stopped.is_set():
@@ -154,11 +157,43 @@ class Telemetry:
             try:
                 with tunnel(self.host, self.local_port, self.board_port, self.remote_root,
                             self.control_path) as connection:
-                    while self.wanted() and connection.poll() is None and not self.stopped.wait(.25):
-                        pass
+                    self.watch_connection(connection)
             except (OSError, subprocess.SubprocessError) as error:
                 print(f"Orange Pi 遥测隧道：{error}", flush=True)
             self.stopped.wait(2)
+
+    def watch_connection(self, connection):
+        if connection.stdout is None:
+            while self.wanted() and connection.poll() is None and not self.stopped.wait(.25):
+                pass
+            return
+        # Mac 先等板端确认监听者身份，再通过同一 SSH 主连接建立转发。
+        ready = f"只读仓库监看 http://127.0.0.1:{self.board_port}/".encode()
+        attached = f"ATTACHED {self.board_port}".encode()
+        renew_at = float("inf")
+        pending = b""
+        forwarded = False
+        while self.wanted() and not self.stopped.is_set() and connection.poll() is None:
+            if time.monotonic() >= renew_at:
+                connection.stdin.write(b"\n")
+                connection.stdin.flush()
+                renew_at = time.monotonic() + SSH_ALIVE_S
+            if not select.select([connection.stdout], [], [], .25)[0]:
+                continue
+            chunk = os.read(connection.stdout.fileno(), 8192)
+            if not chunk:
+                return
+            if not forwarded:
+                *lines, pending = (pending + chunk).split(b"\n")
+                if ready in lines or attached in lines:
+                    forward = f"127.0.0.1:{self.local_port}:127.0.0.1:{self.board_port}"
+                    subprocess.run([*SSH, "-S", self.control_path, "-O", "forward",
+                                    "-L", forward, self.host], check=True, timeout=5)
+                    print(ready.decode(), flush=True)
+                    forwarded = True
+                    if attached in lines:
+                        renew_at = 0
+                pending = pending[-len(ready):]
 
     @contextmanager
     def running(self, dispatch):
@@ -284,7 +319,7 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
                     if request.path == "/tasks":
                         self.json_reply(tasks)
                     else:
-                        track = next((t.get("ugvTrack") for t in tasks["tasks"] if t["id"] == "uav_test7"), None)
+                        track = next((t.get("ugvTrack") for t in tasks["tasks"] if t["id"] in ("uav_test7", "uav_mn_four")), None)
                         self.json_reply(track, 200 if track else 404)
                 elif request.path in UGV_ASSETS:
                     name = UGV_ASSETS[request.path]
@@ -562,12 +597,20 @@ def serve(port, cache, upstream, telemetry=None, dispatch=None, camera=None, sca
 @contextmanager
 def tunnel(host, local_port, board_port, remote_root=DEFAULT_ROOT, control_path=None):
     forward = f"127.0.0.1:{local_port}:127.0.0.1:{board_port}"
-    command = f"exec env PYTHONDONTWRITEBYTECODE=1 {REMOTE_MONITOR} --port {board_port} --telemetry-only --stop-on-stdin-close --board-status"
+    flags = f"--port {board_port} --telemetry-only --stop-on-stdin-close --board-status"
+    attach = sys.platform == "darwin" and board_port == 8767 and control_path is not None
+    if attach:
+        reader = (ROOT / "telemetry_session.py").read_text()
+        command = f"exec python3 -B -c {shlex.quote(reader)} {VIEW_LEASE_S} {REMOTE_MONITOR} {flags}"
+    else:
+        command = f"exec env PYTHONDONTWRITEBYTECODE=1 {REMOTE_MONITOR} {flags}"
     command = in_checkout(remote_root, command)
     master = ["-S", control_path, "-o", "ControlMaster=yes", "-o", "ControlPersist=no"] if control_path else []
-    with subprocess.Popen([*SSH, *master, "-T", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=3",
-                           "-o", "ServerAliveCountMax=2", "-L", forward, host, command],
-                          stdin=subprocess.PIPE, start_new_session=True) as connection:
+    forwarding = [] if attach else ["-L", forward]
+    with subprocess.Popen([*SSH, *master, "-T", "-o", "ExitOnForwardFailure=yes", "-o", f"ServerAliveInterval={SSH_ALIVE_S}",
+                           "-o", "ServerAliveCountMax=2", *forwarding, host, command],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE if attach else None,
+                          start_new_session=True) as connection:
         try:
             yield connection
         finally:

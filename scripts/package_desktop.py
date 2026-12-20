@@ -25,14 +25,14 @@ RELEASES = {
     "monitor": VIEW + files("tools/warehouse_monitor", """
         warehouse-monitor desktop.py check_desktop.py README.md requirements.txt tasks.json
         archive_service.py board_connection.py camera_view.py console_dispatch.py console_protocol.py
-        inspection.py scan_connection.py scan_records.py tether_config.py tether_tracks.py
+        inspection.py scan_connection.py scan_records.py telemetry_session.py tether_config.py tether_tracks.py
         build_web.py console.html scene.html stack.html
         web/index.html web/monitor.js web/monitor.css web/console.css web/scene.css web/stack.css
         web/log_pages.css web/winch.js web/archive.html web/archive.js web/archive.css
     """) + files("tools/ugv_web", "index.html app.js maps.js rosbridge.js style.css")
     + files("scripts/flight_archive", """
         __init__.py batch.py board_scan.py legacy.py pairing.py px4_reader.py remote.py storage.py
-    """) + files("src/localization/map_manager/src/map_manager", "__init__.py calib.py site.py validator.py"),
+    """) + files("src/localization/map_manager/src/map_manager", "__init__.py calib.py site.py validator.py roof.py four_stations.py roundtrip.py"),
     "replay": VIEW + GATES + LEGACY + files("tools/warehouse_replay", """
         warehouse-replay README.md requirements.txt replay_server.py replay_service.py
         replay_archive.py replay_bag.py web/index.html web/replay.js web/replay.css
