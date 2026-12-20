@@ -22,6 +22,14 @@ def rz(a):
     return np.array([[cos(a), -sin(a), 0.], [sin(a), cos(a), 0.], [0., 0., 1.]])
 
 
+def odom_vertical(odom_from_map_r):
+    """沿 uav_odom +Z 每升高 1 m 地图高度，在 map 中的位移。"""
+    up = odom_from_map_r[2]  # 逆旋转的第三列
+    if not up[2] > 0:
+        raise ValueError('地图与里程计竖直方向不一致')
+    return finite(up / up[2])
+
+
 def yaw(r):
     return atan2(r[1, 0], r[0, 0])
 
@@ -42,12 +50,12 @@ def reference(p, v, r, omega, lever):
 
 
 class Alignment:
-    """静止、连续的地面配对窗口，锁定后飞行中不更新。"""
+    """同轴 ENU，仅锁定地面静止窗口的 PX4 原点补偿。航向只用于检验静止。"""
     def __init__(self, c):
-        self.c, self.samples, self.r = c, [], None
+        self.c, self.samples, self.t = c, [], None
 
     def add(self, stamp, p, a, px, ax, stationary=True):
-        if self.r is not None:
+        if self.t is not None:
             return
         c, s = self.c, self.samples
         if not stationary or (s and not 0 < stamp - s[-1][0] <= c.odom_timeout_s):
@@ -65,10 +73,7 @@ class Alignment:
             if (max(np.linalg.norm(points - points.mean(0), axis=1)) > c.alignment_scatter_m
                     or np.ptp(angles) > radians(c.alignment_scatter_deg)):
                 return
-        delta = np.array([x[4] - x[2] for x in s])
-        r = rz(atan2(np.sin(delta).mean(), np.cos(delta).mean()))
-        self.t = np.median([x[3] - r @ x[1] for x in s], axis=0)
-        self.r = r
+        self.t = np.median([x[3] - x[1] for x in s], axis=0)
 
 
 class Spline:
@@ -172,11 +177,34 @@ def cloud_xyz(msg, a, t, p, r, half):
     return np.asarray(points[np.any(np.abs((points-p) @ r) > half, axis=1)], dtype='<f4')
 
 
+SHORT_LINE_MIN_S = 0.8
+SHORT_LINE_MAX_VEL = 0.20
+SHORT_LINE_MAX_VEL_Z = 0.15
+SHORT_LINE_MAX_ACC = 0.20
+SHORT_LINE_MAX_ACC_Z = 0.15
+
+
 def line_step(t, start, end, c):
     delta = end-start
     length = np.linalg.norm(delta)
     if not length:
         return end, np.zeros(3), np.zeros(3)
+    if length < c.short_leg_m:
+        # s=10u³-15u⁴+6u⁵；一、二阶导数绝对值峰值为 15/8、10/√3。
+        # 短段采用更温和的速度与加速度尺度并拉长最短时长，避免极短位移急推急停。
+        dz = abs(delta[2])
+        vel, vel_z = min(c.max_vel, SHORT_LINE_MAX_VEL), min(c.max_vel_z, SHORT_LINE_MAX_VEL_Z)
+        acc, acc_z = min(c.max_acc, SHORT_LINE_MAX_ACC), min(c.max_acc_z, SHORT_LINE_MAX_ACC_Z)
+        duration = max(SHORT_LINE_MIN_S, c.short_leg_m/vel,
+                       15/8 * max(length/vel, dz/vel_z),
+                       sqrt(10/sqrt(3) * max(length/acc, dz/acc_z)))
+        if t >= duration:
+            return end, np.zeros(3), np.zeros(3)
+        u = max(0., t/duration)
+        s = u**3 * (10 + u*(6*u-15))
+        v = 30*u**2*(1-u)**2 / duration
+        a = 60*u*(1-u)*(1-2*u) / duration**2
+        return start+s*delta, v*delta, a*delta
     direction = delta/length
     z = max(abs(direction[2]), 1e-9)
     d, v, a = climb_profile(t, length, min(c.max_vel, c.max_vel_z/z),
@@ -185,6 +213,10 @@ def line_step(t, start, end, c):
 
 
 def validate(c):
+    if hasattr(c, 'warehouse_min_m') or hasattr(c, 'warehouse_max_m'):
+        if (not hasattr(c, 'warehouse_min_m') or not hasattr(c, 'warehouse_max_m')
+                or np.any(np.array(c.warehouse_min_m) >= c.warehouse_max_m)):
+            raise ValueError('仓库边界无效')
     # 旧配置缺少分路下压、随动或停稳参数时，在启动时报告。
     for key in ('press_max_vz_mps', 'press_xy_mps', 'press_fast_height_m', 'press_fast_vz_mps',
                 'press_fast_hold_s', 'press_slow_height_m', 'press_slow_vz_mps', 'press_slow_hold_s',

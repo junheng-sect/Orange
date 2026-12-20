@@ -7,28 +7,67 @@ import yaml
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from math_util import Alignment, Spline, brake_step, climb_profile, follow_step, reference, rz, wrap, xyz
+from math_util import (Alignment, SHORT_LINE_MAX_ACC, SHORT_LINE_MAX_ACC_Z, SHORT_LINE_MAX_VEL,
+                       SHORT_LINE_MAX_VEL_Z, SHORT_LINE_MIN_S, Spline, brake_step, climb_profile,
+                       follow_step, line_step, reference, rz, wrap, xyz)
 from node import Control, Z, ZERO
 
 C = NS(**yaml.safe_load((HERE/'uav.yaml').read_text()))
 
 
 class MathTest(unittest.TestCase):
+    def test_short_lines_rest_to_rest(self):
+        # MN 点 1 两段对准的三维位移，另测极短段、垂直段及速度主导的斜线。
+        slow = NS(**{**vars(C), 'max_vel':.12, 'max_vel_z':.06})
+        for delta, c, duration in [([.02970638,-.00245185,.00866255], C, 1.0),
+                                   ([-.03439793,.01805930,.00861164], C, 1.071790),
+                                   ([.0002,0.,0.], C, 1.0), ([0.,0.,-.19], C, 2.704291),
+                                   ([.06,0.,.12], slow, 3.75), ([.18,0.,.01], slow, 2.81684)]:
+            with self.subTest(delta=delta):
+                end = Z+delta
+                for t in (-1., 0.):
+                    np.testing.assert_array_equal(line_step(t, Z, end, c), (Z, ZERO, ZERO))
+                np.testing.assert_array_equal(line_step(duration+.001, Z, end, c), (end, ZERO, ZERO))
+                p, v, a = np.array([line_step(t, Z, end, c) for t in np.linspace(0.,duration,501)]).transpose(1,0,2)
+                np.testing.assert_allclose(p[250], (Z+end)/2, atol=1e-6)
+                self.assertLess(np.linalg.norm(a[250]), 1e-5)
+                self.assertTrue(np.all(np.diff(p, axis=0) @ delta >= -1e-14))
+                self.assertGreaterEqual(duration, SHORT_LINE_MIN_S)
+                limits = [(v, min(c.max_vel, SHORT_LINE_MAX_VEL), min(c.max_vel_z, SHORT_LINE_MAX_VEL_Z)),
+                          (a, min(c.max_acc, SHORT_LINE_MAX_ACC), min(c.max_acc_z, SHORT_LINE_MAX_ACC_Z))]
+                for samples, total, vertical in limits:
+                    self.assertLessEqual(np.linalg.norm(samples, axis=1).max(), total+1e-12)
+                    self.assertLessEqual(abs(samples[:,2]).max(), vertical+1e-12)
+                dt = duration/500
+                np.testing.assert_allclose((p[2:]-p[:-2])/(2*dt), v[1:-1], atol=1e-5)
+                np.testing.assert_allclose((v[2:]-v[:-2])/(2*dt), a[1:-1], atol=3e-5)
+        np.testing.assert_array_equal(line_step(0., Z, Z, C), (Z, ZERO, ZERO))
+        for t in (0., .5, 2., 3., 5.):
+            np.testing.assert_allclose(line_step(t, ZERO, Z, C),
+                                       [Z*x for x in climb_profile(t, 1., C.max_vel_z, C.max_acc_z)])
+
     def test_align(self):
         a = Alignment(C)
+        home = np.array([2., -1., .5])
         for i in range(20):
-            a.add(10+i/10, ZERO, 3., Z, 3.-2*np.pi+.5)
-        self.assertIsNone(a.r)
-        a.add(12., ZERO, 3., Z, 3.5)
+            a.add(10+i/10, home, 3., home+Z, 3.-2*np.pi+.5)
+        self.assertIsNone(a.t)
+        a.add(12., home, 3., home+Z, 3.5)
         a.add(15., ZERO, 0., -Z, 0.)
         np.testing.assert_allclose(a.t, Z)
-        np.testing.assert_allclose(a.r, rz(.5))
         p, v = reference(Z, ZERO, rz(.5), Z, C.lever_body)
         np.testing.assert_allclose(v, np.cross(Z, p))
         moving = Alignment(C)
         for i in range(50):
             moving.add(10+i/10, Z*i, 0., Z*i, 0.)
-        self.assertIsNone(moving.r)
+        self.assertIsNone(moving.t)
+        for side in (0, 1):
+            rotating = Alignment(C)
+            for i in range(30):
+                angles = [0., .2]
+                angles[side] += i*.01
+                rotating.add(10+i/10, home, angles[0], home+Z, angles[1])
+            self.assertIsNone(rotating.t)
 
     def test_cubic(self):
         s = Spline([ZERO, ZERO, ZERO, Z], [0]*4+[2]*4)
@@ -64,7 +103,7 @@ class FlightTest(unittest.TestCase):
         self.calls = []
         n.request = n.warn = self.calls.append
         n.cancel = lambda: self.calls.append('cancel')
-        n.align.r, n.align.t = np.eye(3), ZERO
+        n.align.t = ZERO
         n.px, n.pv, n.pa, n.ground = ZERO, ZERO, 0., True
         n.heartbeat(10., 'POSCTL', True, True)
         self.update(10.)
@@ -118,12 +157,111 @@ class FlightTest(unittest.TestCase):
         self.assertIsNone(n.tick(17., .02))
         self.assertEqual(n.state, 'IDLE')
 
+    def test_short_goal_uses_last_reference_and_waits_for_brake(self):
+        n = self.fly()
+        start = n.p.copy()
+        goal = start + [.03, 0., 0.]
+        n.measured = start + [.005, 0., -.008]
+        n.command(17., 'goal', (goal, 0.))
+        p, v, _, a, _ = self.update(17.)
+        np.testing.assert_array_equal((p, v), (start, ZERO))
+        self.assertIsNone(a)
+        self.assertEqual(n.phase, 'line')
+        mid = self.update(17.02)
+        self.assertGreater(mid[0][0], 0.)
+        self.assertIsNone(mid[3])
+        n.pv = np.array([-.025, .012, .02])
+        self.update(17.04)
+        n.command(17.04, 'stop')
+        n.command(17.04, 'goal', (goal, 0.), align=True)
+        self.assertEqual((n.state, n.phase), ('MOVING','goal_brake'))
+        p, v = n.actual[:2]
+        for i in range(1, 5):
+            p, v = brake_step(p, v, .02, C)
+            result = self.update(17.04+.02*i)
+            np.testing.assert_allclose(result[:2], (p, v))
+            self.assertIsNone(result[3])
+        self.assertEqual(n.phase, 'line')
+        np.testing.assert_array_equal(n.start, p)
+        np.testing.assert_array_equal(n.v, ZERO)
+        self.assertIsNotNone(n.alignment)
+        # 短段全程禁发加速度前馈，约 1 s 后平滑结束进入转向。
+        for i in range(1, 20):
+            res = self.update(17.12+i*.04)
+            self.assertIsNone(res[3])
+        self.assertEqual(n.phase, 'line')
+        self.update(18.5)
+        np.testing.assert_array_equal(n.p, goal)
+        self.assertEqual(n.phase, 'turn')
+        self.update(19.5)
+        self.assertEqual((n.state,n.phase), ('MOVING','align_wait'))
+
+    def test_takeoff_long_line_keeps_accel_feedforward(self):
+        n = self.n
+        n.command(10., 'takeoff', .5)
+        self.update(13.)
+        n.heartbeat(13.1, 'OFFBOARD', True, True)
+        self.update(13.1)
+        res = self.update(13.2)
+        self.assertEqual(n.phase, 'line')
+        self.assertIsNotNone(res[3])
+        self.assertGreater(res[3][2], 0.)
+
+    def test_enu_translation_does_not_rotate_flight_or_braking(self):
+        n = self.fly()
+        home = np.array([1., .4, .2])
+        offset = np.array([.12, -.07, .03])
+        n.align = Alignment(C)
+        for i in range(21):
+            n.align.add(i/10., home, -.7, home+offset, -.7+np.deg2rad(3.053))
+        n.px, n.pv, n.pa = home+offset, np.array([.1, -.04, .03]), -.32
+        n.p, n.a = np.array([-1.3, .23, .5]), -.8
+        n.state, n.phase, n.begin, n.spline_at = 'MOVING', 'ego', 17., 17.
+        n.status_at = 17.
+        n.spline = Spline([n.p]*3+[n.p+[.35,.4,.12]], [0]*4+[2]*4)
+        p, v, a, acc, _ = self.update(17.2)
+        ref, vel, feed = n.spline(.2)
+        np.testing.assert_allclose(p, ref+offset)
+        np.testing.assert_allclose([v, acc], [vel, feed])
+        self.assertAlmostEqual(a, -.8)
+        n.command(17.2, 'stop')
+        np.testing.assert_allclose([n.p, n.v], [home, n.pv])
+        self.assertAlmostEqual(n.a, n.pa)
+
+    def test_ego_handoff_after_brake_and_candidate_timeout(self):
+        n = self.fly()
+        sent = []
+        n.send_goal = lambda *args: sent.append(n.start.copy())
+        n.pv = np.array([.025, .004, 0.])
+        self.update(17.02)
+        n.command(17.02, 'stop')
+        n.command(17.02, 'goal', (Z*1.26, .1))
+        self.assertEqual(n.phase, 'goal_brake')
+        p, v = n.actual[:2]
+        for i in range(1, 4):
+            self.assertFalse(sent)
+            p, v = brake_step(p, v, .02, C)
+            np.testing.assert_allclose(self.update(17.02+.02*i)[:2], (p, v))
+        self.assertEqual(n.phase, 'ego')
+        np.testing.assert_allclose(sent, [p])
+        n.measured = p + [.1143, 0., 0.]
+        n.status_at = 17.3
+        np.testing.assert_allclose(self.update(17.3)[:2], (p, ZERO))
+        n.status_at = 20.1
+        self.update(20.1)
+        self.assertEqual((n.state, n.phase), ('HOVER', 'brake'))
+        self.assertIn('未收到可用轨迹', self.calls[-2])
+
     def test_press(self):
         n = self.fly()
         n.command(17., 'land', 0.)
         self.assertAlmostEqual(self.update(17.1)[1][2], -.1)
-        n.p = -.1*Z
-        self.assertTrue(self.update(17.2)[4])
+        n.p = -C.press_depth_m*Z
+        for i in range(25):
+            result = self.update(17.2+i*.02)
+            self.assertFalse(result[4])
+            self.assertAlmostEqual(result[1][2], -.1)
+        self.assertTrue(self.update(17.7)[4])
         self.assertAlmostEqual(n.v[2], -.65)
         n.ground = True
         for i in range(10):
@@ -167,12 +305,16 @@ class Loopback(unittest.TestCase):
             rospy.Subscriber('/uav/'+key, typ, lambda msg, k=key: last.update({k: msg}))
         f, e = State(connected=True, mode='POSCTL'), ExtendedState(landed_state=1)
         pos, trace, px_vz = ZERO, [], 0.
+        offset, bias = np.array([.31, -.17, .04]), np.zeros(3)
+        px_yaw = np.deg2rad(3.053)
         # 每个方向都提供可观测的自由空间，保留规划器的未知栅格保护。
         plane = np.arange(-2.6, 2.61, .08)
         walls = [[x, y, z] for x in (-2.6, 2.6) for y in plane for z in np.arange(-.8, 2.1, .08)]
         walls += [[y, x, z] for x, y, z in walls]
         walls += [[x, y, z] for x in plane for y in plane for z in (-.8, 2.)]
         walls += [[.84, y, z] for z in np.arange(-.8, 2.01, .05) for y in (-.05, 0., .05)]
+        # 先投射穿过竖直航段的顶面回波，避免同一帧的其他射线先访问交叉格而提前截断。
+        walls[:0] = [[x, y, 2.] for x in (.015, -.015) for y in (.085, -.015)]
         def until(condition, seconds=24):
             nonlocal pos
             end = rospy.get_time()+seconds
@@ -180,7 +322,7 @@ class Loopback(unittest.TestCase):
                 self.assertLess(rospy.get_time(), end, (last.keys(), last.get('state'), pos))
                 t, sp = rospy.Time.now(), last.get('setpoint_preview')
                 if f.mode == 'OFFBOARD' and sp and not sp.type_mask & sp.IGNORE_PZ:
-                    pos = xyz(sp.position)
+                    pos = xyz(sp.position)-offset
                     pos[2] = max(0., pos[2])
                     trace.append(pos.copy())
                 if pos[2] > .02:
@@ -188,10 +330,13 @@ class Loopback(unittest.TestCase):
                 f.header.stamp = t+rospy.Duration(5.)  # 模拟超前心跳，extended_state 保留零戳
                 pub['/mavros/state'].publish(f)
                 pub['/mavros/extended_state'].publish(e)
-                for frame, p, topic in [('px4_map',pos,'/mavros/local_position/odom'),
-                                       ('uav_odom',pos-C.lever_body,'/fastlio/odom_world')]:
+                for frame, p, topic in [('px4_map',pos+offset,'/mavros/local_position/odom'),
+                                       ('uav_odom',pos+bias-C.lever_body,'/fastlio/odom_world')]:
                     o = Odometry(header=Header(stamp=t, frame_id=frame), child_frame_id='uav_base')
                     o.pose.pose.position, o.pose.pose.orientation.w = Point(*p), 1.
+                    if frame == 'px4_map':
+                        o.pose.pose.orientation.z = np.sin(px_yaw/2)
+                        o.pose.pose.orientation.w = np.cos(px_yaw/2)
                     o.twist.twist.linear.z = px_vz if frame == 'px4_map' else 0.
                     pub[topic].publish(o)
                 v = Vector3Stamped(header=Header(stamp=t, frame_id='camera_init'))
@@ -213,6 +358,21 @@ class Loopback(unittest.TestCase):
         self.assertAlmostEqual(pos[2], .5, places=2)
         goal = PoseStamped()
         goal.header.frame_id, goal.pose.orientation.w = 'uav_map', 1.
+        # 复现 R27-04 → R27-05 的朝架残差。观察到的 LIO 位置应与指令独立。
+        bias[0] = .1143
+        until(lambda: abs(last['pose'].pose.position.x-bias[0]) < 1e-6)
+        self.assertAlmostEqual(last['setpoint_preview'].yaw, 0.)
+        goal.pose.position = Point(0., 0., 1.26)
+        trace.clear()
+        pub['/uav/goal'].publish(goal)
+        state('MOVING')
+        state('HOVER')
+        msg = last['_ego/bspline']
+        curve = Spline([xyz(p) for p in msg.pos_pts], msg.knots)
+        np.testing.assert_allclose(curve(0.), [Z*.5, ZERO, ZERO], atol=1e-9)
+        self.assertAlmostEqual(pos[2], 1.26, places=2)
+        self.assertLess(np.max(np.abs(np.array(trace)[:,:2])), .001)
+        bias[0] = 0.
         goal.pose.position = Point(1.7, 0., .5)
         pub['/uav/goal'].publish(goal)
         state('MOVING')
@@ -220,6 +380,21 @@ class Loopback(unittest.TestCase):
         self.assertIn('_ego/bspline', last.keys())
         self.assertLess(np.linalg.norm(pos-[1.7,0,.5]), .04)
         self.assertGreater(min(np.linalg.norm(p[:2]-[.84,0.]) for p in trace), .4)
+        # 指令只需前移 10 cm，实测相距 21.43 cm。仍走 EGO 并从悬停指令起步。
+        bias[0] = -.1143
+        until(lambda: abs(last['pose'].pose.position.x-(1.7+bias[0])) < 1e-6)
+        previous = last['_ego/bspline'].traj_id
+        goal.pose.position = Point(1.8, 0., .5)
+        pub['/uav/goal'].publish(goal)
+        state('MOVING')
+        state('HOVER')
+        msg = last['_ego/bspline']
+        self.assertGreater(msg.traj_id, previous)
+        curve = Spline([xyz(p) for p in msg.pos_pts], msg.knots)
+        np.testing.assert_allclose(curve(0.), [[1.7,0.,.5], ZERO, ZERO], atol=1e-9)
+        np.testing.assert_allclose(pos, [1.8,0.,.5], atol=1e-6)
+        bias[0] = 0.
+        until(lambda: abs(last['pose'].pose.position.x-1.8) < 1e-6)
         for inject_overspeed in (True, False):
             pub['/uav/land'].publish(.1)
             state('LANDING')
@@ -230,7 +405,7 @@ class Loopback(unittest.TestCase):
                 state('HOVER')
                 until(lambda: not last['setpoint_preview'].type_mask & PositionTarget.IGNORE_PZ)
                 self.assertEqual(last['setpoint_preview'].velocity.z, 0.)
-                self.assertAlmostEqual(last['setpoint_preview'].position.z, pos[2], places=2)
+                self.assertAlmostEqual(last['setpoint_preview'].position.z-offset[2], pos[2], places=2)
                 px_vz = 0.
         pos, e.landed_state, start = pos*[1,1,0], 1, rospy.get_time()
         until(lambda: rospy.get_time()-start > .3)

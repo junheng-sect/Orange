@@ -1,15 +1,19 @@
 """单趟任务可组合动作。业务顺序、录包时机和地图由调用方决定。"""
 from contextlib import contextmanager
 from dataclasses import dataclass
+import math
 import time
 from typing import Callable
 
-from trip_progress import report
+if __package__:
+    from .trip_progress import report
+else:
+    from trip_progress import report
 
 
 @dataclass(frozen=True)
 class RoofBinding:
-    offset: tuple  # 起飞参考点相对车体系的完整 XYZ，返顶时保留 Z
+    offset: tuple  # 起飞参考点相对车体系的完整 XYZ，随动和返顶共用
     yaw_offset_deg: float
 
 
@@ -34,19 +38,37 @@ class MissionContext:
             self.scanner.check_cancel = self.check_cancel
 
 
+class PilotTakeover(RuntimeError):
+    """车机自动任务已中止，已在运行的 AUTO 交由底座监护。"""
+
+
 @contextmanager
-def mission_guard(ctx):
-    """只清理异常退出，不做状态判定。单项清理失败不覆盖原始异常。"""
+def mission_guard(ctx, *, keep_auto=None):
+    """异常先停车、停机端任务。仅显式提供交接判据的任务能保留已有 AUTO。"""
     try:
         yield
-    except BaseException:
-        for obj, method, args in ((ctx.ugv, 'stop', ()), (ctx.uav, 'stop', ()),
-                                  (ctx.winch, 'mode', ('OFF',))):
+    except BaseException as reason:
+        stopped = True
+        for obj in (ctx.ugv, ctx.uav):
             if obj is not None:
                 try:
-                    getattr(obj, method)(*args)
+                    obj.stop()
                 except Exception as exc:
-                    print(f'清理失败，请现场核实 {method} {exc}', flush=True)
+                    stopped = False
+                    print(f'停止请求失败，请现场核实 {exc}', flush=True)
+        if stopped and keep_auto is not None and isinstance(reason, RuntimeError):
+            try:
+                handoff = keep_auto()
+            except Exception as exc:
+                handoff = False
+                print(f'接管回执异常，关闭绞盘：{exc}', flush=True)
+            if handoff:
+                raise PilotTakeover('空中切回 POSCTL，已请求停车，保留绞盘 AUTO') from reason
+        if ctx.winch is not None:
+            try:
+                ctx.winch.mode('OFF')
+            except Exception as exc:
+                print(f'绞盘关闭失败，请现场核实 {exc}', flush=True)
         raise
 
 
@@ -106,50 +128,68 @@ def transfer_point(uav, roof, height, *, height_frame='uav_map', yaw_mode='ugv_r
                    yaw_deg=None, yaw_frame='map'):
     """返回 map 下转场起点，固定朝向或保持起飞时的相对车头航向。"""
     angle = roof.yaw_offset_deg if yaw_deg is None else yaw_deg
-    point, _ = uav.roof_goal(roof.offset[:2], height, height_frame=height_frame,
+    point, _ = uav.roof_goal(roof.offset, height, height_frame=height_frame,
                              yaw_mode=yaw_mode, yaw_deg=angle, yaw_frame=yaw_frame)
     return point
 
 
+def _near_transfer(uav, goal):
+    current = uav.pose('map')
+    distance = math.dist(current[:3], goal[:3])
+    angle = abs((current[3]-goal[3]+180.) % 360.-180.)
+    return (math.isfinite(distance) and math.isfinite(angle)
+            and distance < uav.c.short_leg_m and angle <= uav.c.arrival_deg)
+
+
 def follow_leg(ctx, roof, path, *, height, height_frame='uav_map', yaw_mode='ugv_relative',
-               yaw_deg=None, yaw_frame='map', pause_s=1.):
+               yaw_deg=None, yaw_frame='map', pause_s=1., check_ride=None):
     uav, ugv = ctx.uav, ctx.ugv
     ctx.check_cancel()
     options = dict(height_frame=height_frame, yaw_mode=yaw_mode, yaw_frame=yaw_frame,
                    yaw_deg=roof.yaw_offset_deg if yaw_deg is None else yaw_deg)
-    uav.goto(*transfer_point(uav, roof, height, **options), frame='map')
-    with uav.follow_ugv(roof.offset[:2], height, **options) as session:
+    goal = transfer_point(uav, roof, height, **options)
+    if not _near_transfer(uav, goal):
+        uav.goto(*goal, frame='map')
+    with uav.follow_ugv(roof.offset, height, **options) as session:
         ctx.check_cancel()
         uav.guard('FOLLOWING')
         ctx.feedback('FOLLOWING', '车顶随动', lease_id=session.lease_id)
-        try:
-            ugv.send_path(path)
-            seen_moving = ugv.state == 'MOVING'
-            deadline, rest = time.monotonic()+90, None
-            while True:
-                ctx.check_cancel()
-                state = ugv.state
-                if ugv._closed or (seen_moving and state == 'IDLE'):
-                    raise RuntimeError('小车任务中断')
-                seen_moving |= state == 'MOVING'
-                uav.guard('FOLLOWING')
-                now = time.monotonic()
-                if now > deadline:
-                    raise TimeoutError('小车未到站')
-                if rest is not None:
-                    if now >= rest:
-                        break
-                    time.sleep(1/15)
-                elif ugv.wait_arrived(1/15):
-                    rest = time.monotonic()+pause_s
-        except BaseException:
-            # 先请求停车，不能等退出会话的 HOVER 回执后才停车。
-            try:
-                ugv.stop()
-            except Exception as exc:
-                print(f'停车请求失败，请现场核实 {exc}', flush=True)
-            raise
+        drive_leg(ugv, path, check_cancel=ctx.check_cancel, check_ride=check_ride,
+                  keep_following=lambda: uav.guard('FOLLOWING'), pause_s=pause_s)
     return session.lease_id
+
+
+def drive_leg(ugv, path, *, check_cancel, check_ride, keep_following, pause_s):
+    """正式任务和空车验证共用发车、回执、停稳及中断停车逻辑。"""
+    try:
+        ugv.send_path(path)
+        seen_moving = ugv.state == 'MOVING'
+        deadline, rest = time.monotonic()+90, None
+        while True:
+            check_cancel()
+            state = ugv.state
+            if check_ride is not None:
+                check_ride()  # 专用回执区分遇障和外部取消，不能把 IDLE 当到站
+            elif ugv._closed or (seen_moving and state == 'IDLE'):
+                raise RuntimeError('小车任务中断')
+            seen_moving |= state == 'MOVING'
+            keep_following()
+            now = time.monotonic()
+            if now > deadline:
+                raise TimeoutError('小车未到站')
+            if rest is not None:
+                if now >= rest:
+                    break
+                time.sleep(1/15)
+            elif ugv.wait_arrived(1/15):
+                rest = time.monotonic()+pause_s
+    except BaseException:
+        # 先请求停车，不能等退出会话的 HOVER 回执后才停车。
+        try:
+            ugv.stop()
+        except Exception as exc:
+            print(f'停车请求失败，请现场核实 {exc}', flush=True)
+        raise
 
 
 def scan_station(ctx, points, *, retry=False, transfer=None):

@@ -15,7 +15,7 @@ import yaml
 from geometry_msgs.msg import PoseStamped, Pose, Point, Quaternion
 from std_msgs.msg import Header, Bool, Empty, Float32, String
 from mavros_msgs.msg import State, ExtendedState
-from math_util import finite, rz, xyz, rotation, yaw, wrap, validate
+from math_util import finite, odom_vertical, rz, xyz, rotation, yaw, wrap, validate
 from p2_landing import return_target
 from orange_gates import LIMITS
 
@@ -134,6 +134,8 @@ class UAVClient:
                         align_goal=PoseStamped, align_land=Float32)
         if relative_follow:
             from uav_msgs.msg import FollowCommand, FollowStatus
+            if not hasattr(FollowCommand, 'roof_z_m'):
+                raise RuntimeError('随动消息缺少车顶高度，请重新编译 uav_msgs 并加载工作区环境')
             commands['follow'] = FollowCommand
             self.follow_sub = rospy.Subscriber('/uav/follow_status', FollowStatus,
                 lambda m: setattr(self, 'receipt', m), queue_size=1, tcp_nodelay=True)
@@ -224,20 +226,22 @@ class UAVClient:
         tf = self.buf.lookup_transform(parent, child, rospy.Time()).transform
         return rotation(tf.rotation), xyz(tf.translation)
 
-    def roof_goal(self, offset_xy, height, *, height_frame, yaw_mode, yaw_deg, yaw_frame):
+    def roof_goal(self, offset, height, *, height_frame, yaw_mode, yaw_deg, yaw_frame):
         """同一套转换用于扫码排序终点、转场前回顶和随动首帧。"""
         *ugv, angle = self.pose('map', ugv=True)
-        dx, dy = finite(offset_xy)[:2]
-        point = np.array(ugv) + rz(radians(angle)) @ [dx, dy, 0.]
+        point = np.array(ugv) + rz(radians(angle)) @ finite(offset)
+        up = odom_vertical(self.transform('uav_odom', 'map')[0])
         if height_frame == 'ugv_base':
-            point[2] += height
+            rise = height-offset[2]
         elif height_frame == 'uav_map':
             r, t = self.transform('uav_map', 'map')
-            if not r[2, 2] > 0:
+            scale = r[2] @ up
+            if not (r[2, 2] > 0 and scale > 0):
                 raise ValueError('地图竖直方向不一致')
-            point[2] += (height - (r @ point + t)[2]) / r[2, 2]
+            rise = (height - (r @ point + t)[2]) / scale
         else:
             raise ValueError('未知随动高度坐标系')
+        point += rise * up
         if yaw_mode == 'ugv_relative':
             heading = angle+yaw_deg
         elif yaw_mode == 'map_fixed' and yaw_frame in ('map', 'uav_map'):
@@ -248,17 +252,18 @@ class UAVClient:
             raise ValueError('未知随动航向策略或坐标系')
         return (*finite(point), degrees(wrap(radians(heading)))), point[2]-ugv[2]
 
-    def follow_ugv(self, offset_xy, height, *, height_frame='ugv_base',
+    def follow_ugv(self, offset, height, *, height_frame='ugv_base',
                    yaw_mode='ugv_relative', yaw_deg=0., yaw_frame='map'):
         from uav_msgs.msg import FollowCommand
         if not self.relative:
             raise RuntimeError('客户端未开启相对随动')
         self.wait_follow_ready()
-        point, dz = self.roof_goal(offset_xy, height, height_frame=height_frame,
+        point, dz = self.roof_goal(offset, height, height_frame=height_frame,
                                    yaw_mode=yaw_mode, yaw_deg=yaw_deg, yaw_frame=yaw_frame)
         msg = FollowCommand()
         msg.header.frame_id = 'ugv_base'
-        msg.offset.x, msg.offset.y, msg.offset.z = finite([*offset_xy[:2], dz])
+        msg.offset.x, msg.offset.y, msg.roof_z_m = finite(offset)
+        msg.offset.z = dz
         fixed = yaw_mode == 'map_fixed'
         msg.yaw_mode = msg.YAW_MAP_FIXED if fixed else msg.YAW_UGV_RELATIVE
         msg.yaw_rad = radians(point[3] if fixed else yaw_deg)

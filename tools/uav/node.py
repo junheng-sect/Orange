@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""单机控制。内部参考均用 uav_odom，输出时才转 PX4 ENU。"""
+"""单机控制。uav_odom 与 PX4 共享 ENU 轴，只补偿位置原点差。"""
 import argparse
 import threading
 from collections import deque
@@ -47,8 +47,14 @@ class Control:
         return stamp > 0 and -self.c.future_tolerance_s <= now-stamp <= (timeout or self.c.odom_timeout_s)
 
     def inside(self, p):
-        return (np.all(p >= self.c.bounds_min) and np.all(p <= self.c.bounds_max)
-                and (self.map_tf is None or (self.map_tf[0] @ p + self.map_tf[1])[2] <= self.c.max_map_z))
+        if not (np.all(p >= self.c.bounds_min) and np.all(p <= self.c.bounds_max)):
+            return False
+        if self.map_tf is None:
+            return not hasattr(self.c, 'warehouse_min_m')
+        point = self.map_tf[0] @ p + self.map_tf[1]
+        if hasattr(self.c, 'warehouse_min_m'):
+            return np.all(point >= self.c.warehouse_min_m) and np.all(point <= self.c.warehouse_max_m)
+        return point[2] <= self.c.max_map_z
 
     def heartbeat(self, now, mode, armed, connected):
         if armed and not self.armed:
@@ -108,7 +114,7 @@ class Control:
                           or self.alignment.last != self.lio_at or not self.fresh(now, self.lio_at)):
                 return
             self.state, self.phase, self.saw_descent = 'LANDING', 'down', False
-            self.fast_low = self.slow_low = self.press = None
+            self.fast_low = self.slow_low = self.depth_low = self.press = None
             self.descent = min(value, c.max_vel_z) if value > 0 else c.land_vel
             if align:
                 self.p = self.alignment.target.copy()
@@ -117,18 +123,24 @@ class Control:
                 self.alignment = None
             else:
                 self.p, self.v, self.a = self.measured, ZERO, self.heading
-        elif cmd == 'goal' and self.inside(value[0]):
-            if self.state == 'HOVER':
-                self.state, self.phase, self.start = 'MOVING', 'line', self.measured
-                if norm(value[0]-self.measured) >= c.short_leg_m:
-                    self.phase, self.spline = 'ego', None
-                    self.send_goal(*value)
+        elif cmd == 'goal' and self.state == 'HOVER' and self.inside(value[0]):
+            self.target, self.yaw_target = value
+            self.alignment = RoofAlignment(self.target, self.yaw_target, c.odom_timeout_s) if align else None
+            self.state = 'MOVING'
+            # 随动退出时已回报 HOVER。短段和 EGO 都等原制动指令走完再接续。
+            if norm(self.v):
+                self.phase = 'goal_brake'
             else:
-                return
-            self.target, self.yaw_target, self.begin = *value, now
-            self.alignment = None
-            if align and cmd == 'goal':
-                self.alignment = RoofAlignment(self.target, self.yaw_target, c.odom_timeout_s)
+                self.start_goal(now)
+
+    def start_goal(self, now):
+        # 接续上一帧位置指令。实测点和指令点到目标都足够近才允许直飞。
+        self.begin, self.start = now, self.p.copy()
+        if max(norm(self.target-self.measured), norm(self.target-self.start)) >= self.c.short_leg_m:
+            self.phase, self.spline = 'ego', None
+            self.send_goal(self.target, self.yaw_target)
+        else:
+            self.phase = 'line'
 
     def on_ground(self, now):
         return self.ground and self.fresh(now, self.ext_at, self.c.fcu_timeout_s)
@@ -156,7 +168,13 @@ class Control:
             self.stop(warning='规划器停止，取消目标')
 
     def move(self, now, dt):
-        c, elapsed = self.c, now-self.begin
+        c = self.c
+        if self.phase == 'goal_brake':
+            self.p, self.v = brake_step(self.p, self.v, dt, c)
+            if not norm(self.v):
+                self.start_goal(now)
+            return
+        elapsed = now-self.begin
         if self.phase == 'align_wait':
             # 保持返顶的完整目标，继续闭环纠偏。只有新的定位帧可以推进对准。
             if self.alignment.aligned() and self.fresh(now, self.alignment.last):
@@ -176,8 +194,11 @@ class Control:
             if t-self.spline.duration > c.planner_timeout_s or norm(self.p-self.target) > c.arrival_m:
                 return self.stop(warning='轨迹已结束但未到目标，取消目标')
         elif self.phase == 'line':
-            self.p, self.v, self.acc = line_step(elapsed, self.start, self.target, c)
-            if norm(self.v) or norm(self.acc):
+            self.p, self.v, acc = line_step(elapsed, self.start, self.target, c)
+            # 短段仅发平滑位置与速度引导，禁发加速度前馈，避免近距微调激发飞控姿态突变。
+            self.acc = None if norm(self.target-self.start) < c.short_leg_m else acc
+            # 五次曲线在起点和终点的速度、加速度都为零。
+            if elapsed <= 0 or norm(self.v) or norm(acc):
                 return
         self.phase, self.p, self.v, self.acc = 'turn', self.target, ZERO, None
         stable = norm(self.target-self.measured) <= c.arrival_m and norm(self.speed) <= c.settled_mps
@@ -205,6 +226,7 @@ class Control:
     def land(self, now, dt):
         c = self.c
         p, v, _ = self.actual
+        depth_z = self.ground_z - c.press_depth_m
         if self.press is None:
             h, vxy = p[2]-self.ground_z, norm(v[:2])
             if h > c.press_fast_height_m and v[2] < -c.press_fast_vz_mps:
@@ -216,13 +238,19 @@ class Control:
             self.slow_low = held_since(self.slow_low, slow, now)
             self.v = -Z*self.descent
             self.p = self.p + self.v*dt
+            # 深度兜底独立计时。到达深度前的低速不累计，同一帧反馈不能撑满等待时间。
+            depth = self.p[2] <= depth_z and abs(v[2]) < c.press_fast_vz_mps
+            self.depth_low = held_since(self.depth_low, depth, now)
             if ((self.fast_low is not None and now >= self.fast_low+c.press_fast_hold_s) or
                     (self.slow_low is not None and now >= self.slow_low+c.press_slow_hold_s) or
-                    self.p[2] <= self.ground_z-c.press_depth_m):
+                    (self.depth_low is not None and min(now, self.px_at) >= self.depth_low+c.press_fast_hold_s)):
                 self.press, self.phase = now, 'press'
+        # 保留原先到达指令深度即生效的超速停降保护，等待时也要立即定高。
+        if (self.press is not None or self.p[2] <= depth_z) and abs(v[2]) > c.press_max_vz_mps:
+            self.stop(warning=f'下压实测 vz={v[2]:+.3f} m/s，绝对值超过 {c.press_max_vz_mps:.2f} m/s，已停降，请接管')
+            self.v = ZERO
+            return
         if self.press is not None:
-            if abs(v[2]) > c.press_max_vz_mps:
-                return self.stop(warning=f'下压实测 vz={v[2]:+.3f} m/s，绝对值超过 {c.press_max_vz_mps:.2f} m/s，已停降，请接管')
             if now-self.press >= c.press_timeout_s:
                 return self.stop(warning='下压超时，已停降，请飞手接管')
             self.v = -Z*c.press_vel
@@ -244,7 +272,7 @@ class Control:
         lease, at = msg.lease_id, stamp(msg)
         if (not lease.strip() or lease in self.revoked_leases or at <= self.follow_cutoff
                 or msg.header.frame_id != 'ugv_base' or not self.fresh(now, at, self.c.follow_timeout_s)
-                or msg.yaw_mode not in (0, 1) or not np.isfinite(msg.yaw_rad)
+                or msg.yaw_mode not in (0, 1) or not np.isfinite(msg.yaw_rad) or not np.isfinite(msg.roof_z_m)
                 or not (self.ready and self.armed and self.connected and self.mode == 'OFFBOARD')
                 or odom_from_map is None):
             return
@@ -263,8 +291,14 @@ class Control:
             return
         # 在发布激活回执前校验未经滤波的目标，不能用小步滤波掩盖越界指令。
         _, xy, _, _ = self.rel_feed.predict(now, offset[:2])
-        r, t = odom_from_map
-        if not self.inside(r @ np.array([*xy, self.rel_feed.ugv_z+offset[2]]) + t):
+        try:
+            target, _ = self.rel_feed.project(xy, offset[2], msg.roof_z_m, odom_from_map)
+        except ValueError as exc:
+            self.follow_why = f'相对随动投影失效：{exc}'
+            if self.follow_lease:
+                self.stop(warning=self.follow_why+'，已制动')
+            return
+        if not self.inside(target):
             self.revoked_leases.add(lease)
             self.follow_why = '相对随动目标越界'
             if self.follow_lease:
@@ -278,6 +312,7 @@ class Control:
             self.rel_feed.reset()
         self.follow_lease, self.follow_why = lease, ''
         self.rel_offset, self.rel_tf, self.rel_stamp = offset, odom_from_map, at
+        self.rel_roof_z = msg.roof_z_m
         self.rel_yaw_mode, self.rel_yaw = msg.yaw_mode, msg.yaw_rad
         self.state, self.phase, self.begin = 'FOLLOWING', 'follow_rel', min(at, now)
 
@@ -291,7 +326,12 @@ class Control:
 
     def relative_sample(self, now, dt, active):
         self.follow_pose = None
-        live = self.rel_feed.sample_relative(now, dt, self.rel_offset, self.rel_tf) if active else None
+        try:
+            live = (self.rel_feed.sample_relative(now, dt, self.rel_offset, self.rel_roof_z, self.rel_tf)
+                    if active else None)
+        except ValueError as exc:
+            self.stop(warning=f'相对随动投影失效，已制动：{exc}')
+            return None
         if live is None:
             self.rel_feed.reset()
             if now-self.roof_at > self.c.follow_timeout_s:
@@ -325,15 +365,15 @@ class Control:
         self.acc = self.follow_acc
 
     def tick(self, now, dt):
-        c, r = self.c, self.align.r
+        c, offset = self.c, self.align.t
         px_ok = self.connected and self.fresh(now, self.fcu_at, c.fcu_timeout_s) and self.fresh(now, self.px_at)
-        self.ready = bool(px_ok and r is not None and self.fresh(now, self.lio_at) and self.inside(self.measured))
-        if not px_ok or r is None:
+        self.ready = bool(px_ok and offset is not None and self.fresh(now, self.lio_at) and self.inside(self.measured))
+        if not px_ok or offset is None:
             if self.state != 'IDLE':
                 self.stop(True)
             self.pre = None
             return
-        self.actual = r.T @ (self.px-self.align.t), r.T @ self.pv, wrap(self.pa-yaw(r))
+        self.actual = self.px-offset, self.pv, self.pa
         self.acc = None
         if self.state == 'LANDING' and (self.touch is not None or self.on_ground(now)):
             return self.touchdown(now)
@@ -360,8 +400,7 @@ class Control:
             self.p, self.v = brake_step(self.p, self.v, dt, c)
         if self.state in ('MOVING', 'FOLLOWING') and self.phase != 'prepare' and not self.inside(self.p):
             self.stop()
-        return (r @ self.p + self.align.t, r @ self.v, wrap(self.a+yaw(r)),
-                None if self.acc is None else r @ self.acc, self.phase == 'press')
+        return self.p+offset, self.v, wrap(self.a), self.acc, self.phase == 'press'
 
 
 def stamp(m):
@@ -376,7 +415,7 @@ class Node(Control):
         self.listener = tf2_ros.TransformListener(self.buf)
         self.pub = {k: rospy.Publisher('/uav/'+k, typ, queue_size=2) for k, typ in (
             ('pose', PoseStamped), ('odom', Odometry), ('state', String), ('ready', Bool),
-            ('_ego/cloud', PointCloud2), ('_ego/sensor_odom', Odometry), ('_ego/goal', PoseStamped),
+            ('_ego/cloud', PointCloud2), ('_ego/sensor_odom', Odometry), ('_ego/segment', PoseArray),
             ('_ego/cancel', Empty), ('setpoint_preview', PositionTarget))}
         self.busy = {k: threading.Lock() for k in ('disarm', 'OFFBOARD', 'POSCTL')}
         self.out = rospy.Publisher('/mavros/setpoint_raw/local', PositionTarget, queue_size=1) if args.enable_output else None
@@ -386,6 +425,8 @@ class Node(Control):
         if self.relative:
             from uav_msgs.msg import FollowCommand, FollowStatus
             from map_manager.msg import FrameStatus
+            if not hasattr(FollowCommand, 'roof_z_m'):
+                raise RuntimeError('随动消息缺少车顶高度，请重新编译 uav_msgs 并加载工作区环境')
             self.frame_binding = None
             self.frame_stamp = None
             self.frame_status = rospy.Subscriber('/map/frame_status', FrameStatus,
@@ -462,8 +503,11 @@ class Node(Control):
                 transform = rotation(tf.transform.rotation), xyz(tf.transform.translation)
                 pose = do_transform_pose(pose, tf)
                 pose.header.stamp = o.header.stamp
+                if hasattr(self.c, 'warehouse_min_m'):
+                    # 发布位姿仍是 uav_map；仓库边界在联合 map 下判定。
+                    transform = self.tf('map', 'uav_odom')
             except tf2_ros.TransformException:
-                pass
+                transform = None
             with self.lock:
                 stationary = (self.connected and self.fresh(rospy.get_time(), self.fcu_at, self.c.fcu_timeout_s)
                               and self.on_ground(rospy.get_time()) and max(norm(v), norm(speed)) <= self.c.settled_mps)
@@ -497,9 +541,12 @@ class Node(Control):
             rospy.logwarn_throttle(2., str(e))
 
     def send_goal(self, p, a):
-        target = PoseStamped(Header(stamp=rospy.Time.now(), frame_id='uav_odom'),
-                             Pose(Point(*p), Quaternion(0, 0, np.sin(a/2), np.cos(a/2))))
-        self.pub['_ego/goal'].publish(target)
+        # 起终点同一帧交付，真实 /uav/odom 保持独立。航向仍由执行器控制。
+        def pose(position, angle):
+            return Pose(Point(*position), Quaternion(0, 0, np.sin(angle/2), np.cos(angle/2)))
+        self.pub['_ego/segment'].publish(PoseArray(
+            Header(stamp=rospy.Time.now(), frame_id='uav_odom'),
+            [pose(self.start, self.a), pose(p, a)]))
 
     def recv(self, m, key):
         with self.lock:
@@ -608,7 +655,13 @@ class Node(Control):
                     self.frames_current(now)
                 if self.follow_lease:
                     self.refresh_relative()
-                target = self.tick(now, max(1e-6, min(now-last, .05)))
+                # 未重编的旧规划器只收单点目标，不能在这种组合下就绪或累计起飞预发时间。
+                if (self.state == 'IDLE' or self.phase == 'prepare') and not self.pub['_ego/segment'].get_num_connections():
+                    if self.phase == 'prepare':
+                        self.stop(True, warning='EGO 悬停段接口未连接，已取消起飞')
+                    self.ready, self.pre, target = False, None, None
+                else:
+                    target = self.tick(now, max(1e-6, min(now-last, .05)))
                 if target:
                     self.publish(*target)
                 if i % 5 == 0:
@@ -622,7 +675,7 @@ class Node(Control):
 
 if __name__ == '__main__':
     import rospy, tf2_ros, message_filters
-    from geometry_msgs.msg import PoseStamped, Pose, Point, Quaternion, Vector3, Vector3Stamped, Twist, TwistStamped
+    from geometry_msgs.msg import PoseArray, PoseStamped, Pose, Point, Quaternion, Vector3, Vector3Stamped, Twist, TwistStamped
     from mavros_msgs.msg import State, ExtendedState, PositionTarget
     from mavros_msgs.srv import SetMode, CommandBool
     from nav_msgs.msg import Odometry

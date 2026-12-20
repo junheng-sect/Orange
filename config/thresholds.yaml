@@ -26,7 +26,7 @@ landing:
   max_velocity_mps: 0.20       # 慢降速度范围
   feedback_age_s: 1.0          # 着地状态接收时效
 roof_landing:
-  alignment_xy_m: 0.05         # 降落许可
+  alignment_xy_m: 0.10         # 降落许可
   alignment_yaw_deg: 5.0       # 重新对准
   alignment_speed_mps: 0.10    # 停稳速度
   alignment_duration_s: 1.0    # 连续停稳

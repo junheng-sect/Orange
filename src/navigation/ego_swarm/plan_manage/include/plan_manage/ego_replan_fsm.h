@@ -18,6 +18,7 @@
 #include <traj_utils/Bspline.h>
 #include <traj_utils/MultiBsplines.h>
 #include <geometry_msgs/PoseStamped.h>
+#include <geometry_msgs/PoseArray.h>
 #include <traj_utils/DataDisp.h>
 #include <plan_manage/planner_manager.h>
 #include <traj_utils/planning_visualization.h>
@@ -46,7 +47,8 @@ namespace ego_planner
     {
       MANUAL_TARGET = 1,
       PRESET_TARGET = 2,
-      REFENCE_PATH = 3
+      REFENCE_PATH = 3,
+      HOVER_SEGMENT = 4
     };
 
     /* planning utils */
@@ -56,7 +58,7 @@ namespace ego_planner
     traj_utils::MultiBsplines multi_bspline_msgs_buf_;
 
     /* parameters */
-    int target_type_; // 1 mannual select, 2 hard code
+    int target_type_;
     double no_replan_thresh_, replan_thresh_;
     bool allow_short_goals_ = false, short_goal_ = false;
     double waypoints_[50][3];
@@ -142,6 +144,11 @@ namespace ego_planner
     void execFSMCallback(const ros::TimerEvent &e);
     void checkCollisionCallback(const ros::TimerEvent &e);
     void waypointCallback(const geometry_msgs::PoseStampedPtr &msg);
+    void segmentCallback(const geometry_msgs::PoseArrayConstPtr &msg);
+    bool clearHandoff(const Eigen::Vector3d &from, const Eigen::Vector3d &to) const;
+    void startShortGoal(const Eigen::Vector3d &start, const Eigen::Vector3d &goal);
+    void invalidateShortGoal();
+    ros::Time segment_stamp_;
     void triggerCallback(const geometry_msgs::PoseStampedPtr &msg);
     void odometryCallback(const nav_msgs::OdometryConstPtr &msg);
     void swarmTrajsCallback(const traj_utils::MultiBsplinesPtr &msg);

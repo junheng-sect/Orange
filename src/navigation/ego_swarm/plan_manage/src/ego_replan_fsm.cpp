@@ -110,6 +110,10 @@ namespace ego_planner
       path_traj_pub_ = nh.advertise<traj_utils::PathTrajectory>("/uav_nav/path_trajectory", 2);
       waypoint_sub_ = nh.subscribe("/move_base_simple/goal", 1, &EGOReplanFSM::waypointCallback, this);
     }
+    else if (target_type_ == TARGET_TYPE::HOVER_SEGMENT)
+    {
+      waypoint_sub_ = nh.subscribe("segment", 1, &EGOReplanFSM::segmentCallback, this);
+    }
     else if (target_type_ == TARGET_TYPE::PRESET_TARGET)
     {
       trigger_sub_ = nh.subscribe("/traj_start_trigger", 1, &EGOReplanFSM::triggerCallback, this);
@@ -204,8 +208,10 @@ namespace ego_planner
 
   void EGOReplanFSM::planNextWaypoint(const Eigen::Vector3d next_wp)
   {
-    bool success = false;
-    success = planner_manager_->planGlobalTraj(odom_pos_, odom_vel_, Eigen::Vector3d::Zero(), next_wp, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero());
+    const bool held = target_type_ == TARGET_TYPE::HOVER_SEGMENT;
+    const Eigen::Vector3d zero = Eigen::Vector3d::Zero();
+    const bool success = planner_manager_->planGlobalTraj(
+        held ? init_pt_ : odom_pos_, held ? zero : odom_vel_, zero, next_wp, zero, zero);
 
     // visualization_->displayGoalPoint(next_wp, Eigen::Vector4d(0, 0.5, 0.5, 1), 0.3, 0);
 
@@ -245,6 +251,8 @@ namespace ego_planner
 
   void EGOReplanFSM::cancelCallback(const std_msgs::EmptyConstPtr&)
   {
+    if (target_type_ == TARGET_TYPE::HOVER_SEGMENT)
+      segment_stamp_ = ros::Time::now();
     // Mission can settle within its 15 cm tolerance before the spline's exact
     // endpoint. Preserve an explicitly confirmed arrival across either ordering
     // of its arrived/cancel publications; an unrelated cancellation clears it.
@@ -280,6 +288,93 @@ namespace ego_planner
     init_pt_ = odom_pos_;
   }
 
+  // 保留真实里程计。实测点到悬停指令之间的栅格也必须通过同一膨胀图检查。
+  bool EGOReplanFSM::clearHandoff(const Eigen::Vector3d &from, const Eigen::Vector3d &to) const
+  {
+    auto map = planner_manager_->grid_map_;
+    if (map->getInflateOccupancy(from) != 0 || map->getInflateOccupancy(to) != 0)
+      return false;
+    const Eigen::Vector3d lo = from.cwiseMin(to), hi = from.cwiseMax(to);
+    Eigen::Vector3i first, last;
+    map->posToIndex(lo, first);
+    map->posToIndex(hi, last);
+    for (int x = first.x(); x <= last.x(); ++x)
+      for (int y = first.y(); y <= last.y(); ++y)
+        for (int z = first.z(); z <= last.z(); ++z)
+        {
+          Eigen::Vector3d p;
+          map->indexToPos(Eigen::Vector3i(x, y, z), p);
+          if (map->getInflateOccupancy(p.cwiseMax(lo).cwiseMin(hi)) != 0)
+            return false;
+        }
+    return true;
+  }
+
+  void EGOReplanFSM::segmentCallback(const geometry_msgs::PoseArrayConstPtr &msg)
+  {
+    if (msg->header.frame_id != "uav_odom" || msg->poses.size() != 2 ||
+        msg->header.stamp <= segment_stamp_)
+      return;
+    auto map = planner_manager_->grid_map_;
+    if (exec_state_ != WAIT_TARGET || !have_odom_ || map->getOdomDepthTimeout())
+    {
+      ROS_WARN("EGO 未接收悬停段，状态 %d，里程计有效 %d，地图输入超时 %d",
+               int(exec_state_), int(have_odom_), int(map->getOdomDepthTimeout()));
+      return;
+    }
+    const auto &p = msg->poses.front().position;
+    const auto &q = msg->poses.back().position;
+    const Eigen::Vector3d start(p.x, p.y, p.z), goal(q.x, q.y, q.z);
+    if (!start.allFinite() || !goal.allFinite())
+      return;
+
+    // 实测到目标仍为长段、指令到目标却已很近时，保持 EGO 的地图和碰撞检查。
+    const bool short_segment = (goal - start).norm() < short_leg_m_;
+    if (!clearHandoff(odom_pos_, start) || map->getInflateOccupancy(goal) != 0 ||
+        (short_segment && !clearHandoff(start, goal)))
+    {
+      ROS_WARN_STREAM("EGO 悬停段未通过膨胀图检查，实测 [" << odom_pos_.transpose()
+                      << "] m，指令 [" << start.transpose() << "] m，目标 [" << goal.transpose()
+                      << "] m，三点占用值 " << map->getInflateOccupancy(odom_pos_) << ", "
+                      << map->getInflateOccupancy(start) << ", " << map->getInflateOccupancy(goal));
+      return;
+    }
+    segment_stamp_ = msg->header.stamp;
+    init_pt_ = start;
+    have_trigger_ = true;
+    plan_fail_count_ = 0;
+    short_goal_ = short_segment;
+    planner_manager_->local_data_.start_time_ = ros::Time(0);
+    if (short_goal_)
+      startShortGoal(start, goal);
+    else
+      planNextWaypoint(goal);
+  }
+
+  void EGOReplanFSM::startShortGoal(const Eigen::Vector3d &start, const Eigen::Vector3d &goal)
+  {
+    have_completed_anchor_ = false;
+    planner_manager_->planShortGoal(start, goal);
+    end_pt_ = local_target_pt_ = goal;
+    end_vel_.setZero();
+    local_target_vel_.setZero();
+    have_target_ = flag_escape_emergency_ = true;
+    have_new_target_ = false;
+    publishLocalTrajectory();
+    changeFSMExecState(EXEC_TRAJ, "SHORT_GOAL");
+  }
+
+  void EGOReplanFSM::invalidateShortGoal()
+  {
+    cancelCallback(std_msgs::EmptyConstPtr());
+    if (target_type_ == TARGET_TYPE::HOVER_SEGMENT)
+    {
+      // 执行器已缓存样条，单独清除规划器目标无法停车。持续发状态 5，等执行器制动并取消。
+      flag_escape_emergency_ = false;
+      changeFSMExecState(EMERGENCY_STOP, "SAFETY");
+    }
+  }
+
   void EGOReplanFSM::waypointCallback(const geometry_msgs::PoseStampedPtr &msg)
   {
 
@@ -301,16 +396,7 @@ namespace ego_planner
       if (exec_state_ != WAIT_TARGET || odom_vel_.norm() > 0.05 ||
           (ros::WallTime::now() - odom_wall_).toSec() > odom_age_s_)
         return;
-      have_completed_anchor_ = false;
-      planner_manager_->planShortGoal(odom_pos_, end_wp);
-      end_pt_ = local_target_pt_ = end_wp;
-      end_vel_.setZero();
-      local_target_vel_.setZero();
-      have_target_ = true;
-      have_new_target_ = false;
-      flag_escape_emergency_ = true;
-      publishLocalTrajectory();
-      changeFSMExecState(EXEC_TRAJ, "SHORT_GOAL");
+      startShortGoal(odom_pos_, end_wp);
       return;
     }
 
@@ -814,7 +900,7 @@ namespace ego_planner
       }
       else
       {
-        if (enable_fail_safe_ && odom_vel_.norm() < 0.1)
+        if (target_type_ != TARGET_TYPE::HOVER_SEGMENT && enable_fail_safe_ && odom_vel_.norm() < 0.1)
           changeFSMExecState(GEN_NEW_TRAJ, "FSM");
       }
 
@@ -843,8 +929,12 @@ namespace ego_planner
 
   bool EGOReplanFSM::planFromGlobalTraj(const int trial_times /*=1*/) //zx-todo
   {
-    start_pt_ = odom_pos_;
-    start_vel_ = path_mode_ ? Eigen::Vector3d::Zero().eval() : odom_vel_;
+    // 仅首条轨迹和它的重试从悬停参考静止起步，运动中重规划仍接续原样条。
+    const bool held = target_type_ == TARGET_TYPE::HOVER_SEGMENT;
+    if (held && (!have_odom_ || !clearHandoff(odom_pos_, init_pt_)))
+      return false;
+    start_pt_ = held ? init_pt_ : odom_pos_;
+    start_vel_ = (held || path_mode_) ? Eigen::Vector3d::Zero().eval() : odom_vel_;
     start_acc_.setZero();
 
     bool flag_random_poly_init;
@@ -916,7 +1006,7 @@ namespace ego_planner
     if (map->getOdomDepthTimeout())
     {
       if (short_goal_) {
-        cancelCallback(std_msgs::EmptyConstPtr());
+        invalidateShortGoal();
         return;
       }
       double age = -1.;
@@ -966,7 +1056,7 @@ namespace ego_planner
         if (short_goal_) {
           // The executor brakes on the invalidated trajectory. Do not use
           // the normal optimizer to detour a short, speed-limited goal.
-          cancelCallback(std_msgs::EmptyConstPtr());
+          invalidateShortGoal();
           return;
         }
         if (planFromCurrentTraj()) // Make a chance

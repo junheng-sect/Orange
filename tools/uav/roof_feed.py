@@ -4,7 +4,7 @@ from math import expm1
 
 import numpy as np
 
-from math_util import rotation, rz, xyz, yaw
+from math_util import odom_vertical, rotation, rz, xyz, yaw
 from orange_gates import LIMITS
 from trip_progress import WarningLog
 
@@ -106,15 +106,29 @@ class RoofFeed:
         # 基座速度已经在 map，只有车体系偏置需要旋转。
         return stamp, xy+arm, velocity + omega*np.array([-arm[1], arm[0]]), heading
 
-    def sample_relative(self, now, dt, offset_xyz, odom_from_map):
+    def project(self, xy, target_z, roof_z, odom_from_map):
+        # 只有车顶偏置随车头旋转。里程计竖直方向的投影不计入转动臂和切向速度。
+        r, t = odom_from_map
+        roof = np.array([*xy, self.ugv_z + roof_z])
+        target_map = roof + (target_z-roof_z) * odom_vertical(r)
+        return r @ target_map + t, target_map
+
+    def sample_relative(self, now, dt, offset_xyz, roof_z, odom_from_map):
         live = self.predict(now, offset_xyz[:2])
         if live is None or self.ugv_z is None:
             self.reset()
             return None
-        sample = self._sample(dt, *live[:3], *odom_from_map, self.ugv_z + offset_xyz[2])
-        return None if sample is None else (*sample, live[3])
+        stamp, xy, speed, heading = live
+        self._sample(dt, stamp, xy, speed)
+        target, target_map = self.project(self.position, offset_xyz[2], roof_z, odom_from_map)
+        feed = odom_from_map[0][:, :2] @ speed
+        if not np.isfinite(target).all() or not np.isfinite(feed).all():
+            self.warnings.warn('车顶位置或前馈变换非有限', 'FOLLOWING')
+            self.reset()
+            return None
+        return target, feed, target_map, heading
 
-    def _sample(self, dt, stamp, xy, speed, r, t, height):
+    def _sample(self, dt, stamp, xy, speed):
         # 与旧 shaped-pva 的 RoofEstimate 相同，每个车姿只注入一次位置修正。
         if self.position is None:
             self.position = xy
@@ -126,10 +140,3 @@ class RoofFeed:
             self.remaining -= correction
             self.position += correction
         self.stamp = stamp
-        target_map = np.array([*self.position, height])
-        target, feed = r @ target_map+t, r[:, :2] @ speed
-        if not np.isfinite(target).all() or not np.isfinite(feed).all():
-            self.warnings.warn('车顶位置或前馈变换非有限', 'FOLLOWING')
-            self.reset()
-            return None
-        return target, feed, target_map

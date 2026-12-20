@@ -6,6 +6,7 @@
   <arg name="output_switch" value="$(eval '--enable-output' if arg('enable_output') else '')"/>
   <arg name="radius" default="0.4"/>
   <arg name="half_height" default="0.3"/>
+  <arg name="ego_ceil_z" default="5.0"/>
   <arg name="max_vel" default="0.5"/>
   <arg name="max_acc" default="0.5"/>
   <arg name="max_vel_z" default="0.3"/>
@@ -22,12 +23,12 @@
     <remap from="~odom_world" to="/uav/odom"/>
     <remap from="~grid_map/odom" to="/uav/_ego/sensor_odom"/>
     <remap from="~grid_map/cloud" to="/uav/_ego/cloud"/>
-    <remap from="/move_base_simple/goal" to="/uav/_ego/goal"/>
+    <remap from="~segment" to="/uav/_ego/segment"/>
     <remap from="~cancel" to="/uav/_ego/cancel"/>
     <remap from="~planning/bspline" to="/uav/_ego/bspline"/>
     <remap from="~nav_status" to="/uav/_ego/status"/>
-    <remap from="~fsm/waypoint_m" to="/uav/_ego/config/arrival_m"/>
-    <!-- 兼容规划器内置的绝对名，同时隔离未使用的多目标接口。 -->
+    <remap from="~fsm/short_leg_m" to="/uav/_ego/config/short_leg_m"/>
+    <!-- 兼容规划器内置的绝对名。 -->
     <remap from="/uav_nav/config/bounds_min" to="/uav/_ego/config/bounds_min"/>
     <remap from="/uav_nav/config/map_id" to="/uav/_ego/config/map_id"/>
     <remap from="/uav_nav/config/bounds_max" to="/uav/_ego/config/bounds_max"/>
@@ -35,21 +36,19 @@
     <remap from="/uav_nav/config/allow_unknown_above" to="/uav/_ego/config/allow_unknown_above"/>
     <remap from="/uav_nav/config/allow_short_goals" to="/uav/_ego/config/allow_short_goals"/>
     <remap from="/uav_nav/config/yaw_rate_deg" to="/uav/_ego/config/yaw_rate_deg"/>
-    <remap from="/uav_nav/planner_path" to="~path"/>
-    <remap from="/uav_nav/path_start" to="~start"/>
     <remap from="/uav_nav/arrived" to="~arrived"/>
-    <remap from="/uav_nav/path_trajectory" to="~path_trajectory"/>
     <remap from="/uav_nav/planner_process" to="~process"/>
     <rosparam>
-      fsm: {flight_type: 1, thresh_replan_time: 1.0, thresh_no_replan_meter: 1.0,
+      # HOVER_SEGMENT，单条消息携带上一悬停指令和下一航点。
+      fsm: {flight_type: 4, thresh_replan_time: 1.0, thresh_no_replan_meter: 1.0,
             planning_horizon: 3.0, planning_horizen_time: 3.0, collision_period_s: 0.05,
             collision_step_s: 0.01, emergency_time: 1.0, fail_safe: false, waypoint_num: 0}
-      grid_map: {resolution: 0.1, map_size_x: 20.0, map_size_y: 20.0, map_size_z: 6.0,
+      grid_map: {resolution: 0.1, map_size_x: 20.0, map_size_y: 20.0,
                  local_update_range_x: 5.5, local_update_range_y: 5.5, local_update_range_z: 4.5,
                  obstacles_inflation: 0.099, local_map_margin: 10, ground_height: -1.0,
                  fx: 1.0, fy: 1.0, cx: 1.0, cy: 1.0, skip_pixel: 2, k_depth_scaling_factor: 1000.0,
                  p_hit: 0.98, p_miss: 0.35, p_min: 0.12, p_max: 0.90, p_occ: 0.80,
-                 min_ray_length: 0.1, max_ray_length: 4.5, virtual_ceil_height: 5.0,
+                 min_ray_length: 0.1, max_ray_length: 4.5,
                  visualization_truncate_height: 1.8, pose_type: 1, frame_id: uav_odom,
                  odom_depth_timeout: 0.5, entry_length_m: 0.2, entry_frames: 3, max_path_points: 2000}
       manager: {drone_id: 0, replan_ts_scale: 1.0, max_jerk: 4.0, control_points_distance: 0.2,
@@ -59,6 +58,9 @@
       bspline: {limit_ratio: 1.1}
       prediction: {obj_num: 0, lambda: 1.0, predict_rate: 1.0}
     </rosparam>
+    <!-- 地面原点 -1 m，局部栅格和虚拟顶按同一趟任务选择。 -->
+    <param name="grid_map/map_size_z" type="double" value="$(eval arg('ego_ceil_z') + 1.0)"/>
+    <param name="grid_map/virtual_ceil_height" type="double" value="$(arg ego_ceil_z)"/>
     <param name="grid_map/nav_radius" value="$(arg radius)"/>
     <param name="grid_map/nav_half_height" value="$(arg half_height)"/>
     <param if="$(eval arg('grid_path') != '')" name="grid_map/prior_grid_file" type="str" value="$(arg grid_path)"/>

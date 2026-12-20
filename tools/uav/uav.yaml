@@ -15,6 +15,7 @@
 
   takeoff_delay_s: 3.0, ground_drop_m: 0.30,
   land_vel: 0.10,
+  # 深度兜底复用快路径的垂速和时长。指令达到深度后独立计时，垂速绝对值须严格小于门限。
   press_fast_height_m: 0.05, press_fast_vz_mps: 0.04, press_fast_hold_s: 0.50,
   press_slow_height_m: 0.15, press_slow_vz_mps: 0.25, press_slow_hold_s: 3.0,
   press_xy_mps: 0.25, press_depth_m: 0.10,

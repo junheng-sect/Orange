@@ -31,6 +31,8 @@ class SkillsTest(unittest.TestCase):
         ugv._closed, ugv.state, ugv.loc_score = False, 'ARRIVED', .9
         ugv.wait_arrived.return_value = True
         u.fcu.connected, u.fcu.armed, u.ext.landed_state = True, False, 1
+        u.c = NS(short_leg_m=.2, arrival_deg=5.)
+        u.pose.return_value = (0., 0., 1., 0.)
         self.roof = RoofBinding((.1, .02, .3), 10.)
         u.measure_roof_offset.return_value = self.roof.offset, self.roof.yaw_offset_deg
         u.roof_goal.return_value = ((1., 2., 1.5, -89.5), 1.3)
@@ -74,7 +76,7 @@ class SkillsTest(unittest.TestCase):
                 self.uav.wait_arm.assert_called_once_with(prompt='请保持 CH6 高位录包，在 POSCTL 人工解锁')
                 self.uav.takeoff.assert_called_once_with(.7)
                 self.uav.hover.assert_called_once_with(3.)
-                self.uav.follow_ugv.assert_called_once_with((.1,.02), 1.35, height_frame='uav_map',
+                self.uav.follow_ugv.assert_called_once_with((.1,.02,.3), 1.35, height_frame='uav_map',
                     yaw_mode='map_fixed', yaw_frame='uav_map', yaw_deg=-89.5)
                 self.assertEqual(self.uav.goto.call_args_list[2], call(1.,2.,1.5,-89.5,frame='map'))
                 self.uav.return_to_roof.assert_called_once_with((.1,.02,.3),10.,1.35,
@@ -174,6 +176,23 @@ class SkillsTest(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             follow_leg(self.ctx, self.roof, [1], height=1.)
         self.ugv.send_path.assert_not_called()
+
+    def test_follow_leg_skips_goto_when_already_above_roof(self):
+        self.uav.pose.return_value = (1.03, 1.98, 1.51, -88.0)
+        follow_leg(self.ctx, self.roof, [1], height=1.35, pause_s=0.)
+        self.uav.goto.assert_not_called()
+        self.uav.follow_ugv.assert_called_once()
+        self.ugv.send_path.assert_called_once_with([1])
+        # 距离小于 short_leg_m 但航向偏差超限时，仍须先 goto 对准航向。
+        self.uav.reset_mock()
+        self.uav.pose.return_value = (1.03, 1.98, 1.51, -70.0)
+        follow_leg(self.ctx, self.roof, [1], height=1.35, pause_s=0.)
+        self.uav.goto.assert_called_once_with(1., 2., 1.5, -89.5, frame='map')
+        # 距离达到或超过 short_leg_m 时，照常调用 goto。
+        self.uav.reset_mock()
+        self.uav.pose.return_value = (1.21, 2., 1.5, -89.5)
+        follow_leg(self.ctx, self.roof, [1], height=1.35, pause_s=0.)
+        self.uav.goto.assert_called_once_with(1., 2., 1.5, -89.5, frame='map')
 
     def test_abort_after_moving_and_disconnect(self):
         for closed in (True, False):
