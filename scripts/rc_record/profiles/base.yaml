@@ -2,18 +2,18 @@
 schema_version: 1
 timeline: [/mavros/state, /mavros/extended_state]
 topics:
-  /map/site_config: {type: map_manager/SiteConfig, record: true, latched: true, label: 场地快照, required_for: [task:uav_test7, task:manual_ugv, task:uav_manual_ugv, task:uav_only]}
-  /map/status: {type: map_manager/MapStatus, record: true, label: 联合地图状态, hz: 0.5, required_for: [ugv, task:uav_test7, task:manual_ugv, task:uav_manual_ugv, task:uav_only]}
-  /map/frame_status: {type: map_manager/FrameStatus, record: true, label: 坐标桥状态, required_for: [task:uav_test7, task:manual_ugv, task:uav_manual_ugv, task:uav_only]}
-  /ugv/pose_map: {type: geometry_msgs/PoseStamped, record: true, label: 小车位置, hz: 5.0, required_for: [ugv, task:uav_test7, task:manual_ugv, task:uav_manual_ugv]}
-  /ugv/twist_map: {type: geometry_msgs/TwistStamped, record: true, label: 小车速度, hz: 10.0, required_for: [follow, task:uav_test7]}
-  /uav/pose_map: {type: geometry_msgs/PoseStamped, record: true, label: 机体位置, required_for: [task:uav_test7, task:manual_ugv, task:uav_manual_ugv, task:uav_only]}
+  /map/site_config: {type: map_manager/SiteConfig, record: true, latched: true, label: 场地快照, required_for: [task:uav_test7, task:uav_mn_follow, task:uav_mn_four, task:uav_mn_four_28, task:uav_mn_four_20, task:manual_ugv, task:uav_manual_ugv, task:uav_only]}
+  /map/status: {type: map_manager/MapStatus, record: true, label: 联合地图状态, hz: 0.5, required_for: [ugv, task:uav_test7, task:uav_mn_follow, task:uav_mn_four, task:uav_mn_four_28, task:uav_mn_four_20, task:manual_ugv, task:uav_manual_ugv, task:uav_only]}
+  /map/frame_status: {type: map_manager/FrameStatus, record: true, label: 坐标桥状态, required_for: [task:uav_test7, task:uav_mn_follow, task:uav_mn_four, task:uav_mn_four_28, task:uav_mn_four_20, task:manual_ugv, task:uav_manual_ugv, task:uav_only]}
+  /ugv/pose_map: {type: geometry_msgs/PoseStamped, record: true, label: 小车位置, hz: 5.0, required_for: [ugv, task:uav_test7, task:uav_mn_follow, task:uav_mn_four, task:uav_mn_four_28, task:uav_mn_four_20, task:manual_ugv, task:uav_manual_ugv]}
+  /ugv/twist_map: {type: geometry_msgs/TwistStamped, record: true, label: 小车速度, hz: 10.0, required_for: [follow, task:uav_test7, task:uav_mn_follow, task:uav_mn_four, task:uav_mn_four_28, task:uav_mn_four_20]}
+  /uav/pose_map: {type: geometry_msgs/PoseStamped, record: true, label: 机体位置, required_for: [task:uav_test7, task:uav_mn_follow, task:uav_mn_four, task:uav_mn_four_28, task:uav_mn_four_20, task:manual_ugv, task:uav_manual_ugv, task:uav_only]}
   /mavros/state: {type: mavros_msgs/State, record: true, label: 飞控模式与解锁, hz: 0.5, required_for: [mavros]}
   /mavros/extended_state: {type: mavros_msgs/ExtendedState, record: true, label: 着地状态, hz: 2.0, required_for: [mavros]}
   /mavros/estimator_status: {type: mavros_msgs/EstimatorStatus, record: true, label: 估计器状态, hz: 0.5}
   /mavros/timesync_status: {type: mavros_msgs/TimesyncStatus, record: true, label: 飞控对时, hz: 5.0, required_for: [mavros]}
   /mavros/local_position/pose: {type: geometry_msgs/PoseStamped, record: true, label: 飞控位置, hz: 15.0, required_for: [flight]}
-  /mavros/local_position/odom: {type: nav_msgs/Odometry, record: true}
+  /mavros/local_position/odom: {type: nav_msgs/Odometry, record: true, required_for: [task:uav_mn_roundtrip]}
   /mavros/local_position/velocity_local: {type: geometry_msgs/TwistStamped, record: true, label: 飞控速度, hz: 15.0, required_for: [flight]}
   /mavros/vision_pose/pose_cov: {type: geometry_msgs/PoseWithCovarianceStamped, record: true, label: 外部视觉位姿, hz: 5.0}
   /mavros/odometry/out: {type: nav_msgs/Odometry, record: true, label: 外部视觉里程计, hz: 5.0}
@@ -67,13 +67,13 @@ topics:
   /tether_test7/status: {type: std_msgs/String, record: false, label: 双站扫码与转场, hz: 2.0}
   /tracked_pose: {type: geometry_msgs/PoseStamped, record: false, source: ugv}
   # 由 uav/rc_record_simple.yaml 显式选取，不扩展普通任务的默认订阅。
-  /mavros/rc/in: {type: mavros_msgs/RCIn}
+  /mavros/rc/in: {type: mavros_msgs/RCIn, required_for: [task:uav_mn_roundtrip]}
   /winch/mode: {type: std_msgs/String}
   /winch/manual_duty: {type: std_msgs/Int32}
-  /winch/state: {type: std_msgs/String}
-  /winch/duty: {type: std_msgs/Int32}
+  /winch/state: {type: std_msgs/String, required_for: [task:uav_mn_roundtrip]}
+  /winch/duty: {type: std_msgs/Int32, required_for: [task:uav_mn_roundtrip]}
   /winch/distance: {type: std_msgs/Float32}
-  /winch/endpoints: {type: geometry_msgs/PoseArray, required_for: [task:uav_test7, task:manual_ugv, task:uav_manual_ugv]}
+  /winch/endpoints: {type: geometry_msgs/PoseArray, required_for: [task:uav_test7, task:uav_mn_follow, task:uav_mn_four, task:uav_mn_four_28, task:uav_mn_four_20, task:manual_ugv, task:uav_manual_ugv]}
   /uav/pose: {type: geometry_msgs/PoseStamped}
   /uav/odom: {type: nav_msgs/Odometry}
   /uav/state: {type: std_msgs/String}
@@ -94,10 +94,12 @@ topics:
   /uav/_ego/cloud: {type: sensor_msgs/PointCloud2, record: false, label: UAV 避障点云, hz: 1.0}
   /ugv/goal: {type: geometry_msgs/PoseStamped, record: false}
   /ugv/path: {type: nav_msgs/Path, record: false}
+  /ugv/roof_path: {type: nav_msgs/Path, record: false}
+  /ugv/roof_state: {type: std_msgs/String, record: false, required_for: [task:uav_mn_roundtrip]}
   /ugv/stop: {type: std_msgs/Empty, record: false}
   /ugv/state: {type: std_msgs/String, record: false}
   /ugv/loc_score: {type: std_msgs/Float32, record: false}
   /ugv/status: {type: ugv_bridge/UGVStatus, record: false}
   /ugv/motor_lock: {type: std_msgs/UInt8, record: false}
-  /ugv/pose: {type: geometry_msgs/PoseStamped, record: true}
-  /ugv/odom: {type: nav_msgs/Odometry, record: true}
+  /ugv/pose: {type: geometry_msgs/PoseStamped, record: true, required_for: [task:uav_mn_roundtrip]}
+  /ugv/odom: {type: nav_msgs/Odometry, record: true, required_for: [task:uav_mn_roundtrip]}

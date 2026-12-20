@@ -1,0 +1,171 @@
+"""右排空车、载机共用的车端回执顺序和路线检查。"""
+import math
+
+from map_manager.roof import check_pose, check_start_heading, require_clear
+from map_manager.validator import finite
+from ugv_bridge.ros_client import UGVRosClient
+from tools.uav.missions.roof_route import Corridor, confirmed_endpoint, require_stationary
+from tools.uav.skills import drive_leg
+
+
+def approach(track, start, pnc):
+    """点 1 仅供预览。按实测起点复核通道，先原地转向，再驶入固定的 S29。"""
+    if len(start) != 3 or not all(map(finite, start)):
+        raise ValueError('起点车姿无效')
+    goal = track['points'][1]
+    require_clear(track, [start, goal], pnc)
+    dx, dy = goal[0]-start[0], goal[1]-start[1]
+    # 已在 S29 的到位范围内时直接转正，避免按定位噪声计算进站方向。
+    bearing = goal[2] if math.hypot(dx, dy) <= pnc['goal_xy_tol'] else math.atan2(dy, dx)
+    return [start[0], start[1], bearing]
+
+
+def check_ground_route(track, start, pnc):
+    approach(track, start, pnc)
+    for i, (first, end) in enumerate(zip(track['points'][1:], track['points'][2:]), 1):
+        try:
+            require_clear(track, [first,end], pnc)
+        except ValueError as exc:
+            raise ValueError(f"{track['labels'][i]} 至 {track['labels'][i+1]}：{exc}") from exc
+
+
+class StationCar(UGVRosClient):
+    """仅允许一次归位转向、进站和按站序换列。原短程客户端仍只发一次。"""
+    def __init__(self, route, pnc):
+        super().__init__(route, pnc)
+        self.before_dispatch = None
+        self.leg = 0
+        self.goal = None
+
+    def _check_roof_leg(self, points, stamp):
+        if not self.roof or self.leg >= len(self.route['points']):
+            raise RuntimeError('右排任务发车序列已结束')
+        start, goal = points
+        if self.leg:
+            if stamp <= self.roof_token:
+                raise RuntimeError('车轨时间戳未递增')
+            actual = confirmed_endpoint(self, self.goal)
+            expected = self.route['points'][self.leg]
+        else:
+            actual = require_stationary(self)
+            expected = approach(self.route, start, self.pnc)
+        check_pose(actual, start, self.pnc, '实际发车位')
+        if tuple(expected) != tuple(goal):
+            raise ValueError('本段目标与预定站序不一致')
+        require_clear(self.route, [actual, goal], self.pnc)
+        if self.before_dispatch is None:
+            raise RuntimeError('右排任务缺少发车监护')
+        self.before_dispatch()
+        self.goal = tuple(goal)
+        self.leg += 1
+
+
+def arrive_s29(car, guard, feedback):
+    start = require_stationary(car)
+    turn = approach(car.route, start, car.pnc)
+    for label, goal in (('实测起点原地转向', turn), ('驶向 S29 并对正', car.route['points'][1])):
+        guard()
+        feedback('HOME', label + '，保持着地上锁', start=start, goal=goal)
+        drive_leg(car, [start, goal], check_cancel=guard, check_ride=car.check_ride,
+                  keep_following=lambda: None, pause_s=0.)
+        start = confirmed_endpoint(car, goal)
+        feedback('HOME', label+'完成，已停稳', roof_token=car.roof_token, actual=start)
+    return start
+
+
+class FourCorridor(Corridor):
+    """在实测起点、S29 实测车顶绑定后及每次发车前复查。"""
+    def check_leg(self, index, start, offset, odom_from_map):
+        points = self.track['points']
+        check_pose(start, points[index+1], self.pnc, self.track['labels'][index+1])
+        end = points[index+2]
+        path = [start, end]
+        require_clear(self.track, path, self.pnc)
+        check_start_heading(start, end[2], self.pnc)
+        height = self.track['stations'][index]['targets'][-1]['xyz'][2]
+        self.check_volume(path, height, offset, odom_from_map)
+        return path
+
+    def check_station(self, index, actual, offset, odom_from_map):
+        nominal = self.track['points'][index+1]
+        station = self.track['stations'][index]
+        check_pose(actual, nominal, self.pnc, station['name'])
+        z = [target['xyz'][2] for target in station['targets']]
+        # 既核验固定航点，也核验从实际车顶偏置移至航点及返顶的范围。
+        self.check_volume([actual, nominal], min(z), offset, odom_from_map, top=max(z))
+        # 十站首末站在 S29 实测绑定后另验车顶至第 2 行，不能将绳路的逐层检查当成机体检查。
+        if (self.track.get('check_roof_volume') and odom_from_map is not None
+                and index in (0, len(self.track['stations'])-1)):
+            try:
+                self.check_volume([actual, nominal], min(z), offset, odom_from_map, include_roof=True)
+            except ValueError as exc:
+                phase = '起飞' if index == 0 else '返顶'
+                raise ValueError(f'{phase}段：{exc}') from exc
+
+    def check_all(self, offset=(0.,0.,0.), odom_from_map=None):
+        problems = []
+        for i, pos in enumerate(self.track['points'][1:]):
+            label = self.track['labels'][i+1]
+            try:
+                self.check_station(i, pos, offset, odom_from_map)
+            except ValueError as exc:
+                problems.append(f'{label} 升降段：{exc}')
+            if i < len(self.track['stations'])-1:
+                try:
+                    self.check_leg(i, pos, offset, odom_from_map)
+                except ValueError as exc:
+                    problems.append(f"{label} 至 {self.track['labels'][i+2]}：{exc}")
+        if problems:
+            raise ValueError('右排预检未通过，禁止发车和起飞。'+'。'.join(problems))
+
+    def check(self, start, offset=(0.,0.,0.), odom_from_map=None):
+        check_ground_route(self.track, start, self.pnc)
+        self.check_all(offset, odom_from_map)
+
+
+def main():
+    """默认只读预检。显式指定原始包时可在隔离目录生成独立先验。"""
+    import argparse
+    from pathlib import Path
+    from map_manager.four_stations import POINT_TASKS, flight_site, load_four
+    from map_manager.site import load_site
+    from uav_mapping.prior_grid import build, sha256, verify
+
+    parser = argparse.ArgumentParser(description='离线复核右排路段及飞行空间，不连接设备')
+    parser.add_argument('--map-dir', type=Path, help='包含 map_world.pcd 的地图目录')
+    parser.add_argument('--prior', type=Path, help='该图对应的 prior_grid.bin')
+    parser.add_argument('--points', type=int, choices=sorted(POINT_TASKS), default=8, help='选择右排点数')
+    build_from = parser.add_mutually_exclusive_group()
+    for n in (20, 28):
+        build_from.add_argument(f'--build-{n}-from', type=Path, metavar='BAG',
+                                help=f'从原始包生成 {n} 点独立先验，保留默认先验')
+    args = parser.parse_args()
+    site = load_site('mn_four')
+    _, track, _ = load_four(site, POINT_TASKS[args.points])
+    site = flight_site(site, track)
+    folder = args.map_dir or site.mapping
+    bag = args.build_20_from or args.build_28_from
+    if bag:
+        if args.points != (20 if args.build_20_from else 28) or args.prior:
+            parser.error('建图参数必须与 --points 点数一致，且不可同时指定 --prior')
+        if folder.name != site.uav['map_id'] or sha256(folder/'map_world.pcd') != site.uav['map_sha256']:
+            raise ValueError('独立先验需要与当前场地指纹一致的原图')
+        if (folder/site.uav['prior_grid']).exists():
+            raise ValueError('独立先验已存在，请使用新目录重建或直接校验')
+        build(folder, bag, track['planning'].get('prior_bounds_m'), high_prior=site.uav['prior_grid'])
+    prior = site.verify_map(folder, prior_path=args.prior)
+    verify(folder, prior)
+    corridor = FourCorridor(site, track, prior)
+    check_ground_route(track, track['points'][0], corridor.pnc)
+    print(f"车图已核验，参考点 1 至 S29 约 {track['approach_m']:.2f} m，换列共 {track['length_m']:.2f} m")
+    for station in track['stations']:
+        print(station['name'], ' → '.join(f"{t['name']} 离地 {t['agl']:.2f} m" for t in station['targets']))
+    corridor.check_all()
+    print('名义升降、换列及系留通道通过。车顶起降段和局部边界须按实测车姿、偏置、里程计变换及现场净空复核。')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError) as exc:
+        raise SystemExit(str(exc))

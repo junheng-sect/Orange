@@ -17,7 +17,7 @@ sys.path.insert(0, str(HERE.parents[1]/'src/navigation/orange_gates/src'))
 import node
 from math_util import FollowFeed, follow_step, wrap
 from node import Control, Z, ZERO
-from p2_landing import RoofAlignment, return_target
+from p2_landing import ROOF, RoofAlignment, return_target
 from skills import MissionContext, scan_station
 from mission_test7 import load_plan
 from shelf_scan import ShelfScan
@@ -31,7 +31,8 @@ class ArrivalTest(unittest.TestCase):
         n.warn, n.cancel, n.send_goal = Mock(), Mock(), Mock()
         n.mode, n.state = 'OFFBOARD', 'HOVER'
         n.armed = n.ready = n.connected = n.air = True
-        n.measured, n.actual = Z, (Z, ZERO, 0.)
+        n.p = n.measured = Z
+        n.actual = (Z, ZERO, 0.)
         n.ext_at = n.status_at = 11.
 
     def test_missing_ground(self):
@@ -74,6 +75,23 @@ class ArrivalTest(unittest.TestCase):
         self.assertEqual(n.state, 'MOVING')
         n.move(12.1, .02)
         self.assertEqual(n.state, 'HOVER')
+
+    def test_brake_rechecks_direct_range_and_stop_cancels_alignment(self):
+        n = self.node
+        goal = Z + [C.short_leg_m-.001, 0., 0.]
+        n.actual = Z, np.array([-.05, 0., 0.]), 0.
+        n.stop()
+        n.command(10., 'goal', (goal, 0.), align=True)
+        n.move(10.02, .02)
+        n.send_goal.assert_not_called()
+        n.command(10.03, 'stop')
+        self.assertEqual((n.state, n.phase), ('HOVER','brake'))
+        self.assertIsNone(n.alignment)
+        n.command(11., 'goal', (goal, 0.), align=True)
+        for i in range(1, 7):
+            n.move(11.+i*.02, .02)
+        self.assertEqual(n.phase, 'ego')
+        n.send_goal.assert_called_once_with(goal, 0.)
 
     def test_settling_requires_uninterrupted_feedback(self):
         for attr, bad in [('speed', .101*Z), ('heading', .09), ('a', .09), ('measured', .849*Z),
@@ -122,10 +140,11 @@ class P2LandingTest(unittest.TestCase):
         n.mode, n.state = 'OFFBOARD', 'HOVER'
         n.armed = n.ready = n.connected = n.air = True
         n.ground_z, n.pa = 0., 0.
-        n.align.r, n.align.t = np.eye(3), np.array([.2, .3, 0.])
+        n.align.t = np.array([.2, .3, 0.])
         n.lock, n.tf = threading.RLock(), Mock(return_value=(np.eye(3), ZERO))
         n.px, n.pv, n.actual = Z, ZERO, (Z, ZERO, 0.)
-        n.measured, n.speed = Z, ZERO
+        n.p = n.measured = Z
+        n.speed = ZERO
         self.header = {'callerid': '/other_site/inspection'}
 
     def send(self, key, now, frame='uav_odom', header=None):
@@ -161,10 +180,10 @@ class P2LandingTest(unittest.TestCase):
     def test_continuous_alignment_and_one_descent(self):
         self.start()
         for i in range(10):
-            self.sample(12.1+i/10, .05, .10, 5.)
+            self.sample(12.1+i/10, ROOF['alignment_xy_m'], .10, 5.)
         self.send('align_land', 13.)
         self.assertEqual(self.n.state, 'MOVING')
-        before = self.sample(13.1, .05, .10, 5.)
+        before = self.sample(13.1, ROOF['alignment_xy_m'], .10, 5.)
         self.assertEqual(self.n.phase, 'align_ready')
         self.send('land', 13.11, header={'callerid': '/mission_test7'})
         self.assertEqual(self.n.state, 'HOVER')
@@ -182,7 +201,7 @@ class P2LandingTest(unittest.TestCase):
 
     def test_out_of_bounds_restarts_window(self):
         self.start()
-        for i, bad in enumerate([dict(x=.051), dict(speed=.101), dict(angle=5.1)]):
+        for i, bad in enumerate([dict(x=ROOF['alignment_xy_m']+.001), dict(speed=.101), dict(angle=5.1)]):
             t = 13. + i
             for j in range(9):
                 self.sample(t-.9+j/10)
@@ -206,7 +225,7 @@ class P2LandingTest(unittest.TestCase):
         self.align()
         self.send('align_land', 13.7)
         self.assertEqual(self.n.state, 'HOVER')
-        self.sample(13.75, .06)
+        self.sample(13.75, ROOF['alignment_xy_m']+.01)
         self.send('align_land', 13.76)
         self.assertEqual(self.n.state, 'HOVER')
 
@@ -258,7 +277,7 @@ class PressGuardTest(unittest.TestCase):
         n.warn, n.cancel, n.request = Mock(), Mock(), Mock()
         n.mode, n.state = 'OFFBOARD', 'HOVER'
         n.armed = n.ready = n.connected = n.air = True
-        n.align.r, n.align.t = np.eye(3), ZERO
+        n.align.t = ZERO
         n.ground_z, n.pa, n.ext_at = 0., 0., 10.
         n.measured = n.px = .09*Z
         n.command(10., 'land', .1)
@@ -321,6 +340,62 @@ class PressGuardTest(unittest.TestCase):
         self.assertFalse(self.tick(11.1, 0.)[4])
         self.assertTrue(self.tick(11.6, 0.)[4])
 
+    def test_depth_requires_full_hold_after_crossing(self):
+        n = self.node
+        n.px = .20*Z  # 实测高度不满足前两条，仅测试指令深度兜底。
+        for i in range(30):
+            self.assertFalse(self.tick(10.+i*.02, 0.)[4])
+        self.assertIsNone(n.depth_low)
+        n.p = (n.descent*.02-n.c.press_depth_m)*Z
+        for i in range(25):
+            result = self.tick(11.+i*.02, -.039 if i%2 else .039)
+            self.assertFalse(result[4])
+            self.assertAlmostEqual(result[1][2], -.10)
+        self.assertEqual(n.depth_low, 11.)
+        self.assertTrue(self.tick(11.5, -.039)[4])
+        self.assertAlmostEqual(n.v[2], -.65)
+
+    def test_depth_strict_speed_and_reset(self):
+        n = self.node
+        n.px, n.p = .20*Z, -n.c.press_depth_m*Z
+        for i, vz in enumerate((-.079, -.04, .04, .041)):
+            start = 10.+i
+            self.assertFalse(self.tick(start, 0.)[4])
+            self.assertFalse(self.tick(start+.49, -.039)[4])
+            self.assertFalse(self.tick(start+.50, vz)[4])
+            self.assertIsNone(n.depth_low)
+        self.assertFalse(self.tick(13.52, 0.)[4])
+        self.assertFalse(self.tick(14., 0.)[4])
+        self.assertTrue(self.tick(14.02, 0.)[4])
+
+    def test_depth_does_not_count_repeated_feedback(self):
+        n = self.node
+        n.px, n.p = .20*Z, -n.c.press_depth_m*Z
+        self.assertFalse(self.tick(10., 0.)[4])
+        n.fcu_at = n.lio_at = 10.5
+        self.assertFalse(n.tick(10.5, .02)[4])
+        self.assertIsNone(n.tick(10.51, .01))
+        self.assertEqual(n.state, 'IDLE')
+
+    def test_depth_wait_does_not_block_slow_press(self):
+        n = self.node
+        n.p = -n.c.press_depth_m*Z
+        for i in range(150):
+            self.assertFalse(self.tick(10.+i*.02, -.08)[4])
+        self.assertIsNone(n.depth_low)
+        self.assertTrue(self.tick(13., -.08)[4])
+
+    def test_depth_timer_cleared_on_new_landing(self):
+        n = self.node
+        n.px, n.p = .20*Z, -n.c.press_depth_m*Z
+        self.assertFalse(self.tick(10., 0.)[4])
+        self.assertEqual(n.depth_low, 10.)
+        n.command(10.1, 'stop')
+        n.command(10.2, 'land', .1)
+        self.assertIsNone(n.depth_low)
+        n.p = -n.c.press_depth_m*Z
+        self.assertFalse(self.tick(10.5, 0.)[4])
+
     def test_overspeed_on_entry(self):
         n = self.node
         n.p = -n.c.press_depth_m*Z
@@ -346,7 +421,7 @@ class PressGuardTest(unittest.TestCase):
         n = self.node
         n.command(10.88, 'land', .1)
         self.assertFalse(n.saw_descent)
-        self.assertEqual((n.fast_low, n.slow_low), (None, None))
+        self.assertEqual((n.fast_low, n.slow_low, n.depth_low), (None, None, None))
         self.assertAlmostEqual(self.tick(10.89, 0.)[1][2], -.10)
 
     def test_overspeed_during_press(self):

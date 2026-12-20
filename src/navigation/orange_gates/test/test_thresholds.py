@@ -38,6 +38,12 @@ class LimitsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'thresholds.yaml'
             for section, key, value in (('navigation', 'spline_min_s', LIMITS['navigation']['spline_max_s']),
+                                        ('prior_fusion', 'window_s', 0),
+                                        ('prior_fusion', 'high_ray_range_m', -1),
+                                        ('prior_fusion', 'high_ray_range_m', None),
+                                        ('prior_fusion', 'return_margin_m', -1),
+                                        ('prior_fusion', 'min_pass_windows', 2.5),
+                                        ('prior_fusion', 'min_reference_seconds', True),
                                         ('follow', 'handoff_timeout_s', -1.),
                                         ('follow', 'pose_age_s', 0),
                                         ('follow', 'head_skew_s', -1),

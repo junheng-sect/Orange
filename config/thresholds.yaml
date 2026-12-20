@@ -8,6 +8,12 @@ navigation:
   fcu_timeout_s: 2.0           # 飞控心跳（达到即断流）
   spline_min_s: 0.02           # 最短样条
   spline_max_s: 300.0          # 最长样条
+prior_fusion:
+  high_ray_range_m: 8.0        # 高处通道独立离线先验，超距射线段不作空闲证据。普通先验和实时 EGO 不变
+  window_s: 0.05               # 双包建图：当前包穿透射线按采集时段去重
+  min_pass_windows: 5          # 仅原建图判为人影的终点格；不足时保持未知
+  return_margin_m: 0.15        # 穿出体素后至回波终点的最小余量
+  min_reference_seconds: 2     # 参考包须独立判空闲、无终点，且穿透覆盖的不同秒段数达标
 follow:
   pose_age_s: 0.35             # 车机遥测
   pose_twist_skew_s: 0.12      # 车姿与轮速时间戳配对

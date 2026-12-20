@@ -1,5 +1,6 @@
 """Shared ugv/fixed session. Only the owner stops children it launched."""
 import json, math, os, signal, subprocess, sys, time, uuid
+from contextlib import contextmanager
 from pathlib import Path
 from queue import Empty, Queue
 import rosnode, rospy
@@ -140,14 +141,32 @@ def start_frames():
 def check_map_link(msg, generation=None):
     from map_manager.manager import current
     if not msg.ws_connected or (generation is not None and msg.connection_gen != generation):
-        raise RuntimeError('切图期间车桥断开或连接已变化')
+        raise RuntimeError('车图复核期间车桥断开或连接已变化')
     if not current(msg.header.stamp.to_sec(), rospy.get_time(), LIMITS['bridge']['stale_s'],
                    LIMITS['localization']['future_s']):
-        raise RuntimeError('切图期间车桥状态时间戳无效')
+        raise RuntimeError('车图复核期间车桥状态时间戳无效')
 
 
-def wait_parked(samples, initial, expected):
-    """逐帧复核停车和地面状态。若等待期间车图已匹配，则无需再请求切图。"""
+@contextmanager
+def parking_feedback():
+    from ugv_bridge.msg import UGVStatus
+    samples = Queue()
+    def receive(msg, topic):
+        samples.put((topic, time.monotonic(), msg))
+
+    subs = []
+    try:
+        for topic, kind in (('/ugv/status', UGVStatus), ('/ugv/state', String), ('/ugv/odom', Odometry),
+                            ('/mavros/state', State), ('/mavros/extended_state', ExtendedState)):
+            subs.append(rospy.Subscriber(topic, kind, receive, topic))
+        yield samples
+    finally:
+        for sub in subs:
+            sub.unregister()
+
+
+def wait_parked(samples, initial, expected=None):
+    """逐帧复核停车和地面状态。仅切图时允许已匹配的目标图提前返回。"""
     from map_manager.manager import current
     loc, limits = LIMITS['localization'], LIMITS['ugv']
     fresh = loc['odom_timeout_s']
@@ -159,54 +178,54 @@ def wait_parked(samples, initial, expected):
         check_children()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise RuntimeError('切图前等待连续停车和飞控着地上锁超时')
+            raise RuntimeError('等待连续停车和飞控着地上锁超时')
         try:
             topic, received, msg = samples.get(timeout=min(remaining, fresh))
         except Empty:
             continue
         if since is not None and topic in ttl and received-at[topic] > ttl[topic]:
-            raise RuntimeError('切图前停车反馈中断：' + topic)
+            raise RuntimeError('停车反馈中断：' + topic)
         at[topic] = received
         if topic == '/ugv/status':
             check_map_link(msg, initial.connection_gen)
-            if (msg.map_id, msg.floor_id) == expected:
+            if expected is not None and (msg.map_id, msg.floor_id) == expected:
                 return False
             if (msg.map_id, msg.floor_id) != (initial.map_id, initial.floor_id):
                 raise RuntimeError('停车复核期间车图或楼层已变化，请重新确认')
             if not msg.ugv_alive or not msg.odom_fresh:
                 if since is not None or (initial.ugv_alive and not msg.ugv_alive):
-                    raise RuntimeError('切图前车端 UGV 或轮速失效')
+                    raise RuntimeError('驻车检查时车端 UGV 或轮速失效')
                 del at[topic]  # 冷启动时等待车端首帧轮速
                 continue
             health = msg
         elif topic == '/ugv/state':
             if msg.data not in ('IDLE', 'ARRIVED'):
-                raise RuntimeError('切图前小车未空闲：' + msg.data)
+                raise RuntimeError('驻车检查时小车未空闲：' + msg.data)
         elif topic == '/ugv/odom':
             v = msg.twist.twist
             if not current(msg.header.stamp.to_sec(), rospy.get_time(), fresh, loc['future_s']):
-                raise RuntimeError('切图前轮速时间戳无效')
+                raise RuntimeError('驻车检查时轮速时间戳无效')
             speed, yaw_rate = math.hypot(v.linear.x, v.linear.y), abs(v.angular.z)
             if not (math.isfinite(speed) and math.isfinite(yaw_rate)):
-                raise RuntimeError('切图前轮速非有限')
+                raise RuntimeError('驻车检查时轮速非有限')
             if speed > limits['rest_speed_mps'] or yaw_rate > limits['rest_yaw_rate_radps']:
-                raise RuntimeError(f"切图前车辆未停稳，线速度 {speed:.4g} m/s，门限 {limits['rest_speed_mps']:g} m/s，"
+                raise RuntimeError(f"车辆未停稳，线速度 {speed:.4g} m/s，门限 {limits['rest_speed_mps']:g} m/s，"
                                    f"角速度 {yaw_rate:.4g} rad/s，门限 {limits['rest_yaw_rate_radps']:g} rad/s")
             if since is None and '/ugv/status' in at and '/ugv/state' in at:
                 since = received
             odom = msg
         elif topic == '/mavros/state':
             if not msg.connected or msg.armed:
-                raise RuntimeError('切图前需确认飞控已连接、上锁')
+                raise RuntimeError('驻车检查时需确认飞控已连接、上锁')
         elif topic == '/mavros/extended_state' and msg.landed_state != ExtendedState.LANDED_STATE_ON_GROUND:
-            raise RuntimeError('切图前需确认飞控已着地')
+            raise RuntimeError('驻车检查时需确认飞控已着地')
 
         if since is None:
             continue
         now = time.monotonic()
         for key, limit in ttl.items():
             if now-at[key] > limit:
-                raise RuntimeError('切图前停车反馈过期：' + key)
+                raise RuntimeError('停车反馈过期：' + key)
         # 只用实收的轮速样本跨度计时，等待低频飞控反馈时继续处理每一帧车况。
         if (at['/ugv/odom']-since < limits['stopped_s'] or not samples.empty()
                 or now-at.get('/mavros/state', -math.inf) > LIMITS['navigation']['fcu_timeout_s']
@@ -214,9 +233,9 @@ def wait_parked(samples, initial, expected):
             continue
         check_map_link(health, initial.connection_gen)
         if not current(odom.header.stamp.to_sec(), rospy.get_time(), fresh, loc['future_s']):
-            raise RuntimeError('切图前停车证据已过期')
+            raise RuntimeError('停车证据已过期')
         return True
-    raise RuntimeError('ROS 结束，取消切图')
+    raise RuntimeError('ROS 结束，取消停车复核')
 
 
 def set_map_once(observed=None, report=lambda level, text: None):
@@ -239,24 +258,13 @@ def set_map_once(observed=None, report=lambda level, text: None):
     name = '/ugv/set_map'
     rospy.wait_for_service(name, timeout=ready['service_wait_s'])
     request = rospy.ServiceProxy(name, SetMap)
-    samples = Queue()
-    def receive(msg, topic):
-        samples.put((topic, time.monotonic(), msg))
-
-    subs = []
-    try:
-        for topic, kind in (('/ugv/status', UGVStatus), ('/ugv/state', String), ('/ugv/odom', Odometry),
-                            ('/mavros/state', State), ('/mavros/extended_state', ExtendedState)):
-            subs.append(rospy.Subscriber(topic, kind, receive, topic))
+    with parking_feedback() as samples:
         if not wait_parked(samples, initial, expected):
             return
         report('phase', '已确认停车和着地上锁，切换车图 %s / 楼层 %s' % expected)
         result = request(*expected, 0)
         if not result.accepted:
             raise RuntimeError(result.reason)
-    finally:
-        for sub in subs:
-            sub.unregister()
 
     def loaded(msg):
         check_map_link(msg, initial.connection_gen)
@@ -300,8 +308,7 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
         if uav_only:
             launch('手飞定位', 'tools/uav/missions/manual_flight.sh', '--no-winch', '--bag-prefix', 'uav_only')
             wait_for('/fastlio/odom_world', Odometry, timeout=180)
-            launch('重定位', sys.executable, '-u', 'scripts/uav_reloc.py', '--map', mapping,
-                   '--config', site.reloc_config)
+            launch('重定位', sys.executable, '-u', 'scripts/uav_reloc.py', *site.reloc_args())
             wait_for('/map/status', MapStatus, map_valid, 180)
             return None
         generation = observed["generation"] if observed else None
@@ -336,8 +343,8 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
     wait_for('/fastlio/odom_world', Odometry, timeout=180)
     report('ok', '定位融合已输出里程计')
     if not fixed:
-        report('phase', '正在进行室内重定位，等待地图对齐')
-        launch('重定位', sys.executable, '-u', 'scripts/uav_reloc.py', '--map', mapping, '--config', site.reloc_config)
+        report('phase', '正在进行场地重定位，等待地图对齐')
+        launch('重定位', sys.executable, '-u', 'scripts/uav_reloc.py', *site.reloc_args())
         def localized(m):
             s = json.loads(m.data)
             return s.get('valid') and s.get('state') == 'LOCALIZED' and s.get('map') == mapping.name
@@ -357,6 +364,16 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
         if not check_ugv(generation=generation):
             raise RuntimeError('未收到车端状态')
         report('ok', 'UGV 已连接，小车状态复核通过')
+        if site.ugv.get('parked_only') or site.ugv.get('roof_only'):
+            from ugv_bridge.msg import UGVStatus
+            report('phase', '等待连续停车和着地上锁确认')
+            initial = wait_for('/ugv/status', UGVStatus)
+            check_map_link(initial, generation)
+            if (initial.map_id, initial.floor_id) != (site.ugv['map_id'], site.ugv['floor_id']):
+                raise RuntimeError('驻车检查时车图或楼层不符')
+            with parking_feedback() as samples:
+                wait_parked(samples, initial)
+            report('ok', '已确认小车停稳和飞控着地上锁')
         wait_for('/uav_reloc/status', String, localized)
         wait_for('/map/status', MapStatus, map_valid)
         detail = show_pair()

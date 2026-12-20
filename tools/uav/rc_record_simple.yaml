@@ -61,6 +61,8 @@ rc_bag_recorder:
     - /tf_static
     - /ugv/goal
     - /ugv/path
+    - /ugv/roof_path
+    - /ugv/roof_state
     - /ugv/stop
     - /ugv/state
     - /ugv/loc_score

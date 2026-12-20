@@ -3,6 +3,8 @@ import time
 from orange_gates import LIMITS
 
 NAV = LIMITS["navigation"]
+# 仅四站子进程在已核实空中接管时使用，底座不从显示日志推断控线权限。
+PILOT_TAKEOVER_EXIT = 42
 
 
 def require(ok, reason):
@@ -30,8 +32,7 @@ class Inputs:
         self.latest = {}
         self.subs = []
         self.ttl = {}
-        def save(m, key):
-            self.latest[key] = time.monotonic(), m
+        self.posctl_after_offboard = False
         for name, kind, ttl in (
                 ('/mavros/state', State, NAV['fcu_timeout_s']),
                 ('/mavros/extended_state', ExtendedState, LIMITS['landing']['feedback_age_s']),
@@ -46,7 +47,23 @@ class Inputs:
             if mapping is None and name.startswith(('/ugv/', '/uav_reloc/')):
                 continue
             self.ttl[name] = ttl
-            self.subs.append(rospy.Subscriber(name, kind, save, callback_args=name, queue_size=1))
+            self.subs.append(rospy.Subscriber(name, kind, self.save, callback_args=name, queue_size=1))
+
+    def save(self, msg, key):
+        now = time.monotonic()
+        if key == '/mavros/state':
+            at, previous = self.latest.get(key, (0., None))
+            self.posctl_after_offboard = bool(
+                previous and now-at <= self.ttl[key] and previous.connected and previous.armed
+                and msg.connected and msg.armed and msg.mode == 'POSCTL'
+                and (previous.mode == 'OFFBOARD' or
+                     (previous.mode == 'POSCTL' and self.posctl_after_offboard)))
+        self.latest[key] = now, msg
+
+    def airborne_takeover(self):
+        state = self.get('/mavros/state')
+        return (self.posctl_after_offboard and state.connected and state.armed and state.mode == 'POSCTL'
+                and self.get('/mavros/extended_state').landed_state == 2)
 
     def get(self, name):
         at, msg = self.latest.get(name, (0., None))

@@ -29,6 +29,7 @@ class _Loader(yaml.SafeLoader):
 REQUIRED = {
     'localization': 'odom_timeout_s reloc_status_s future_s'.split(),
     'navigation': 'fcu_timeout_s spline_min_s spline_max_s'.split(),
+    'prior_fusion': 'high_ray_range_m window_s min_pass_windows return_margin_m min_reference_seconds'.split(),
     'follow': 'pose_age_s pose_twist_skew_s head_skew_s head_skew_duration_s handoff_timeout_s'.split(),
     'takeoff': 'min_height_m max_height_m delay_s min_delay_s max_delay_s'.split(),
     'landing': 'default_velocity_mps min_velocity_mps max_velocity_mps feedback_age_s'.split(),
@@ -47,7 +48,8 @@ def load(path):
     data = yaml.load(Path(path).read_text(encoding='utf-8'), Loader=_Loader)
     if not isinstance(data, dict):
         raise ValueError('门限配置必须是字典')
-    count_keys = {'scan_min_points', 'max_tags', 'min_frames', 'confirmations', 'tries'}
+    count_keys = {'scan_min_points', 'max_tags', 'min_frames', 'confirmations', 'tries',
+                  'min_pass_windows', 'min_reference_seconds'}
     for section, values in data.items():
         if not isinstance(values, dict) or not values:
             raise ValueError('门限分组缺失或为空 ' + str(section))
