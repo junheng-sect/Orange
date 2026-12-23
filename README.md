@@ -97,6 +97,22 @@ python3 -B tools/uav/missions/mission_test7.py --site indoor_fly --dry-run
 
 ## 编译与测试
 
+### MID-360S IMU 静态标定采集
+
+先断电拆桨，固定电池与线缆。保持上锁，雷达通电热机 10–15 分钟。独立采集会占用雷达，已有定位或建图任务时拒绝启动。板端预检可用 `bash scripts/mid360s_imu_calib.sh --check`，不启动驱动、不录包。现场在电脑终端执行一条命令，按本机 SSH 配置替换别名。
+
+```bash
+ssh -t orange "cd ~/catkin_ws && bash scripts/mid360s_imu_calib.sh"
+```
+
+按无人机整机六面摆放，保留雷达约 20° 的安装角。用稳固支架托住机架，保持雷达和天线悬空。支撑不稳时停止操作。
+
+1. 等「已开始录包」并确认「已写入」帧数持续增加，正常平放静止 60 秒。
+2. 依次整机倒置、机头朝上、机头朝下、左侧朝上、右侧朝上。每面放稳、松手后静止 30 秒。换面不停录，不拨 CH6。
+3. 回到起始位置和朝向，再平放静止 60 秒，供首尾对照。按一次 Ctrl+C，等「采集已关闭」再断电。SSH 终端挂断会尝试封包并标记异常。
+
+每次在板端 `~/test_data/imu_calib/<日期_时间>/` 保存 `mid360s_imu_calib.bag`、`recording_quality.json` 和 `driver.log`。仅录制原始 `/livox/imu`（加速度 g，角速度 rad/s）。封包检查核对消息、时间和数量，姿态覆盖与零偏需离线评估。程序不启动 FAST-LIO，不发送飞控、车辆或绞盘指令。
+
 ### Ubuntu 开发机与 CI
 
 需要 Git 和 Docker，从仓库根目录运行。第一步联网构建 Ubuntu 20.04 / Noetic Desktop Full 依赖镜像，含 ZXing-C++ 和 AprilTag。随后导出当前提交到临时目录，在仅有回环网络的容器内编译和测试。构建产物和测试日志保存在 `$work`。
