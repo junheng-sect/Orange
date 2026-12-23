@@ -1,0 +1,303 @@
+"""MN 右排车载系留。指定点数自动准备并派发一趟，终端任务不拍照、不扫码。"""
+import argparse
+import fcntl
+import json
+import signal
+import subprocess
+import sys
+import time
+import uuid
+from threading import Event, Lock, Timer
+
+import console_rpc as board
+from console_protocol import FOUR_20, PROTOCOL, ROOT, catalog, validate
+from map_manager.four_stations import POINT_TASKS
+
+sys.path.insert(0, str(ROOT))
+from scripts.flight_profile import LIMITS
+
+SITE = 'mn_four'
+
+
+def probe_map():
+    """只在已加载板端工作区的短时子进程内订阅常驻车桥，底座启动时再次核验代次。"""
+    import rospy
+    from tools.uav.missions.base_session import check_map_link
+    from ugv_bridge.msg import UGVStatus
+
+    rospy.init_node('mn_four_map_probe', anonymous=True, disable_signals=True)
+    msg = rospy.wait_for_message('/ugv/status', UGVStatus, timeout=LIMITS['readiness']['connect_s'])
+    check_map_link(msg)
+    print(json.dumps(dict(mapId=msg.map_id, floorId=msg.floor_id, generation=msg.connection_gen)))
+
+
+def observed_map():
+    result = subprocess.run(['bash', '-c', """
+        source /opt/ros/noetic/setup.bash && source devel/setup.bash && source scripts/ros_net.sh &&
+        cd tools/warehouse_monitor && exec python3 -B -c 'from mn_four import probe_map; probe_map()'
+    """], cwd=ROOT, stdout=subprocess.PIPE, text=True, timeout=LIMITS['readiness']['startup_s'])
+    if result.returncode:
+        raise ValueError('无法核对常驻车桥和当前车图，请检查 ugv_bridge.service')
+    return json.loads(result.stdout)
+
+
+def selection(points):
+    data = catalog(site_id=SITE)
+    task = next((t for t in data['tasks'] if t['id'] == POINT_TASKS[points]), None)
+    if (not task or task['attachProfile'] != 'ugv' or not task['automatic']
+            or len(task['points']) != points or not data['site'].get('fourStations')):
+        raise ValueError('场地与右排点数不匹配')
+    if task.get('blocked'):
+        raise ValueError(task['blocked'])
+    return data, task
+
+
+def checked(reply):
+    if reply.get('error'):
+        raise ValueError(reply['error'])
+    if reply.get('protocol') != PROTOCOL:
+        raise ValueError('板端控制台版本不匹配')
+    return reply
+
+
+def description(view):
+    active = view.get('active')
+    if not active:
+        return view['message']
+    if active['state'] == 'prepared':
+        return '本趟准备完成，复核任务和地图版本'
+    if active['phase'] == 'WAIT_ARM':
+        return '等待人工解锁 · 仅以当前动态提示为准'
+    return active['message']
+
+
+class Display:
+    """解锁提示不写入历史行。即使下一次 RPC 阻塞，也要在本次回执过期时撤回。"""
+    def __init__(self, simulated):
+        self.simulated = simulated
+        self.timer = None
+        self.lock = Lock()
+        self.previous = None
+        self.logs = []
+
+    def clear(self):
+        with self.lock:
+            if self.timer:
+                self.timer.cancel()
+                self.timer = None
+                print('\r' + ' '*54, end='\r', flush=True)
+
+    def show(self, *parts):
+        self.clear()
+        print('【模拟】' if self.simulated else time.strftime('%H:%M:%S'), *parts, flush=True)
+
+    def prompt(self, expires):
+        def expire():
+            with self.lock:
+                if self.timer is timer:
+                    print('\r回执过期，请保持上锁。' + ' '*30, flush=True)
+                    self.timer = None
+
+        with self.lock:
+            remaining = expires - time.monotonic()
+            if remaining <= 0:
+                return
+            if self.timer:
+                self.timer.cancel()
+            timer = self.timer = Timer(remaining, expire)
+            timer.daemon = True
+            print('\r实时有效 · CH6 保持高位，POSCTL 人工解锁', end='', flush=True)
+            timer.start()
+
+    def update(self, view, sent):
+        active = view.get('active') or {}
+        waiting = active.get('phase') == 'WAIT_ARM'
+        expires = sent + view.get('armFreshMs', 0)/1000
+        valid = waiting and view.get('armPrompt') and expires > time.monotonic()
+        if not valid:
+            self.clear()
+        logs = view.get('logs', [])
+        for row in logs:
+            if row not in self.logs:
+                self.show(row['time'], row['level'], row['text'])
+        self.logs = logs
+        message = description(view)
+        if waiting and not valid:
+            message = '等待人工解锁 · 状态待核对，请保持上锁'
+        recording = active.get('checks', {}).get('recording', {}).get('detail')
+        current = (message, recording)
+        if current != self.previous:
+            self.show(' · '.join(filter(None, current)))
+            self.previous = current
+        if valid and not self.simulated:
+            self.prompt(expires)
+
+
+def bind_trip(points, stop, api, display, view, owner):
+    task_id = POINT_TASKS[points]
+    if view['state'] != 'stopped':
+        trip = board.read(owner, {})
+        if trip.get('session') != view['session'] or trip.get('taskId') != task_id:
+            raise ValueError('其他入口或其他点数的底座正在运行，不能接管')
+        display.show('接回原趟', task_id, trip['id'][:8])
+        return trip, view
+
+    data, task = selection(points)
+    site = data['site']
+    display.show(task['title'], '· 不拍照、不扫码 · 核对车图和楼层')
+    actual = api.observed_map(site) if display.simulated else observed_map()
+    if (actual['mapId'], actual['floorId']) != (site['ugvMapId'], site['floorId']):
+        raise ValueError('地图 2 或楼层不匹配，终端不自动切图')
+    body = dict(protocol=PROTOCOL, session=view['session'], id=uuid.uuid4().hex, profile='ugv',
+                siteId=SITE, siteSignature=site['siteSignature'], siteRevision=site['revision'],
+                observedMap=actual, switchMap=False, confirmed=True)
+    validate(data, 'up', body)
+    trip = dict(id=uuid.uuid4().hex, taskId=task_id, revision=task['revision'], mapKey=task['mapKey'],
+                siteRevision=site['revision'], siteSignature=site['siteSignature'])
+    def remember(session):
+        if stop.is_set():
+            raise ValueError('已取消启动')
+        trip['session'] = session
+        board.write(owner, trip)
+
+    if stop.is_set():
+        raise ValueError('已取消启动')
+    display.show('启动底座，检查通过后自动收线。保持着地上锁、CH6 低位，确认转向和绳路净空。')
+    return trip, checked(api.start(body, on_session=remember))
+
+
+def run(points, stop, api, display):
+    owner = api.STATE/'mn_four.json'
+    sent = time.monotonic()
+    view = checked(api.rpc('status', {}))
+    trip, view = bind_trip(points, stop, api, display, view, owner)
+    key = trip['id']
+    common = dict(protocol=PROTOCOL, session=trip['session'])
+    request = dict(common, id=key, taskId=trip['taskId'], revision=trip['revision'],
+                   mapKey=trip['mapKey'], confirmed=True)
+    if trip['taskId'] == FOUR_20:
+        request['capturePhotos'] = False
+    result = None
+    uncertain = False
+    while True:
+        if view['session'] != trip['session']:
+            raise ValueError('底座会话已变更')
+        state = view['state']
+        if state == 'stopped':
+            display.show(view['message'])
+            if not trip.get('down') or view['message'] != '已关闭底座':
+                raise ValueError('底座意外停止，请核对板端日志')
+            return int(bool(result and result['state'] == 'failed'))
+        if view.get('profile') != 'ugv' or view.get('siteId') != SITE:
+            raise ValueError('车载底座或场地不匹配')
+        active = view.get('active')
+        if active and (any(active.get(k) != request[k] for k in ('id','taskId','revision','mapKey'))
+                       or active.get('capturePhotos') is not False):
+            raise ValueError('趟次、配置或拍照方式已变更，拒绝接管')
+        if not active and not result:
+            result = next((r for r in view.get('recent', []) if r['id'] == key), None)
+            if result:
+                display.show('本趟结束', result['message'], result['outDir'])
+                if not trip.get('closing'):
+                    display.show('底座继续运行。请按一次 Ctrl+C 关闭底座。')
+        if state == 'stopping':
+            display.update(dict(view, message='正在停用底座，等待板端确认关闭。'), sent)
+        elif not result or (trip.get('closing') and not view.get('manualAllowed')):
+            display.update(view, sent)
+
+        if stop.is_set() and not trip.get('closing') and state != 'stopping':
+            stop.clear()
+            display.clear()
+            if active:
+                sent = time.monotonic()
+                view = checked(api.rpc('cancel_ground', dict(common, id=key)))
+                if view.get('cancelDenied'):
+                    display.show('未确认着地上锁，未取消。空中请由飞手通过 POSCTL 接管。')
+                    continue
+            trip['closing'] = True
+            board.write(owner, trip)
+            display.show('已请求收尾。等待停车、着地上锁、绞盘 OFF、写零与关包，请勿断电。')
+            continue
+
+        if trip.get('closing'):
+            if not active and state == 'ready' and view.get('manualAllowed') and not trip.get('down'):
+                trip['down'] = True
+                board.write(owner, trip)
+                view = checked(api.rpc('down', dict(common, id=uuid.uuid4().hex, profile='ugv', confirmed=True)))
+                continue
+        elif not result and not uncertain and (
+                (not active and state == 'ready' and view.get('available'))
+                or (active and active['state'] == 'prepared')):
+            verb = 'submit' if active else 'prepare'
+            if trip.get(verb):
+                # 请求可能未实际送达。只给出收尾入口，不能在重连时重新派发。
+                display.show('未收到本趟状态回执，禁止重复请求。核实地面状态后按 Ctrl+C 收尾。')
+                uncertain = True
+                continue
+            if any(view.get(k) != trip[k] for k in ('siteRevision','siteSignature')):
+                raise ValueError('底座场地版本变化')
+            data, _ = selection(points)
+            if data['site']['revision'] != trip['siteRevision']:
+                raise ValueError('场地配置变化')
+            validate(data, verb, request)
+            # 先写入发送意图。即使 SSH 在板端处理请求时断开，也不重放不确定的请求。
+            trip[verb] = True
+            board.write(owner, trip)
+            display.show('准备本趟' if not active else '正式派发，等待预紧和开包提示', key[:8])
+            if stop.is_set():
+                continue
+            sent = time.monotonic()
+            view = checked(api.rpc(verb, request))
+            continue
+
+        time.sleep(.08 if display.simulated else .25)
+        sent = time.monotonic()
+        view = checked(api.rpc('status', {}))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--points', type=int, choices=sorted(POINT_TASKS), help='右排点数')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--status', action='store_true', help='只查询底座和当前任务，不启动设备')
+    mode.add_argument('--simulate', action='store_true', help='临时目录隔离模拟，不连接 ROS 或真实控制接口')
+    args = parser.parse_args()
+    display = Display(args.simulate)
+    try:
+        if args.status:
+            view = checked(board.rpc('status', {}))
+            active = view.get('active') or {}
+            display.show(view['state'], view.get('siteId') or '', active.get('taskId', ''),
+                         active.get('state', ''), description(view))
+            if active.get('taskId') in POINT_TASKS.values():
+                display.show('拍照', active.get('capturePhotos'), '本趟目录', active['outDir'])
+            return 0
+        if not args.points:
+            parser.error('须明确指定 --points 8、20 或 28')
+        if not sys.stdin.isatty():
+            parser.error('请用 ssh -t 打开交互终端')
+        stop = Event()
+        signal.signal(signal.SIGINT, lambda *_: stop.set())
+        if args.simulate:
+            from mn_four_sim import simulation
+            display.show('只测试终端流程，不连接设备，不录包，请勿解锁。')
+            with simulation() as api:
+                return run(args.points, stop, api, display)
+        board.STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with (board.STATE/'mn_four.lock').open('a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError('右排终端已打开，请勿重复启动') from None
+            return run(args.points, stop, board, display)
+    except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:
+        display.show('操作未确认，未重发。', exc)
+        if not args.simulate:
+            display.show('请用 --status 或网页核实状态，确认停车和飞手接管。')
+        return 1
+    finally:
+        display.clear()
+
+
+if __name__ == '__main__':
+    sys.exit(main())

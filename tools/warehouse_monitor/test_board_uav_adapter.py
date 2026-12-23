@@ -17,6 +17,29 @@ except ImportError:
 
 @unittest.skipIf(rospy is None, '仅隔离 Noetic')
 class BoardAdapter(unittest.TestCase):
+    def test_mn_terminal_reads_only_fresh_connected_map(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import mn_four
+        from ugv_bridge.msg import UGVStatus
+        sample = UGVStatus()
+        sample.ws_connected, sample.connection_gen = True, 7
+        sample.header.stamp = rospy.Time.from_sec(10.)
+        sample.map_id, sample.floor_id = '123', '456'
+        out = StringIO()
+        with patch.object(rospy, 'init_node'), patch.object(rospy, 'get_time', return_value=10.), \
+                patch.object(rospy, 'wait_for_message', return_value=sample) as wait, redirect_stdout(out):
+            mn_four.probe_map()
+            self.assertEqual(wait.call_args.args, ('/ugv/status', UGVStatus))
+            self.assertEqual(json.loads(out.getvalue()), dict(mapId='123', floorId='456', generation=7))
+            sample.ws_connected = False
+            with self.assertRaisesRegex(RuntimeError, '断开'):
+                mn_four.probe_map()
+            sample.ws_connected = True
+            sample.header.stamp = rospy.Time()
+            with self.assertRaisesRegex(RuntimeError, '时间戳'):
+                mn_four.probe_map()
+
     def test_roundtrip_uses_measured_start_without_uav_launch(self):
         import console_session
         import console_hardware as h
@@ -133,12 +156,23 @@ class BoardAdapter(unittest.TestCase):
             self.assertEqual(proc.call_count,2)
             prior.write_bytes(b'EGO_PRIOR_1 uav_map 0.05 -3 -2 -1 250 90 90\n'+bytes([1])*(250*90*90))
             with patch.object(h, 'PhotoTrip') as photo:
+                terminal = dict(ten, capturePhotos=False)
+                hw.prepare(terminal, root)
+                photo.assert_not_called()
+                self.assertEqual(set(hw.aux), {'uav'})
+                self.assertEqual(proc.call_count, 3)
+                hw.execute(terminal, root)
+                self.assertEqual(proc.call_args.kwargs['env']['ORANGE_CAPTURE_PHOTOS'], '0')
+                hw.out.close()
+                hw.aux.clear()
                 hw.prepare(ten,root)
                 photo.assert_called_once_with(root, ten['stops'])
                 photo.return_value.start.assert_called_once_with(hw.out)
             ctx.callback(hw.out.close)
-            self.assertEqual(proc.call_count,3)
+            self.assertEqual(proc.call_count,5)
             self.assertNotIn('ego_ceil_z:=6.0',proc.call_args.args[0])
+            hw.execute(ten, root)
+            self.assertEqual(proc.call_args.kwargs['env']['ORANGE_CAPTURE_PHOTOS'], '1')
             self.assertEqual(h.yaml.safe_load((root/'uav.yaml').read_text())['bounds_max'][2],4.7)
 
     def test_takeover_rechecks_fresh_inputs_without_reactivating_winch(self):

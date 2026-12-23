@@ -191,6 +191,10 @@ def binding(data):
                 siteRevision=site["revision"] if site else None)
 
 
+def captures_photos(task):
+    return task["id"] == FOUR_20 and task.get("capturePhotos", True) is True
+
+
 def validate_map_confirmation(site, body):
     observed = body.get("observedMap")
     if (not site or not site["ugvMapId"] or not isinstance(observed, dict)
@@ -221,6 +225,10 @@ def validate(data, verb, body):
             raise ValueError("请确认底座与收线方式")
     elif verb in ("prepare", "submit"):
         task = next((t for t in data["tasks"] if body.get("taskId") == t["id"]), None)
+        # 网页仍使用原始目录与版本。仅允许本趟 20 点显式关闭，不能污染后续任务。
+        if task and task["id"] == FOUR_20 and body.get("capturePhotos") is False:
+            common.add("capturePhotos")
+            task = dict(task, capturePhotos=False)
         if not task or set(body) != common | {"taskId", "revision", "mapKey", "confirmed"}:
             raise ValueError("请选择新版任务")
         if task.get("blocked"):
@@ -229,5 +237,5 @@ def validate(data, verb, body):
                 or body["confirmed"] is not True):
             raise ValueError("任务配置或确认已失效")
         return task
-    elif verb not in ("stop", "cancel") or set(body) != common:
+    elif verb not in ("stop", "cancel", "cancel_ground") or set(body) != common:
         raise ValueError("不支持的控制请求")

@@ -77,6 +77,15 @@ class FourStations(unittest.TestCase):
         self.uav.return_to_roof.assert_called_once()
         self.uav.land.assert_called_once_with(.10,precision=True)
 
+    def test_20_terminal_same_stops_without_photo_windows(self):
+        self.use_ten_stations()
+        self.assertTrue(self.simulate(capture_photos=False))
+        self.assertEqual(self.points, [p['name'] for s in self.track['stations'] for p in s['targets']])
+        self.assertFalse(self.photos)
+        self.assertEqual([a.args[0] for a in self.uav.hover.call_args_list], [3.]+[1.]*20)
+        self.assertEqual(self.car.goal, tuple(self.track['points'][-1]))
+        self.uav.land.assert_called_once_with(.10, precision=True)
+
     def test_20_rejects_wrong_grid_or_prior(self):
         from dataclasses import replace
         from map_manager.validator import read
@@ -394,7 +403,7 @@ class FourStations(unittest.TestCase):
         car.pub['roof_path'].publish.side_effect = arrival
         return car
 
-    def simulate(self, fault=None):
+    def simulate(self, fault=None, *, capture_photos=True):
         self.events = []
         car = self.transport(fault)
         self.uav = uav = Mock()
@@ -441,8 +450,9 @@ class FourStations(unittest.TestCase):
         self.points, self.photos = [], []
         def report(phase, message, **kw):
             if phase == 'POINT':
-                self.assertEqual('photo_start_ns' in kw, self.task == FOUR_20)
-                if self.task == FOUR_20:
+                self.assertEqual('photo_start_ns' in kw, self.task == FOUR_20 and capture_photos)
+                self.assertEqual('photo_end_mono' in kw, self.task == FOUR_20 and capture_photos)
+                if 'photo_start_ns' in kw:
                     self.photos.append(kw)
             if phase == 'POINT_DONE':
                 self.points.append(kw['point'])
@@ -467,7 +477,7 @@ class FourStations(unittest.TestCase):
             self.assertEqual(kw['task'],self.task)
             self.events.append('record')
         with patch.object(task,'wait_recording',side_effect=record):
-            return task.run(ctx,self.cfg,self.c,inputs,task=self.task)
+            return task.run(ctx,self.cfg,self.c,inputs,task=self.task,capture_photos=capture_photos)
 
     def test_one_approach_three_leases_eight_points(self):
         x, y, a = self.start

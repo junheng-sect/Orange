@@ -24,7 +24,7 @@ from base_inputs import Inputs
 from tools.uav.dll_observer import Observer
 from tools.uav.camera_scan_health import CameraScanTelemetry, SERVICES
 from tools.warehouse_common import fingerprint
-from console_protocol import ROOT, SCAN, FOUR_20, FOUR_TASKS, ROOF_TASKS, ROUNDTRIP
+from console_protocol import ROOT, SCAN, FOUR_TASKS, ROOF_TASKS, ROUNDTRIP, captures_photos
 from point_photos import PhotoTrip
 from map_manager.four_stations import flight_site
 from recording_status import recorder_snapshot, inspect_trip_bags
@@ -356,7 +356,7 @@ class Hardware:
             launch('tether_scan_camera', 'pose_topic:=/uav/_scan/pose')
         launch('uav', 'map_dir:='+str(base.mapping), 'prior_grid_file:='+str(prior), 'enable_output:=true',
                'relative_follow:='+('true' if task['id'] in (SCAN | ROOF_TASKS) else 'false'), *extra)
-        if task['id'] == FOUR_20:
+        if captures_photos(task):
             # 可选的拍照进程不加入飞行就绪和解锁检查，也不启动扫码链路。
             self.photos = PhotoTrip(folder, task['stops'])
             self.photos.start(self.out)
@@ -367,6 +367,7 @@ class Hardware:
         with (folder/'nav_test.log').open('ab') as log:
             return subprocess.Popen([sys.executable, '-uB', str(ROOT/'tools/warehouse_monitor/trip_entry.py'), task['id']],
                 env=dict(os.environ, ORANGE_TRIP_FOLDER=str(folder), ORANGE_BASE_SESSION=base.owner,
+                         ORANGE_CAPTURE_PHOTOS='1' if captures_photos(task) else '0',
                          ORANGE_SITE=base.site.site_id, ORANGE_ROUTE_REVISION=task['routeRevision']), stdin=subprocess.DEVNULL,
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 

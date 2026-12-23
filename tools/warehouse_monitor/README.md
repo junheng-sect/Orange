@@ -217,6 +217,30 @@ ssh -t orange "cd ~/catkin_ws && python3 -B tools/warehouse_monitor/manual_fixed
 
 SSH 断开时板端会话仍可运行。脚本名后加 `--status` 只查状态。若原会话仍在运行，可重新执行启动命令接回该趟。**底座已停止时，再执行启动命令会开始新一趟。** 不接管网页另行启动的底座或任务。
 
+### MN 右排终端单趟实飞
+
+Windows PowerShell 和 CMD 使用 OpenSSH。以下命令中的 `orange` 是板端 SSH 别名，也可换为 `-p 端口 用户名@板端地址`。**实飞前确认小车停稳、无人机着地上锁、POSCTL 和 CH6 低位。实测车位至 S29 的转向范围、全程航线、车顶及绳路均需净空，安排现场急停监护。** 一次只执行一行，勿同时从网页操作。
+
+```powershell
+ssh -t orange "cd ~/catkin_ws && python3 -uB tools/warehouse_monitor/mn_four.py --points 8"
+ssh -t orange "cd ~/catkin_ws && python3 -uB tools/warehouse_monitor/mn_four.py --points 20"
+ssh -t orange "cd ~/catkin_ws && python3 -uB tools/warehouse_monitor/mn_four.py --points 28"
+```
+
+[终端入口](mn_four.py) 固定使用 `mn_four` 的车载底座。8 点和 28 点在 S26 返顶，20 点在 S20 返顶。三种终端任务都不拍照、不扫码，每点仍悬停 1 秒。20 点准备和派发均携带 `capturePhotos=false`，不启动相机或缓存照片。网页独立派发 20 点时默认拍照。详见[飞行范围与接管](../uav/README.md#mn-右排四站与十站运动验证)。
+
+1. 命令自动核对车图、楼层和车桥代次，不自动切图。检查通过后绞盘自动收线，随后准备、派发并预紧。保持上锁、CH6 低位，等开包提示再拨高 CH6。**本趟开包确认后小车会在无人机解锁前自动转向并驶向 S29。**
+2. S29 停稳后保持 CH6 高位，只在终端当前显示「实时有效」并确认现场状态时于 POSCTL 人工解锁。倒计时 3 秒后起飞。提示过期、断线或画面冻结时保持上锁。
+3. 返顶后确认着地上锁、停车、绞盘 OFF 与写零，拨低 CH6 关包。出现「底座继续运行」后按一次 **Ctrl+C**，等「已关闭底座」再断电。提前按键会阻止尚未派发的任务继续推进，已有任务仅在板端确认着地上锁后才取消。空中或状态不明时按键无取消作用，需按既有飞手接管流程处理。
+4. SSH 断开不会停止已派发的任务。先查状态，确认原底座仍在运行时，用同一点数命令接回。**底座已停止时再次运行会开始新的一趟。** 状态未知时核对现场，禁止重复派发。
+
+只读查询和隔离模拟可使用以下命令。模拟时可将 8 改为 20 或 28，保持 `--simulate`，等模拟结束提示后按 Ctrl+C。模拟使用临时目录和模拟硬件，不访问真实控制接口。
+
+```powershell
+ssh orange "cd ~/catkin_ws && python3 -uB tools/warehouse_monitor/mn_four.py --status"
+ssh -t orange "cd ~/catkin_ws && python3 -uB tools/warehouse_monitor/mn_four.py --points 8 --simulate"
+```
+
 ### MN 走廊点1驻车手飞
 
 先将 M65 停在「地图2」的「点1」，无人机放在车上，保持着陆上锁、CH6 低位，确认绞盘和系留线周围净空。网页选择「MN 走廊 · 点1驻车」和「车载系留」，使用「车载系留手飞」。**底座检查通过后绞盘即进入 AUTO**，靠近时自动收线，拉远时释放收线力。主站受管车载底座不开放行车控制，任务不派发归位、导航或扫码。独立遥控端仍需现场避免操作。

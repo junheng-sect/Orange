@@ -1,5 +1,6 @@
-"""MN 右排逐站打点。只由已确认的网页会话派发，不启动扫码客户端。"""
+"""MN 右排逐站打点。只由已确认的底座会话派发，不启动扫码客户端。"""
 import math
+import os
 import time
 from functools import partial
 
@@ -38,7 +39,7 @@ def hover_point(ctx, index, total, target, yaw, seconds, *, photo=False):
                  hold_s=time.monotonic()-begin, error_m=distance, error_deg=angle)
 
 
-def run(ctx, route, corridor, inputs, *, task=TASK):
+def run(ctx, route, corridor, inputs, *, task=TASK, capture_photos=True):
     car, uav = ctx.ugv, ctx.uav
     track, cancelled = car.route, ctx.cancelled
     stations, yaw = track['stations'], track['yaw_deg']
@@ -133,7 +134,8 @@ def run(ctx, route, corridor, inputs, *, task=TASK):
             corridor.check_station(i, actual, roof.offset, odom())
             for target in station['targets']:
                 index += 1
-                hover_point(ctx, index, total, target, yaw, route['point_hover_s'], photo=task == FOUR_20)
+                hover_point(ctx, index, total, target, yaw, route['point_hover_s'],
+                            photo=task == FOUR_20 and capture_photos)
             if i == len(stations)-1:
                 break
             path = corridor.check_leg(i, confirmed_endpoint(car, car.goal), roof.offset, odom())
@@ -182,7 +184,8 @@ def run(ctx, route, corridor, inputs, *, task=TASK):
 
 def main(task=TASK):
     try:
-        execute(task, partial(load_four, task=task), FourCorridor, StationCar, partial(run, task=task))
+        execute(task, partial(load_four, task=task), FourCorridor, StationCar,
+                partial(run, task=task, capture_photos=os.environ.get('ORANGE_CAPTURE_PHOTOS', '1') == '1'))
     except PilotTakeover as exc:
         print(str(exc), flush=True)
         raise SystemExit(PILOT_TAKEOVER_EXIT)

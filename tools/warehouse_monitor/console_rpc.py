@@ -73,7 +73,7 @@ def idle():
                 message=message if busy else read(STATE/"last", "底座未启动"))
 
 
-def start(body):
+def start(body, *, on_session=None):
     data = catalog(site_id=body.get("siteId"), fixed_only=body.get("profile")=="fixed")
     validate(data, "up", body)
     if not any(t["attachProfile"] == body["profile"] for t in data["tasks"]):
@@ -85,6 +85,9 @@ def start(body):
         if body["session"] != read(STATE/"generation", BOOT) or running():
             raise ValueError("底座已变化，请刷新")
         session = uuid.uuid4().hex
+        # SSH 客户端在底座启动前持久化所有权，断线后可按新会话与原趟次接回。
+        if on_session:
+            on_session(session)
         write(STATE/"generation", session)
         write(STATE/"last", "底座启动中断，请核对终端日志")
         selected = dict(binding(data), switchMap=body.get("switchMap", False))

@@ -10,7 +10,7 @@ import time
 import traceback
 import yaml
 
-from console_protocol import ROOT, PROTOCOL, ID, PREWIND, ROUNDTRIP, ROOF_TASKS, FOUR_TASKS, binding, catalog, validate
+from console_protocol import ROOT, PROTOCOL, ID, PREWIND, ROUNDTRIP, ROOF_TASKS, FOUR_TASKS, binding, captures_photos, catalog, validate
 from console_rpc import SOCKET, STATE, read, terminal, write
 from console_events import BaseEvents
 
@@ -95,6 +95,8 @@ class Session:
                            map_id=task['mapId'], map_sha256=self.data['maps'].get(task['mapId'], {}).get('sha256'),
                            dll_observer=task['dllObserver'],
                            parameters={k: task[k] for k in ('height','hover','landVel','delay','rows','dwell','heightFrame') if k in task})
+        if task['id'] in FOUR_TASKS:
+            self.active['capturePhotos'] = self.flight['parameters']['capturePhotos'] = captures_photos(task)
         if task.get('ugvTrack'):
             track = task['ugvTrack']
             self.flight['track'] = dict(track_id=track['track_id'], ugv_map_id=track['map_id'],
@@ -153,7 +155,10 @@ class Session:
             self.phase('STARTING', '复核本趟设备状态')
             self.window = self.hw.switch('OFF' if task['id'] in PREWIND or task['id'] == ROUNDTRIP else 'AUTO')
             self.deadline = self.window + LIMITS['readiness']['connect_s']
-        elif verb in ('cancel','stop'):
+        elif verb in ('cancel','cancel_ground','stop'):
+            # 终端 Ctrl+C 仅在处理请求的这一刻允许地面取消。禁止排队等落地后执行。
+            if verb == 'cancel_ground' and (self.task['id'] not in FOUR_TASKS or not self.hw.ground()):
+                return dict(self.status(), cancelDenied=True)
             if verb == 'stop' and not self.active['canStop']:
                 raise ValueError('当前无法结束本趟')
             if self.finishing is None:
