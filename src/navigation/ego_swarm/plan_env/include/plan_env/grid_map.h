@@ -225,6 +225,7 @@ private:
   double nav_radius_, nav_half_height_, nav_body_xy_, nav_body_z_;
   Eigen::Vector3d nav_min_, nav_max_;
   bool nav_unknown_above_free_;
+  bool column_inflation_ = false;
   enum PriorFlag : uint8_t { Seeded = 1, SeenLive = 2 };
   std::vector<uint8_t> prior_flags_;
   bool prior_required_ = false;

@@ -1,6 +1,7 @@
 #include "plan_env/grid_map.h"
 
 #include <boost/property_tree/json_parser.hpp>
+#include <cstdint>
 #include <limits>
 #include <sstream>
 #include <std_msgs/Bool.h>
@@ -105,6 +106,13 @@ void GridMap::initMap(ros::NodeHandle &nh, const ros::NodeHandle& params, bool t
 
   for (int i = 0; i < 3; ++i)
     mp_.map_voxel_num_(i) = ceil(mp_.map_size_(i) / mp_.resolution_);
+
+  params.param("grid_map/column_inflation", column_inflation_, false);
+  if (column_inflation_) {
+    if (mp_.map_voxel_num_.z() > 64)
+      throw std::runtime_error("column inflation requires at most 64 vertical voxels");
+    node_.setParam("grid_map/column_inflation_active", true);
+  }
 
   mp_.map_min_boundary_ = mp_.map_origin_;
   mp_.map_max_boundary_ = mp_.map_origin_ + mp_.map_size_;
@@ -976,10 +984,37 @@ void GridMap::cloudCallback(const sensor_msgs::PointCloud2ConstPtr &img)
 void GridMap::inflateNavigationMap()
 {
   auto& inflated = md_.occupancy_buffer_inflate_;
-  std::fill(inflated.begin(), inflated.end(), 0);
   const int radius = std::ceil(nav_radius_ / mp_.resolution_);
   const int half_height = std::ceil(nav_half_height_ / mp_.resolution_);
   const auto& size = mp_.map_voxel_num_;
+  if (column_inflation_) {
+    // 一个 XY 柱的 Z 占用放在一个 64 位整数内。先按原半高扩展，
+    // 再按原 XY 方形邻域取并集。边界外的位不回写，未知格策略仍由查询侧处理。
+    const int nx = size.x(), ny = size.y(), nz = size.z();
+    std::vector<uint64_t> columns(nx * ny, 0);
+    for (int x = 0; x < nx; ++x) {
+      for (int y = 0; y < ny; ++y) {
+        const int base = (x * ny + y) * nz;
+        uint64_t occupied = 0;
+        for (int z = 0; z < nz; ++z) {
+          if (md_.occupancy_buffer_[base + z] <= mp_.min_occupancy_log_) continue;
+          occupied |= uint64_t{1} << z;
+        }
+        if (!occupied) continue;
+        uint64_t expanded = occupied;
+        for (int dz = 1; dz <= half_height && dz < nz; ++dz)
+          expanded |= (occupied << dz) | (occupied >> dz);
+        for (int i = std::max(0, x - radius); i <= std::min(nx - 1, x + radius); ++i)
+          for (int j = std::max(0, y - radius); j <= std::min(ny - 1, y + radius); ++j)
+            columns[i * ny + j] |= expanded;
+      }
+    }
+    for (int i = 0; i < nx * ny; ++i)
+      for (int z = 0; z < nz; ++z)
+        inflated[i * nz + z] = (columns[i] >> z) & 1;
+    return;
+  }
+  std::fill(inflated.begin(), inflated.end(), 0);
   int address = 0;
   for (int x = 0; x < size.x(); ++x)
     for (int y = 0; y < size.y(); ++y)

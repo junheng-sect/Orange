@@ -7,6 +7,8 @@
   <arg name="radius" default="0.4"/>
   <arg name="half_height" default="0.3"/>
   <arg name="ego_ceil_z" default="5.0"/>
+  <arg name="ego_size_x" default="20.0"/>
+  <arg name="column_inflation" default="false"/>
   <arg name="max_vel" default="0.5"/>
   <arg name="max_acc" default="0.5"/>
   <arg name="max_vel_z" default="0.3"/>
@@ -43,7 +45,7 @@
       fsm: {flight_type: 4, thresh_replan_time: 1.0, thresh_no_replan_meter: 1.0,
             planning_horizon: 3.0, planning_horizen_time: 3.0, collision_period_s: 0.05,
             collision_step_s: 0.01, emergency_time: 1.0, fail_safe: false, waypoint_num: 0}
-      grid_map: {resolution: 0.1, map_size_x: 20.0, map_size_y: 20.0,
+      grid_map: {resolution: 0.1, map_size_y: 20.0,
                  local_update_range_x: 5.5, local_update_range_y: 5.5, local_update_range_z: 4.5,
                  obstacles_inflation: 0.099, local_map_margin: 10, ground_height: -1.0,
                  fx: 1.0, fy: 1.0, cx: 1.0, cy: 1.0, skip_pixel: 2, k_depth_scaling_factor: 1000.0,
@@ -59,6 +61,8 @@
       prediction: {obj_num: 0, lambda: 1.0, predict_rate: 1.0}
     </rosparam>
     <!-- 地面原点 -1 m，局部栅格和虚拟顶按同一趟任务选择。 -->
+    <param name="grid_map/map_size_x" type="double" value="$(arg ego_size_x)"/>
+    <param name="grid_map/column_inflation" type="bool" value="$(arg column_inflation)"/>
     <param name="grid_map/map_size_z" type="double" value="$(eval arg('ego_ceil_z') + 1.0)"/>
     <param name="grid_map/virtual_ceil_height" type="double" value="$(arg ego_ceil_z)"/>
     <param name="grid_map/nav_radius" value="$(arg radius)"/>

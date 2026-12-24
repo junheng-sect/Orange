@@ -60,11 +60,42 @@ protected:
     return res;
   }
   void strict() { map.nav_unknown_above_free_ = false; }
+  void compareColumnInflation(int x, int y, int z) {
+    map.mp_.map_voxel_num_ = Eigen::Vector3i(x,y,z);
+    auto& cells = map.md_.occupancy_buffer_;
+    auto& inflated = map.md_.occupancy_buffer_inflate_;
+    cells.assign(x*y*z, -2.01);
+    inflated.assign(cells.size(), 0);
+    std::mt19937 generator(40);
+    for (auto& v : cells) {
+      const auto n = generator() % 1000;
+      if (n < 2) v = 2.;
+      else if (n < 100) v = map.mp_.min_occupancy_log_;
+    }
+    for (int i : {0,x-1}) for (int j : {0,y-1}) for (int k : {0,z-1})
+      cells[(i*y+j)*z+k] = 2.;
+    map.column_inflation_ = false;
+    map.inflateNavigationMap();
+    const auto reference = inflated;
+    std::fill(inflated.begin(), inflated.end(), 2);
+    map.column_inflation_ = true;
+    map.inflateNavigationMap();
+    EXPECT_EQ(inflated, reference);
+    std::fill(cells.begin(), cells.end(), -2.01);
+    map.inflateNavigationMap();
+    EXPECT_EQ(std::count(inflated.begin(), inflated.end(), 0), int(inflated.size()));
+  }
   void inflateOnly(const Eigen::Vector3d& pos) {
     Eigen::Vector3i id;map.posToIndex(pos,id);
     map.md_.occupancy_buffer_inflate_[map.toAddress(id)]=1;
   }
 };
+
+TEST_F(GridMapUnknownSpaceTest, ColumnInflationMatchesOriginalAtEdgesAndAfterClearing) {
+  compareColumnInflation(400,200,60);
+  compareColumnInflation(13,17,64);
+  compareColumnInflation(3,5,1);
+}
 
 TEST_F(GridMapUnknownSpaceTest, FreeRayInGroundInflationDoesNotBlockSky) {
   evidence(point(.05), false, true);
