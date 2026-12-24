@@ -1,0 +1,11 @@
+# S29 至 S02，复用低空 40 点的往返车图、调平先验和降落策略。
+grid_digest: 071c36df3ac1b557add72c028167177467d1b6f89be4123fd16a66b4be48d18d
+planning:
+  prior_grid: prior_grid_20.bin
+  prior_sha256: 3f30f9010077d601232f5b613f057ac2b9c046a08eaad1a2675ce0ecfe73b3df
+  # EGO 高度从 -1 m 起算，60 × 20 × 4 m，仍为 480 万体素。
+  ego_size_x_m: 60.0
+  local_max_x_m: 29.6
+  ego_ceil_z_m: 3.0
+  local_max_z_m: 2.7
+  press_policy: fast_depth

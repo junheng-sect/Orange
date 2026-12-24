@@ -49,6 +49,8 @@ def task_key(target):
 
 
 def selection(points, site_id=SITE):
+    if points == 56 and site_id != 'mn_four_level':
+        raise ValueError('56 点仅支持调平版，请指定 --site mn_four_level')
     data = catalog(site_id=site_id, include_terminal=True)
     task = next((t for t in data['tasks'] if t['id'] == task_key(points)), None)
     if not task or task['attachProfile'] != 'ugv' or not task['automatic']:
@@ -346,7 +348,7 @@ def main():
     parser.add_argument('--site', choices=SITES, default=SITE, help='默认保留原图，mn_four_level 使用 1224MN 调平图')
     parser.add_argument('--map-dir', type=Path, help='仅供 --preview 校验离线地图目录')
     target = parser.add_mutually_exclusive_group()
-    target.add_argument('--points', type=int, choices=sorted(POINT_TASKS), help='右排点数')
+    target.add_argument('--points', type=int, choices=sorted(POINT_TASKS), help='右排点数，56 点仅限 --site mn_four_level')
     target.add_argument('--roundtrip', dest='points', action='store_const', const=ROUNDTRIP,
                         help='点 1 载机地面往返一次，全程上锁')
     mode = parser.add_mutually_exclusive_group()
@@ -354,6 +356,8 @@ def main():
     mode.add_argument('--simulate', action='store_true', help='临时目录隔离模拟，不连接 ROS 或真实控制接口')
     mode.add_argument('--preview', action='store_true', help='预览路线和指纹，不访问设备')
     args = parser.parse_args()
+    if args.points == 56 and args.site != 'mn_four_level':
+        parser.error('56 点仅支持调平版，请指定 --site mn_four_level')
     if args.map_dir and not args.preview:
         parser.error('--map-dir 只能与 --preview 同用')
     display = Display(args.simulate)

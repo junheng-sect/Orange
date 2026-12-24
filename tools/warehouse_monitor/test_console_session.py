@@ -374,7 +374,7 @@ class SessionTests(unittest.TestCase):
 
     def test_site_contract(self):
         data = catalog()
-        self.assertEqual(set(TASKS), {'uav_test7','uav_manual_fixed','uav_manual_ugv','uav_mn_follow','uav_mn_four','uav_mn_four_28','uav_mn_four_20','uav_mn_roundtrip','uav_mn_four_40','uav_mn_four_70'})
+        self.assertEqual(set(TASKS), {'uav_test7','uav_manual_fixed','uav_manual_ugv','uav_mn_follow','uav_mn_four','uav_mn_four_28','uav_mn_four_20','uav_mn_roundtrip','uav_mn_four_40','uav_mn_four_56','uav_mn_four_70'})
         self.assertEqual([t['id'] for t in catalog(site_id='outdoor')['tasks']], ['uav_manual_fixed'])
         body = dict(protocol=PROTOCOL, session=self.app.session, id=uuid.uuid4().hex, profile='ugv',
                     observedMap=dict(mapId=data["site"]["ugvMapId"], floorId=data["site"]["floorId"], generation=1),

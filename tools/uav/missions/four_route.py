@@ -1,11 +1,14 @@
 """右排空车、载机共用的车端回执顺序和路线检查。"""
 import math
 
+import numpy as np
+
 from map_manager.roof import check_pose, check_start_heading, require_clear
 from map_manager.validator import finite
 from orange_gates import LIMITS
 from ugv_bridge.ros_client import UGVRosClient, xyyaw
-from tools.uav.missions.roof_route import Corridor, confirmed_endpoint, confirmed_rest, require_stationary
+from tools.uav.missions.roof_route import (Corridor, check_bounds, confirmed_endpoint,
+                                           confirmed_rest, require_stationary)
 from tools.uav.station_gate import StationGate, station_policy, station_limit, within, deviation
 from tools.uav.skills import drive_leg
 
@@ -133,6 +136,10 @@ def arrive_s29(car, guard, feedback):
     return start
 
 
+class SegmentError(ValueError):
+    """带站位和动作名称的通道检查错误，供全程汇总及单段复查共用。"""
+
+
 class FourCorridor(Corridor):
     """在实测起点、S29 实测车顶绑定后及每次发车前复查。"""
     def __init__(self, site, track, prior):
@@ -158,8 +165,19 @@ class FourCorridor(Corridor):
         if end[2] != points[index+1][2]:
             check_start_heading(start, end[2], self.pnc)
         height = self.track['stations'][index]['targets'][-1]['xyz'][2]
-        self.check_volume(path, height, offset, odom_from_map)
+        self._check_segment(index, '换列至 '+self.track['labels'][index+2],
+                            path, height, offset, odom_from_map)
         return path
+
+    def _check_segment(self, index, stage, *args, **kwargs):
+        try:
+            self.check_volume(*args, **kwargs)
+        except ValueError as exc:
+            if self.track.get('control_point_bounds'):
+                raise SegmentError(f"{self.track['labels'][index+1]} {stage}：{exc}") from exc
+            if kwargs.get('include_roof'):
+                raise ValueError(f'{stage}：{exc}') from exc
+            raise
 
     def check_station(self, index, actual, offset, odom_from_map):
         nominal = self.track['points'][index+1]
@@ -167,15 +185,12 @@ class FourCorridor(Corridor):
         self.check_snapshot(index, actual)
         z = [target['xyz'][2] for target in station['targets']]
         # 既核验固定航点，也核验从实际车顶偏置移至航点及返顶的范围。
-        self.check_volume([actual, nominal], min(z), offset, odom_from_map, top=max(z))
+        self._check_segment(index, '升降段', [actual, nominal], min(z), offset, odom_from_map, top=max(z))
         # 长路线首末站另验车顶至第 2 行，不能将绳路的逐层检查当成机体检查。
         if (self.track.get('check_roof_volume') and odom_from_map is not None
                 and index in (0, len(self.track['stations'])-1)):
-            try:
-                self.check_volume([actual, nominal], min(z), offset, odom_from_map, include_roof=True)
-            except ValueError as exc:
-                phase = '起飞' if index == 0 else '返顶'
-                raise ValueError(f'{phase}段：{exc}') from exc
+            self._check_segment(index, '起飞段' if index == 0 else '返顶段',
+                                [actual, nominal], min(z), offset, odom_from_map, include_roof=True)
 
     def check_all(self, offset=(0.,0.,0.), odom_from_map=None):
         problems = []
@@ -184,12 +199,13 @@ class FourCorridor(Corridor):
             try:
                 self.check_station(i, pos, offset, odom_from_map)
             except ValueError as exc:
-                problems.append(f'{label} 升降段：{exc}')
+                problems.append(str(exc) if isinstance(exc, SegmentError) else f'{label} 升降段：{exc}')
             if i < len(self.track['stations'])-1:
                 try:
                     self.check_leg(i, pos, offset, odom_from_map)
                 except ValueError as exc:
-                    problems.append(f"{label} 至 {self.track['labels'][i+2]}：{exc}")
+                    problems.append(str(exc) if isinstance(exc, SegmentError) else
+                                    f"{label} 至 {self.track['labels'][i+2]}：{exc}")
         if problems:
             raise ValueError('右排预检未通过，禁止发车和起飞。'+'。'.join(problems))
 
@@ -198,12 +214,28 @@ class FourCorridor(Corridor):
         self.check_all(offset, odom_from_map)
 
 
+def check_grid_coverage(cfg, grid, label):
+    """覆盖整个允许控制点窗口，按 GridMap 的体素取整规则另验膨胀余量。"""
+    body = cfg.get('body_half_extent')
+    radius, half = grid.get('nav_radius'), grid.get('nav_half_height')
+    if (not isinstance(body, list) or len(body) != 3 or not all(finite(v) and v > 0 for v in body)
+            or not finite(radius) or not finite(half) or radius < max(body[:2]) or half < body[2]):
+        raise ValueError(f'{label} EGO 机体半尺寸 {body} m 与膨胀半径 {radius} m、半高 {half} m 不匹配')
+    res = grid['resolution']
+    padding = np.ceil(np.array([radius, radius, half])/res)*res
+    x, y = grid['map_size_x']/2, grid['map_size_y']/2
+    check_bounds(np.array([cfg['bounds_min'], cfg['bounds_max']]),
+                 [-x, -y, grid['ground_height']], [x, y, grid['virtual_ceil_height']],
+                 label+' EGO 膨胀范围 uav_odom', padding)
+
+
 def check_long_flight(site, track, folder, get_param):
     """在准备、派发及任务进程核对双判据路线的控制器回读、先验和规划窗口。"""
     plan = track['planning']
     label = str(sum(len(s['targets']) for s in track['stations'])) + ' 点'
     ceiling = plan.get('ego_ceil_z_m', 5.)
     size_x = plan.get('ego_size_x_m', 20.)
+    columns = 'ego_size_x_m' in plan
     loaded = get_param('/uav/loaded_config', {})
     cfg = get_param('/uav/_ego/config', {})
     grid = get_param('/uav_ego/grid_map', {})
@@ -213,20 +245,30 @@ def check_long_flight(site, track, folder, get_param):
                    or obj.get('bounds_min') != site.uav['local_min_m']
                    or obj.get('bounds_max') != site.uav['local_max_m'] for obj in (loaded, cfg))):
         raise ValueError(label + '本趟降落策略或控制边界不一致，禁止派发')
-    if (not isinstance(grid, dict) or grid.get('map_size_x') != size_x
-            or grid.get('map_size_y') != 20. or grid.get('map_size_z') != ceiling + 1.
-            or grid.get('resolution') != .1 or grid.get('ground_height') != -1.
-            or grid.get('virtual_ceil_height') != ceiling
-            or grid.get('prior_grid_file') != str(site.mapping/plan['prior_grid'])
+    geometry = dict(map_size_x=size_x, map_size_y=20., map_size_z=ceiling + 1.,
+                    resolution=.1, ground_height=-1., virtual_ceil_height=ceiling)
+    if not isinstance(grid, dict):
+        raise ValueError(label + ' EGO 栅格回读无效，禁止派发')
+    for key, expected in geometry.items():
+        if grid.get(key) != expected:
+            value = grid.get(key)
+            actual = f'{value:g} m' if finite(value) else '缺失或无效'
+            raise ValueError(f"{label} {track['labels'][1]} 至 {track['labels'][-1]} EGO 栅格 "
+                             f"uav_odom {key} 回读 {actual}，要求 {expected:g} m，禁止派发")
+    if (grid.get('prior_grid_file') != str(site.mapping/plan['prior_grid'])
             or grid.get('prior_map_sha256') != site.uav['map_sha256']
             or not finite(grid.get('nav_radius'))
-            or site.uav['local_max_m'][0]+grid['nav_radius'] > size_x/2
-            or ('ego_size_x_m' in plan and grid.get('column_inflation_active') is not True)
-            or ('ego_ceil_z_m' in plan and (
+            or (columns and grid.get('column_inflation_active') is not True)
+            or (not columns and 'ego_ceil_z_m' in plan and (
                 grid.get('column_inflation') is not False or grid.get('column_inflation_active', False)
                 or not finite(grid.get('nav_half_height'))
-                or site.uav['local_max_m'][2]+grid['nav_half_height'] > ceiling))):
+                or site.uav['local_max_m'][2]+grid['nav_half_height'] > ceiling))
+            or (not track.get('control_point_bounds') and site.uav['local_max_m'][0]+grid['nav_radius'] > size_x/2)):
         raise ValueError(label + ' EGO 栅格、先验或规划范围不一致，禁止派发')
+    if track.get('control_point_bounds'):
+        if grid.get('column_inflation') is not True:
+            raise ValueError(label + ' EGO 未启用柱状膨胀，禁止派发')
+        check_grid_coverage(cfg, grid, f"{label} {track['labels'][1]} 至 {track['labels'][-1]}")
 
 
 def main():

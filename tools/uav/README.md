@@ -33,6 +33,15 @@ python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --points 40 -
 联合地图采用点 1 附近地面的中位数定零，车图、停车目标和蛇形顺序保持不变。
 调平过程见 [uav_mapping](../../src/localization/uav_mapping/README.md#离线生成调平副本)。
 
+[低空 56 点](../../config/routes/mn_follow/level/four_56.yaml) 仅支持 `--site mn_four_level --points 56`。
+前 40 点沿用调平版 40 点顺序，继续到 R02-02。28 站，换列 27 次共 27.54 m，S02 精准返顶。
+复用往返车图、调平版 `prior_grid_20.bin` 和柱状膨胀。EGO 为 60 × 20 × 4 m，分辨率 0.1 m，
+局部 X 上界 29.6 m，Z 范围 −0.50 至 2.70 m，虚拟顶 3 m。
+
+仅 56 点分开核验三项范围。使用 `/uav/pose` 对应的控制点和本趟完整 TF 检查 `uav_odom` 局部边界。
+联合 `map` 边界及机图先验仍检查整机包络和系留通道。按 EGO 实际参数核验整个控制窗口加膨胀余量的栅格覆盖。
+S29 解锁前复核全程，末点悬停后按最新停稳车姿和起飞绑定复查返顶通道。预计落点不能证明脚架已经触顶。
+
 本版只做离线验证。调平不更改 PX4 本地高度或下压判据。启动实机前须另验物理水准、车顶净空、
 末站下压参考、高位相机与货架的相对位置。
 

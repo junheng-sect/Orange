@@ -130,6 +130,7 @@ def execute(task, loader, corridor_type, car_type, mission):
         raise RuntimeError('降落策略与本趟任务不一致')
     if (getattr(uav.c, 'warehouse_min_m', None) != site.uav['warehouse_min_m']
             or uav.c.warehouse_max_m != site.uav['warehouse_max_m']
+            or (track.get('control_point_bounds') and list(uav.c.bounds_min) != site.uav['local_min_m'])
             or list(uav.c.bounds_max) != site.uav['local_max_m']):
         raise RuntimeError('未加载本仓库的飞行边界')
     if 'planning' in track:

@@ -50,6 +50,7 @@ routes:
   four_28: config/routes/mn_follow/level/four_28.yaml
   four_20: config/routes/mn_follow/level/four_20.yaml
   four_40: config/routes/mn_follow/level/four_40.yaml
+  four_56: config/routes/mn_follow/level/four_56.yaml
   four_70: config/routes/mn_follow/level/four_70.yaml
   ugv_grid_20: config/routes/mn_follow/four_20_grid.json
   ugv_grid: config/routes/mn_follow/point1_grid.json

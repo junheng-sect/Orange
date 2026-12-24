@@ -21,6 +21,17 @@ def config(path):
     return yaml.safe_load((ROOT/path).read_text())
 
 
+def check_bounds(points, lower, upper, label, half=0.):
+    """所有输入均须在 label 所示的同一坐标系，half 只用于包络检查。"""
+    lo, hi = points.min(axis=0)-half, points.max(axis=0)+half
+    for axis, a, b, low, high in zip('XYZ', lo, hi, lower, upper):
+        if not all(map(math.isfinite, (a, b, low, high))):
+            raise ValueError(f'{label} {axis} 坐标或边界非有限')
+        if not low <= a <= b <= high:
+            raise ValueError(f'{label} {axis} 范围 [{a:.4f}, {b:.4f}] m，'
+                             f'超出边界 [{low:.4f}, {high:.4f}] m')
+
+
 def controller_config(site):
     cfg = config('tools/uav/uav.yaml')
     for key in ('warehouse_min_m', 'warehouse_max_m'):
@@ -119,10 +130,19 @@ class Corridor:
                 targets = np.vstack((targets, pos[:3], [pos[0],pos[1],top]))
             if include_roof:
                 targets = np.vstack((targets, roof))
-            if not (np.all(targets-half >= cfg['warehouse_min_m'])
+            if self.track.get('control_point_bounds'):
+                # 仓库约束整机。局部窗口与 Control.inside 一致，约束已补偿杆臂的控制点。
+                # EGO 对整个窗口的膨胀余量由 check_long_flight 按本趟回读独立核验。
+                check_bounds(targets, cfg['warehouse_min_m'], cfg['warehouse_max_m'],
+                             '仓库机体包络 map', half)
+                if odom_from_map is not None:
+                    r, t = odom_from_map
+                    check_bounds(targets @ r.T + t, cfg['bounds_min'], cfg['bounds_max'],
+                                 '局部规划控制点 uav_odom')
+            elif not (np.all(targets-half >= cfg['warehouse_min_m'])
                     and np.all(targets+half <= cfg['warehouse_max_m'])):
                 raise ValueError('跟随目标或机体越出仓库边界')
-            if odom_from_map is not None:
+            elif odom_from_map is not None:
                 r, t = odom_from_map
                 local = targets @ r.T + t
                 if not (np.all(local-half >= cfg['bounds_min']) and np.all(local+half <= cfg['bounds_max'])):
@@ -134,20 +154,28 @@ class Corridor:
             hi = np.floor((volume.max(axis=0)+pad-self.origin)/self.ds).astype(int)+1
             base = math.floor((a[2]-goal+self.anchor_z-self.origin[2])/self.ds)
             if np.any(lo<0) or np.any(hi>self.cells.shape) or not 0 <= base < lo[2]:
+                if self.track.get('control_point_bounds'):
+                    raise ValueError(f'机体及系留通道超出先验栅格 uav_map，体素范围 '
+                                     f'{lo.tolist()} 至 {hi.tolist()}，锚点层 {base}，'
+                                     f'有效下标从 0 至 {list(self.cells.shape)}（不含上界）')
                 raise ValueError('跟随通道超出先验栅格')
             yield np.s_[lo[0]:hi[0],lo[1]:hi[1],base:hi[2]], lo[2]-base, a
 
     def check_volume(self, points, goal, offset, odom_from_map, *, top=None, include_roof=False):
         """在给定车图线段或单站上检查跟随高度，竖向航段同时检查到 top。"""
+        def location(p):
+            return f'（uav_map 平面位置 {p[0]:.2f}, {p[1]:.2f} m）'
+
         for region, body, a in self.volume_slices(
                 points, goal, offset, odom_from_map, top=top, include_roof=include_roof):
             tube = self.cells[region]
             if np.any(tube == 2):
-                raise ValueError('飞行或系留通道存在占用栅格')
+                detail = location(a) if self.track.get('control_point_bounds') else ''
+                raise ValueError('飞行或系留通道存在占用栅格'+detail)
             unknown = np.count_nonzero(tube[:,:,body:] != 1)
             if unknown:
-                raise ValueError(f'机体范围含 {unknown} 个未观测体素，空闲证据不足'
-                                 f'（uav_map 平面位置 {a[0]:.2f}, {a[1]:.2f} m）')
+                raise ValueError(f'机体范围含 {unknown} 个未观测体素，空闲证据不足'+location(a))
             # 近车体处有雷达盲区。逐层检查占用与观测，不能以此替代现场净空确认。
             if not np.all(np.any(tube == 1, axis=(0,1))):
-                raise ValueError('起降或系留线通道存在未观测高度层')
+                detail = location(a) if self.track.get('control_point_bounds') else ''
+                raise ValueError('起降或系留线通道存在未观测高度层'+detail)

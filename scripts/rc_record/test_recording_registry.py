@@ -52,7 +52,8 @@ sections:
         self.assertFalse(any(k.startswith('/ugv/') for k in required('uav_only')))
         self.assertEqual(required('uav_mn_four_40'), required('uav_mn_four_20'))
         self.assertEqual(required('uav_mn_four_70'), required('uav_mn_four_40'))
-        for suffix in ('','_20','_28','_40','_70'):
+        self.assertEqual(required('uav_mn_four_56'), required('uav_mn_four_40'))
+        for suffix in ('','_20','_28','_40','_56','_70'):
             self.assertIn('/ugv/mn_roof_state',required('uav_mn_four'+suffix))
         for prefix in ('uav_mn_follow','uav_mn_roundtrip','uav_test7'):
             self.assertNotIn('/ugv/mn_roof_state',required(prefix))

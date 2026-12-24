@@ -114,7 +114,12 @@ def load_site(site_id=None, root=ROOT, *, validate_routes=True):
         if type(ugv['parked_only']) is not bool or (ugv['parked_only'] and routes):
             raise ValueError('parked_only 须为布尔值，驻车场地不能绑定行车路线')
     if ugv and ugv.get('roof_only'):
-        if ugv['roof_only'] is not True or set(routes) not in (
+        keys = set(routes)
+        if 'four_56' in keys:
+            if name != 'mn_four_level' or 'four_40' not in keys:
+                raise ValueError('56 点仅支持绑定长车图的调平场地')
+            keys.remove('four_56')
+        if ugv['roof_only'] is not True or keys not in (
                 {'roof_follow','ugv_grid'}, {'roof_follow','ugv_grid','four_stations'},
                 {'roof_follow','ugv_grid','four_stations','four_28'},
                 {'roof_follow','ugv_grid','four_stations','four_28','four_20','ugv_grid_20'},

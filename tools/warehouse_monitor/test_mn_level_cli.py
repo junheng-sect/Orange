@@ -13,6 +13,7 @@ from mn_four_sim import simulation
 from console_protocol import site_index
 from map_manager.four_stations import load_four, POINT_TASKS
 from map_manager.site import load_site
+from map_manager.validator import read
 
 
 class LevelCLI(unittest.TestCase):
@@ -24,6 +25,10 @@ class LevelCLI(unittest.TestCase):
         seen = {}
         for n, task in POINT_TASKS.items():
             cfg, route, revision = load_four(new, task)
+            if n == 56:
+                with self.assertRaisesRegex(ValueError, 'mn_four_level'):
+                    load_four(old, task)
+                continue
             _, original, before = load_four(old, task)
             self.assertNotEqual(revision, before)
             self.assertEqual(route['points'], original['points'])
@@ -44,6 +49,33 @@ class LevelCLI(unittest.TestCase):
                     self.assertAlmostEqual(z, cfg['row02_uav_map_z_m']+(row-2)*.76, places=8)
             self.assertEqual(cli.selection(n)[1]['heightFrame'], 'agl')
             self.assertEqual(cli.selection(n, new.site_id)[1]['heightFrame'], 'uav_map')
+
+    def test_56_level_terminal_only(self):
+        with self.assertRaisesRegex(ValueError, 'mn_four_level'):
+            cli.selection(56)
+        terminal, task = cli.selection(56, 'mn_four_level')
+        self.assertEqual(task['heightFrame'], 'uav_map')
+        self.assertEqual(task['stops'][-1]['name'], 'R02-02')
+        self.assertFalse(task['dllObserver'])
+        public = cli.catalog(site_id='mn_four_level')
+        self.assertEqual(public['site'], terminal['site'])
+        request = dict(protocol=cli.PROTOCOL, session='a'*32, id='b'*32, taskId=task['id'],
+                       revision=task['revision'], mapKey=task['mapKey'], confirmed=True)
+        for verb in ('prepare','submit'):
+            self.assertEqual(cli.validate(terminal, verb, request), task)
+            with self.assertRaisesRegex(ValueError, '请选择新版任务'):
+                cli.validate(public, verb, request)
+        for k,v in [('prior_sha256','0'*64), ('press_policy','standard'), ('local_max_x_m',30.),
+                    ('local_max_z_m',3.), ('ego_ceil_z_m',None)]:
+            def broken(path):
+                obj = read(path)
+                if path.name == 'four_56.yaml':
+                    obj['planning'][k] = v
+                return obj
+            with self.subTest(key=k), patch('map_manager.four_stations.read',side_effect=broken):
+                with self.assertRaisesRegex(ValueError, '禁止启动'):
+                    cli.selection(56, 'mn_four_level')
+                self.assertEqual(public, cli.catalog(site_id='mn_four_level'))
 
     def test_invalid_height_modes(self):
         from map_manager import four_stations
@@ -97,6 +129,9 @@ class LevelCLI(unittest.TestCase):
                     self.assertEqual(record['map_id'], '1224_MN_single_aisle_leveled')
                     self.assertEqual(record['parameters']['heightFrame'], 'uav_map')
                     self.assertFalse(record['parameters']['capturePhotos'])
+                    if count == 56:
+                        self.assertEqual(record['track']['labels'][-1], 'S02')
+                        self.assertEqual(api.hw.executions, ['uav_mn_four_56'])
                     owner = api.STATE/'mn_four.json'
                     view = dict(state='ready', siteId='mn_four_level', session=api.session)
                     with self.assertRaisesRegex(ValueError, '场地'):

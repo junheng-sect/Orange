@@ -12,12 +12,14 @@ FOUR = 'uav_mn_four'
 FOUR_28 = 'uav_mn_four_28'
 FOUR_20 = 'uav_mn_four_20'
 FOUR_40 = 'uav_mn_four_40'
+FOUR_56 = 'uav_mn_four_56'
 FOUR_70 = 'uav_mn_four_70'
-POINT_TASKS = {8: FOUR, 20: FOUR_20, 28: FOUR_28, 40: FOUR_40, 70: FOUR_70}
+POINT_TASKS = {8: FOUR, 20: FOUR_20, 28: FOUR_28, 40: FOUR_40, 56: FOUR_56, 70: FOUR_70}
 FOUR_TASKS = frozenset(POINT_TASKS.values())
 PNC_STATIONS = frozenset((FOUR, FOUR_20, FOUR_28))
-OPTIONAL_ROUTES = {FOUR_20: 'four_20', FOUR_28: 'four_28', FOUR_40: 'four_40', FOUR_70: 'four_70'}
-DEDICATED_GRIDS = {FOUR_20: 'ugv_grid_20', FOUR_40: 'ugv_grid_roundtrip', FOUR_70: 'ugv_grid_20'}
+OPTIONAL_ROUTES = {task: f'four_{n}' for n, task in POINT_TASKS.items() if task != FOUR}
+DEDICATED_GRIDS = {FOUR_20: 'ugv_grid_20', FOUR_40: 'ugv_grid_roundtrip',
+                   FOUR_56: 'ugv_grid_roundtrip', FOUR_70: 'ugv_grid_20'}
 
 
 def flight_site(site, track):
@@ -26,10 +28,8 @@ def flight_site(site, track):
     if plan is None:
         return site
     uav = dict(site.uav, prior_grid=plan['prior_grid'], prior_sha256=plan['prior_sha256'])
-    if 'local_max_z_m' in plan:
-        uav['local_max_m'] = [*site.uav['local_max_m'][:2], plan['local_max_z_m']]
-    if 'local_max_x_m' in plan:
-        uav['local_max_m'] = [plan['local_max_x_m'], *site.uav['local_max_m'][1:]]
+    x, y, z = site.uav['local_max_m']
+    uav['local_max_m'] = [plan.get('local_max_x_m', x), y, plan.get('local_max_z_m', z)]
     return replace(site, uav=uav)
 
 
@@ -39,6 +39,8 @@ def coordinates(values):
 
 
 def load_four(site, task=FOUR, *, geometry_only=False):
+    if task == FOUR_56 and site.site_id != 'mn_four_level':
+        raise ValueError('56 点仅支持 mn_four_level 调平场地')
     if task not in FOUR_TASKS or (task in OPTIONAL_ROUTES and OPTIONAL_ROUTES[task] not in site.paths):
         raise ValueError('当前场地未配置此右排任务')
     if task in DEDICATED_GRIDS and not geometry_only:
@@ -46,26 +48,38 @@ def load_four(site, task=FOUR, *, geometry_only=False):
         base, reference, _ = load_roof(site, grid_key=DEDICATED_GRIDS[task], grid_digest=extra['grid_digest'])
     else:
         base, reference, _ = load_roof(site)
-    if task in (FOUR_20, FOUR_40) and not geometry_only:
+    if task in (FOUR_20, FOUR_40, FOUR_56) and not geometry_only:
         plan = extra['planning']
         expected = {'prior_grid','prior_sha256'}
-        if task == FOUR_40:
+        if task in (FOUR_40, FOUR_56):
             expected.update(('ego_size_x_m', 'local_max_x_m', 'press_policy'))
+        if task == FOUR_56:
+            expected.update(('ego_ceil_z_m', 'local_max_z_m'))
         if (not isinstance(plan, dict) or set(plan) != expected
                 or plan['prior_grid'] != 'prior_grid_20.bin'
                 or not isinstance(plan['prior_sha256'],str)
                 or not re.fullmatch('[0-9a-f]{64}', plan['prior_sha256'])):
             raise ValueError('低空任务先验或规划配置无效')
-        if task == FOUR_40 and (plan['press_policy'] != 'fast_depth'
-                               or not all(finite(plan[k]) for k in ('ego_size_x_m','local_max_x_m'))
-                               or not site.uav['local_max_m'][0] < plan['local_max_x_m'] < plan['ego_size_x_m']/2):
-            raise ValueError('40 点降落策略或局部规划范围无效')
+        if task in (FOUR_40, FOUR_56) and (
+                plan['press_policy'] != 'fast_depth'
+                or not all(finite(plan[k]) for k in ('ego_size_x_m','local_max_x_m'))
+                or not site.uav['local_max_m'][0] < plan['local_max_x_m'] < plan['ego_size_x_m']/2):
+            raise ValueError(task.rsplit('_',1)[1] + ' 点降落策略或局部规划范围无效')
+        if task == FOUR_56:
+            low = read(site.paths['four_40'])
+            if (extra['grid_digest'] != low['grid_digest']
+                    or plan['prior_sha256'] != low['planning']['prior_sha256']
+                    or not all(finite(plan[k]) for k in ('local_max_z_m','ego_ceil_z_m'))
+                    or not 0 < plan['local_max_z_m'] < plan['ego_ceil_z_m']):
+                raise ValueError('56 点长车图、低空先验或局部高度无效')
     if geometry_only:
         # 仅供专用车图损坏时显示点序，无可执行车轨或派发版本。
         reference['grid'] = None
     cfg = read(site.paths['four_stations'])
     heights = cfg['rows_agl_m']
     level = 'row02_uav_map_z_m' in cfg or 'row_spacing_m' in cfg
+    if task == FOUR_56 and not level:
+        raise ValueError('56 点须使用调平机图等高航点')
     if base.get('row_height_frame', 'agl') != ('uav_map' if level else 'agl'):
         raise ValueError('点 1 绑定的航点高度坐标系与右排配置不一致')
     if level:
@@ -122,7 +136,7 @@ def load_four(site, task=FOUR, *, geometry_only=False):
     points = [base['start']]
     stations = []
     rows = list(enumerate(heights, start=2))
-    last_col = {FOUR_20: 20, FOUR_40: 10, FOUR_70: 20}.get(task, 26)
+    last_col = {FOUR_20: 20, FOUR_40: 10, FOUR_56: 2, FOUR_70: 20}.get(task, 26)
     for i, col in enumerate(range(29, last_col-1, -1)):
         u, v = cfg['s29_u_m'] - i*step, cfg['control_v_m']
         center = aisle @ [u, v, a*u+b*v+c, 1.]
@@ -135,16 +149,18 @@ def load_four(site, task=FOUR, *, geometry_only=False):
             raw[2] += (row-2)*cfg['row_spacing_m'] if level else h*(1-a*a-b*b)
             xyz = (world @ raw)[:3]
             if not (np.all(xyz > site.uav['warehouse_min_m']) and np.all(xyz < site.uav['warehouse_max_m'])):
-                raise ValueError(f'R{col}-{row:02} 超出仓库范围')
-            target = dict(name=f'R{col}-{row:02}', xyz=coordinates(xyz), uav_map=coordinates(raw[:3]))
+                raise ValueError(f'R{col:02}-{row:02} 超出仓库范围')
+            target = dict(name=f'R{col:02}-{row:02}', xyz=coordinates(xyz), uav_map=coordinates(raw[:3]))
             target['nominal_agl_m' if level else 'agl'] = h
             targets.append(target)
-        stations.append(dict(name=f'S{col}', targets=targets))
+        stations.append(dict(name=f'S{col:02}', targets=targets))
     track = {k:reference[k] for k in ('map_id','floor_id','grid','calibration_sha256')}
     track.update(station_profile='pnc' if task in PNC_STATIONS else 'scan',
                  track_id=site.site_id+'_'+base['point_id'], labels=['点 1']+[s['name'] for s in stations],
                  points=points, breaks=list(range(len(points))), length_m=(len(stations)-1)*step,
                  approach_m=round(math.dist(points[0][:2], points[1][:2]), 9), stations=stations, yaw_deg=yaw)
+    if task == FOUR_56:
+        track['control_point_bounds'] = True
     if geometry_only:
         return cfg, track, None
     if task in DEDICATED_GRIDS:

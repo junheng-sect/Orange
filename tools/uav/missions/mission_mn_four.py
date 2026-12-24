@@ -38,6 +38,9 @@ def run(ctx, route, corridor, inputs, *, task=TASK, capture_photos=True):
             return False
         ctx.permit()
         last = plan.stations[-1]
+        if plan.track.get('control_point_bounds'):
+            # 末点悬停期间车姿可能变化。用本趟绑定及最新停稳回执复查下降通道。
+            corridor.check_station(len(plan.stations)-1, ctx.ugv.confirmed(), roof.offset, plan.odom())
         ctx.feedback('ROOF_ALIGN', f"{last['name']} 已停稳，恢复起飞相对航向并精准返顶")
         land_on_roof(ctx, roof, last['targets'][-1]['xyz'][2], height_frame='map',
                      precision=True, land_vel=LIMITS['landing']['default_velocity_mps'])

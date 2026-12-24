@@ -208,6 +208,25 @@ class BoardAdapter(unittest.TestCase):
             hw.recorder.assert_called_with(root,'uav_mn_four_70')
             hw.execute(seventy, root)
             self.assertEqual(proc.call_args.kwargs['env']['ORANGE_CAPTURE_PHOTOS'], '0')
+            hw.aux.clear()
+            hw.out.close()
+            h.base.site = load_site('mn_four_level')
+            tasks = catalog(site_id='mn_four_level',include_terminal=True)['tasks']
+            low = next(t for t in tasks if t['id']=='uav_mn_four_56')
+            prior.write_bytes(b'EGO_PRIOR_1 uav_map 0.05 -3 -2 -1 620 110 90\n'+bytes([1])*(620*110*90))
+            with patch.object(h,'PhotoTrip') as photo:
+                hw.prepare(low, root)
+                ctx.callback(hw.out.close)
+                photo.assert_not_called()
+            self.assertEqual(set(hw.aux), {'uav'})
+            for arg in ('ego_size_x:=60.0', 'ego_ceil_z:=3.0', 'column_inflation:=true'):
+                self.assertIn(arg, proc.call_args.args[0])
+            cfg = h.yaml.safe_load((root/'uav.yaml').read_text())
+            self.assertEqual(cfg['bounds_max'], [29.6,9.6,2.7])
+            self.assertEqual(cfg['bounds_min'], [-9.6,-9.6,-.5])
+            hw.recorder.assert_called_with(root,'uav_mn_four_56')
+            hw.execute(low, root)
+            self.assertEqual(proc.call_args.kwargs['env']['ORANGE_CAPTURE_PHOTOS'], '0')
 
     def test_base_checks_home_receipt_and_only_publishes_stop(self):
         import console_session
