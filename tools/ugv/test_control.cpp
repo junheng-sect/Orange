@@ -4,6 +4,60 @@ using namespace ugv;
 
 static bool zero(Twist u) { return u.v==0 && u.w==0; }
 
+static void scanConfirmation() {
+    // 转向、发车、前方路径及后方车体。控制周期重复读取不构成第二帧。
+    for (bool turn : {true,false}) {
+        Controller c;
+        RoofTrip trip;
+        assert(trip.begin(11,true,3));
+        c.start({},{{},turn ? Pose{0,0,1} : Pose{2,0}});
+        const Path hits=turn ? Path{{-.50,0}} : Path{{1.,0},{1.1,0}};
+        auto tick=[&] { return trip.step(c,{}, {},0,hits,0); };
+        auto moving=[&] {
+            Twist u=tick();
+            return turn ? u.w>0 && u.v==0 : u.v>0;
+        };
+        assert(zero(tick()) && !trip.scan(c,{},hits,0));
+        assert(trip.scan(c,{},hits,20) && moving());
+        for (int i=0; i<10; ++i) assert(moving());
+        assert(!trip.scan(c,{},hits,20) && !trip.scan(c,{},{},19));
+        assert(trip.gate.count==1 && trip.scan(c,{},hits,21) && moving());
+        assert(trip.gate.count==2 && trip.scan(c,{},{},22) && moving());
+        assert(!trip.gate.count && !trip.gate.first);
+        for (Stamp n=23; n<=25; ++n) {
+            assert(trip.scan(c,{},hits,n));
+            if (n<25) assert(moving());
+        }
+        assert(!trip.scan(c,{},{},26) && trip.gate.confirmed());
+        assert(zero(tick()) && trip.result=="OBSTACLE" && c.path.empty());
+        assert(trip.gate.first==23 && trip.gate.last==25);
+        assert(!trip.begin(11,true,3) && zero(tick()));
+        trip.cancel(c,"CANCELLED");
+        assert(trip.result=="OBSTACLE" && trip.begin(12,true,3));
+        c.start({},{{},{2,0}});
+        assert(!trip.gate.count && zero(tick()));
+        assert(trip.scan(c,{},hits,27) && tick().v>0);
+        assert(zero(trip.cancel(c,"CANCELLED")) && trip.result=="CANCELLED");
+        assert(!trip.scan(c,{},hits,28) && zero(tick()));
+        // 同一进程的下一条非巡检路线恢复原有首帧停车。
+        assert(trip.begin(13,true));
+        c.start({},{{},{2,0}});
+        assert(zero(tick()) && trip.result=="OBSTACLE");
+    }
+    for (int n=1; n<=10; ++n) {
+        for (int bits=0; bits<(1<<n); ++bits) {
+            ObstacleGate gate{3};
+            int expected=0;
+            for (int i=0; i<n; ++i) {
+                bool hit=bits&(1<<i);
+                if (expected<3) expected=hit ? expected+1 : 0;
+                gate.observe(i+1,hit);
+                assert(gate.count==expected && gate.confirmed()==(expected==3));
+            }
+        }
+    }
+}
+
 static void terminalPreview() {
     Controller c;
     // 沿 +Y 入站，停车朝向 +X。剩 3 cm、横偏 4 mm 时仍按 18 cm 前视纠偏。
@@ -47,6 +101,7 @@ static void drive(Pose ugv, Path raw) {
 }
 
 int main() {
+    scanConfirmation();
     for (bool first : {true,false}) {
         Controller car;
         RoofTrip roof;

@@ -52,6 +52,11 @@ class LimitsTest(unittest.TestCase):
                                         ('landing', 'max_velocity_mps', .001),
                                         ('ugv', 'stopped_s', -1),
                                         ('ugv', 'scan_min_points', 2.5),
+                                        ('ugv', 'mn_obstacle_frames', None),
+                                        ('ugv', 'mn_obstacle_frames', 0),
+                                        ('ugv', 'mn_obstacle_frames', True),
+                                        ('ugv', 'mn_obstacle_frames', 2.5),
+                                        ('ugv', 'mn_obstacle_frames', 2**31),
                                         ('ugv', 'station_xy_m', .05),
                                         ('localization', 'odom_timeout_s', None)):
                 data = snapshot()['values']

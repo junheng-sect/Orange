@@ -4,7 +4,7 @@ import threading
 import time
 from xmlrpc.client import ServerProxy
 
-from orange_gates import LIMITS
+from orange_gates import DIGEST, LIMITS
 
 STALE = LIMITS['bridge']['stale_s']
 FRESH = LIMITS['localization']['odom_timeout_s']
@@ -15,9 +15,22 @@ class RoofObstacle(RuntimeError):
     """只由本趟行车命令的专用回执触发。"""
 
 
-def roof_result(data, token=None):
+def roof_result(data, token=None, *, mn_obstacles=False):
     parts = (data or '').split()
-    if (len(parts) != 3 or parts[0] != 'v1' or not parts[1].isdigit()
+    if mn_obstacles:
+        # mn1 车段号 状态 确认帧数 门限指纹 当前连续命中数 首次命中戳 最新有效扫描戳
+        frames = UGV['mn_obstacle_frames']
+        if (len(parts) != 8 or parts[0] != 'mn1' or parts[3:5] != [str(frames), DIGEST]
+                or not all(s.isascii() and s.isdigit() and len(s) <= 20 for s in parts[5:])):
+            raise RuntimeError('右排激光策略或门限指纹不匹配，请核对车桥和车端版本')
+        count, first, last = map(int, parts[5:])
+        if (count > frames or (parts[2] == 'OBSTACLE') != (count == frames)
+                or bool(first) != bool(count) or first > last or (count > 1 and first == last)
+                or (parts[2] == 'ARRIVED' and not last)):
+            raise RuntimeError('右排激光计数与车端回执不一致')
+    elif len(parts) != 3 or parts[0] != 'v1':
+        raise RuntimeError('未收到支持遇障取消的车端回执')
+    if (not parts[1].isdigit()
             or parts[2] not in {'READY','REJECTED','MOVING','OBSTACLE','CANCELLED','ARRIVED'}):
         raise RuntimeError('未收到支持遇障取消的车端回执')
     if token is None:
@@ -25,6 +38,9 @@ def roof_result(data, token=None):
     if parts[1] != str(token):
         return None
     if parts[2] == 'OBSTACLE':
+        if mn_obstacles:
+            raise RoofObstacle(f'小车 {token} 激光连续命中 {count}/{frames} 帧，'
+                               f'首末时间 {first} 至 {last} ns，已取消剩余路线')
         raise RoofObstacle('小车遇障，已取消剩余路线')
     if parts[2] not in ('MOVING','ARRIVED'):
         raise RuntimeError('小车拒绝或取消了本趟随动')
@@ -90,7 +106,7 @@ class Arrival:
 class UGVRosClient:
     recorder_node = '/rc_bag_recorder'
 
-    def __init__(self, route, pnc):
+    def __init__(self, route, pnc, *, mn_obstacles=False):
         import rospy
         from geometry_msgs.msg import PoseStamped
         from nav_msgs.msg import Odometry, Path
@@ -105,6 +121,9 @@ class UGVRosClient:
         self.arrival = Arrival(pnc)
         self.roof = 'height_map_m' in route or 'stations' in route or route.get('roundtrip') is True
         self.roof_state = self.roof_token = self.sent_at = None
+        self.mn_obstacles = mn_obstacles
+        self.roof_path = 'mn_roof_path' if mn_obstacles else 'roof_path'
+        self.receipt = 'mn_roof_state' if mn_obstacles else 'roof_state'
         if self.roof:
             self.arrival.pnc = dict(pnc, rest_hold_s=UGV['stopped_s'])
         # 同步发布，异常退出时 /ugv/stop 写入连接后才能注销发布者。
@@ -114,8 +133,8 @@ class UGVRosClient:
                      for k, kind in [('status', UGVStatus), ('state', String), ('pose', PoseStamped),
                                      ('odom', Odometry), ('loc_score', Float32)]]
         if self.roof:
-            self.pub['roof_path'] = rospy.Publisher('/ugv/roof_path', Path, queue_size=None, tcp_nodelay=True)
-            self.subs.append(rospy.Subscriber('/ugv/roof_state', String, self.receive, 'roof_state', queue_size=1))
+            self.pub[self.roof_path] = rospy.Publisher('/ugv/'+self.roof_path, Path, queue_size=None, tcp_nodelay=True)
+            self.subs.append(rospy.Subscriber('/ugv/'+self.receipt, String, self.receive, 'roof_state', queue_size=1))
 
     def __enter__(self):
         import rospy
@@ -193,7 +212,7 @@ class UGVRosClient:
                     self.fresh('state', now) not in ('IDLE', 'ARRIVED')):
                 raise RuntimeError('小车未空闲或反馈不完整')
             if self.roof:
-                roof_result(self.fresh('roof_state', now))
+                roof_result(self.fresh('roof_state', now), mn_obstacles=self.mn_obstacles)
 
     def check_ride(self):
         with self.cv:
@@ -205,8 +224,9 @@ class UGVRosClient:
                 if self.fresh(key, now) is None:
                     at = self.at.get(key)
                     detail = '缺少反馈' if at is None else f'反馈过期，龄期 {now-at:.3f} s，门限 {FRESH:g} s'
-                    raise RuntimeError(f'/ugv/{key} {detail}，请核实停车并接管')
-            result = roof_result(self.fresh('roof_state', now), self.roof_token)
+                    topic = self.receipt if key == 'roof_state' else key
+                    raise RuntimeError(f'/ugv/{topic} {detail}，请核实停车并接管')
+            result = roof_result(self.fresh('roof_state', now), self.roof_token, mn_obstacles=self.mn_obstacles)
             if result is None and now-self.sent_at > FRESH:
                 raise RuntimeError('本趟行车回执缺失或已被替换')
             return result
@@ -245,7 +265,7 @@ class UGVRosClient:
                 # 仅凭本趟 token 对应的回执及重置后的停稳证据确认到站。
                 self.roof_token = stamp
                 self.sent_at = time.monotonic()
-                self.pub['roof_path'].publish(msg)
+                self.pub[self.roof_path].publish(msg)
             else:
                 self.state = None
                 if home is None:

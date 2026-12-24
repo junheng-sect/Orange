@@ -15,6 +15,25 @@ struct Params {
 struct Pose { double x=0, y=0, yaw=0; };
 struct Twist { double v=0, w=0; };
 using Path = std::vector<Pose>;
+using Stamp = unsigned long long;
+
+// 每条行车指令单独计数。只在收到有效扫描时调用，控制循环不能替代激光帧。
+struct ObstacleGate {
+    int limit=0, count=0;
+    Stamp first=0, last=0;
+
+    bool enabled() const { return limit>0; }
+    bool confirmed() const { return enabled() && count>=limit; }
+    bool observe(Stamp stamp, bool hit) {
+        if (!enabled() || confirmed() || stamp<=last) return false;
+        last=stamp;
+        if (!hit) {
+            count=0;
+            first=0;
+        } else if (++count==1) first=stamp;
+        return true;
+    }
+};
 inline double wrap(double a) { return std::atan2(std::sin(a), std::cos(a)); }
 inline double dist(Pose a, Pose b) { return std::hypot(b.x-a.x, b.y-a.y); }
 inline double bearing(Pose a, Pose b) { return std::atan2(b.y-a.y, b.x-a.x); }
@@ -132,7 +151,10 @@ struct Controller {
             blocked=scan_time-clear<cfg.obstacle_hold_s;
         }
         if (blocked) { previous=0; rest=-1; return {}; }
+        return track(ugv,measured,odom_time);
+    }
 
+    Twist track(Pose ugv, Twist measured, double odom_time) {
         Pose goal=path.back();
         double left=arc.back()-s, gap=dist(ugv,goal);
         double tol=cfg.goal_yaw_tol_deg*std::acos(-1.)/180.;
@@ -180,12 +202,14 @@ struct Controller {
 };
 // 专用短程命令只接受一次。普通导航保留原来的清障续走策略。
 struct RoofTrip {
-    unsigned long long id=0;
+    Stamp id=0;
+    ObstacleGate gate;
     std::string result="READY";
     bool active() const { return result=="MOVING"; }
-    bool begin(unsigned long long stamp, bool ready) {
+    bool begin(Stamp stamp, bool ready, int obstacle_frames=0) {
         if (!stamp || stamp<=id || active()) return false;
         id=stamp;
+        gate=ObstacleGate{obstacle_frames};
         result=ready ? "MOVING" : "REJECTED";
         return ready;
     }
@@ -198,6 +222,20 @@ struct RoofTrip {
         if (control.blocked) return cancel(control,"OBSTACLE");
         if (control.state=="ARRIVED") result="ARRIVED";
         return u;
+    }
+    bool scan(Controller& control, Pose ugv, const Path& hits, Stamp stamp) {
+        if (!active() || !gate.enabled() || stamp<=gate.last || gate.confirmed()) return false;
+        control.advance(ugv);
+        return gate.observe(stamp,control.obstacle(ugv,hits));
+    }
+    Twist step(Controller& control, Pose ugv, Twist measured, double odom_time,
+               const Path& hits, double scan_time) {
+        if (!active() || !gate.enabled())
+            return observe(control,control.step(ugv,measured,odom_time,hits,scan_time));
+        if (gate.confirmed()) return cancel(control,"OBSTACLE");
+        if (!gate.last) return {};  // 新车段须先收到一帧有效激光，不复用上一段
+        control.advance(ugv);
+        return observe(control,control.track(ugv,measured,odom_time));
     }
 };
 } // namespace ugv

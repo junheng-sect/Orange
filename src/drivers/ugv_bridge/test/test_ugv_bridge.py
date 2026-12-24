@@ -17,7 +17,8 @@ sys.path.extend(str(ROOT/k) for k in ['src/drivers/ugv_bridge/src', 'src/navigat
                                       'tools/uav', 'tools/uav/missions'])
 from ugv_bridge.protocol import Protocol, TOPICS, COMMANDS, endpoint, numeric_id
 from ugv_bridge.management import Manager, SETUP, node_script
-from ugv_bridge.ros_client import Arrival, UGVRosClient, check_status, STALE
+from ugv_bridge.ros_client import Arrival, UGVRosClient, check_status, STALE, RoofObstacle, roof_result
+from orange_gates import DIGEST, LIMITS
 from test7_recording import recording_open
 
 
@@ -47,7 +48,7 @@ class Link(unittest.TestCase):
         # 车桥常驻，M65 的 /ugv 发布者要等底座启动才出现。
         types = {'/ugv/pose': 'geometry_msgs/PoseStamped', '/ugv/odom': 'nav_msgs/Odometry',
                  '/ugv/state': 'std_msgs/String', '/ugv/loc_score': 'std_msgs/Float32',
-                 '/ugv/roof_state': 'std_msgs/String'}
+                 '/ugv/roof_state': 'std_msgs/String', '/ugv/mn_roof_state': 'std_msgs/String'}
         for ws in (self.ws, Mock()):
             self.p.connect(ws)
             packets = [json.loads(call.args[0]) for call in ws.send.call_args_list]
@@ -186,6 +187,9 @@ class Link(unittest.TestCase):
         self.assertFalse(p.snapshot()[0]['ws_connected'])
 
     def test_management(self):
+        script = node_script('start')
+        self.assertIn(f"_mn_obstacle_frames:={LIMITS['ugv']['mn_obstacle_frames']}", script)
+        self.assertIn('_mn_thresholds_sha256:='+DIGEST, script)
         link = Mock()
         link.snapshot.return_value = ({'ugv_alive':False}, 0)
         link.call.return_value = dict(status=0, data='UGV_OK')
@@ -317,6 +321,25 @@ class MultiAddress(unittest.TestCase):
 
 
 class Feedback(unittest.TestCase):
+    def test_mn_receipts_are_exclusive_and_require_counter_evidence(self):
+        def parse(state, fields, token=9):
+            return roof_result(f'mn1 9 {state} 3 {DIGEST} {fields}', token, mn_obstacles=True)
+        self.assertEqual(parse('MOVING','1 12 12'),'MOVING')
+        self.assertEqual(parse('MOVING','2 12 14'),'MOVING')
+        self.assertEqual(parse('ARRIVED','0 0 15'),'ARRIVED')
+        self.assertIsNone(parse('OBSTACLE','3 12 16',10))
+        with self.assertRaisesRegex(RoofObstacle,'3/3.*12 至 16 ns'):
+            parse('OBSTACLE','3 12 16')
+        for state, fields in [('OBSTACLE','2 12 14'),('MOVING','3 12 16'),('ARRIVED','0 0 0'),
+                              ('MOVING','2 12 12'),('ARRIVED','0 1 2'),('MOVING','1 0 3'),
+                              ('MOVING','1 12 11'),('MOVING','1 -1 14')]:
+            with self.subTest(state=state, fields=fields), self.assertRaises(RuntimeError):
+                parse(state,fields)
+        with self.assertRaises(RuntimeError):
+            roof_result(f'mn1 9 ARRIVED 3 {DIGEST} 0 0 100', 9)
+        with self.assertRaises(RuntimeError):
+            roof_result('v1 9 ARRIVED', 9, mn_obstacles=True)
+
     def setUp(self):
         self.pnc = yaml.safe_load((ROOT/'tools/ugv/pnc.yaml').read_text())
         self.a = Arrival(self.pnc)

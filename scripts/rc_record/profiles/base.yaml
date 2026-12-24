@@ -96,6 +96,8 @@ topics:
   /ugv/path: {type: nav_msgs/Path, record: false}
   /ugv/roof_path: {type: nav_msgs/Path, record: false}
   /ugv/roof_state: {type: std_msgs/String, record: false, required_for: [task:uav_mn_roundtrip]}
+  /ugv/mn_roof_path: {type: nav_msgs/Path, record: false}
+  /ugv/mn_roof_state: {type: std_msgs/String, record: false, required_for: [task:uav_mn_four, task:uav_mn_four_20, task:uav_mn_four_28]}
   /ugv/stop: {type: std_msgs/Empty, record: false}
   /ugv/state: {type: std_msgs/String, record: false}
   /ugv/loc_score: {type: std_msgs/Float32, record: false}

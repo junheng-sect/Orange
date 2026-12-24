@@ -1,4 +1,5 @@
 #include "control.hpp"
+#include <clocale>
 #include <csignal>
 #include <ros/ros.h>
 #include <geometry_msgs/PoseStamped.h>
@@ -43,6 +44,12 @@ class Node {
     ros::Subscriber path_sub=nh.subscribe("/ugv/path",1,&Node::path,this);
     ros::Subscriber roof_sub=nh.subscribe("/ugv/roof_path",1,&Node::roofPath,this);
     ros::Publisher roof_pub=nh.advertise<std_msgs::String>("/ugv/roof_state",1);
+    ros::Subscriber mn_sub=nh.subscribe("/ugv/mn_roof_path",1,&Node::mnPath,this);
+    ros::Publisher mn_pub=nh.advertise<std_msgs::String>("/ugv/mn_roof_state",1);
+    int mn_frames=0;
+    std::string mn_digest;
+    Stamp scan_seen=0;
+    bool have_mn_scan=false;
     RoofTrip roof;
     ros::Subscriber stop_sub=nh.subscribe("/ugv/stop",1,&Node::stop,this);
     Controller control;
@@ -53,12 +60,23 @@ class Node {
     float loc_score=-1;
     double scan_time=-1, odom_time=-1, zero_until=0;
 
+    void publishMN() {
+        if (!mn_frames || !have_mn_scan) return;
+        const auto& gate=roof.gate;
+        // 旧通道的回执不能作为右排发车、到站或启用 AUTO 的证据。
+        std_msgs::String msg;
+        msg.data="mn1 "+(gate.enabled() ? std::to_string(roof.id)+" "+roof.result : "0 READY")
+            +" "+std::to_string(mn_frames)+" "+mn_digest+" "+std::to_string(gate.count)
+            +" "+std::to_string(gate.first)+" "+std::to_string(gate.last);
+        mn_pub.publish(msg);
+    }
     void publishState() {
         std_msgs::String msg;
         msg.data=control.state;
         state_pub.publish(msg);
-        msg.data="v1 "+std::to_string(roof.id)+" "+roof.result;
+        msg.data=roof.gate.enabled() ? "v1 0 READY" : "v1 "+std::to_string(roof.id)+" "+roof.result;
         roof_pub.publish(msg);
+        publishMN();
     }
     void command(Twist u) {
         geometry_msgs::Twist msg;
@@ -77,15 +95,19 @@ class Node {
         odom_time=std::isfinite(measured.v+measured.w) ? ros::SteadyTime::now().toSec() : -1;
     }
     void scan(const Scan& msg) {
+        const Stamp stamp=msg.header.stamp.toNSec();
+        const bool fresh=stamp>scan_seen;
+        if (fresh) scan_seen=stamp;
         // M65 的 scan 与 base_footprint 仅差 z=0.2 m，平面投影直接使用车姿。
         if (!have_pose || !(msg.range_max>msg.range_min) || !std::isfinite(msg.angle_min)
             || !std::isfinite(msg.angle_increment) || msg.angle_increment==0) return;
         Path points;
-        bool valid=false;
+        bool valid=false, usable=false;
         for (size_t i=0; i<msg.ranges.size(); ++i) {
             double r=msg.ranges[i];
             if (!(r>=msg.range_min)) continue;
             valid=true;  // +inf 表示该方向没有回波
+            if (r<=msg.range_max || std::isinf(r)) usable=true;
             if (r>6. || r>msg.range_max) continue;
             double a=ugv.yaw+msg.angle_min+i*msg.angle_increment;
             points.push_back({ugv.x+r*std::cos(a),ugv.y+r*std::sin(a)});
@@ -94,6 +116,15 @@ class Node {
             hits.swap(points);
             scan_time=ros::SteadyTime::now().toSec();
         }
+        if (!fresh || !usable || !(msg.range_min>=0) || !std::isfinite(msg.range_max)) return;
+        have_mn_scan=true;
+        if (!roof.scan(control,ugv,hits,stamp)) return;
+        if (roof.gate.confirmed()) {
+            halt("OBSTACLE");
+            ROS_ERROR_STREAM("右排行车 " << roof.id << " 激光连续命中 " << roof.gate.count
+                << "/" << mn_frames << " 帧，首末时间 " << roof.gate.first << " 至 "
+                << roof.gate.last << " ns，已下发零速并取消路线");
+        } else publishMN();
     }
     void score(const std_msgs::Float64MultiArray& msg) {
         if (msg.data.size()<2 || !std::isfinite(msg.data[1])) return;
@@ -116,25 +147,42 @@ class Node {
         for (const auto& p : msg.poses) points.push_back(planar(p));
         accept(std::move(points));
     }
-    void roofPath(const nav_msgs::Path& msg) {
+    void roofPath(const nav_msgs::Path& msg) { beginRoof(msg,0); }
+    void mnPath(const nav_msgs::Path& msg) {
+        if (mn_frames) beginRoof(msg,mn_frames);
+    }
+    void beginRoof(const nav_msgs::Path& msg, int frames) {
         if (msg.poses.size()!=2 || msg.header.frame_id!="map") return;
         const Pose start=planar(msg.poses.front()), end=planar(msg.poses.back());
         const bool ready=control.state!="MOVING" && have_pose && scan_time>=0 && odom_time>=0
+            && (!frames || (have_mn_scan && scan_sub.getNumPublishers()))
             && finite(start) && finite(end) && dist(ugv,start)<=control.cfg.goal_xy_tol
             && std::abs(wrap(ugv.yaw-start.yaw))<=control.cfg.goal_yaw_tol_deg*std::acos(-1.)/180
             && std::abs(measured.v)<=control.cfg.rest_speed && std::abs(measured.w)<=control.cfg.rest_yaw_rate;
-        if (roof.begin(msg.header.stamp.toNSec(),ready)) acceptPath({start,end});
-        else publishState();
+        if (roof.begin(msg.header.stamp.toNSec(),ready,frames)) {
+            if (!frames) return acceptPath({start,end});
+            // 同一轮 spinOnce 中紧随发车指令到达的扫描也要检查。
+            control.start(ugv,{start,end});
+        }
+        publishState();
     }
-    void stop(const std_msgs::Empty&) {
+    void stop(const std_msgs::Empty&) { halt("CANCELLED"); }
+    void halt(const std::string& reason) {
         pending.clear();
-        command(roof.cancel(control,"CANCELLED"));
+        command(roof.cancel(control,reason));
         zero_until=ros::SteadyTime::now().toSec()+control.cfg.zero_hold_s;
         publishState();
     }
 public:
     Node() {
         ros::NodeHandle priv("~");
+        int frames;
+        if (priv.getParam("mn_obstacle_frames",frames) && frames>0
+            && priv.getParam("mn_thresholds_sha256",mn_digest) && mn_digest.size()==64
+            && mn_digest.find_first_not_of("0123456789abcdef")==std::string::npos) {
+            mn_frames=frames;
+            ROS_INFO_STREAM("右排载机激光连续 " << mn_frames << " 帧命中停车取消，门限 " << mn_digest);
+        } else ROS_WARN("缺少右排激光策略，禁止右排载机发车");
         auto& c=control.cfg;
         priv.getParam("max_v",c.max_v);
         priv.getParam("max_w",c.max_w);
@@ -159,7 +207,9 @@ public:
             ros::spinOnce();
             auto before=control.state;
             Twist u;
-            if (roof.active() && (!have_pose || scan_time<0 || odom_time<0 || !roof_sub.getNumPublishers())) {
+            const bool connected=roof.gate.enabled()
+                ? mn_sub.getNumPublishers() && scan_sub.getNumPublishers() : roof_sub.getNumPublishers()>0;
+            if (roof.active() && (!have_pose || scan_time<0 || odom_time<0 || !connected)) {
                 pending.clear();
                 u=roof.cancel(control,"CANCELLED");
             } else if (before=="MOVING" && have_pose && scan_time>=0 && odom_time>=0) {
@@ -167,7 +217,7 @@ public:
                     control.start(ugv,std::move(pending));
                     pending.clear();
                 }
-                u=roof.observe(control,control.step(ugv,measured,odom_time,hits,scan_time));
+                u=roof.step(control,ugv,measured,odom_time,hits,scan_time);
             }
             double now=ros::SteadyTime::now().toSec();
             if (before!=control.state) zero_until=now+control.cfg.zero_hold_s;
@@ -191,6 +241,7 @@ public:
 } // namespace
 
 int main(int argc, char** argv) {
+    std::setlocale(LC_CTYPE,"C.UTF-8");  // 保留中文车端日志，不改数值格式。
     ros::init(argc,argv,"ugv",ros::init_options::NoSigintHandler);
     std::signal(SIGINT,quit);
     std::signal(SIGTERM,quit);

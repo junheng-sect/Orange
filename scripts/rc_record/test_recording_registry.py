@@ -50,6 +50,12 @@ sections:
         self.assertNotIn('/tether_winch_control/endpoints',required('uav_test7'))
         self.assertFalse(any(k.startswith(('/ugv/','/map/')) for k in required('uav_manual_fixed')))
         self.assertFalse(any(k.startswith('/ugv/') for k in required('uav_only')))
+        for suffix in ('','_20','_28'):
+            self.assertIn('/ugv/mn_roof_state',required('uav_mn_four'+suffix))
+        for prefix in ('uav_mn_follow','uav_mn_roundtrip','uav_test7'):
+            self.assertNotIn('/ugv/mn_roof_state',required(prefix))
+        self.assertLessEqual({'/map/site_config','/map/frame_status','/ugv/pose_map',
+                              '/ugv/twist_map','/winch/endpoints'}, required('uav_mn_four_20'))
 
     def test_simple_manual_topics_cover_recording_and_archive(self):
         path = Path(__file__).resolve().parents[2] / 'tools/uav/rc_record_simple.yaml'
@@ -63,7 +69,8 @@ sections:
         self.assertFalse(topics & registry.CLOUDS)
         signals = {cfg['rc_topic']: 'mavros_msgs/RCIn', '/winch/state': 'std_msgs/String',
                    '/winch/duty': 'std_msgs/Int32', '/winch/distance': 'std_msgs/Float32'}
-        signals.update({'/uav/follow': 'uav_msgs/FollowCommand',
+        signals.update({'/ugv/mn_roof_path': 'nav_msgs/Path', '/ugv/mn_roof_state': 'std_msgs/String',
+                        '/uav/follow': 'uav_msgs/FollowCommand',
                         '/uav/follow_status': 'uav_msgs/FollowStatus',
                         '/uav/follow_pose': 'geometry_msgs/PoseStamped',
                         '/uav/align_goal': 'geometry_msgs/PoseStamped',

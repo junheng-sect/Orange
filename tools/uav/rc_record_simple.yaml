@@ -63,6 +63,8 @@ rc_bag_recorder:
     - /ugv/path
     - /ugv/roof_path
     - /ugv/roof_state
+    - /ugv/mn_roof_path
+    - /ugv/mn_roof_state
     - /ugv/stop
     - /ugv/state
     - /ugv/loc_score

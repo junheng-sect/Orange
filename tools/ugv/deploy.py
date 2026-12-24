@@ -20,6 +20,7 @@ def main():
     parser.add_argument("--endpoint", default=os.getenv("UGV_HOST") or os.getenv("UGV_ROSBRIDGE_URL") or "spirit.local")
     args = parser.parse_args()
     sys.path.insert(0, str(HERE.parents[1]/"src/drivers/ugv_bridge/src"))
+    sys.path.insert(0, str(HERE.parents[1]/"src/navigation/orange_gates/src"))
     from ugv_bridge.management import SETUP, node_script
     client = RobotSshClient(args.endpoint, timeout=120)
 

@@ -26,19 +26,22 @@ def node_script(operation, owner=None):
     if owner is not None and not re.fullmatch('[a-f0-9]{32}', owner):
         raise ValueError('底座会话标识无效')
     if operation == 'start':
+        from orange_gates import DIGEST, LIMITS
         mark = f'echo "{owner} $pid $ticks" > owner' if owner else ': > owner'
+        policy = (f"_mn_obstacle_frames:={LIMITS['ugv']['mn_obstacle_frames']} "
+                  f"_mn_thresholds_sha256:={DIGEST}")
         return """exec 9>node.lock
 flock -n 9
 if running; then exit 1; fi
 source /opt/ros/melodic/setup.bash
 rosparam load pnc.yaml /ugv
-setsid "$bin" __name:=ugv 9>&- </dev/null >node.log 2>&1 &
+setsid "$bin" __name:=ugv {policy} 9>&- </dev/null >node.log 2>&1 &
 pid=$!
 echo "$pid" > pid
 sleep 1
 running && read_start_time || { tail -15 node.log; exit 1; }
 {mark}
-cat pid""".replace('{mark}', mark)
+cat pid""".replace('{mark}', mark).replace('{policy}', policy)
     if operation == 'stop':
         guard = f'read_start_time && test "$(cat owner)" = "{owner} $pid $ticks" || exit 1' if owner else ':'
         return """if running; then

@@ -38,6 +38,7 @@ roof_landing:
   alignment_duration_s: 1.0    # 连续停稳
 ugv:
   stopped_s: 2.0               # 停稳
+  mn_obstacle_frames: 3        # MN 右排载机全程，连续有效激光命中达到此帧数即停车取消，未达到继续
   yaw_deg: 45.0                # 直线路径
   corridor_pad_m: 0.15         # 纵向容差
   corridor_y_m: 0.25           # 横向误差
