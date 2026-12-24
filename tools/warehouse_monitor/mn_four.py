@@ -65,7 +65,7 @@ def selection(points, site_id=SITE):
     return data, task
 
 
-def preview(points, site_id, folder=None):
+def preview(points, site_id, folder=None, *, level_ev=False):
     data, task = selection(points, site_id)
     site = data['site']
     ground = points == ROUNDTRIP
@@ -87,7 +87,11 @@ def preview(points, site_id, folder=None):
             sys.path.append(str(ROOT/'src'/module/'src'))
         from uav_relocalization import cache, settings
         selected = flight_site(load_site(site_id), track)
-        if ground:
+        if ground and level_ev:
+            # 地面往返不启动 EGO，但 map_manager 仍需核对场地默认先验。
+            prior = selected.verify_map(folder)
+            print('调平场地默认先验指纹通过', prior.name)
+        elif ground:
             from tools.warehouse_common import fingerprint
             if folder.name != site['mapId'] or fingerprint(folder/'map_world.pcd') != site['mapSha256']:
                 raise ValueError('往返机图目录或点云指纹不符')
@@ -394,7 +398,7 @@ def main():
         if args.level_ev:
             display.show('调平外部定位实验 · 重定位锁定后首帧起送 PX4 · 仅限全程上锁地面往返')
         if args.preview:
-            preview(args.points, args.site, args.map_dir)
+            preview(args.points, args.site, args.map_dir, level_ev=args.level_ev)
             return 0
         if not sys.stdin.isatty():
             parser.error('请用 ssh -t 打开交互终端')

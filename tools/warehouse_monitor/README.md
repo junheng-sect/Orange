@@ -51,7 +51,7 @@ python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --roundtrip -
 
 ### 调平位姿接入 PX4 的上锁载机实验
 
-仅终端显式使用 `--site mn_four_level --roundtrip --level-ev`。不带最后一个参数时继续使用原来的重力对齐输出。先用下面两条命令验证配置和终端流程。
+仅终端显式使用 `--site mn_four_level --roundtrip --level-ev`。不带最后一个参数时继续使用原来的重力对齐输出。场地管理仍会核对默认 prior_grid.bin。先用下面两条命令验证点云、默认先验、重定位缓存和终端流程。
 
 ```bash
 python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --roundtrip --level-ev --preview --map-dir "$MAP_ROOT/1224_MN_single_aisle_leveled"

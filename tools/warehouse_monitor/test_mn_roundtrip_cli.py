@@ -116,6 +116,13 @@ class LevelTerminal(GroundTerminal):
     """以同一组准备、派发、取消和断线重接用例验证实验会话。"""
     level_ev = True
 
+    def test_level_preview_checks_manager_prior(self):
+        from pathlib import Path
+        from map_manager.site import Site
+        with patch.object(Site,'verify_map',side_effect=ValueError('缺少任务先验')), redirect_stdout(self.out):
+            with self.assertRaisesRegex(ValueError,'缺少任务先验'):
+                cli.preview(cli.ROUNDTRIP, self.site, Path('synthetic'), level_ev=True)
+
     def test_isolation(self):
         for options in (['--roundtrip'], ['--site','mn_four_level','--points','8']):
             with patch('sys.argv',['mn_four.py','--level-ev','--preview',*options]), redirect_stderr(self.out):
