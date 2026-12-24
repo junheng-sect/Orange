@@ -22,7 +22,7 @@ class Simulation:
         return dict(mapId=site['ugvMapId'], floorId=site['floorId'], generation=1)
 
     def start(self, body, *, on_session):
-        validate(catalog(site_id='mn_four'), 'up', body)
+        validate(catalog(site_id=cs.os.environ['ORANGE_SITE']), 'up', body)
         if body['session'] != self.session or self.app or body['switchMap']:
             raise ValueError('模拟会话或地图不符')
         self.session = uuid.uuid4().hex
@@ -74,9 +74,9 @@ class Simulation:
 
 
 @contextmanager
-def simulation():
+def simulation(site_id='mn_four'):
     with TemporaryDirectory(prefix='mn-four-sim-') as tmp:
         folder = Path(tmp)
-        with patch.dict(cs.os.environ, ORANGE_SITE='mn_four'), \
+        with patch.dict(cs.os.environ, ORANGE_SITE=site_id), \
                 patch.multiple(cs, STATE=folder, TRIPS=folder/'nav_test'):
             yield Simulation(folder)

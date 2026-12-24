@@ -19,6 +19,10 @@
     "20261219_175804_warehouse": {
       "key": "20261219_175804_warehouse-1797732354710137768-20975216",
       "sha256": "49fe54968fd39a7c0512322cbc0b8e55dd285741fe32a32af9f2599ac015c8ca"
+    },
+    "1224_MN_single_aisle_leveled": {
+      "key": "1224_MN_single_aisle_leveled-1798120267360000000-20975216",
+      "sha256": "37800def1746a4292a211d357fdf112a69cb7aa93a6f7acd1e50f2d161deacec"
     }
   }
 }

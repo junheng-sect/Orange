@@ -1,0 +1,19 @@
+# 调平图专用，沿用原有车图、任务策略和规划范围。
+additional_rows_agl_m:
+- 2.85
+- 3.61
+- 4.37
+- 5.13
+- 5.89
+planning:
+  prior_grid: prior_grid_28.bin
+  prior_sha256: 8513a48c726edfb1135c33f7e8ea559a99018eae29ca9c132abbe6250da99328
+  prior_bounds_m:
+  - -3.85
+  - -3.95
+  - -1.25
+  - 30.05
+  - 5.65
+  - 6.5
+  ego_ceil_z_m: 6.0
+  local_max_z_m: 5.7

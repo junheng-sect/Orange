@@ -1,0 +1,8 @@
+# 调平图专用，沿用原有车图、任务策略和规划范围。
+grid_digest: 071c36df3ac1b557add72c028167177467d1b6f89be4123fd16a66b4be48d18d
+planning:
+  prior_grid: prior_grid_20.bin
+  prior_sha256: 3f30f9010077d601232f5b613f057ac2b9c046a08eaad1a2675ce0ecfe73b3df
+  ego_size_x_m: 40.0
+  local_max_x_m: 19.6
+  press_policy: fast_depth

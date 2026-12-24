@@ -238,6 +238,7 @@ def main():
     from uav_mapping.prior_grid import build, sha256, verify
 
     parser = argparse.ArgumentParser(description='离线复核右排路段及飞行空间，不连接设备')
+    parser.add_argument('--site', choices=('mn_four', 'mn_four_level'), default='mn_four')
     parser.add_argument('--map-dir', type=Path, help='包含 map_world.pcd 的地图目录')
     parser.add_argument('--prior', type=Path, help='该图对应的 prior_grid.bin')
     parser.add_argument('--points', type=int, choices=sorted(POINT_TASKS), default=8, help='选择右排点数')
@@ -246,7 +247,7 @@ def main():
         build_from.add_argument(f'--build-{n}-from', type=Path, metavar='BAG',
                                 help=f'从原始包生成 {n} 点独立先验，保留默认先验')
     args = parser.parse_args()
-    site = load_site('mn_four')
+    site = load_site(args.site)
     _, track, _ = load_four(site, POINT_TASKS[args.points])
     site = flight_site(site, track)
     folder = args.map_dir or site.mapping
@@ -265,7 +266,9 @@ def main():
     check_ground_route(track, track['points'][0], corridor.pnc)
     print(f"车图已核验，参考点 1 至 S29 约 {track['approach_m']:.2f} m，换列共 {track['length_m']:.2f} m")
     for station in track['stations']:
-        print(station['name'], ' → '.join(f"{t['name']} 离地 {t['agl']:.2f} m" for t in station['targets']))
+        print(station['name'], ' → '.join(
+            f"{t['name']} 机图 Z {t['uav_map'][2]:.3f} m" if 'nominal_agl_m' in t
+            else f"{t['name']} 离地 {t['agl']:.2f} m" for t in station['targets']))
     corridor.check_all()
     print('名义升降、换列及系留通道通过。车顶起降段和局部边界须按实测车姿、偏置、里程计变换及现场净空复核。')
 

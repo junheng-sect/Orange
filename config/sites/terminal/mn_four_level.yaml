@@ -1,0 +1,58 @@
+# 命令行候选场地。机图原点不变，点 1 局部地面中值定联合图零高，S29-02 和走廊轴定平面外参。
+site_id: mn_four_level
+title: 1224MN 单走廊调平
+mode: ugv_and_uav
+uav:
+  map_id: 1224_MN_single_aisle_leveled
+  map_sha256: 37800def1746a4292a211d357fdf112a69cb7aa93a6f7acd1e50f2d161deacec
+  prior_grid: prior_grid.bin
+  prior_sha256: 8721dc53b36a517d1618d5065ccc13cd6dad2e0a3bcfc779931a9a0e430bb817
+  warehouse_min_m:
+  - -12.0
+  - -30.0
+  - 0.0
+  warehouse_max_m:
+  - 35.0
+  - 7.0
+  - 7.0
+  local_min_m:
+  - -9.6
+  - -9.6
+  - -0.5
+  local_max_m:
+  - 9.6
+  - 9.6
+  - 4.7
+  reloc_config: src/localization/uav_relocalization/config/outdoor.yaml
+  reloc_center_xy_m:
+  - 0.045428142544002195
+  - 0.006319795835649114
+  reloc_center_z_m: 0.5405639130071462
+  reloc_pipeline_workers: 4
+  map_from_uav_map:
+    x: 2.4469446342083945
+    y: 4.49445827346967
+    z: 0.1544349193572998
+    yaw_deg: -92.9858800837709
+ugv:
+  map_id: '1797652541960'
+  floor_id: '1797649731878'
+  ugv_base_height: 0.2
+  roof_only: true
+  map_from_ugv_map:
+    x: 2.357254804870064
+    y: 4.459545491630229
+    z: 0.0
+    yaw_deg: -87.86988830566406
+routes:
+  roof_follow: config/routes/mn_follow/level/four_point1.yaml
+  four_stations: config/routes/mn_follow/level/four_stations.yaml
+  four_28: config/routes/mn_follow/level/four_28.yaml
+  four_20: config/routes/mn_follow/level/four_20.yaml
+  four_40: config/routes/mn_follow/level/four_40.yaml
+  four_70: config/routes/mn_follow/level/four_70.yaml
+  ugv_grid_20: config/routes/mn_follow/four_20_grid.json
+  ugv_grid: config/routes/mn_follow/point1_grid.json
+  roundtrip: config/routes/mn_follow/roundtrip.yaml
+  ugv_grid_roundtrip: config/routes/mn_follow/roundtrip_grid.json
+uav_overrides: {}

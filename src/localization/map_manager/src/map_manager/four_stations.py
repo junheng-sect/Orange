@@ -65,7 +65,16 @@ def load_four(site, task=FOUR, *, geometry_only=False):
         reference['grid'] = None
     cfg = read(site.paths['four_stations'])
     heights = cfg['rows_agl_m']
-    floor = cfg['floor_uv_plane']
+    level = 'row02_uav_map_z_m' in cfg or 'row_spacing_m' in cfg
+    if base.get('row_height_frame', 'agl') != ('uav_map' if level else 'agl'):
+        raise ValueError('点 1 绑定的航点高度坐标系与右排配置不一致')
+    if level:
+        if ('floor_uv_plane' in cfg or not finite(cfg.get('row02_uav_map_z_m'))
+                or not finite(cfg.get('row_spacing_m')) or cfg['row_spacing_m'] <= 0):
+            raise ValueError('等高任务须指定机图第 02 行高度与正行距，不能同时指定地面斜率')
+        floor = [0., 0., cfg['row02_uav_map_z_m']]
+    else:
+        floor = cfg['floor_uv_plane']
     step = cfg['spacing_m']
     if (not isinstance(heights, list) or len(heights) != 2 or
             not isinstance(floor, list) or len(floor) != 3 or
@@ -122,11 +131,14 @@ def load_four(site, task=FOUR, *, geometry_only=False):
         targets = []
         for row, h in (rows if i % 2 == 0 else reversed(rows)):
             raw = center.copy()
-            raw[2] += h*(1-a*a-b*b)
+            # 等高路线的 h 仅作历史名义行高标注，不参与地图目标计算。
+            raw[2] += (row-2)*cfg['row_spacing_m'] if level else h*(1-a*a-b*b)
             xyz = (world @ raw)[:3]
             if not (np.all(xyz > site.uav['warehouse_min_m']) and np.all(xyz < site.uav['warehouse_max_m'])):
                 raise ValueError(f'R{col}-{row:02} 超出仓库范围')
-            targets.append(dict(name=f'R{col}-{row:02}', agl=h, xyz=coordinates(xyz), uav_map=coordinates(raw[:3])))
+            target = dict(name=f'R{col}-{row:02}', xyz=coordinates(xyz), uav_map=coordinates(raw[:3]))
+            target['nominal_agl_m' if level else 'agl'] = h
+            targets.append(target)
         stations.append(dict(name=f'S{col}', targets=targets))
     track = {k:reference[k] for k in ('map_id','floor_id','grid','calibration_sha256')}
     track.update(station_profile='pnc' if task in PNC_STATIONS else 'scan',

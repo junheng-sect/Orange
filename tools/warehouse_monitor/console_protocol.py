@@ -8,6 +8,7 @@ import sys
 
 import yaml
 from tether_tracks import load_site
+from map_manager.site import site_file
 from map_manager.four_stations import (FOUR, FOUR_20, FOUR_28, FOUR_40, FOUR_70, FOUR_TASKS,
                                        DEDICATED_GRIDS, OPTIONAL_ROUTES, load_four)
 from map_manager.validator import digest, read
@@ -92,7 +93,7 @@ def _catalog(root, cache, site, *, include_terminal=False):
     info = None
     if site:
         version = map_version(root, site)
-        title = read(root / "config/sites" / (site.site_id + ".yaml")).get("title") or site.site_id
+        title = read(site_file(root, site.site_id)).get("title") or site.site_id
         info = dict(siteId=site.site_id, title=str(title), siteSignature=site.signature,
                     mapId=name, mapKey=version["key"], mapSha256=version["sha256"],
                     ugvMapId=site.ugv["map_id"] if site.ugv else None,
@@ -151,9 +152,12 @@ def _catalog(root, cache, site, *, include_terminal=False):
                 task['blocked'] = title + '仅供预览，禁止启动。' + site_error(exc)
             targets = [p for s in track['stations'] for p in s['targets']]
             info['fourStations'] = True
+            level = 'row02_uav_map_z_m' in route
+            rows = ([p['uav_map'][2] for p in track['stations'][0]['targets']]
+                    if level else route['rows_agl_m'])
             task.update(ugvTrack=track, routeRevision=revision, stationPolicy=station_policy(track),
-                        fixed=True, heightFrame='agl',
-                        height=route['rows_agl_m'][0], rows=route['rows_agl_m'],
+                        fixed=True, heightFrame='uav_map' if level else 'agl',
+                        height=rows[0], rows=rows,
                         hover=route['initial_hover_s'], dwell=route['point_hover_s'],
                         points=[p['uav_map'] for p in targets],
                         stops=[dict(index=i, name=p['name'], seconds=route['point_hover_s'])

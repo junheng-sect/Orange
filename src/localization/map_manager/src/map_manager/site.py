@@ -62,11 +62,21 @@ class Site:
         return prior
 
 
-def load_site(site_id=None, root=ROOT, *, validate_routes=True):
-    name = site_id if site_id is not None else os.environ.get('ORANGE_SITE','indoor_fly')
+def site_file(root, name):
+    """终端专用场地放在单独子目录，只有显式选择才加载。"""
     if not re.fullmatch('[A-Za-z0-9_-]+', name):
         raise ValueError('场地 ID 无效')
-    src = read(bounded(root / 'config/sites', name+'.yaml'))
+    base = root / 'config/sites'
+    public = bounded(base, name+'.yaml')
+    terminal = bounded(base, 'terminal/'+name+'.yaml')
+    if public.exists() and terminal.exists():
+        raise ValueError('场地 ID 重复')
+    return terminal if terminal.is_file() else public
+
+
+def load_site(site_id=None, root=ROOT, *, validate_routes=True):
+    name = site_id if site_id is not None else os.environ.get('ORANGE_SITE','indoor_fly')
+    src = read(site_file(root, name))
     uav, ugv = src['uav'], src['ugv']
     if (src['site_id'] != name or src.get('uav_overrides', {}) != {}
             or src['mode'] != ('uav_only' if ugv is None else 'ugv_and_uav')

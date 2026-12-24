@@ -2,6 +2,7 @@
 import argparse
 import fcntl
 import json
+from pathlib import Path
 import signal
 import subprocess
 import sys
@@ -17,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.flight_profile import LIMITS
 
 SITE = 'mn_four'
+SITES = (SITE, 'mn_four_level')
 
 
 def probe_map():
@@ -41,8 +43,8 @@ def observed_map():
     return json.loads(result.stdout)
 
 
-def selection(points):
-    data = catalog(site_id=SITE, include_terminal=True)
+def selection(points, site_id=SITE):
+    data = catalog(site_id=site_id, include_terminal=True)
     task = next((t for t in data['tasks'] if t['id'] == POINT_TASKS[points]), None)
     if (not task or task['attachProfile'] != 'ugv' or not task['automatic']
             or len(task['points']) != points or not data['site'].get('fourStations')):
@@ -50,6 +52,38 @@ def selection(points):
     if task.get('blocked'):
         raise ValueError(task['blocked'])
     return data, task
+
+
+def preview(points, site_id, folder=None):
+    data, task = selection(points, site_id)
+    site = data['site']
+    print(f"{site['title']} · {site['mapId']} · {points} 点 · 仅预览，不启动设备")
+    print(f"航线 {task['routeRevision']}，机图 {site['mapSha256']}")
+    if folder is not None:
+        from map_manager.four_stations import flight_site
+        from map_manager.site import load_site
+        for module in ('localization/uav_mapping', 'localization/uav_relocalization', 'drivers/ugv_bridge'):
+            sys.path.append(str(ROOT/'src'/module/'src'))
+        from tools.uav.missions.four_route import FourCorridor
+        from uav_mapping.prior_grid import verify
+        from uav_relocalization import cache, settings
+        track = task['ugvTrack']
+        selected = flight_site(load_site(site_id), track)
+        prior = selected.verify_map(folder)
+        verify(folder, prior)
+        cfg = settings.load(selected.reloc_config, zone_center_xy_m=selected.uav['reloc_center_xy_m'],
+                            zone_center_z_m=selected.uav['reloc_center_z_m'])
+        if not cache.cache_valid(folder, cfg):
+            raise ValueError('重定位缓存缺失或与地图、配置不符')
+        FourCorridor(selected, track, prior).check(track['points'][0])
+        print(f'{prior.name}、重定位缓存指纹和名义通道通过，实测起降与现场净空另验')
+    else:
+        print('仅检查任务配置。可加 --map-dir 核验本地地图、先验和名义通道。')
+    print("点位       uav_map X/Y/Z (m)             map X/Y/Z (m)")
+    for station in task['ugvTrack']['stations']:
+        for p in station['targets']:
+            print(f"{p['name']:<8}", '   '.join(' '.join(f'{v:8.4f}' for v in p[key])
+                                               for key in ('uav_map', 'xyz')))
 
 
 def checked(reply):
@@ -137,17 +171,20 @@ class Display:
             self.prompt(expires)
 
 
-def bind_trip(points, stop, api, display, view, owner):
+def bind_trip(points, stop, api, display, view, owner, site_id=SITE):
     task_id = POINT_TASKS[points]
     if view['state'] != 'stopped':
         trip = board.read(owner, {})
         if trip.get('session') != view['session'] or trip.get('taskId') != task_id:
             raise ValueError('其他入口或其他点数的底座正在运行，不能接管')
+        if trip.get('siteId', SITE) != site_id or view.get('siteId') != site_id:
+            raise ValueError('底座场地与指定场地不一致，拒绝接管')
         display.show('接回原趟', task_id, trip['id'][:8])
         return trip, view
 
-    data, task = selection(points)
+    data, task = selection(points, site_id)
     site = data['site']
+    display.show(site['title'], site['mapId'])
     display.show(task['title'], '· 不拍照、不扫码 · 核对车图和楼层')
     frames = task['stationPolicy']['obstacle_frames']
     display.show(f'载机归位和换列均在激光连续命中 {frames} 帧时停车取消，确认前继续行驶。请全程监护急停。')
@@ -155,10 +192,10 @@ def bind_trip(points, stop, api, display, view, owner):
     if (actual['mapId'], actual['floorId']) != (site['ugvMapId'], site['floorId']):
         raise ValueError('地图 2 或楼层不匹配，终端不自动切图')
     body = dict(protocol=PROTOCOL, session=view['session'], id=uuid.uuid4().hex, profile='ugv',
-                siteId=SITE, siteSignature=site['siteSignature'], siteRevision=site['revision'],
+                siteId=site_id, siteSignature=site['siteSignature'], siteRevision=site['revision'],
                 observedMap=actual, switchMap=False, confirmed=True)
     validate(data, 'up', body)
-    trip = dict(id=uuid.uuid4().hex, taskId=task_id, revision=task['revision'], mapKey=task['mapKey'],
+    trip = dict(id=uuid.uuid4().hex, siteId=site_id, taskId=task_id, revision=task['revision'], mapKey=task['mapKey'],
                 siteRevision=site['revision'], siteSignature=site['siteSignature'])
     def remember(session):
         if stop.is_set():
@@ -172,11 +209,11 @@ def bind_trip(points, stop, api, display, view, owner):
     return trip, checked(api.start(body, on_session=remember))
 
 
-def run(points, stop, api, display):
+def run(points, stop, api, display, site_id=SITE):
     owner = api.STATE/'mn_four.json'
     sent = time.monotonic()
     view = checked(api.rpc('status', {}))
-    trip, view = bind_trip(points, stop, api, display, view, owner)
+    trip, view = bind_trip(points, stop, api, display, view, owner, site_id)
     key = trip['id']
     common = dict(protocol=PROTOCOL, session=trip['session'])
     request = dict(common, id=key, taskId=trip['taskId'], revision=trip['revision'],
@@ -194,7 +231,7 @@ def run(points, stop, api, display):
             if not trip.get('down') or view['message'] != '已关闭底座':
                 raise ValueError('底座意外停止，请核对板端日志')
             return int(bool(result and result['state'] == 'failed'))
-        if view.get('profile') != 'ugv' or view.get('siteId') != SITE:
+        if view.get('profile') != 'ugv' or view.get('siteId') != site_id:
             raise ValueError('车载底座或场地不匹配')
         active = view.get('active')
         if active and (any(active.get(k) != request[k] for k in ('id','taskId','revision','mapKey'))
@@ -242,7 +279,7 @@ def run(points, stop, api, display):
                 continue
             if any(view.get(k) != trip[k] for k in ('siteRevision','siteSignature')):
                 raise ValueError('底座场地版本变化')
-            data, _ = selection(points)
+            data, _ = selection(points, site_id)
             if data['site']['revision'] != trip['siteRevision']:
                 raise ValueError('场地配置变化')
             validate(data, verb, request)
@@ -263,11 +300,16 @@ def run(points, stop, api, display):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--site', choices=SITES, default=SITE, help='默认保留原图，mn_four_level 使用 1224MN 调平图')
+    parser.add_argument('--map-dir', type=Path, help='仅供 --preview 校验离线地图目录')
     parser.add_argument('--points', type=int, choices=sorted(POINT_TASKS), help='右排点数')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--status', action='store_true', help='只查询底座和当前任务，不启动设备')
     mode.add_argument('--simulate', action='store_true', help='临时目录隔离模拟，不连接 ROS 或真实控制接口')
+    mode.add_argument('--preview', action='store_true', help='只打印航点和指纹，不访问设备')
     args = parser.parse_args()
+    if args.map_dir and not args.preview:
+        parser.error('--map-dir 只能与 --preview 同用')
     display = Display(args.simulate)
     try:
         if args.status:
@@ -280,6 +322,9 @@ def main():
             return 0
         if not args.points:
             parser.error('须明确指定 --points，支持 ' + '、'.join(map(str, sorted(POINT_TASKS))))
+        if args.preview:
+            preview(args.points, args.site, args.map_dir)
+            return 0
         if not sys.stdin.isatty():
             parser.error('请用 ssh -t 打开交互终端')
         stop = Event()
@@ -287,18 +332,18 @@ def main():
         if args.simulate:
             from mn_four_sim import simulation
             display.show('只测试终端流程，不连接设备，不录包，请勿解锁。')
-            with simulation() as api:
-                return run(args.points, stop, api, display)
+            with simulation(args.site) as api:
+                return run(args.points, stop, api, display, args.site)
         board.STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
         with (board.STATE/'mn_four.lock').open('a') as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise ValueError('右排终端已打开，请勿重复启动') from None
-            return run(args.points, stop, board, display)
+            return run(args.points, stop, board, display, args.site)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:
         display.show('操作未确认，未重发。', exc)
-        if not args.simulate:
+        if not args.simulate and not args.preview:
             display.show('请用 --status 或网页核实状态，确认停车和飞手接管。')
         return 1
     finally:

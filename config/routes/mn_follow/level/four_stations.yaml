@@ -1,0 +1,12 @@
+# S29-02 原目标转入调平机图。rows_agl_m 仅留作历史名义行高，实际 Z 由基准和行距决定。
+aisle_yaw_deg: -176.4763236313803
+s29_u_m: 0.7365289223695178
+control_v_m: -0.3778994024738251
+spacing_m: 1.02
+rows_agl_m:
+- 1.33
+- 2.09
+initial_hover_s: 3.0
+point_hover_s: 1.0
+row02_uav_map_z_m: 0.9374579754381254
+row_spacing_m: 0.76

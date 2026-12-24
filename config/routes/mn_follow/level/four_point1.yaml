@@ -1,0 +1,15 @@
+# 调平图专用，沿用原有车图、任务策略和规划范围。
+row_height_frame: uav_map
+map_id: '1797652541960'
+floor_id: '1797649731878'
+uav_map_sha256: 37800def1746a4292a211d357fdf112a69cb7aa93a6f7acd1e50f2d161deacec
+calibration_sha256: 3fbcdf9f2e9e6bce5339e222fdd522da24a0067e4646958b954c8e7a48e5a0d5
+grid_sha256: 1d244005bb6d8181d0231704058111104280a922a1534c16b76e7cad3eda5cd5
+point_id: '1797652500302'
+start:
+- -0.017773693427443504
+- 0.07626461237668991
+- -0.024235968503400807
+distance_m: 2.0
+height_map_m: 2.5
+hover_s: 3.0
