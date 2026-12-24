@@ -94,6 +94,22 @@ def verify(folder, path=None):
     return map_sha
 
 
+def _ray_frame(meta, rotation, translation):
+    """调平图沿用原图的动态点筛选坐标，筛选完成后才把整条射线转到新图。"""
+    if 'leveling' not in meta:
+        return rotation, translation, None
+    level = meta['leveling']
+    source = level['source_world']
+    r = mapio.quat_R(*source['q_xyzw'])
+    t = np.asarray(source['t'], dtype=float)
+    q = np.asarray(level['rotation'], dtype=float)
+    if (q.shape != (3, 3) or t.shape != (3,) or not np.allclose(q.T @ q, np.eye(3))
+            or not np.isclose(np.linalg.det(q), 1.) or not np.allclose(q @ r, rotation)
+            or not np.allclose(q @ t, translation)):
+        raise ValueError('调平变换与原图轨迹不一致')
+    return r, t, q
+
+
 def build(folder, bag_override, bounds, *, raycast_bin=None, high_prior=None):
     meta_path = folder / 'meta.json'
     pcd_path = folder / 'map_world.pcd'
@@ -133,6 +149,12 @@ def build(folder, bag_override, bounds, *, raycast_bin=None, high_prior=None):
     shape = tuple(int(n) for n in np.rint(limits[1] - limits[0]))
     geometry(origin, shape)
 
+    rotation, translation, level = _ray_frame(meta, rotation, translation)
+    if level is not None:
+        sources = meta['leveling']['source_sha256']
+        if (sha256(pcd_path) != meta['map_sha256'] or sha256(state_path) != sources[state_path.name]
+                or sha256(config_path) != sources[config_path.name]):
+            raise ValueError('调平图、源位姿或建图配置指纹不一致')
     carve_r = float((meta.get('carve') or {}).get('radius_m', 0.0))
     if not math.isfinite(carve_r) or carve_r < 0:
         raise ValueError('建图去人半径无效')
@@ -154,8 +176,11 @@ def build(folder, bag_override, bounds, *, raycast_bin=None, high_prior=None):
     if carve_r > 0 and ends_list:
         all_ends = np.concatenate(ends_list).astype(np.float32)
         all_times = np.concatenate(times_list).astype(np.float32)
-        keep_all, _, _, _ = assemble.filter_dynamic(all_ends, all_times, tt, tw,
-                                                    carve_r=carve_r, blind=params['blind'])
+        keep_all, *stats = assemble.filter_dynamic(all_ends, all_times, tt, tw,
+                                                   carve_r=carve_r, blind=params['blind'])
+        if level is not None and any(info != meta.get(key) for info, key in
+                                     zip(stats, ('carve', 'carve_still', 'carve_transient'))):
+            raise ValueError('调平图重放未复现原始动态点剔除记录')
     else:
         keep_all = None
 
@@ -168,6 +193,8 @@ def build(folder, bag_override, bounds, *, raycast_bin=None, high_prior=None):
                 cursor = 0
                 for orig, end, rel_t in zip(origins_list, ends_list, times_list):
                     n = len(end)
+                    if level is not None:
+                        orig, end = orig @ level.T, end @ level.T
                     rays = np.empty((n, 8), dtype=np.float64)
                     rays[:, :3] = orig
                     rays[:, 3:6] = end

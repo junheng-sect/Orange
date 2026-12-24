@@ -130,6 +130,34 @@ rosrun uav_mapping build_map --algo fastlio ...   # 旧做法：FAST-LIO 存 sca
 - 走动中一闪而过的孤立动态噪点 / 短时人影由 `carve_transient`（随 `--carve` 开关启用）处理：仅针对出现 `< 3` 个不同秒、跨度 `≤ 3 s`、所在 0.5 m 柱有可靠地面支撑且离地 `0.20–2.2 m`、26 邻域不接触静态格的孤立 0.1 m 格子，要求在自身窗口 ±1 s 之外被持续可见静态点射线跨 `≥ 2` 个不同秒且 `≥ 5` 个 0.05 s 窗打穿至后方 `≥ 0.15 m` 才整格剔除，避免误删贴墙物、地面或无地面柱的高空树冠。
 - `carve_still` 下界放宽至离地 `0.15 m`（保持其余时间被穿通 ≥ 5 次与 26 邻域保护不变），以覆盖从地面拿起设备时操作者脚部/小腿残留。
 
+### 离线生成调平副本
+
+在仓库根目录设置 `SOURCE_MAP` 指向原建图目录，`OUTPUT_DIR` 指向另一处输出目录。原图保持只读。
+下面的向量和采样范围仅适用于 MN 的 `20261219_175804_warehouse`，源点云 SHA-256 为
+`49fe54968fd39a7c0512322cbc0b8e55dd285741fe32a32af9f2599ac015c8ca`。
+
+```bash
+export PYTHONPATH="$PWD/src/localization/uav_mapping/src${PYTHONPATH:+:$PYTHONPATH}"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+python3 -B -m uav_mapping.level "$SOURCE_MAP" "$OUTPUT_DIR/1224_MN_single_aisle_leveled" \
+  --up 0.011945037486949247 -0.0061577184599957095 0.9999096952139243 \
+  --basis '6c19cead trips, uav_map <- uav_odom, S29-S01' \
+  --aisle config/routes/mn_follow/level/aisle.json
+```
+
+`--up` 是**原生机图**中的向上方向。省略 `--aisle` 时直接将这个方向旋到 +Z。
+可选的 [走廊参数](../../../config/routes/mn_follow/level/aisle.json) 给出原图 XY 起点、正向、站距和站数。
+各站横纵半宽按原图平面采样，`z_band` 按 IMU 初步调平后的 Z 取地面候选，长度均以米计。
+先求每站中位数，再取两两站间纵坡的中位数。保留 IMU 的横向基准，修正一半的剩余纵向倾角。
+每次采样须覆盖全部站位。保留出口坡度和局部起伏，现场水平需用独立水准复核。
+
+工具绕机图原点旋转整张点云，保留点序和强度，写入 `meta.json` 的 `leveling` 记录来源、变换和统计。
+位姿文件保持 Voxel-SLAM 原生值，读取时使用更新后的 `world_from_voxelslam`。
+禁止向已有目录写入或叠加调平。若更换向上方向，请从原图生成新副本。
+
+副本不继承栅格或重定位缓存。重建先验时用 `--bag` 明确指定原始包，先在源图坐标下复现动态点过滤，
+再同步旋转射线两端。机图、先验、缓存、外参和航线指纹必须成套更新。
+
 ### 先验栅格（`build_prior_grid`）
 
 ```bash
