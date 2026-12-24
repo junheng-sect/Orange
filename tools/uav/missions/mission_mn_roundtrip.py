@@ -1,4 +1,4 @@
-"""车载地面往返。只通过网页底座派发，不创建飞控输出、绞盘控制或规划节点。"""
+"""车载地面往返。只通过受管底座派发，不创建飞控输出、绞盘控制或规划节点。"""
 import json
 import math
 import os
@@ -236,7 +236,7 @@ def main():
     site = base.select_site(os.environ['ORANGE_SITE'])
     track, revision = load_roundtrip(site)
     require(base.owner and os.environ.get('ORANGE_TRIP_FOLDER')
-            and os.environ.get('ORANGE_ROUTE_REVISION') == revision, '须由网页底座确认当前地面路线')
+            and os.environ.get('ORANGE_ROUTE_REVISION') == revision, '须由受管底座确认当前地面路线')
     cancelled = Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: cancelled.set())

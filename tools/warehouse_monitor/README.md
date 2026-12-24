@@ -36,12 +36,39 @@ dist/monitor/tools/warehouse_monitor/warehouse-monitor --offline --port 8767
 
 ## MN 载机长距离往返
 
+命令行和原网页共用地面任务 `uav_mn_roundtrip`。下面是仓库根目录下的离线预览和隔离模拟，均不连接设备。模拟用压缩时间展示五次采样，不会生成实测数据。
+
+```bash
+python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --roundtrip --preview
+python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --roundtrip --simulate
+```
+
+预览时可追加 `--map-dir "$MAP_ROOT/1224_MN_single_aisle_leveled"` 核对点云和重定位缓存。省略 `--site` 默认原图 `mn_four`。地面往返与 `--points` 互斥，不使用飞行任务的三帧策略、预紧或解锁流程。
+
+**仅在板端已部署、地面检查通过并获得当次动车授权后使用实机入口。** 在交互终端（远程用 `ssh -t`）进入板端工作空间后，运行 `python3 -uB tools/warehouse_monitor/mn_four.py --site mn_four_level --roundtrip`。核对显示的场地和地图 2。命令会启动底座，绞盘先切入 AUTO，随后自动准备地面任务并确认 OFF、写零，再派发一次。全程固定飞机、着地上锁，仅按本趟提示拨高 CH6。确认停车和最后静止采样完成后按提示拨低 CH6。看到「底座继续运行」后按一次 Ctrl+C，等「已关闭底座」。
+
+执行中 Ctrl+C 请求取消并收尾。SSH 断线时先现场确认状态，使用 `python3 -B tools/warehouse_monitor/mn_four.py --status` 查询。只有原底座仍运行且趟次、任务、场地匹配时才用原命令接回。底座已关闭时再次运行会新建一趟。断线、停车未确认时不能靠重发保证停车，遇险现场急停。
+
+### 原网页入口与共用录包流程
+
 在 `mn_four` 右侧选「地面测试 · 载机长距离往返」。M65 地图 2 的点 1 为停车位，入口端两排第 1 列之间为折返点。车轨预览的角度是驶入朝向。点 1 仅作预览和车头方向参考，起步前锁定实测停车位作为返回目标。请先在点 1 附近停稳，固定无人机、全程保持着地上锁，核实绳路、两端转向净空并安排现场急停监护。
 
 1. 车载底座正常启动后会切到 AUTO。保持 CH6 低位，点击「准备本趟」切到 OFF，确认零输出后再派发。此任务不预紧，不启动 UAV 飞行控制与 EGO。
 2. 看到开包提示后拨高 CH6。确认本趟新包及关键位置数据在写入后，静止采样 5 秒，自动连续行驶约 27.76 m。到达第 1 列后停稳 5 秒，原地掉头，再停稳 5 秒。沿原路开回点 1，停稳 5 秒，原地恢复出发时的朝向，再静止 5 秒。按界面提示拨低 CH6，核对停车、封包和写入质量。
 3. 单程不设总超时。提前拨低 CH6 或取消后请求停车，遇障取消，均不自动续走。断网时板端不能保证停车指令送达，若显示停车未确认须现场核查。反馈正常但迟迟未到站时需人工介入。
 4. 主包前缀 `uav_mn_roundtrip`。用 `progress.jsonl` 区分两段直行、两次转向和五段静止。比较 `/fastlio/odom_world` 与 `/mavros/local_position/odom` 前，按消息时间同步，将雷达 IMU 位置换算到相同的机体参考点。保留 `/ugv/pose`、`/ugv/odom` 与专用路线回执，不依赖飞行控制节点的 `/uav/odom`。PX4 可融合外部位姿，两路差值不能直接作为绝对定位误差。
+
+### 同包 XZ 复核
+
+在 Ubuntu 上对已归档的单趟实验执行。依赖 Python、rosbags、NumPy、SciPy、pandas、PyYAML、Matplotlib 和中文字体。将 `TRIP` 指向含主包、同名质量及实验快照、`flight_uav_mn_roundtrip.json` 和 `progress.jsonl` 的目录。输出目录须为新目录。
+
+```bash
+python3 -B tools/analyze_mn_roundtrip.py "$TRIP" --out "$OUTPUT"
+```
+
+程序从实验库的 `log/` 上级或 `LOG_ANALYSIS_DIR` 查找调平机图和 12 月 20 日基准趟 6c19cead。独立目录可显式提供 `--map-dir` 和 `--history`。地面任务通常没有飞行控制器配置，核对 `lever_body` 并按需用 `--control-config` 指定本趟 YAML。默认优先趟内 `uav.yaml`，基准趟优先其归档配置，其余回退到工作区配置并提示。
+
+输出高度与斜率图、沿程偏差与往返对比图、逐帧和分段 CSV、中文总结。分析新趟时另画历史对比图。正 X 固定由实测起点指向第 1 列。去回程分别扣除本段起点的静态偏置，转向单独统计。Z 以出发前静置为零。给定一次定位变换，在两套原生机图间用调平旋转或其逆矩阵换算，再分别应用车机外参。未重跑对照图 ICP，不能由此得出实物绝对精度。
 
 ## 查看录包质量
 

@@ -1,4 +1,4 @@
-"""MN 右排车载系留。指定点数自动准备并派发一趟，终端任务不拍照、不扫码。"""
+"""MN 车载终端。选择右排点数或全程上锁的地面往返，每次只派发一趟。"""
 import argparse
 import fcntl
 import json
@@ -11,8 +11,9 @@ import uuid
 from threading import Event, Lock, Timer
 
 import console_rpc as board
-from console_protocol import FOUR_20, PROTOCOL, ROOT, catalog, validate
+from console_protocol import FOUR_20, PROTOCOL, ROOT, ROUNDTRIP, catalog, validate
 from map_manager.four_stations import POINT_TASKS
+from map_manager.roundtrip import check_route
 
 sys.path.insert(0, str(ROOT))
 from scripts.flight_profile import LIMITS
@@ -43,40 +44,68 @@ def observed_map():
     return json.loads(result.stdout)
 
 
+def task_key(target):
+    return ROUNDTRIP if target == ROUNDTRIP else POINT_TASKS[target]
+
+
 def selection(points, site_id=SITE):
     data = catalog(site_id=site_id, include_terminal=True)
-    task = next((t for t in data['tasks'] if t['id'] == POINT_TASKS[points]), None)
-    if (not task or task['attachProfile'] != 'ugv' or not task['automatic']
-            or len(task['points']) != points or not data['site'].get('fourStations')):
-        raise ValueError('场地与右排点数不匹配')
+    task = next((t for t in data['tasks'] if t['id'] == task_key(points)), None)
+    if not task or task['attachProfile'] != 'ugv' or not task['automatic']:
+        raise ValueError('场地与车载任务不匹配')
     if task.get('blocked'):
         raise ValueError(task['blocked'])
+    if points == ROUNDTRIP:
+        if not task.get('groundOnly') or not task['ugvTrack'].get('roundtrip') or task.get('prewind'):
+            raise ValueError('须使用全程上锁、无预紧的地面往返任务')
+    elif len(task['points']) != points or not data['site'].get('fourStations'):
+        raise ValueError('场地与右排点数不匹配')
     return data, task
 
 
 def preview(points, site_id, folder=None):
     data, task = selection(points, site_id)
     site = data['site']
-    print(f"{site['title']} · {site['mapId']} · {points} 点 · 仅预览，不启动设备")
+    ground = points == ROUNDTRIP
+    label = task['title'] if ground else f'{points} 点'
+    print(f"{site['title']} · {site['mapId']} · {label} · 仅预览，不启动设备")
     print(f"航线 {task['routeRevision']}，机图 {site['mapSha256']}")
+    track = task['ugvTrack']
+    if ground:
+        from tools.uav.missions.roof_route import config
+        route = check_route(track, track['points'][0], config('tools/ugv/pnc.yaml'))
+        print(f"名义车轨通过，单程 {track['length_m']/2:.2f} m，往返 {track['length_m']:.2f} m。"
+              "按本趟实测停车位返回并恢复朝向。全程着地上锁，不预紧、不起飞。")
+        for i, (name, pose) in enumerate(zip(track['labels'], route), 1):
+            print(f"{i}/5 {name} · 车图 XY ({pose[0]:.3f}, {pose[1]:.3f}) m · 静止 {track['sample_s']:g} 秒")
     if folder is not None:
         from map_manager.four_stations import flight_site
         from map_manager.site import load_site
         for module in ('localization/uav_mapping', 'localization/uav_relocalization', 'drivers/ugv_bridge'):
             sys.path.append(str(ROOT/'src'/module/'src'))
-        from tools.uav.missions.four_route import FourCorridor
-        from uav_mapping.prior_grid import verify
         from uav_relocalization import cache, settings
-        track = task['ugvTrack']
         selected = flight_site(load_site(site_id), track)
-        prior = selected.verify_map(folder)
-        verify(folder, prior)
+        if ground:
+            from tools.warehouse_common import fingerprint
+            if folder.name != site['mapId'] or fingerprint(folder/'map_world.pcd') != site['mapSha256']:
+                raise ValueError('往返机图目录或点云指纹不符')
+        else:
+            from tools.uav.missions.four_route import FourCorridor
+            from uav_mapping.prior_grid import verify
+            prior = selected.verify_map(folder)
+            verify(folder, prior)
         cfg = settings.load(selected.reloc_config, zone_center_xy_m=selected.uav['reloc_center_xy_m'],
                             zone_center_z_m=selected.uav['reloc_center_z_m'])
         if not cache.cache_valid(folder, cfg):
             raise ValueError('重定位缓存缺失或与地图、配置不符')
+        if ground:
+            print('机图与重定位缓存指纹通过。地面任务不使用 EGO，实测车位和现场净空另验。')
+            return
         FourCorridor(selected, track, prior).check(track['points'][0])
         print(f'{prior.name}、重定位缓存指纹和名义通道通过，实测起降与现场净空另验')
+    elif ground:
+        print('未核验本地机图及缓存，可加 --map-dir。')
+        return
     else:
         print('仅检查任务配置。可加 --map-dir 核验本地地图、先验和名义通道。')
     print("点位       uav_map X/Y/Z (m)             map X/Y/Z (m)")
@@ -172,11 +201,11 @@ class Display:
 
 
 def bind_trip(points, stop, api, display, view, owner, site_id=SITE):
-    task_id = POINT_TASKS[points]
+    task_id = task_key(points)
     if view['state'] != 'stopped':
         trip = board.read(owner, {})
         if trip.get('session') != view['session'] or trip.get('taskId') != task_id:
-            raise ValueError('其他入口或其他点数的底座正在运行，不能接管')
+            raise ValueError('其他入口或其他任务的底座正在运行，不能接管')
         if trip.get('siteId', SITE) != site_id or view.get('siteId') != site_id:
             raise ValueError('底座场地与指定场地不一致，拒绝接管')
         display.show('接回原趟', task_id, trip['id'][:8])
@@ -186,8 +215,12 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE):
     site = data['site']
     display.show(site['title'], site['mapId'])
     display.show(task['title'], '· 不拍照、不扫码 · 核对车图和楼层')
-    frames = task['stationPolicy']['obstacle_frames']
-    display.show(f'载机归位和换列均在激光连续命中 {frames} 帧时停车取消，确认前继续行驶。请全程监护急停。')
+    if task_id == ROUNDTRIP:
+        display.show('点 1 至第 1 列往返一次。固定飞机，全程着地上锁，核实两端转向及绳路净空。'
+                     '遇障取消，不自动续走。请全程监护急停。')
+    else:
+        frames = task['stationPolicy']['obstacle_frames']
+        display.show(f'载机归位和换列均在激光连续命中 {frames} 帧时停车取消，确认前继续行驶。请全程监护急停。')
     actual = api.observed_map(site) if display.simulated else observed_map()
     if (actual['mapId'], actual['floorId']) != (site['ugvMapId'], site['floorId']):
         raise ValueError('地图 2 或楼层不匹配，终端不自动切图')
@@ -205,7 +238,10 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE):
 
     if stop.is_set():
         raise ValueError('已取消启动')
-    display.show('启动底座，检查通过后自动收线。保持着地上锁、CH6 低位，确认转向和绳路净空。')
+    if task_id == ROUNDTRIP:
+        display.show('保持 CH6 低位。底座启动时绞盘会切入 AUTO，准备往返时切回 OFF 并确认零输出。')
+    else:
+        display.show('启动底座，检查通过后自动收线。保持着地上锁、CH6 低位，确认转向和绳路净空。')
     return trip, checked(api.start(body, on_session=remember))
 
 
@@ -215,6 +251,7 @@ def run(points, stop, api, display, site_id=SITE):
     view = checked(api.rpc('status', {}))
     trip, view = bind_trip(points, stop, api, display, view, owner, site_id)
     key = trip['id']
+    ground = trip['taskId'] == ROUNDTRIP
     common = dict(protocol=PROTOCOL, session=trip['session'])
     request = dict(common, id=key, taskId=trip['taskId'], revision=trip['revision'],
                    mapKey=trip['mapKey'], confirmed=True)
@@ -235,8 +272,10 @@ def run(points, stop, api, display, site_id=SITE):
             raise ValueError('车载底座或场地不匹配')
         active = view.get('active')
         if active and (any(active.get(k) != request[k] for k in ('id','taskId','revision','mapKey'))
-                       or active.get('capturePhotos') is not False):
+                       or active.get('capturePhotos', False if ground else None) is not False):
             raise ValueError('趟次、配置或拍照方式已变更，拒绝接管')
+        if ground and (view.get('armPrompt') or (active or {}).get('phase') == 'WAIT_ARM'):
+            raise ValueError('地面往返出现飞行提示，保持上锁并核实停车')
         if not active and not result:
             result = next((r for r in view.get('recent', []) if r['id'] == key), None)
             if result:
@@ -253,7 +292,8 @@ def run(points, stop, api, display, site_id=SITE):
             display.clear()
             if active:
                 sent = time.monotonic()
-                view = checked(api.rpc('cancel_ground', dict(common, id=key)))
+                # cancel_ground 专用于飞行任务地面阶段。往返沿用底座按会话和趟次取消的接口。
+                view = checked(api.rpc('cancel' if ground else 'cancel_ground', dict(common, id=key)))
                 if view.get('cancelDenied'):
                     display.show('未确认着地上锁，未取消。空中请由飞手通过 POSCTL 接管。')
                     continue
@@ -286,7 +326,10 @@ def run(points, stop, api, display, site_id=SITE):
             # 先写入发送意图。即使 SSH 在板端处理请求时断开，也不重放不确定的请求。
             trip[verb] = True
             board.write(owner, trip)
-            display.show('准备本趟' if not active else '正式派发，等待预紧和开包提示', key[:8])
+            message = '正式派发，等待预紧和开包提示'
+            if ground:
+                message = '已确认绞盘 OFF 和零输出，等待本趟拨高 CH6 提示'
+            display.show('准备本趟' if not active else message, key[:8])
             if stop.is_set():
                 continue
             sent = time.monotonic()
@@ -302,11 +345,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--site', choices=SITES, default=SITE, help='默认保留原图，mn_four_level 使用 1224MN 调平图')
     parser.add_argument('--map-dir', type=Path, help='仅供 --preview 校验离线地图目录')
-    parser.add_argument('--points', type=int, choices=sorted(POINT_TASKS), help='右排点数')
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument('--points', type=int, choices=sorted(POINT_TASKS), help='右排点数')
+    target.add_argument('--roundtrip', dest='points', action='store_const', const=ROUNDTRIP,
+                        help='点 1 载机地面往返一次，全程上锁')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--status', action='store_true', help='只查询底座和当前任务，不启动设备')
     mode.add_argument('--simulate', action='store_true', help='临时目录隔离模拟，不连接 ROS 或真实控制接口')
-    mode.add_argument('--preview', action='store_true', help='只打印航点和指纹，不访问设备')
+    mode.add_argument('--preview', action='store_true', help='预览路线和指纹，不访问设备')
     args = parser.parse_args()
     if args.map_dir and not args.preview:
         parser.error('--map-dir 只能与 --preview 同用')
@@ -319,9 +365,11 @@ def main():
                          active.get('state', ''), description(view))
             if active.get('taskId') in POINT_TASKS.values():
                 display.show('拍照', active.get('capturePhotos'), '本趟目录', active['outDir'])
+            elif active.get('taskId') == ROUNDTRIP:
+                display.show('地面往返，全程上锁。本趟目录', active['outDir'])
             return 0
         if not args.points:
-            parser.error('须明确指定 --points，支持 ' + '、'.join(map(str, sorted(POINT_TASKS))))
+            parser.error('须指定 --roundtrip 或 --points，点数支持 ' + '、'.join(map(str, sorted(POINT_TASKS))))
         if args.preview:
             preview(args.points, args.site, args.map_dir)
             return 0
@@ -339,12 +387,15 @@ def main():
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise ValueError('右排终端已打开，请勿重复启动') from None
+                raise ValueError('车载终端已打开，请勿重复启动') from None
             return run(args.points, stop, board, display, args.site)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:
         display.show('操作未确认，未重发。', exc)
         if not args.simulate and not args.preview:
-            display.show('请用 --status 或网页核实状态，确认停车和飞手接管。')
+            if args.points == ROUNDTRIP:
+                display.show('请现场确认停车、着地上锁和绳况。断线不保证停车，用 --status 核实底座。')
+            else:
+                display.show('请用 --status 或网页核实状态，确认停车和飞手接管。')
         return 1
     finally:
         display.clear()

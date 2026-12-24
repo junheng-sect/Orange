@@ -7,7 +7,7 @@ import uuid
 from unittest.mock import patch
 
 import console_session as cs
-from console_protocol import PROTOCOL, captures_photos, catalog, validate
+from console_protocol import PROTOCOL, ROUNDTRIP, captures_photos, catalog, validate
 from test_console_session import Simulator
 
 
@@ -32,6 +32,9 @@ class Simulation:
 
     def progress(self):
         app = self.app
+        if app.task['id'] == ROUNDTRIP:
+            yield from self.roundtrip()
+            return
         yield 'PREWIND', '预紧，CH6 低位'
         yield 'WAIT_RECORD', '等待本趟 CH6 开包'
         self.hw.closed = self.hw.still = False
@@ -47,6 +50,26 @@ class Simulation:
         self.hw.landed = True
         app.child.poll.return_value = 0
 
+    def roundtrip(self):
+        track = self.app.task['ugvTrack']
+        yield 'WAIT_RECORD', '全程上锁，等待本趟 CH6 开包'
+        self.hw.closed = False
+        yield 'CHECK_RECORD', '核对本趟关键话题写入'
+        legs = [('OUTBOUND', '去程'), ('TURN', '第 1 列掉头'),
+                ('INBOUND', '回程'), ('RESTORE', '恢复出发朝向')]
+        for i, label in enumerate(track['labels']):
+            yield 'SAMPLE', f"{i+1}/5 · {label}，静止记录 {track['sample_s']:g} 秒"
+            yield 'SAMPLE_DONE', label+'采样完成'
+            if i == 0:
+                yield 'ROUTE', f"模拟锁定起点，单程 {track['length_m']/2:.2f} m"
+            if i < len(legs):
+                self.hw.still = False
+                yield legs[i]
+                self.hw.still = True
+                yield 'ARRIVED', '已停稳'
+        yield 'PARKED', '已恢复出发朝向，确认停车后拨低 CH6 关包'
+        self.app.child.poll.return_value = 0
+
     def rpc(self, verb, body):
         app = self.app
         if not app or app.stop:
@@ -61,8 +84,12 @@ class Simulation:
                     self.steps = self.progress()
                 event = next(self.steps, None)
                 if event:
+                    record = dict(phase=event[0], message=event[1])
+                    if event[0] == 'ROUTE':
+                        track = app.task['ugvTrack']
+                        record.update(points=track['points'], length_m=track['length_m'])
                     with (app.folder/'progress.jsonl').open('a') as stream:
-                        print(json.dumps(dict(phase=event[0], message=event[1])), file=stream)
+                        print(json.dumps(record), file=stream)
             if app.finishing:
                 if app.child and app.child.send_signal.called:
                     app.child.poll.return_value = 1
