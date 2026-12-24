@@ -64,6 +64,7 @@ test('多场地预览、显式错图确认、多页会话锁、历史地图与�
   assert.deepEqual(posts,[]);
   await page.selectOption('#site-select','mn_four');
   await page.waitForFunction(() => document.querySelector('#mission-choice').value==='uav_mn_four');
+  assert.equal(await page.locator('#mission-choice option[value=uav_mn_four_70]').count(),0);
   assert.match(await page.innerText('#mission-outcome'),/1.33 \/ 2.09 m.*3.06 m/);
   assert.match(await page.textContent('#track-geometry'),/2.09 → 1.33 → 2.09 m/);
   await page.selectOption('#mission-choice','uav_mn_four_28');
@@ -78,6 +79,12 @@ test('多场地预览、显式错图确认、多页会话锁、历史地图与�
   assert.match(await page.textContent('#track-title'),/S29.*S20 回收/);
   assert.match(await page.textContent('#track-geometry'),/随车 9 段.*S20 返顶.*\n换列离地 2.09 \/ 1.33 m 交替/);
   assert.equal(await page.isDisabled('#btn-mission-dispatch'),true);
+  await page.selectOption('#mission-choice','uav_mn_four_40');
+  assert.match(await page.innerText('#site-pair'),/S29 → S10 · 20 站 40 点/);
+  assert.match(await page.innerText('#mission-outcome'),/1.33 \/ 2.09 m.*每点 1 s.*19.38 m/);
+  assert.match(await page.textContent('#track-geometry'),/随车 19 段.*S10 返顶/);
+  assert.match(await page.innerText('#mission-outcome'),/首末站 5 cm.*中间站 8 cm.*航向 3°.*连续 3 帧/);
+  assert.match(await page.innerText('#mission-brief'),/快速与深度兜底.*不拍照、不扫码/);
   await page.selectOption('#mission-choice','uav_mn_roundtrip');
   assert.match(await page.innerText('#mission-outcome'),/27.76 m.*55.52 m.*5 段 × 5 s/);
   assert.match(await page.innerText('#site-pair'),/地面往返/);
@@ -105,8 +112,14 @@ test('多场地预览、显式错图确认、多页会话锁、历史地图与�
     active:{id:'c'.repeat(32),taskId:'uav_mn_four',state:'prepared',phase:'PREPARED'}});
   await page.waitForSelector('#btn-mission-dispatch:enabled');
   assert.match(await page.textContent('#track-start'),/实测车位至 S29 0.72 m/);
+  for (const status of ['绞盘 AUTO · LOW · DUTY 0', '定位保护，已写零', '绞盘写出失败，输出待核实', '绞盘 OFF，已写零']) {
+    stack.active.winchStatus = status;
+    await page.waitForFunction(s => document.querySelector('#check-prewind .check-detail').textContent === s, status);
+  }
+  delete stack.active.winchStatus;
   await page.click('#btn-mission-dispatch');
   assert.match(await page.innerText('#mission-confirm-safety'),/点 1 仅供参考/);
+  assert.match(await page.innerText('#mission-confirm-safety'),/激光连续命中 3 帧才停车取消，确认前继续行驶/);
   assert.match(await page.innerText('#mission-confirm-safety'),/自动转向.*S29.*AUTO.*人工解锁/);
   assert.doesNotMatch(await page.innerText('#mission-confirm-safety'),/归位 P1/);
   await page.keyboard.press('Escape');

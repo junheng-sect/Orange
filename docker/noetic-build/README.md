@@ -37,3 +37,30 @@ docker run --rm --pull=never --network none --cap-drop=ALL \
 ```bash
 python3 -B -m unittest discover -s tools/warehouse_monitor -p 'test_board*.py'
 ```
+
+### MN 右排激光回归
+
+在已构建的断网 Noetic 容器中运行。模拟测试自行创建环回 Master，直接运行编译出的车端控制器，替换 WebSocket 传输，核对合成扫描、车桥转换、零速、回执与旧通道。此测试不测实车制动距离。
+
+```bash
+cmake -S tools/ugv -B /tmp/ugv-tests -DM65_ROS=ON
+cmake --build /tmp/ugv-tests
+/tmp/ugv-tests/test_control
+timeout -k 10 45 python3 -Bu docker/noetic-build/test_mn_obstacles.py /tmp/ugv-tests/devel/lib/ugv/ugv
+```
+
+### MN 站位与控线回归
+
+下列命令在已构建并加载环境的断网 Noetic 容器中执行。使用临时套接字、私有 Master、模拟机车反馈和仅监听环回地址的 TCP 接收端。不会启动实机服务。
+
+```bash
+python3 -B -m unittest discover -s tools/uav -p 'test_station_gate.py'
+python3 -B -m unittest discover -s tools/uav -p 'test_mn_four.py'
+python3 -B -m unittest discover -s tools/warehouse_monitor -p 'test_winch_custody.py'
+export ROS_MASTER_URI=http://127.0.0.1:11431 ROS_IP=127.0.0.1
+roscore -p 11431 &
+master=$!
+trap 'kill -INT "$master" 2>/dev/null || true' EXIT
+until rosparam list >/dev/null 2>&1; do sleep .2; done
+timeout 40 python3 -Bu docker/noetic-build/test_mn_winch.py
+```

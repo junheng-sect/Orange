@@ -87,7 +87,7 @@ export function createStack({onUpdate, onPreview}) {
     const route = selected()?.ugvTrack ? selected() : catalog.tasks.find(t => t.ugvTrack);
     const stations = route?.ugvTrack?.stations;
     const stationText = route?.groundOnly ? "点 1 ⇄ 第 1 列 · 地面往返" : stations && stations[0].name+" → "+stations.at(-1).name+" · "+
-      (stations.length === 4 ? "四站" : "十站")+" "+route.points.length+" 点";
+      (stations.length === 4 ? "四站" : stations.length === 10 ? "十站" : stations.length+" 站")+" "+route.points.length+" 点";
     put("site-pair", mobile ? "已配置联合标定 · "+(site.fourStations ? stationText : site.roofOnly ? "点 1 · 车顶起降" : site.trackPoints ? "test7 · "+site.trackPoints+" 点" : "无巡检路线")
       : site ? "仅无人机定位预览" : "不可用");
     $("site-pair").title = site?.calibration || "";
@@ -155,7 +155,8 @@ export function createStack({onUpdate, onPreview}) {
     for (const [key,card] of Object.entries(cards)) {
       const v = key === "ugv" ? vehicle : health[key];
       const ok = v?.ok;
-      const detail = key === "winch" && w?.mode ? w.mode+" · "+(w.communicationError ||
+      const detail = key === "winch" && live && a?.winchStatus ? a.winchStatus
+        : key === "winch" && w?.mode ? w.mode+" · "+(w.communicationError ||
         (w.lastSentDuty == null ? "等待写出" : "DUTY "+w.lastSentDuty)) : v?.detail;
       const state = ok ? "ok" : v?.communicationError ? "bad" : "pending";
       card.dataset.lamp = ok ? "ready" : state === "bad" ? "error" : "stopped";
@@ -216,7 +217,9 @@ export function createStack({onUpdate, onPreview}) {
       `离地 ${t.rows.length > 2 ? t.rows[0].toFixed(2)+"–"+t.rows.at(-1).toFixed(2) : t.rows.map(h => h.toFixed(2)).join(" / ")} m · 每点 ${t.dwell} s · 随车 ${t.ugvTrack.length_m.toFixed(2)} m`
       : t.automatic ? `${t.heightFrame === "map" ? "离地" : "相对起飞"} ${t.height.toFixed(2)} m · 悬停 ${t.hover} s · 慢降 ${t.landVel.toFixed(2)} m/s`
       : "飞手操作 · 不启动 OFFBOARD 任务";
-    put("mission-outcome",params);
+    const station = t.stationPolicy;
+    const gates = station ? ` · 首末站 ${Math.round(100*station.end_xy_m)} cm · 中间站 ${Math.round(100*station.middle_xy_m)} cm · 航向 ${station.yaw_deg}° · 各连续 ${station.frames} 帧 · 激光连续命中 ${station.obstacle_frames} 帧停车取消` : "";
+    put("mission-outcome",params+gates);
     put("mission-trigger",t.groundOnly ? `CH6 开包，确认数据写入并静止 ${t.dwell} 秒后自动出发` : t.automatic ? "POSCTL 地面人工解锁，倒计时 "+t.delay+" s" : "手飞");
     put("mission-map",t.mapId || "固定锚点 · 无需先验地图");
     put("mission-route",t.route+" · "+params);
@@ -369,7 +372,7 @@ export function createStack({onUpdate, onPreview}) {
     if (t.heightFrame === "map") put("mission-confirm-safety",
       `确认点 1 车头朝向、前方 ${t.ugvTrack.length_m} m、上方和系留线净空。保持上锁及 CH6 低位，预紧后按提示开包。在 POSCTL 人工解锁，倒计时 ${t.delay} 秒后自动升至离地 ${t.height} m。进入跟随后自动发车。遇障停车，悬停等接管。`);
     if (t.heightFrame === "agl") put("mission-confirm-safety",
-      "点 1 仅供参考。确认从当前车位到 S29 的通道、转向范围、车顶及系留线净空，现场有人监护急停。着地上锁，CH6 低位，预紧后按提示开包。小车会自动转向并载机驶至 S29。停稳且绞盘 AUTO 确认后，等提示在 POSCTL 人工解锁，3 秒后起飞。遇障取消，请核实停车并接管。");
+      `点 1 仅供参考。确认从当前车位到 S29 的通道、转向范围、车顶及系留线净空，现场有人监护急停。着地上锁，CH6 低位，预紧后按提示开包。小车会自动转向并载机驶至 S29。停稳且绞盘 AUTO 确认后，等提示在 POSCTL 人工解锁，3 秒后起飞。全程激光连续命中 ${t.stationPolicy.obstacle_frames} 帧才停车取消，确认前继续行驶。中止后请核实停车并接管。`);
     if (t.groundOnly) put("mission-confirm-safety",
       `小车在点 1 附近停稳，按实测车位往返。无人机固定并保持上锁，绞盘 OFF。确认全程和两端转向净空，现场监护急停。派发后按提示拨高 CH6，录包并静止 ${t.dwell} 秒后自动发车。单程连续行驶，不设整段超时。断网时须现场核实停车。`);
     if (t.ugvTrack) dialog.querySelector("form").insertBefore($("track-map"),dialog.querySelector(".group"));

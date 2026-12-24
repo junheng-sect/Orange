@@ -97,11 +97,12 @@ export function paintTrackMap(track, ugv, beforeDispatch, groundPoints) {
       }
     } else if (four || roof) {
       const [x,y] = points[start], [u,v] = points[end];
-      arrow([(x+u)/2,(y+v)/2,Math.atan2(v-y,u-x)], 8, color);
+      arrow([(x+u)/2,(y+v)/2,Math.atan2(v-y,u-x)], stops?.length > 10 ? 4 : 8, color);
     }
     else if (transfer || end - start > 6) arrow(points[Math.round((start + end) / 2)], 6, color);
   }
-  const offsets = track.roundtrip ? [[0,53],[-18,54]] : four ? breaks.map((_, i) => i ? [0,-19] : [-12,18]) : transfer ? [[0, 19], [0, -18]]
+  const offsets = track.roundtrip ? [[0,53],[-18,54]] : four ? breaks.map((_, i) =>
+    i ? [0, stops.length > 10 ? -20 - ((i-1)%3)*19 : -19] : [-12,18]) : transfer ? [[0, 19], [0, -18]]
     : [[2, 19], [19, -1], [0, -18], [-3, -19], [-18, 5], [0, 19]];
   for (const [i, [dx, dy]] of offsets.entries()) {
     const [x,y] = project(points[breaks[i]]);

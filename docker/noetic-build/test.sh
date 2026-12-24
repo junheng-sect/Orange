@@ -36,9 +36,11 @@ check bash scripts/rc_record/test_rc_record_e2e.sh
 check python3 -m unittest discover -s tools/warehouse_monitor -p test_recording_status.py
 check python3 scripts/rc_record/test_raw_bag_recorder_e2e.py
 check python3 -m unittest discover -s tools/uav -p 'test_*.py'
-check cmake -S tools/ugv -B /tmp/ugv-tests
+check cmake -S tools/ugv -B /tmp/ugv-tests -DM65_ROS=ON
 check cmake --build /tmp/ugv-tests
 check /tmp/ugv-tests/test_control
+check timeout -k 10 45 python3 -Bu docker/noetic-build/test_mn_obstacles.py /tmp/ugv-tests/devel/lib/ugv/ugv
+check python3 -B -m unittest discover -s tools/warehouse_monitor -p test_winch_custody.py
 check bash docker/noetic-build/test_uav_independent.sh
 check timeout -k 12 130 python3 -uB docker/noetic-build/test_ugv_bridge.py
 check python3 -m unittest discover -s tools/winch -p 'test_*.py'
