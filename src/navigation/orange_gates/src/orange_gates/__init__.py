@@ -34,7 +34,7 @@ REQUIRED = {
     'takeoff': 'min_height_m max_height_m delay_s min_delay_s max_delay_s'.split(),
     'landing': 'default_velocity_mps min_velocity_mps max_velocity_mps feedback_age_s'.split(),
     'roof_landing': 'alignment_xy_m alignment_yaw_deg alignment_speed_mps alignment_duration_s'.split(),
-    'ugv': 'stopped_s mn_obstacle_frames yaw_deg corridor_pad_m corridor_y_m rest_speed_mps rest_yaw_rate_radps max_grid_resolution_m scan_min_points clearance_m'.split(),
+    'ugv': 'stopped_s scan_station_xy_m station_exceed_frames mn_obstacle_frames yaw_deg corridor_pad_m corridor_y_m rest_speed_mps rest_yaw_rate_radps max_grid_resolution_m scan_min_points clearance_m'.split(),
     'winch': 'status_s'.split(),
     'readiness': 'track_age_s connect_s service_wait_s startup_s'.split(),
     'bridge': 'stale_s probe_timeout_s max_roundtrip_s refresh_s max_hold_s step_s'.split(),
@@ -48,7 +48,7 @@ def load(path):
     data = yaml.load(Path(path).read_text(encoding='utf-8'), Loader=_Loader)
     if not isinstance(data, dict):
         raise ValueError('门限配置必须是字典')
-    count_keys = {'scan_min_points', 'mn_obstacle_frames', 'max_tags', 'min_frames', 'confirmations', 'tries',
+    count_keys = {'scan_min_points', 'station_exceed_frames', 'mn_obstacle_frames', 'max_tags', 'min_frames', 'confirmations', 'tries',
                   'min_pass_windows', 'min_reference_seconds'}
     for section, values in data.items():
         if not isinstance(values, dict) or not values:

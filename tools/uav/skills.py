@@ -25,10 +25,16 @@ class MissionContext:
     scanner: object = None
     feedback: Callable = report
     cancelled: Callable = lambda: False
+    base_winch: bool = False
+    before_action: Callable = lambda: None
 
     def check_cancel(self):
         if self.cancelled():
             raise InterruptedError('任务已取消')
+
+    def permit(self):
+        self.check_cancel()
+        self.before_action()
 
     def __post_init__(self):
         self.uav.feedback = self.feedback
@@ -43,28 +49,18 @@ class PilotTakeover(RuntimeError):
 
 
 @contextmanager
-def mission_guard(ctx, *, keep_auto=None):
-    """异常先停车、停机端任务。仅显式提供交接判据的任务能保留已有 AUTO。"""
+def mission_guard(ctx):
+    """异常先停车、停止机端任务。托管绞盘只由底座收尾。"""
     try:
         yield
-    except BaseException as reason:
-        stopped = True
+    except BaseException:
         for obj in (ctx.ugv, ctx.uav):
             if obj is not None:
                 try:
                     obj.stop()
                 except Exception as exc:
-                    stopped = False
                     print(f'停止请求失败，请现场核实 {exc}', flush=True)
-        if stopped and keep_auto is not None and isinstance(reason, RuntimeError):
-            try:
-                handoff = keep_auto()
-            except Exception as exc:
-                handoff = False
-                print(f'接管回执异常，关闭绞盘：{exc}', flush=True)
-            if handoff:
-                raise PilotTakeover('空中切回 POSCTL，已请求停车，保留绞盘 AUTO') from reason
-        if ctx.winch is not None:
+        if ctx.winch is not None and not ctx.base_winch:
             try:
                 ctx.winch.mode('OFF')
             except Exception as exc:
@@ -90,12 +86,17 @@ def prewind(ctx):
         ctx.ugv.check_ready()
     ctx.feedback('PREWIND', '系留线预紧，请保持上锁和 CH6 低位')
     ctx.winch.prewind(check_cancel=ctx.check_cancel)
-    ctx.winch.mode('OFF')
+    if not ctx.base_winch:
+        ctx.winch.mode('OFF')
     check_ground(ctx)
 
 
-def home_ugv(ctx, home_pose):
+def home_ugv(ctx, home_pose, *, approach=None):
     check_ground(ctx)
+    if approach is not None:
+        approach(ctx.ugv, ctx.check_cancel, ctx.feedback)
+        check_ground(ctx)
+        return ctx.ugv.loc_score
     ctx.feedback('HOME', '载机归位首站')
     ctx.ugv.send_goal(*home_pose)
     deadline = time.monotonic()+90  # 沿用原归位等待时间
@@ -107,20 +108,31 @@ def home_ugv(ctx, home_pose):
     return ctx.ugv.loc_score
 
 
-def takeoff_from_ugv(ctx, height, hover_s=3., *, prompt='请保持 CH6 高位录包，在 POSCTL 人工解锁'):
+def takeoff_from_ugv(ctx, height, hover_s=3., *, prompt='请保持 CH6 高位录包，在 POSCTL 人工解锁',
+                     before_bind=None, before_arm=None):
+    """高度可传入实时计算函数，在人工解锁倒计时后重新换算。"""
     uav = ctx.uav
     check_ground(ctx)
     uav.wait_ready()
     uav.wait_follow_ready()
     check_ground(ctx)
+    if before_bind:
+        ctx.permit()
+        before_bind()
+        check_ground(ctx)
     offset, angle = uav.measure_roof_offset()
     roof = RoofBinding(tuple(offset), angle)
     ctx.ugv.check_ready()
+    if before_arm:
+        before_arm(roof)
+    ctx.permit()
     uav.wait_arm(prompt=prompt)
-    uav.takeoff(height)
+    ctx.permit()
+    uav.takeoff(height() if callable(height) else height)
     uav.hover(hover_s)
     ctx.check_cancel()
-    ctx.winch.mode('AUTO')
+    if not ctx.base_winch:
+        ctx.winch.mode('AUTO')
     return roof
 
 
@@ -144,12 +156,13 @@ def _near_transfer(uav, goal):
 def follow_leg(ctx, roof, path, *, height, height_frame='uav_map', yaw_mode='ugv_relative',
                yaw_deg=None, yaw_frame='map', pause_s=1., check_ride=None):
     uav, ugv = ctx.uav, ctx.ugv
-    ctx.check_cancel()
+    ctx.permit()
     options = dict(height_frame=height_frame, yaw_mode=yaw_mode, yaw_frame=yaw_frame,
                    yaw_deg=roof.yaw_offset_deg if yaw_deg is None else yaw_deg)
     goal = transfer_point(uav, roof, height, **options)
     if not _near_transfer(uav, goal):
         uav.goto(*goal, frame='map')
+    ctx.before_action()
     with uav.follow_ugv(roof.offset, height, **options) as session:
         ctx.check_cancel()
         uav.guard('FOLLOWING')
@@ -208,14 +221,15 @@ def scan_station(ctx, points, *, retry=False, transfer=None):
 
 
 def return_to_roof(ctx, roof, height, *, height_frame='uav_map', precision=False):
-    ctx.check_cancel()
+    ctx.permit()
     return ctx.uav.return_to_roof(roof.offset, roof.yaw_offset_deg, height,
                                   height_frame=height_frame, precision=precision)
 
 
 def land_on_roof(ctx, roof, height, land_vel=.10, *, height_frame='uav_map', precision=True):
     goal = return_to_roof(ctx, roof, height, height_frame=height_frame, precision=precision)
-    ctx.check_cancel()
+    ctx.permit()
     ctx.uav.land(land_vel, precision=precision)
-    ctx.winch.mode('OFF')
+    if not ctx.base_winch:
+        ctx.winch.mode('OFF')
     return goal

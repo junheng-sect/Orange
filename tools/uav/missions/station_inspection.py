@@ -1,0 +1,186 @@
+"""右排巡检的车位监护和悬停作业。复用公共起降、转场和站序循环。"""
+import math
+import time
+
+from orange_gates import LIMITS
+from mission_mn_follow import healthy_auto
+from roof_route import require_stationary, climb
+from skills import PilotTakeover, check_ground, follow_leg, transfer_point
+from trip_progress import WarningLog
+
+
+def hover_point(ctx, index, total, target, yaw, seconds, *, photo=False):
+    uav = ctx.uav
+    xyz, name = target['xyz'], target['name']
+    ctx.permit()
+    uav.goto(*xyz, yaw, frame='map')
+    ctx.permit()
+    begin = time.monotonic()
+    # 复用原有到位事件。即使底座稍后才读到，也不能把拍摄窗口向后平移。
+    fields = dict(index=index, point=name, photo_start_ns=time.time_ns(),
+                  photo_end_mono=begin+seconds) if photo else {}
+    ctx.feedback('POINT', f'{index}/{total} · {name} 到位，悬停 {seconds:g} 秒',
+                 target=xyz, yaw_deg=yaw, **fields)
+    uav.hover(seconds)
+    actual = uav.pose('map')
+    distance = math.dist(actual[:3], xyz)
+    angle = abs((actual[3]-yaw+180.) % 360.-180.)
+    if not (distance <= uav.c.arrival_m and angle <= uav.c.arrival_deg):
+        raise RuntimeError(f'{name} 悬停偏差 {distance:.3f} m / {angle:.2f}°，'
+                           f'允许 {uav.c.arrival_m:g} m / {uav.c.arrival_deg:g}°')
+    ctx.feedback('POINT_DONE', f'{index}/{total} · {name} 完成，偏差 {distance:.3f} m / {angle:.2f}°',
+                 point=name, index=index, actual=list(map(float, actual)), target=xyz, yaw_deg=yaw,
+                 hold_s=time.monotonic()-begin, error_m=distance, error_deg=angle)
+
+
+class StationMonitor:
+    def __init__(self, ctx, inputs):
+        self.ctx, self.inputs = ctx, inputs
+        self.car, self.cancelled = ctx.ugv, ctx.cancelled
+        self.parked = None
+        self.ground, self.auto, self.in_transit = True, False, False
+        self.warnings = WarningLog(lambda msg: print('WARN: ' + msg, flush=True))
+
+    def __enter__(self):
+        ctx = self.ctx
+        ctx.uav.wait(lambda: self.inputs.grounded(0.), LIMITS['readiness']['connect_s'])
+        ctx.cancelled, ctx.before_action = self.monitor, self.permit
+        self.car.before_dispatch = self.authorize
+        self.car.monitor_stations(self.pending, self.warn)
+        return self
+
+    def __exit__(self, kind, value, traceback):
+        for row in self.warnings.summary():
+            print(f"站位告警汇总 {row['phase']} {row['metric']}，累计 {row['count']} 次，"
+                  f"峰值 {row['peak']:.4f} {row['unit']}，门限 {row['limit']:g} {row['unit']}", flush=True)
+
+    def warn(self, message, counts, xy, yaw):
+        gate = self.car.gate
+        for count, metric, value, limit, unit in zip(counts, ('XY', '航向'), (xy, yaw),
+                                                     (gate.xy_m, gate.yaw_deg), ('m', '°')):
+            if count:
+                self.warnings.warn(message, gate.name, metric=f'{metric} 第 {count} 帧',
+                                   actual=value, limit=limit, unit=unit)
+
+    def monitor(self):
+        if self.cancelled():
+            return True
+        self.ctx.uav.require_site()
+        inputs, car = self.inputs, self.car
+        if self.ground and (not inputs.grounded(0.) or inputs.get('/mavros/state').mode != 'POSCTL'):
+            raise RuntimeError('载机或起飞检查期间须保持 POSCTL、着地、上锁')
+        if self.auto and not healthy_auto(inputs):
+            raise RuntimeError('车机定位或绞盘 AUTO 回执异常')
+        if self.auto and not self.ground and inputs.airborne_takeover():
+            inputs.get('/ugv/pose_map')
+            raise PilotTakeover('空中切回 POSCTL，停止自动任务，底座继续监护绞盘')
+        if self.in_transit and self.ground:
+            if (inputs.get('/winch/state').data != 'OFF' or inputs.get('/winch/duty').data != 0
+                    or not inputs.localized()):
+                raise RuntimeError('载机进站时绞盘未关闭、未写零或定位失效')
+        if car.gate and car.gate.fault:
+            with car.cv:
+                car.gate.check(self.warn)
+        if self.parked == car.leg:
+            car.confirmed(wait=False)
+        elif car.leg == 0:
+            require_stationary(car)
+        return False
+
+    def permit(self):
+        if self.parked == self.car.leg:
+            self.car.confirmed()
+
+    def pending(self, *, dispatching):
+        self.ctx.check_cancel()
+        # 已激活随动、但尚未发出下一段车轨时，继续逐次核实租约。
+        if dispatching and not self.ground:
+            self.ctx.uav.guard('FOLLOWING')
+
+    def authorize(self):
+        self.ctx.check_cancel()
+        if not self.in_transit or self.ground != (self.car.leg < 2):
+            raise RuntimeError('发车阶段与当前任务不一致')
+        if not self.ground:
+            self.ctx.uav.guard('FOLLOWING')
+
+    def arrived(self):
+        self.parked, self.in_transit = self.car.leg, False
+        return self.car.confirmed()
+
+    def enable_auto(self):
+        ctx, inputs = self.ctx, self.inputs
+        ctx.feedback('WINCH_AUTO', 'S29 已停稳，等待底座绞盘 AUTO 回执，请保持上锁')
+        sent = time.monotonic()
+        ctx.winch.enable_auto(self.car.roof_token, check_cancel=ctx.permit)
+
+        def confirmed():
+            keys = ('/winch/state', '/winch/duty', '/winch/distance')
+            return all(inputs.latest.get(k, (0.,))[0] > sent for k in keys) and healthy_auto(inputs)
+
+        ctx.uav.wait(confirmed, LIMITS['readiness']['connect_s'])
+        self.auto = True
+        check_ground(ctx)
+        ctx.feedback('WINCH_READY', 'S29 绞盘 AUTO 已确认，正在复核车顶与航线')
+
+
+class HoverInspection:
+    """与扫码作业共用 inspect_stations，按本站末点的高度和固定航向转场。"""
+    def __init__(self, route, corridor, monitor, photo):
+        self.corridor, self.monitor, self.photo = corridor, monitor, photo
+        self.track = monitor.car.route
+        self.stations, self.yaw = self.track['stations'], self.track['yaw_deg']
+        self.height = self.stations[0]['targets'][0]['xyz'][2]
+        self.dwell = route['point_hover_s']
+        self.total = sum(len(s['targets']) for s in self.stations)
+        self.index = 0
+        self.ctx = monitor.ctx
+
+    def odom(self):
+        return self.ctx.uav.transform('uav_odom', 'map')
+
+    def climb(self):
+        return climb(self.ctx.uav, self.height)
+
+    def before_arm(self, roof):
+        self.corridor.check_all(roof.offset, self.odom())
+        self.corridor.check_station(0, self.ctx.ugv.confirmed(), roof.offset, self.odom())
+        self.climb()
+        check_ground(self.ctx)
+        self.monitor.ground = False  # 解锁及倒计时由 UAVClient 监护
+
+    def visit(self, ctx, i, station, roof):
+        if i == 0 and not abs(ctx.uav.pose('map')[2]-self.height) <= ctx.uav.c.arrival_m:
+            raise RuntimeError('S29 起飞高度偏差超限，取消换列')
+        self.corridor.check_station(i, ctx.ugv.confirmed(), roof.offset, self.odom())
+        for target in station['targets']:
+            self.index += 1
+            hover_point(ctx, self.index, self.total, target, self.yaw, self.dwell, photo=self.photo)
+
+    def transfer(self, ctx, i, roof):
+        car = ctx.ugv
+        path = self.corridor.check_leg(i, car.confirmed(), roof.offset, self.odom())
+        label = self.stations[i]['name']+' → '+self.stations[i+1]['name']
+        options = dict(height=self.stations[i]['targets'][-1]['uav_map'][2], height_frame='uav_map',
+                       yaw_mode='map_fixed', yaw_deg=self.yaw, yaw_frame='map')
+        previous, peak, samples = None, None, 0
+
+        def receipt():
+            nonlocal previous, peak, samples
+            state = car.check_ride()
+            if state is not None:
+                goal = transfer_point(ctx.uav, roof, **options)
+                error = math.dist(goal[:3], ctx.uav.pose('map')[:3])
+                if math.isfinite(error):
+                    peak = max(peak or 0., error)
+                    samples += 1
+            if state and state != previous:
+                previous = state
+                text = '随车行进' if state == 'MOVING' else '核实连续停稳'
+                ctx.feedback('FOLLOWING', label+' · '+text, roof_token=car.roof_token, ugv_state=state)
+
+        self.monitor.in_transit = True
+        lease = follow_leg(ctx, roof, path, pause_s=0., check_ride=receipt, **options)
+        actual = self.monitor.arrived()
+        ctx.feedback('STATION', label+' 已停稳', actual=actual, goal=path[-1],
+                     roof_token=car.roof_token, lease_id=lease, samples=samples, follow_peak_m=peak)

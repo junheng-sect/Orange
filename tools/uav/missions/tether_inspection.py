@@ -37,19 +37,35 @@ class InspectionPlan:
             raise ValueError('高度、降落速度或停留时间无效')
 
 
-def inspect_stations(ctx, plan, roof):
+def inspect_stations(ctx, plan, roof, *, visit=None, transfer_leg=None):
+    """站内作业与转场分别注入。默认沿用室内扫码任务的排序、回顶及转场。"""
     for i, points in enumerate(plan.stations):
-        if i == len(plan.ugv_legs):
-            scan_station(ctx, points, retry=plan.scan_retry)
-            break
-        # 沿用出发站最后一个观察点的朝向。转场排序和回顶使用同一个目标定义。
-        options = dict(height=plan.transfer_z, height_frame='uav_map', yaw_mode='map_fixed',
-                       yaw_deg=points[-1][1][3], yaw_frame='uav_map')
+        last = i == len(plan.stations)-1
+        if visit is not None:
+            visit(ctx, i, points, roof)
+        else:
+            scan_inspection_station(ctx, plan, points, roof, last)
+        if not last:
+            if transfer_leg is not None:
+                transfer_leg(ctx, i, roof)
+            else:
+                follow_leg(ctx, roof, plan.ugv_legs[i], pause_s=plan.transfer_pause_s,
+                           **scan_transfer(plan, points))
 
-        def transfer():
-            p = transfer_point(ctx.uav, roof, **options)
-            r, t = ctx.uav.transform('uav_map', 'map')
-            return r @ p[:3]+t
 
-        scan_station(ctx, points, retry=plan.scan_retry, transfer=transfer)
-        follow_leg(ctx, roof, plan.ugv_legs[i], pause_s=plan.transfer_pause_s, **options)
+def scan_transfer(plan, points):
+    return dict(height=plan.transfer_z, height_frame='uav_map', yaw_mode='map_fixed',
+                yaw_deg=points[-1][1][3], yaw_frame='uav_map')
+
+
+def scan_inspection_station(ctx, plan, points, roof, last):
+    if last:
+        scan_station(ctx, points, retry=plan.scan_retry)
+        return
+
+    def transfer():
+        p = transfer_point(ctx.uav, roof, **scan_transfer(plan, points))
+        r, t = ctx.uav.transform('uav_map', 'map')
+        return r @ p[:3]+t
+
+    scan_station(ctx, points, retry=plan.scan_retry, transfer=transfer)

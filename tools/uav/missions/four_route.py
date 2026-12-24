@@ -3,8 +3,10 @@ import math
 
 from map_manager.roof import check_pose, check_start_heading, require_clear
 from map_manager.validator import finite
-from ugv_bridge.ros_client import UGVRosClient
-from tools.uav.missions.roof_route import Corridor, confirmed_endpoint, require_stationary
+from orange_gates import LIMITS
+from ugv_bridge.ros_client import UGVRosClient, xyyaw
+from tools.uav.missions.roof_route import Corridor, confirmed_endpoint, confirmed_rest, require_stationary
+from tools.uav.station_gate import StationGate, station_policy, station_limit, within, deviation
 from tools.uav.skills import drive_leg
 
 
@@ -31,11 +33,66 @@ def check_ground_route(track, start, pnc):
 
 class StationCar(UGVRosClient):
     """仅允许一次归位转向、进站和按站序换列。原短程客户端仍只发一次。"""
-    def __init__(self, route, pnc):
-        super().__init__(route, pnc)
+    def __init__(self, route, pnc, *, mn_obstacles=False):
+        self.gate = self.policy = None
+        self.pose_ns = 0
+        super().__init__(route, pnc, mn_obstacles=mn_obstacles)
         self.before_dispatch = None
         self.leg = 0
         self.goal = None
+
+    def monitor_stations(self, check_pending, warn):
+        # 只由载机巡检显式启用。独立空车仍用原来的单次确认。
+        if not self.mn_obstacles:
+            raise RuntimeError('右排载机巡检缺少专用激光避障回执')
+        self.policy = station_policy(self.route, self.pnc)
+        self.check_pending, self.warn = check_pending, warn
+
+    def receive(self, msg, key):
+        with self.cv:
+            gate = self.gate
+            if key != 'pose' or gate is None:
+                return super().receive(msg, key)
+            import rospy
+            stamp = msg.header.stamp.to_nsec()
+            if stamp <= 0:
+                gate.reject('车姿时间戳无效')
+                self.cv.notify_all()
+                return
+            if stamp <= max(self.pose_ns, gate.token):
+                return  # 重复、倒序和上一段的车姿也不能续期
+            age = rospy.get_time() - stamp * 1e-9
+            loc = LIMITS['localization']
+            if not -loc['future_s'] <= age <= loc['odom_timeout_s']:
+                gate.reject('车姿时间戳无效或过期')
+                self.cv.notify_all()
+                return
+            self.pose_ns = stamp
+            super().receive(msg, key)
+            try:
+                pose = xyyaw(msg)
+                if (self.arrival.done and self.state == 'ARRIVED'
+                        and self.check_ride() == 'ARRIVED' and self.roof_token == gate.token):
+                    gate.observe(stamp, pose)
+            except (ValueError, RuntimeError) as exc:
+                gate.reject(str(exc))
+
+    def confirmed(self, *, wait=True, dispatch_start=None):
+        with self.cv:
+            gate = self.gate
+            if gate is None:
+                return confirmed_endpoint(self, self.goal)
+            while True:
+                if gate is not self.gate or gate.token != self.roof_token or gate.goal != self.goal:
+                    raise RuntimeError('站位监护车段已变化')
+                ready = gate.check(self.warn)
+                pose = confirmed_rest(self)
+                if dispatch_start is not None:
+                    check_pose(pose, dispatch_start, self.pnc, '实际发车位')
+                if ready or not wait:
+                    return pose
+                self.check_pending(dispatching=dispatch_start is not None)
+                self.cv.wait(.02)  # 放开车姿回调锁，等待期间仍检查取消和其他保护
 
     def _check_roof_leg(self, points, stamp):
         if not self.roof or self.leg >= len(self.route['points']):
@@ -44,12 +101,13 @@ class StationCar(UGVRosClient):
         if self.leg:
             if stamp <= self.roof_token:
                 raise RuntimeError('车轨时间戳未递增')
-            actual = confirmed_endpoint(self, self.goal)
+            actual = self.confirmed(dispatch_start=start)
             expected = self.route['points'][self.leg]
         else:
             actual = require_stationary(self)
             expected = approach(self.route, start, self.pnc)
-        check_pose(actual, start, self.pnc, '实际发车位')
+        if self.gate is None:
+            check_pose(actual, start, self.pnc, '实际发车位')
         if tuple(expected) != tuple(goal):
             raise ValueError('本段目标与预定站序不一致')
         require_clear(self.route, [actual, goal], self.pnc)
@@ -58,6 +116,8 @@ class StationCar(UGVRosClient):
         self.before_dispatch()
         self.goal = tuple(goal)
         self.leg += 1
+        if self.policy and self.leg >= 2:
+            self.gate = StationGate(self.route, self.policy, self.leg-2, stamp)
 
 
 def arrive_s29(car, guard, feedback):
@@ -68,20 +128,32 @@ def arrive_s29(car, guard, feedback):
         feedback('HOME', label + '，保持着地上锁', start=start, goal=goal)
         drive_leg(car, [start, goal], check_cancel=guard, check_ride=car.check_ride,
                   keep_following=lambda: None, pause_s=0.)
-        start = confirmed_endpoint(car, goal)
+        start = car.confirmed()
         feedback('HOME', label+'完成，已停稳', roof_token=car.roof_token, actual=start)
     return start
 
 
 class FourCorridor(Corridor):
     """在实测起点、S29 实测车顶绑定后及每次发车前复查。"""
+    def __init__(self, site, track, prior):
+        super().__init__(site, track, prior)
+        self.policy = station_policy(track, self.pnc)
+
+    def check_snapshot(self, index, actual):
+        # 运行时只接受 StationCar.confirmed 返回的合格快照。离线预检也使用同一边界。
+        xy, yaw = deviation(actual, self.track['points'][index+1])
+        limit = station_limit(self.policy, index, len(self.track['stations']))
+        if not within(xy, limit) or not within(yaw, self.policy['yaw_deg']):
+            raise ValueError(f"{self.track['stations'][index]['name']}未对准，偏差 {xy:.4f} m / {yaw:.3f}°")
+
     def check_leg(self, index, start, offset, odom_from_map):
         points = self.track['points']
-        check_pose(start, points[index+1], self.pnc, self.track['labels'][index+1])
+        self.check_snapshot(index, start)
         end = points[index+2]
         path = [start, end]
         require_clear(self.track, path, self.pnc)
-        check_start_heading(start, end[2], self.pnc)
+        if end[2] != points[index+1][2]:
+            check_start_heading(start, end[2], self.pnc)
         height = self.track['stations'][index]['targets'][-1]['xyz'][2]
         self.check_volume(path, height, offset, odom_from_map)
         return path
@@ -89,7 +161,7 @@ class FourCorridor(Corridor):
     def check_station(self, index, actual, offset, odom_from_map):
         nominal = self.track['points'][index+1]
         station = self.track['stations'][index]
-        check_pose(actual, nominal, self.pnc, station['name'])
+        self.check_snapshot(index, actual)
         z = [target['xyz'][2] for target in station['targets']]
         # 既核验固定航点，也核验从实际车顶偏置移至航点及返顶的范围。
         self.check_volume([actual, nominal], min(z), offset, odom_from_map, top=max(z))

@@ -13,6 +13,7 @@ FOUR_28 = 'uav_mn_four_28'
 FOUR_20 = 'uav_mn_four_20'
 POINT_TASKS = {8: FOUR, 20: FOUR_20, 28: FOUR_28}
 FOUR_TASKS = frozenset(POINT_TASKS.values())
+PNC_STATIONS = frozenset((FOUR, FOUR_20, FOUR_28))
 OPTIONAL_ROUTES = {FOUR_20: 'four_20', FOUR_28: 'four_28'}
 
 
@@ -105,7 +106,8 @@ def load_four(site, task=FOUR, *, geometry_only=False):
             targets.append(dict(name=f'R{col}-{row:02}', agl=h, xyz=coordinates(xyz), uav_map=coordinates(raw[:3])))
         stations.append(dict(name=f'S{col}', targets=targets))
     track = {k:reference[k] for k in ('map_id','floor_id','grid','calibration_sha256')}
-    track.update(track_id=site.site_id+'_'+base['point_id'], labels=['点 1']+[s['name'] for s in stations],
+    track.update(station_profile='pnc' if task in PNC_STATIONS else 'scan',
+                 track_id=site.site_id+'_'+base['point_id'], labels=['点 1']+[s['name'] for s in stations],
                  points=points, breaks=list(range(len(points))), length_m=(len(stations)-1)*step,
                  approach_m=round(math.dist(points[0][:2], points[1][:2]), 9), stations=stations, yaw_deg=yaw)
     if geometry_only:

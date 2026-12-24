@@ -38,6 +38,8 @@ roof_landing:
   alignment_duration_s: 1.0    # 连续停稳
 ugv:
   stopped_s: 2.0               # 停稳
+  scan_station_xy_m: 0.08      # MN 新路线中间站至名义站位的平面距离，首末站仍用 PNC 到位容差
+  station_exceed_frames: 3     # MN 停稳后 XY 和航向分别连续超限的新车姿帧数
   mn_obstacle_frames: 3        # MN 右排载机全程，连续有效激光命中达到此帧数即停车取消，未达到继续
   yaw_deg: 45.0                # 直线路径
   corridor_pad_m: 0.15         # 纵向容差

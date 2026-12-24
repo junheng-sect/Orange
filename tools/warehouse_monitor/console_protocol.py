@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 
 import yaml
 from tether_tracks import load_site
@@ -12,6 +13,11 @@ from map_manager.validator import digest, read
 from map_manager.roundtrip import ROUNDTRIP, load_roundtrip, preview as trip_preview
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.append(str(ROOT))
+sys.path.append(str(ROOT/'src/navigation/orange_gates/src'))
+from orange_gates import SOURCE, load, snapshot
+from tools.uav.station_gate import station_policy
+
 REMOTE = "tools/warehouse_monitor/console_rpc.py"
 PROTOCOL = "orange-console-3"
 ID = re.compile(r"[0-9a-f]{32}")
@@ -138,7 +144,8 @@ def _catalog(root, cache, site):
                 task['blocked'] = '20 点仅供预览，禁止启动。' + site_error(exc)
             targets = [p for s in track['stations'] for p in s['targets']]
             info['fourStations'] = True
-            task.update(ugvTrack=track, routeRevision=revision, fixed=True, heightFrame='agl',
+            task.update(ugvTrack=track, routeRevision=revision, stationPolicy=station_policy(track),
+                        fixed=True, heightFrame='agl',
                         height=route['rows_agl_m'][0], rows=route['rows_agl_m'],
                         hover=route['initial_hover_s'], dwell=route['point_hover_s'],
                         points=[p['uav_map'] for p in targets],
@@ -233,6 +240,9 @@ def validate(data, verb, body):
             raise ValueError("请选择新版任务")
         if task.get("blocked"):
             raise ValueError(task["blocked"])
+        if task['id'] in FOUR_TASKS and (load(SOURCE) != snapshot()['values']
+                or task.get('stationPolicy') != station_policy(task['ugvTrack'])):
+            raise ValueError('车位、避障或控线策略已变化，请在地面重启底座')
         if (body["revision"] != task["revision"] or body["mapKey"] != task["mapKey"]
                 or body["confirmed"] is not True):
             raise ValueError("任务配置或确认已失效")

@@ -59,13 +59,18 @@ def require_stationary(ugv, *, landing_goal=None):
     return pose
 
 
-def confirmed_endpoint(ugv, goal):
-    """空车验收与空地返顶共用本趟回执、连续停稳证据和实际终点。"""
+def confirmed_rest(ugv, *, landing_goal=None):
+    """站位偏差待确认时仍须无条件检查回执、定位和轮速。"""
     if ugv.check_ride() != 'ARRIVED' or ugv.state != 'ARRIVED':
         raise RuntimeError('本趟到站回执失效，禁止返顶降落')
     if not ugv.wait_arrived(0):
         raise RuntimeError('小车连续停稳证据失效，禁止返顶降落')
-    return require_stationary(ugv, landing_goal=goal)
+    return require_stationary(ugv, landing_goal=landing_goal)
+
+
+def confirmed_endpoint(ugv, goal):
+    """空车验收与空地返顶共用本趟回执、连续停稳证据和实际终点。"""
+    return confirmed_rest(ugv, landing_goal=goal)
 
 
 class Corridor:
