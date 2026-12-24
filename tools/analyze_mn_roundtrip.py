@@ -20,6 +20,8 @@ from map_manager.roundtrip import ROUNDTRIP, load_roundtrip
 from map_manager.site import load_site
 from tools.uav.math_util import rotation, xyz
 from tools.warehouse_common import fingerprint
+from tools.mn_level_evidence import (LevelEvidence, LEVEL_EDGE, GRAVITY_EDGE, OPTIONAL,
+                                     paired_ulog, FORMAL)
 
 BASELINE = '20261220_143815_uav_mn_roundtrip_6c19cead'
 SITE = {'original': 'mn_four', 'leveled': 'mn_four_level'}
@@ -106,17 +108,26 @@ def read_bag(folder, sites):
             and np.allclose(track['points'][1][:2], flight['track']['points'][1][:2]), '机图、标定或路线版本不符')
     events = [json.loads(s) for s in (folder/'progress.jsonl').read_text().splitlines() if s.strip()]
     holds, legs = windows(events, flight)
+    evidence = LevelEvidence() if flight.get('level_ev') else None
+    if evidence:
+        require(actual == 'leveled','调平外部定位必须使用调平场地')
     raw = {k: [] for k in POSES}
+    formal_ns = []
     tf, counts = {}, Counter()
     states = {'/mavros/state': lambda m: m.connected and not m.armed,
               '/mavros/extended_state': lambda m: m.landed_state == 1,
               '/winch/state': lambda m: m.data == 'OFF', '/winch/duty': lambda m: m.data == 0}
     topics = set(raw) | set(states) | {'/tf','/tf_static','/map/site_config','/uav_reloc/result'}
     with AnyReader([bag]) as reader:
-        for conn, _, blob in reader.messages(connections=[c for c in reader.connections if c.topic in topics]):
+        wanted = topics.union(OPTIONAL) if evidence else topics
+        for conn, receipt, blob in reader.messages(connections=[c for c in reader.connections if c.topic in wanted]):
             topic = conn.topic
             counts[topic] += 1
             m = reader.deserialize(blob, conn.msgtype)
+            if evidence:
+                evidence.add(topic,m,receipt)
+                if topic in OPTIONAL:
+                    continue
             if topic in states:
                 require(states[topic](m), '着地上锁或绞盘状态异常 '+topic)
             elif topic in raw:
@@ -124,6 +135,8 @@ def read_bag(folder, sites):
                 stamp = m.header.stamp
                 p = m.pose if topic == '/ugv/pose' else m.pose.pose
                 o = p.orientation
+                if topic == FORMAL:
+                    formal_ns.append(stamp.sec*10**9+stamp.nanosec)
                 raw[topic].append([stamp.sec+stamp.nanosec*1e-9, *xyz(p.position), o.x,o.y,o.z,o.w])
             elif topic == '/map/site_config':
                 require(m.session_id == flight['session_id'] and m.site_signature == flight['site_signature']
@@ -133,12 +146,13 @@ def read_bag(folder, sites):
             elif topic == '/uav_reloc/result':
                 rel = json.loads(m.data)
                 require(rel['ok'] and rel['confirmed'] and Path(rel['map']).name == flight['map_id'], '重定位未确认或机图不符')
+                require(bool(rel.get('level_ev')) == bool(evidence),'主包与任务外部定位模式不符')
                 t = rel['transform']
                 locked = transform(t['q_xyzw'], t['translation'])
             else:
                 for edge in m.transforms:
                     name = (edge.header.frame_id.strip('/'), edge.child_frame_id.strip('/'))
-                    if name in EDGES:
+                    if name in EDGES or evidence and name in (LEVEL_EDGE,GRAVITY_EDGE):
                         mat = transform(edge.transform.rotation, xyz(edge.transform.translation))
                         require(np.allclose(tf.setdefault(name, mat), mat, rtol=0, atol=1e-8),
                                 '本趟固定变换发生变化 '+str(name))
@@ -148,11 +162,13 @@ def read_bag(folder, sites):
     for key, matrix in zip(EDGES, (calib.se2(**site.ugv['map_from_ugv_map']),
                                   calib.se2(**site.uav['map_from_uav_map']), locked)):
         require(np.allclose(tf[key], matrix, rtol=0, atol=1e-8), '场地或重定位变换不符 '+str(key))
+    if evidence:
+        evidence.verify(flight['session_id'],rel,tf,counts,quality['write_counts'])
     for key in raw:
         a = np.asarray(raw[key])
         require(np.isfinite(a).all() and np.all(np.diff(a[:,0]) > 0), '无效数据或时间戳倒退 '+key)
         raw[key] = a
-    return dict(bag=bag, flight=flight, actual=actual, holds=holds, legs=legs, raw=raw, tf=tf,
+    return dict(bag=bag, flight=flight, evidence=evidence, formal_ns=np.asarray(formal_ns), actual=actual, holds=holds, legs=legs, raw=raw, tf=tf,
                 sha=cfg['bag_sha256'], quality=quality['state'])
 
 
@@ -165,7 +181,8 @@ def maps_from_odom(sites, q, actual, lock):
 
 def summarize(run, sites, q, lever):
     lio, px, car = (run['raw'][k] for k in POSES)
-    lio = lio[(lio[:,0] >= max(px[0,0],car[0,0])) & (lio[:,0] <= min(px[-1,0],car[-1,0]))]
+    keep = (lio[:,0] >= max(px[0,0],car[0,0])) & (lio[:,0] <= min(px[-1,0],car[-1,0]))
+    lio = lio[keep]
     t = lio[:,0]
     def interp(a):
         return np.column_stack([np.interp(t,a[:,0],v) for v in a[:,1:4].T])
@@ -193,35 +210,48 @@ def summarize(run, sites, q, lever):
         X[key], Z[key] = mapped @ axis, mapped[:,2]
 
     def med(a, i):
-        return float(np.median(a[h[i]]))
+        values = a[h[i] & np.isfinite(a)]
+        return float(np.median(values)) if len(values) else np.nan
     samples = pd.DataFrame(dict(time_s=t-t[0], car_x_m=s, phase='间隔'))
     for m, name in zip(h+legs, HOLDS+NAMES):
         samples.loc[m,'phase'] = name
+    evidence = run.get('evidence')
+    labels = LABELS.copy()
+    if evidence:
+        stamps = run['formal_ns'][keep]
+        evidence.details(samples,stamps,reference,px4,px,h[0])
+        X['raw'],Z['raw'] = evidence.project_raw(stamps,lever,local)
+        labels.update(raw='原始里程计',lio='调平里程计')
+    run['labels'] = labels
     holds, straight, bins = [], [], []
-    for key in LABELS:
+    for key in labels:
         x = X[key]-med(X[key],0)
         z = 100*(Z[key]-med(Z[key],0))
         samples[key+'_x_m'], samples[key+'_z_cm'] = x, z
         samples[key+'_dx_cm'] = np.nan
         for j, title in enumerate(HOLDS):
-            holds.append(dict(frame=key, stage=title, n=int(h[j].sum()), car_x_m=med(s,j), x_m=med(x,j),
-                              z_cm=med(z,j), z_iqr_cm=np.ptp(np.percentile(z[h[j]],[25,75]))))
+            selected = z[h[j] & np.isfinite(z)]
+            holds.append(dict(frame=key, stage=title, n=len(selected), car_x_m=med(s,j), x_m=med(x,j),
+                              z_cm=med(z,j), z_iqr_cm=np.ptp(np.percentile(selected,[25,75])) if len(selected) else np.nan))
         for j in (0,2):
             # 转向时机体相对底盘绕转，直行段分别使用本段出发静置窗消除车顶固定偏置。
             diff = 100*((x-med(x,j))-(s-med(s,j)))
             samples.loc[legs[j],key+'_dx_cm'] = diff[legs[j]]
             use = legs[j] & (s>1) & (s<np.floor(length)-1)
-            require(len(np.unique(s[use])) >= 2, '缺少有效直行区间')
-            slope = np.polyfit(s[use], z[use], 1)[0]
+            use &= np.isfinite(x) & np.isfinite(z)
+            enough = len(np.unique(s[use])) >= 2
+            require(enough or key=='raw', '缺少有效直行区间')
+            slope = np.polyfit(s[use], z[use], 1)[0] if enough else np.nan
             dx = 100*((med(x,j+1)-med(x,j))-(med(s,j+1)-med(s,j)))
             straight.append(dict(frame=key, leg=NAMES[j], x_m=med(x,j+1)-med(x,j), dx_cm=dx,
                                  dz_cm=med(z,j+1)-med(z,j), slope_cm_m=slope,
-                                 moving_abs_dx_p95_cm=np.percentile(abs(diff[use]),95)))
+                                 moving_abs_dx_p95_cm=np.percentile(abs(diff[use]),95) if enough else np.nan))
         for k in range(1, int(length)-1):
             # 去回共用同一个车图 X 坐标。减去各自的分箱内线性趋势，消除采样位置不重合的影响。
             a, b = [m & (s>=k) & (s<k+1) for m in (legs[0], legs[2])]
             values = []
             for m in (a,b):
+                m = m & np.isfinite(z)
                 values.append(np.polyval(np.polyfit(s[m]-k-.5, z[m], 1), 0)
                               if m.any() and s[m].min() <= k+.5 <= s[m].max() and np.ptp(s[m])>0 else np.nan)
             bins.append(dict(frame=key,x_m=k+.5,out_cm=values[0],back_cm=values[1],
@@ -234,7 +264,7 @@ def summarize(run, sites, q, lever):
 def source(run, key):
     if key in SITE:
         return LABELS[key]+('实录变换' if run['actual'] == key else '同包换算')
-    return LABELS[key]+' 本地'
+    return run['labels'][key]+' 本地'
 
 
 def plots(run, baseline, dest):
@@ -246,7 +276,7 @@ def plots(run, baseline, dest):
     font = next((f for f in fonts if f in {entry.name for entry in fontManager.ttflist}), None)
     require(font, '绘图需要中文字体，如 fonts-noto-cjk')
     navy = '#132e45'
-    colors = dict(lio='#845daf', px4='#587186', original='#c44d16', leveled='#00786e')
+    colors = dict(raw='#d58a00',lio='#845daf', px4='#587186', original='#c44d16', leveled='#00786e')
     plt.rcParams.update({'font.family':font, 'font.size':11, 'axes.unicode_minus':False,
                          'axes.spines.top':False,'axes.spines.right':False, 'axes.edgecolor':'#c9d5db',
                          'text.color':navy, 'axes.labelcolor':navy, 'xtick.color':navy,'ytick.color':navy})
@@ -273,15 +303,16 @@ def plots(run, baseline, dest):
     stops = run['stops']
     seg = run['segments']
     samples = run['samples']
-    label = run['flight']['request_id'][:8]
+    labels = run['labels']
+    label = ('合成测试 · ' if run['flight'].get('synthetic') else '') + run['flight']['request_id'][:8]
     subtitle = f"单程 {run['length']:.2f} m     /     {source(run,'original')}、{source(run,'leveled')}     /     五段静止各取中位数"
     fig,(a,b,c,d) = layout('MN 载机往返    /    高度随走廊位置的变化     ·     '+label, subtitle)
     for ax,leg in [(a,'去程'),(b,'回程')]:
         sub = samples[samples.phase==leg]
         heading(ax,leg+'    各坐标系的相对高度','相对出发前 Z（cm）')
-        for k in LABELS:
-            ax.plot(sub.car_x_m,sub[k+'_z_cm'],color=colors[k],label=LABELS[k],
-                    ls='--' if k=='px4' else '-',lw=1.5,alpha=.94)
+        for k in labels:
+            ax.plot(sub.car_x_m,sub[k+'_z_cm'],color=colors[k],label=labels[k],
+                    ls='--' if k in ('px4','leveled') else '-',lw=1.5,alpha=.94)
         legend(ax)
     heading(c,'调平图    去回程高度细节','相对出发前 Z（cm）')
     for leg,col in [('去程',colors['leveled']),('回程','#366cb1')]:
@@ -290,14 +321,16 @@ def plots(run, baseline, dest):
     legend(c)
     heading(d,'直行段    高度对位置的拟合斜率','Z 坡度（cm/m）','正方向固定为点 1 指向折返点')
     for i,leg in enumerate(('去程','回程')):
-        data = seg[seg.leg==leg].set_index('frame').loc[list(LABELS)]
-        bars = d.bar(np.arange(4)+.19*(i*2-1),data.slope_cm_m,width=.35,
+        data = seg[seg.leg==leg].set_index('frame').loc[list(labels)]
+        bars = d.bar(np.arange(len(labels))+.19*(i*2-1),data.slope_cm_m,width=.35,
                      color=['#236396','#42a598'][i],label=leg)
         for bar in bars:
             h = bar.get_height()
+            if not np.isfinite(h):
+                continue
             d.annotate(f'{h:.3f}',(bar.get_x()+bar.get_width()/2,h),xytext=(0,4 if h>=0 else -5),
                        textcoords='offset points',va='bottom' if h>=0 else 'top',ha='center',fontsize=9)
-    d.set_xticks(range(4),list(LABELS.values()))
+    d.set_xticks(range(len(labels)),list(labels.values()))
     d.margins(y=.21)
     legend(d)
     save(fig,'xz.png','X 按小车站位投影。原图与调平图共用同一趟定位数据。仅实录地图经过本趟重定位，另一幅图由已知旋转换算。')
@@ -349,6 +382,11 @@ def report(run, baseline, dest):
     lines += [f'掉头前相对出发前，原图 {original:+.2f} cm，调平图 {leveled:+.2f} cm。'
               f'高差绝对值{"减少" if change <= 0 else "增加"} {abs(change):.2f} cm。','',
               '![两段直行及斜率](xz.png)','', '![沿程位移差与往返重复性](repeat.png)','']
+    if run['flight'].get('synthetic'):
+        lines.insert(1, '**断网合成运动与模拟飞控数据，仅用于软件验收。**')
+    if run.get('evidence'):
+        lines += run['evidence'].report(run,dest)
+        lines += ['', '## PX4 融合与复位', '', *paired_ulog(run['bag'].parent, run['bag'],run['sha'],dest),'']
     if baseline is not None:
         lines.extend(['![独立趟次对照](history.png)',''])
     for tag, item in [('本趟',run),('历史',baseline)]:
@@ -357,14 +395,14 @@ def report(run, baseline, dest):
         lines += ['## '+tag+' '+item['flight']['request_id'][:8], '',
                   '| 来源 | 去程 X 差 cm | 回程 X 差 cm | 去程 Z 坡度 cm/m | 回程 Z 坡度 cm/m | 同位置 Z 差绝对值中位 cm |',
                   '|---|---:|---:|---:|---:|---:|']
-        for k in LABELS:
+        for k in item['labels']:
             a,b = item['segments'].query('frame == @k').itertuples()
             diff = item['bins'].query('frame == @k').back_minus_out_cm.abs()
-            require(diff.notna().any(), '两段直行没有共同取样位置')
+            require(k=='raw' or diff.notna().any(), '两段直行没有共同取样位置')
             lines.append(f'| {source(item,k)} | {a.dx_cm:+.2f} | {b.dx_cm:+.2f} | '
                          f'{a.slope_cm_m:+.3f} | {b.slope_cm_m:+.3f} | {diff.median():.2f} |')
         lines += ['', '| 高度变化 cm | '+' | '.join(HOLDS)+' |','|---|---:|---:|---:|---:|---:|']
-        for k in LABELS:
+        for k in item['labels']:
             values = item['stops'].query('frame == @k').z_cm
             lines.append('| '+source(item,k)+' | '+' | '.join(f'{x:+.2f}' for x in values)+' |')
         lines += ['',f"原包 `{item['bag']}`，质量 {item['quality']}，SHA-256 `{item['sha']}`。",
@@ -376,6 +414,9 @@ def report(run, baseline, dest):
               '- X 正向从实测起点指向折返点。直行 X 差为两端静止窗口的机体位移减小车位移。返回方向仍使用这个正向。掉头会移动机体参考点，首尾闭环请比较恢复朝向后与出发前。动态差还受消息时延影响。',
               '- Z 相对出发前。按沿程 1 m 至单程向下取整再减 1 m 的区间拟合直行斜率，两程均沿同一 X 轴。每米内分别用该段样本线性拟合到米格中心，缺少包围中心的样本时留空。',
               '- FAST-LIO 和 PX4 仅按水平投影取沿程方向，保留各自局部 Z。PX4 可能融合外部位姿。历史 6c19cead 参与过调平估计，本次对照不能证明独立物理水准、实飞或降落精度。']
+    if run.get('evidence'):
+        lines += ['- 原始里程计只取有同戳记录的帧。调平里程计和调平图共用竖直轴，曲线重合符合变换定义。缺测数值留空。']
+        lines = [s.replace('nan','缺测') if s.startswith('|') else s for s in lines]
     for key in ('samples','stops','segments','bins'):
         run[key].to_csv(dest/(key+'.csv'),index=False,float_format='%.8f')
     pd.concat(frames).to_csv(dest/'comparison.csv',index=False,float_format='%.8f')

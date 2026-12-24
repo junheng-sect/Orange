@@ -64,3 +64,13 @@ trap 'kill -INT "$master" 2>/dev/null || true' EXIT
 until rosparam list >/dev/null 2>&1; do sleep .2; done
 timeout 40 python3 -Bu docker/noetic-build/test_mn_winch.py
 ```
+
+### MN 调平外部定位隔离测试
+
+使用已构建的 Noetic 工作空间，包含 fastlio_gravity_bridge、uav_relocalization、map_manager 和录包所需的消息类型。仅在断网 Docker 内执行。只读挂入调平机图目录和 120713 静止包，给定未使用的输出目录。
+
+```bash
+bash docker/noetic-build/test_mn_level_ev.sh /input-map /static.bag /out/synthetic
+```
+
+测试实际重力桥、双窗解算和 CH6 录包器。静止输入来自归档点云，运动和 PX4 反馈为合成数据，故意加入大的相对高度和航向差。检查锁定前隔离、错误会话和时间戳、首帧、重复解、速度和协方差、关包读回、节点退出、重复帧及时间回退。没有 MAVROS、PX4、底盘、绞盘或传感器硬件。输出只能验证坐标链和软件处理。旧入口及中断流程另由 test_mn_roundtrip、test_mn_roundtrip_cli 和 test_board_uav_adapter 验证。

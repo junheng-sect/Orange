@@ -61,5 +61,43 @@ class RoundtripAnalysis(unittest.TestCase):
                 xz.windows(events,{})
 
 
+class LevelReview(unittest.TestCase):
+    def test_unavailable_raw_is_not_reconstructed(self):
+        from collections import Counter
+        from tools.mn_level_evidence import LevelEvidence, FORMAL, RAW
+        check = LevelEvidence()
+        check.rows[FORMAL][77] = (78, np.r_[1.,2.,3.,0.,0.,0.,1.])
+        rel = dict(level_ev=dict(session_id='current',gravity_ns=1,q_xyzw=[0,0,0,1]),
+                   raw_transform=dict(q_xyzw=[0,0,0,1],translation=[0,0,0]))
+        edges = {xz.EDGES[2]:np.eye(4)}
+        check.verify('current',rel,edges,Counter(),{})
+        self.assertTrue(any(RAW in line for line in check.notes))
+        x,z = check.project_raw(np.array([77]),np.zeros(3),np.array([1.,0.]))
+        self.assertTrue(np.isnan(x[0]) and np.isnan(z[0]))
+        with self.assertRaisesRegex(ValueError,'会话'):
+            check.verify('old',rel,edges,Counter(),{})
+        rel['raw_transform']['translation'] = [0,0,1]
+        with self.assertRaisesRegex(ValueError,'分解'):
+            check.verify('current',rel,edges,Counter(),{})
+
+    def test_partial_observations(self):
+        from tools.mn_level_evidence import LevelEvidence, RAW
+        check = LevelEvidence()
+        check.Q = np.eye(3)
+        check.rows[RAW][2] = (3,np.r_[1.,2.,3.,0.,0.,0.,1.])
+        x,z = check.project_raw(np.array([1,2,3]),np.array([.2,0,-.1]),np.array([1.,0.]))
+        np.testing.assert_allclose(x,[np.nan,1.2,np.nan])
+        np.testing.assert_allclose(z,[np.nan,2.9,np.nan])
+
+    def test_do_not_infer_ulog_pair_from_filename(self):
+        from tools.mn_level_evidence import paired_ulog
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            (root/'raw.ulg').write_bytes(b'not a matched log')
+            self.assertIn('无法确认',paired_ulog(root,root/'trip.bag','',root)[0])
+
+
 if __name__ == '__main__':
     unittest.main()
