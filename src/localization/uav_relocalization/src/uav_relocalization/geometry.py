@@ -49,6 +49,28 @@ def unpack(r):
     a=r['transform'];return quat_R(a['q_xyzw']),np.array(a['translation'],float)
 
 
+def level_solution(result, session, gravity_ns):
+    """仅拆分已锁定的地图变换。内部 ICP、地图位姿仍使用完整的原始解。"""
+    if not (result.get('ok') and result.get('confirmed') and gravity_ns > 0):
+        raise ValueError('本轮重定位尚未确认')
+    R, t = unpack(result)
+    if t.shape != (3,) or not np.isfinite(t).all():
+        raise ValueError('重定位平移无效')
+    # 原始局部系中地图的 +Z 为 R.T @ ez。叉乘得到最小旋转轴，不引入绕 Z 的分量。
+    x, y, z = R[2]
+    q = np.array([y, -x, 0., 1.+z])
+    if not q.any():
+        raise ValueError('竖直轴反向，最小旋转不唯一')
+    q /= np.linalg.norm(q)
+    Q = quat_R(q)
+    heading = yaw(R @ Q.T)
+    # 由半角直接构造，避免 Rodrigues 对接近 0 或 π 的角度丢精度。
+    remaining = dict(translation=t.tolist(), q_xyzw=[0., 0., math.sin(heading/2), math.cos(heading/2)])
+    return dict(result, transform=remaining, raw_transform=result['transform'],
+                level_ev=dict(session_id=session, gravity_ns=gravity_ns, q_xyzw=q.tolist(),
+                              tilt_deg=math.degrees(math.atan2(math.hypot(x,y), z))))
+
+
 def distance(a,b):
     ra,ta=unpack(a);rb,tb=unpack(b)
     return float(np.linalg.norm(ta-tb)),math.degrees(angle(ra@rb.T))

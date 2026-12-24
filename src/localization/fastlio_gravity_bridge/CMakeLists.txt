@@ -11,6 +11,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_compile_options(-Wall -Wextra)
 
 find_package(catkin REQUIRED COMPONENTS
+  std_msgs
   geometry_msgs
   nav_msgs
   roscpp
@@ -22,7 +23,7 @@ find_package(Eigen3 REQUIRED)
 
 catkin_package(
   INCLUDE_DIRS include
-  CATKIN_DEPENDS geometry_msgs nav_msgs roscpp tf2 tf2_ros
+  CATKIN_DEPENDS std_msgs geometry_msgs nav_msgs roscpp tf2 tf2_ros
   DEPENDS EIGEN3
 )
 

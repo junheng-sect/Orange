@@ -28,6 +28,7 @@ def main(entry=None):
     from .session import BagSession,run_once
     from .offline import startup
     p=argparse.ArgumentParser(description='一次性SE3全局重定位（室内小图；室外大图按起飞区裁图），双静止窗口确认，不接飞控')
+    p.add_argument('--level-session', default='', help=argparse.SUPPRESS)
     p.add_argument('--map',required=True);p.add_argument('--config',default='')
     p.add_argument('--zone-center-xy-m', type=float, nargs=2, metavar=('X', 'Y'),
                    help='裁图及起飞区中心，单位 m，使用原始 uav_map 坐标')
@@ -43,6 +44,14 @@ def main(entry=None):
     p.add_argument('--out',default='');p.add_argument('--save',default=os.path.expanduser('~/test_data/reloc'))
     import rospy
     args=p.parse_args(rospy.myargv()[1:])
+    if args.level_session:
+        import re
+        if args.bag or not re.fullmatch('[0-9a-f]{32}', args.level_session):
+            p.error('调平模式需使用受管底座的实时会话')
+        from map_manager.site import load_site
+        site = load_site('mn_four_level')
+        if Path(args.map).expanduser().resolve() != site.mapping.resolve():
+            p.error('调平会话机图不符')
     if args.at<0 or args.step<=0 or args.eval and args.startup_eval:p.error('invalid time/evaluation arguments')
     if (args.eval or args.startup_eval or args.yaw_perturb) and not args.bag:p.error('offline options require --bag')
     args.map=os.path.abspath(os.path.expanduser(args.map));args.startup_started=time.monotonic()

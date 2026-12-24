@@ -6,7 +6,9 @@
     录包（fusion_aux.launch）是单独的 roslaunch，退出不连带本组；MAVROS 和 master 是开机常驻的
     systemd 服务（scripts/resident/），也不随本组进退。
 
-    启动后机体保持静止，FAST-LIO 重力初始化通过后桥接才输出 /fastlio/odom_world。
+    启动时保持静止。普通模式重力初始化后输出 /fastlio/odom_world。
+    受管地面实验的 level_pose 模式先输出 /fastlio/odom_world_raw，
+    等待 level_session 对应的调平重定位解，锁定后再发布正式里程计及外部位姿。
     桥接默认用固定安装补偿（mounting_source:=fixed，实测安装角 roll 0.5 / pitch 18.8 /
     yaw 1.6 度，取 gravity_bridge.launch 的默认值），初始化时机体**静止即可、无须水平**；
     只有显式改用旧的 mounting_source:=gravity 才要求水平。
@@ -19,6 +21,7 @@
     odom 发位姿 + 速度到 /mavros/odometry/out（要 MAVROS 用 MAVLink2）。说明见 gravity_bridge.launch。
   -->
   <arg name="send_to_mavros" default="true"/>
+  <arg name="level_session" default=""/>
   <arg name="ev_mode"        default="pose"/>
   <arg name="frame_timing"   default="false"/>
   <arg name="voxel_size"     default="0.20"/>
@@ -39,6 +42,7 @@
   <!-- 重力对齐桥接：pose 方式送 /mavros/vision_pose/pose_cov，odom 方式送 /mavros/odometry/out -->
   <include file="$(find fastlio_gravity_bridge)/launch/gravity_bridge.launch">
     <arg name="send_to_mavros" value="$(arg send_to_mavros)"/>
+    <arg name="level_session" value="$(arg level_session)"/>
     <arg name="ev_mode"        value="$(arg ev_mode)"/>
   </include>
 </launch>

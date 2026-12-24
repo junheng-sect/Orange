@@ -42,6 +42,8 @@
     启用 MAVROS 时需在 MAVROS 侧设置 vision_pose/tf/listen=false（用消息订阅代替 TF 监听）。
 
     ev_mode 选送飞控的方式，启动时定、运行中不切换：
+      level_pose 仅由 MN 实验底座配合 level_session 使用。锁定前只输出原始局部里程计，
+      锁定后发送调平位姿，具体坐标链见 uav_relocalization/README.md。
       pose（默认）：只发位姿，走上面的 /mavros/vision_pose/pose_cov（VISION_POSITION_ESTIMATE）；
       odom：位姿 + 速度，走 /mavros/odometry/out（ODOMETRY）。速度取 FAST-LIO 的 /fastlio/velocity
             （与 /Odometry 同时间戳的 camera_init 速度），转成机体系 uav_base 下的速度；同一时间戳的
@@ -53,6 +55,7 @@
   -->
 
   <arg name="send_to_mavros"     default="false" />
+  <arg name="level_session" default="" />
   <arg name="ev_mode"            default="pose" />
   <arg name="velocity_in"        default="/fastlio/velocity" />
   <arg name="vision_odom_out"    default="/fastlio/vision_odom" />
@@ -91,6 +94,7 @@
     <param name="mavros_pose_cov_topic" type="string" value="$(arg mavros_pose_cov_topic)" />
     <param name="publish_static_tf"  type="bool"   value="$(arg publish_static_tf)" />
     <param name="send_to_mavros"     type="bool"   value="$(arg send_to_mavros)" />
+    <param name="level_session" type="str" value="$(arg level_session)" />
     <param name="ev_mode"            type="string" value="$(arg ev_mode)" />
     <param name="velocity_in"        type="string" value="$(arg velocity_in)" />
     <param name="vision_odom_out"    type="string" value="$(arg vision_odom_out)" />

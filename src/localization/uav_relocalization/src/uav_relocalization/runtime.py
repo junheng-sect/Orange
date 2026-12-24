@@ -8,7 +8,7 @@ import time
 import numpy as np
 from .controller import BufferedStartupController, StartupController
 from .frames import ODOM,ODOM_EDGE,MOUNT_EDGE,init_edge
-from .geometry import quat_R,R_quat,mapped_pose,unpack,yaw
+from .geometry import quat_R,R_quat,mapped_pose,unpack,yaw,level_solution
 from .matching import relocalize
 
 
@@ -57,6 +57,11 @@ class RosNode:
         self.pub_result=rospy.Publisher('/uav_reloc/result',String,queue_size=1,latch=True)
         self.pub_status=rospy.Publisher('/uav_reloc/status',String,queue_size=1,latch=True)
         self.pub_map=rospy.Publisher('/uav_reloc/map',PointCloud2,queue_size=1,latch=True)
+        self.level_session = getattr(args, 'level_session', '')
+        self.gravity_stamp = self.level_result = None
+        if self.level_session:
+            self.pub_level = rospy.Publisher('/uav_reloc/level_'+self.level_session,
+                                             TransformStamped, queue_size=1, latch=True)
         self.broadcaster=tf2_ros.TransformBroadcaster()
         self.subs=[rospy.Subscriber('/tf_static',TFMessage,self.on_tf,queue_size=10),
                    rospy.Subscriber('/Odometry',Odometry,self.on_odom,queue_size=50),
@@ -74,6 +79,17 @@ class RosNode:
         with self.lock:
             for tr in msg.transforms:
                 raw=tr.header.frame_id.strip('/'),tr.child_frame_id.strip('/');key=init_edge(*raw)
+                if self.level_session:
+                    if raw == ('uav_odom_raw', 'camera_init'):
+                        if (not tr.header.stamp.to_nsec() or
+                                self.gravity_stamp is not None and self.gravity_stamp != tr.header.stamp):
+                            self.ctl.invalidate('重力初始化时间已改变，旧调平解失效', True)
+                            continue
+                        self.gravity_stamp = tr.header.stamp
+                        key = ODOM_EDGE  # ICP 只使用重力对齐后的原始局部系
+                    elif key == ODOM_EDGE:
+                        self.ctl.invalidate('调平底座收到旧版局部坐标边', True)
+                        continue
                 if key is None:continue
                 q,p=tr.transform.rotation,tr.transform.translation
                 try:R=quat_R([q.x,q.y,q.z,q.w]);t=np.array([p.x,p.y,p.z])
@@ -100,7 +116,7 @@ class RosNode:
                 ps=self.Pose();ps.header.stamp=m.header.stamp;ps.header.frame_id='uav_map'
                 ps.pose.position.x,ps.pose.position.y,ps.pose.position.z=pm
                 ps.pose.orientation.x,ps.pose.orientation.y,ps.pose.orientation.z,ps.pose.orientation.w=R_quat(Rm)
-                R,t=unpack(self.ctl.result);tf=self.Transform();tf.header.stamp=m.header.stamp
+                R,t=unpack(self.level_result or self.ctl.result);tf=self.Transform();tf.header.stamp=m.header.stamp
                 tf.header.frame_id='uav_map';tf.child_frame_id=ODOM;tf.transform.translation.x,tf.transform.translation.y,tf.transform.translation.z=t
                 tf.transform.rotation.x,tf.transform.rotation.y,tf.transform.rotation.z,tf.transform.rotation.w=R_quat(R)
                 self.broadcaster.sendTransform(tf);self.pub_pose.publish(ps)
@@ -119,6 +135,8 @@ class RosNode:
     def publish_status(self,force=False):
         now=time.monotonic();s=self.ctl.status(self.rospy.Time.now().to_sec());key=(s['state'],s['why'],s['valid'],s['confirmations'])
         s['map'] = os.path.basename(os.path.normpath(self.args.map))
+        if self.level_session:
+            s['level_session'] = self.level_session
         s['map_path'] = self.args.map
         s['map_key'] = getattr(self.M, 'key', '')
         if force or key!=self.last_status or now-self.status_time>=1.:
@@ -177,6 +195,21 @@ class RosNode:
             geom_ok=r.get('ok',False)
             r.update(stamp=self.rospy.Time.now().to_sec(),map=self.args.map,map_key=getattr(self.M,'key',''),confirmed=accepted,candidate_ok=geom_ok,ok=accepted)
             if geom_ok and not accepted:r['why']=self.ctl.why
+            if accepted and self.level_session:
+                # ctl.result 仍然是 map <- raw。对外的 transform 始终与实时 TF 一致。
+                try:
+                    r = level_solution(r, self.level_session, self.gravity_stamp.to_nsec())
+                except (ValueError, KeyError, TypeError) as exc:
+                    self.ctl.invalidate('无法分解调平旋转：'+str(exc), True)
+                    self.publish_status(force=True)
+                    return
+                self.level_result = r
+                tr = self.Transform()
+                tr.header.frame_id, tr.child_frame_id = ODOM, 'uav_odom_raw'
+                tr.header.stamp = self.gravity_stamp
+                q = tr.transform.rotation
+                q.x, q.y, q.z, q.w = r['level_ev']['q_xyzw']
+                self.pub_level.publish(tr)
             self.pub_result.publish(self.String(json.dumps(r,ensure_ascii=False)))
             self.publish_status(force=True)
             print('搜索%d: %s；确认%d/%d；%s'%(self.ctl.attempts,'可信候选' if geom_ok else '拒绝',self.ctl.confirmed,self.M.cfg['confirmations'],r.get('why','')),flush=True)

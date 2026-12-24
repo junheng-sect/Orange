@@ -2,6 +2,8 @@
 
 #include <cmath>
 #include <limits>
+#include <sstream>
+#include <std_msgs/String.h>
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
@@ -28,7 +30,16 @@ std::string fixedMountingError(const GravityBridge::Config &config)
 /// 送飞控方式的配置错误（构造与参数加载两处共用）；合法时返回空串。
 std::string evModeError(const GravityBridge::Config &config)
 {
-  if (!evModeIsKnown(config.ev_mode))
+  // 旧二进制会拒绝未知的 level_pose 参数，防止漏编后把原始位姿送飞控。
+  if (config.ev_mode == "level_pose" || !config.level_session.empty())
+  {
+    if (config.ev_mode != "level_pose" || config.level_session.size() != 32 ||
+        config.level_session.find_first_not_of("0123456789abcdef") != std::string::npos ||
+        !config.publish_static_tf || config.world_frame != "uav_odom" ||
+        config.input_frame != "camera_init" || config.mounting_source != "fixed")
+      return "调平模式需要本次底座会话、标准坐标系、静态 TF 和固定安装外参";
+  }
+  else if (!evModeIsKnown(config.ev_mode))
   {
     return "ev_mode='" + config.ev_mode + "' is invalid (expected pose / odom)";
   }
@@ -69,6 +80,16 @@ GravityBridge::GravityBridge(ros::NodeHandle &nh, const Config &config) : config
     pub_pose_cov_echo_ = nh.advertise<geometry_msgs::PoseWithCovarianceStamped>(
         config_.pose_cov_out, 100);
   }
+  if (!config_.level_session.empty())
+  {
+    pub_raw_ = nh.advertise<nav_msgs::Odometry>("/fastlio/odom_world_raw", 100);
+    pub_level_start_ = nh.advertise<std_msgs::String>("/fastlio/level_start", 1, true);
+    pub_level_velocity_ = nh.advertise<geometry_msgs::Vector3Stamped>("/fastlio/velocity_world", 100);
+    sub_velocity_ = nh.subscribe(config_.velocity_in, 200, &GravityBridge::velocityCallback, this);
+    sub_level_ = nh.subscribe("/uav_reloc/level_" + config_.level_session, 1,
+                              &GravityBridge::levelCallback, this);
+    ROS_INFO("[gravity_bridge] 等待本次调平重定位确认，只输出原始里程计");
+  }
   if (odom_mode)
   {
     sub_velocity_ =
@@ -97,7 +118,8 @@ GravityBridge::GravityBridge(ros::NodeHandle &nh, const Config &config) : config
   }
   else
   {
-    ROS_INFO("[gravity_bridge] ev_mode=pose: pose only, no velocity to the flight controller");
+    ROS_INFO("[gravity_bridge] ev_mode=%s: pose only, no velocity to the flight controller",
+             config_.ev_mode.c_str());
   }
   ROS_INFO("[gravity_bridge] frames: %s -> %s -> %s -> %s, static_tf: %s",
            config_.world_frame.c_str(), config_.input_frame.c_str(),
@@ -171,6 +193,7 @@ GravityBridge::Config GravityBridge::loadConfig(ros::NodeHandle &pnh)
   pnh.param<bool>("publish_static_tf", config.publish_static_tf, config.publish_static_tf);
   pnh.param<bool>("send_to_mavros", config.send_to_mavros, config.send_to_mavros);
   pnh.param<std::string>("ev_mode", config.ev_mode, config.ev_mode);
+  pnh.param<std::string>("level_session", config.level_session, "");
   pnh.param<std::string>("velocity_in", config.velocity_in, config.velocity_in);
   pnh.param<std::string>("vision_odom_out", config.vision_odom_out, config.vision_odom_out);
   pnh.param<std::string>("mavros_odom_topic", config.mavros_odom_topic,
@@ -242,7 +265,7 @@ void GravityBridge::publishStaticTransform()
 {
   geometry_msgs::TransformStamped tf_msg;
   tf_msg.header.stamp = latched_gravity_.header.stamp;
-  tf_msg.header.frame_id = config_.world_frame;
+  tf_msg.header.frame_id = config_.level_session.empty() ? config_.world_frame : "uav_odom_raw";
   tf_msg.child_frame_id = config_.input_frame;
   tf_msg.transform.translation.x = 0.0;
   tf_msg.transform.translation.y = 0.0;
@@ -359,6 +382,43 @@ void GravityBridge::gravityCallback(const geometry_msgs::Vector3Stamped::ConstPt
   if (config_.publish_static_tf) publishStaticTransform();
 }
 
+// 话题按底座会话隔离。再用重力初始化的精确时间戳排除同一会话内的旧解。
+void GravityBridge::levelCallback(const geometry_msgs::TransformStamped::ConstPtr &msg)
+{
+  if (level_.valid || state_ != State::kAligned || !has_last_published_stamp_) return;
+  const auto &v = msg->transform.translation;
+  const auto &r = msg->transform.rotation;
+  Eigen::Quaterniond q(r.w, r.x, r.y, r.z);
+  if (msg->header.frame_id != config_.world_frame || msg->child_frame_id != "uav_odom_raw" ||
+      msg->header.stamp != latched_gravity_.header.stamp || msg->header.stamp.isZero() ||
+      v.x != 0 || v.y != 0 || v.z != 0 || !quaternionIsValid(q) || q.z() != 0)
+  {
+    ROS_WARN("[gravity_bridge] 调平解与本轮初始化不符，继续等待");
+    return;
+  }
+  level_.q = q.normalized();
+  level_.R = level_.q.toRotationMatrix();
+  level_.valid = true;
+  level_received_ = ros::Time::now();
+  static_tf_broadcaster_.sendTransform(*msg);
+  ROS_INFO("[gravity_bridge] 本轮倾斜修正已锁定，后续位姿使用调平坐标");
+}
+
+void GravityBridge::publishLevelStart(const ros::Time &stamp)
+{
+  std::ostringstream out;
+  out << R"({"session_id":")" << config_.level_session
+      << R"(","gravity_ns":)" << latched_gravity_.header.stamp.toNSec()
+      << R"(,"first_raw_ns":)" << first_raw_.toNSec()
+      << R"(,"lock_received_ns":)" << level_received_.toNSec()
+      << R"(,"first_level_ns":)" << stamp.toNSec()
+      << R"(,"published_ns":)" << ros::Time::now().toNSec() << "}";
+  std_msgs::String msg;
+  msg.data = out.str();
+  pub_level_start_.publish(msg);
+  ROS_INFO("[gravity_bridge] 调平首帧 %s", msg.data.c_str());
+}
+
 void GravityBridge::odomCallback(const nav_msgs::Odometry::ConstPtr &msg)
 {
   if (state_ == State::kFatal) return;
@@ -449,19 +509,35 @@ void GravityBridge::odomCallback(const nav_msgs::Odometry::ConstPtr &msg)
   odom_out.header.frame_id = config_.world_frame;
   odom_out.child_frame_id = config_.output_child_frame;
   odom_out.pose = transformed;
+  // 等待地图期间也必须推进时间戳保护，不能把回退的旧帧作为正式首帧。
+  last_published_stamp_ = msg->header.stamp;
+  has_last_published_stamp_ = true;
+  if (!config_.level_session.empty())
+  {
+    if (first_raw_.isZero()) first_raw_ = msg->header.stamp;
+    odom_out.header.frame_id = "uav_odom_raw";
+    pub_raw_.publish(odom_out);
+    if (!level_.valid) return;
+    odom_out.header.frame_id = config_.world_frame;
+    if (!transformPoseWithCovariance(level_, Eigen::Quaterniond::Identity(), transformed, odom_out.pose))
+    {
+      ++rejected_count_;
+      ROS_ERROR_THROTTLE(5.0, "[gravity_bridge] 调平位姿或协方差变换失败，本帧未发布");
+      return;
+    }
+  }
   pub_odom_.publish(odom_out);
 
   geometry_msgs::PoseWithCovarianceStamped pose_msg;
   pose_msg.header = odom_out.header;
-  pose_msg.pose = transformed;  // 与变换后 odom 的 pose 完全一致
+  pose_msg.pose = odom_out.pose;  // 与变换后 odom 的 pose 完全一致
   pub_pose_cov_.publish(pose_msg);
   if (pub_pose_cov_echo_)
   {
     pub_pose_cov_echo_.publish(pose_msg);
   }
 
-  last_published_stamp_ = msg->header.stamp;
-  has_last_published_stamp_ = true;
+  if (level_.valid && published_count_ == 0) publishLevelStart(msg->header.stamp);
   ++published_count_;
 
   if (config_.ev_mode == "odom")
@@ -489,6 +565,20 @@ void GravityBridge::velocityCallback(const geometry_msgs::Vector3Stamped::ConstP
     ++rejected_count_;
     ROS_ERROR_THROTTLE(5.0, "[gravity_bridge] rejecting velocity: non-finite values.");
     return;
+  }
+
+  if (!config_.level_session.empty())
+  {
+    if (!level_.valid || msg->header.stamp < latched_gravity_.header.stamp) return;
+    const auto &v = msg->vector;
+    const Eigen::Vector3d w = level_.R * alignment_.R * Eigen::Vector3d(v.x, v.y, v.z);
+    geometry_msgs::Vector3Stamped out = *msg;
+    out.header.frame_id = config_.world_frame;
+    out.vector.x = w.x();
+    out.vector.y = w.y();
+    out.vector.z = w.z();
+    pub_level_velocity_.publish(out);
+    return;  // 只供观测，不发送 ODOMETRY，不改变 pose 链路的节拍。
   }
 
   // 归并配对依赖速度按时间戳升序；不递增的（FAST-LIO 重启、重复投递）拒绝。

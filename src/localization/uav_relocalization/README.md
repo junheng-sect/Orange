@@ -10,6 +10,16 @@
 `ACCEPTANCE.md` 和 `test/` 下的回归脚本仍按 10.18 旧图 `20261018_194304_voxelslam` 及旧布局的包记录，旧布局的包不能用来评判新图。
 离线软件验收与实机验收分开记录：10-20 离线验收见 `ACCEPTANCE.md`；10-21 在新图上实机静止启动试过 3 次，都能锁定，位置合理，没有用物理真值验收。
 
+## MN 地面往返的可选坐标分解
+
+[调平外部定位实验](../../../tools/warehouse_monitor/README.md#调平位姿接入-px4-的上锁载机实验) 使用独立底座会话。重力桥先输出 `/fastlio/odom_world_raw`，其静态边为 `uav_odom_raw ← camera_init`。重定位仍读原始 `/Odometry` 和 `/cloud_registered`，将它们与该静态边组合得到重力对齐后的输入，沿用原有双窗和质量判据。
+
+确认完整解 `[R,t]` 后，令 Q 为将 `Rᵀ ez` 对齐至 `ez` 的最小旋转。通过会话独有的 `/uav_reloc/level_<session>` 发送以重力初始化时刻标识的 TransformStamped。重力桥只接受本次初始化的首个解，独占静态边 `uav_odom ← uav_odom_raw`。重定位节点独占动态边 `uav_map ← uav_odom`，值为 `[R Qᵀ,t]`。对外的 `result.transform` 与动态边相同，`raw_transform` 保留原解，`level_ev` 记录会话、初始化纳秒、Q 和倾角。地图位姿继续使用完整原解与初始里程计合成，不能再乘一次 Q。
+
+重力桥内部 `level_pose` 仍走 MAVROS 的 pose 接口。锁定后从下一帧开始输出正式 `/fastlio/odom_world` 和同戳同值的 `/mavros/vision_pose/pose_cov`，按 diag(Q,Q) 变换位姿协方差。原始速度仍在 camera_init，`/fastlio/velocity_world` 记录正式局部系速度。机体系 twist 不旋转。点云按 TF 链一次性转换，不重复拷贝。安装旋转仅右乘一次，位置原点始终为雷达 IMU。
+
+`/fastlio/level_start` 为锁存的 JSON，保存重力时间、原始首帧、修正接收时间、调平首帧和发布时间。录包在 CH6 开包时补写该证据、静态边和重定位结果。锁定后不跟随重定位更新，也不在失效时切回原始位姿。已有定位失效、时间回退和进程保护继续生效。普通模式的两条静态边与 pose / odom 两种发送方式保持原状。
+
 ## 启动
 
 板端构建：

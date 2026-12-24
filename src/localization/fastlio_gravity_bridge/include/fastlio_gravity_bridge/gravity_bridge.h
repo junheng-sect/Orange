@@ -9,6 +9,7 @@
 
 #include <geometry_msgs/PoseWithCovarianceStamped.h>
 #include <geometry_msgs/Vector3Stamped.h>
+#include <geometry_msgs/TransformStamped.h>
 #include <nav_msgs/Odometry.h>
 #include <tf2_ros/static_transform_broadcaster.h>
 
@@ -91,6 +92,8 @@ class GravityBridge
     bool send_to_mavros = false;
     /// 送飞控的方式："pose"（默认）或 "odom"，见类注释。
     std::string ev_mode = "pose";
+    // 仅受管地面往返使用，非空时须与 level_pose 同时指定。
+    std::string level_session;
     /// odom 方式的速度输入：FAST-LIO2 发布的 camera_init 下速度（雷达 IMU 点）。
     std::string velocity_in = "/fastlio/velocity";
     /// odom 方式发给 MAVROS 的消息；不送 MAVROS 时只发本地话题，送时本地话题作回显。
@@ -147,6 +150,8 @@ class GravityBridge
   /// 丢掉最早的待配对位姿，记一次缺速度。
   void dropPoseWithoutVelocity();
   void publishStaticTransform();
+  void levelCallback(const geometry_msgs::TransformStamped::ConstPtr &msg);
+  void publishLevelStart(const ros::Time &stamp);
   void enterFatalState(const std::string &reason);
   /// 按 mounting_source 解析本轮的安装旋转：fixed 在构造时确定，gravity 等初始化重力，
   /// none 保持单位四元数。配置非法时进入 kFatal（不发布任何姿态）。
@@ -182,6 +187,11 @@ class GravityBridge
   ros::Subscriber sub_gravity_;
   ros::Subscriber sub_odom_;
   ros::Subscriber sub_velocity_;
+  // level_ 是 uav_odom <- uav_odom_raw，alignment_ 始终保留原始重力对齐。
+  AlignmentTransform level_;
+  ros::Time first_raw_, level_received_;
+  ros::Subscriber sub_level_;
+  ros::Publisher pub_raw_, pub_level_start_, pub_level_velocity_;
   ros::Publisher pub_odom_;
   ros::Publisher pub_pose_cov_;
   /// pose 方式送 MAVROS 时的本地回显发布者（未启用时为空）。

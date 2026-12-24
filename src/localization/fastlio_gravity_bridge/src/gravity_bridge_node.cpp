@@ -2,12 +2,14 @@
 // 订阅 FAST-LIO2 的 /Odometry 与初始化重力，输出重力对齐的 odom / pose_cov，
 // 并发布 uav_odom -> camera_init 静态 TF。参数说明见 launch/gravity_bridge.launch。
 
+#include <clocale>
 #include <ros/ros.h>
 
 #include "fastlio_gravity_bridge/gravity_bridge.h"
 
 int main(int argc, char **argv)
 {
+  std::setlocale(LC_CTYPE, "");  // 保留中文诊断，不更改数值小数点。
   ros::init(argc, argv, "gravity_bridge");
   ros::NodeHandle nh;
   ros::NodeHandle pnh("~");

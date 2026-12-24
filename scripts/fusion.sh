@@ -90,6 +90,8 @@ BAG_DIR="$HOME/test_data/bags"
 # 外部定位送飞控的方式（重力桥 ev_mode）：pose = /mavros/vision_pose/pose_cov 只发位姿；
 # odom = /mavros/odometry/out 位姿 + 速度。启动时选定，运行中不切换（见 gravity_bridge.launch）。
 EV_MODE="pose"
+LEVEL_SESSION=""
+unset ORANGE_LEVEL_EV
 VOXEL_SIZE=0.2
 
 while [ $# -gt 0 ]; do
@@ -107,6 +109,9 @@ while [ $# -gt 0 ]; do
       TIMING_DIR="$2"; shift ;;
     --allow-unsynced-clock) ALLOW_UNSYNCED_CLOCK=1 ;;
     --no-mavros) SEND_TO_MAVROS=false ;;
+    --level-session)
+      [[ ${2:-} =~ ^[0-9a-f]{32}$ ]] || { echo "无效的调平底座会话" >&2; exit 2; }
+      LEVEL_SESSION="$2"; shift ;;
     --ev-mode) EV_MODE="${2:-}"; shift ;;
     --voxel-size)
       [[ ${2:-} =~ ^0\.[25]0*$ ]] || { echo "--voxel-size 需要 0.2 或 0.5（米）" >&2; exit 2; }
@@ -119,6 +124,16 @@ done
 [ -n "$BAG_PREFIX" ] || { echo "包名前缀不能为空" >&2; exit 2; }
 [ -n "$BAG_DIR" ] || { echo "包目录不能为空" >&2; exit 2; }
 case "$EV_MODE" in pose|odom) ;; *) echo "--ev-mode 只能是 pose 或 odom（收到：$EV_MODE）" >&2; exit 2 ;; esac
+
+BRIDGE_EV_MODE="$EV_MODE"
+LEVEL_ARGS=()
+if [[ -n "$LEVEL_SESSION" ]]; then
+  [[ "$EV_MODE" == pose && "$SEND_TO_MAVROS" == true && "${ORANGE_SITE:-}" == mn_four_level ]] ||
+    { echo "调平实验需要 mn_four_level 底座和 pose 模式" >&2; exit 2; }
+  BRIDGE_EV_MODE=level_pose
+  LEVEL_ARGS=("level_session:=$LEVEL_SESSION")
+  export ORANGE_LEVEL_EV=1
+fi
 
 # 先解析参数，帮助和已退出的旧选项不需要板端网络或访问设备。
 source "$DIR/ros_net.sh" || exit 1
@@ -628,6 +643,8 @@ fi
 
 if [ "$SEND_TO_MAVROS" != "true" ]; then
   warn "已指定 --no-mavros：无飞控调试模式，重力桥仅输出 /fastlio/odom_world，不向飞控发送外部定位"
+elif [ -n "$LEVEL_SESSION" ]; then
+  log "调平外部定位：等待本次重定位锁定，首帧起仅发送调平位姿"
 elif [ "$EV_MODE" = "odom" ]; then
   log "外部定位：odom 方式，位姿 + 速度送 /mavros/odometry/out（飞控 EKF2_EV_CTRL 带 bit2 才融合速度）"
 else
@@ -683,7 +700,7 @@ else
 fi
 
 spawn "$CORE_PIDFILE" tee roslaunch --screen --required "$CORE_LAUNCH" send_to_mavros:="$SEND_TO_MAVROS" \
-  ev_mode:="$EV_MODE" frame_timing:="$FRAME_TIMING" voxel_size:="$VOXEL_SIZE" || start_fail "核心 roslaunch 没能在 12 s 内起来"
+  ev_mode:="$BRIDGE_EV_MODE" "${LEVEL_ARGS[@]}" frame_timing:="$FRAME_TIMING" voxel_size:="$VOXEL_SIZE" || start_fail "核心 roslaunch 没能在 12 s 内起来"
 CORE_SETSID_PID="$SPAWN_PID"
 log "核心 roslaunch pid=$(proc_pid_now "$CORE_PIDFILE")（雷达驱动 / FAST-LIO / 重力桥，任一退出整组停）"
 # 从这里起盯常驻 MAVROS：mavros_node 的 PID 变了就是重启过（check_mavros）

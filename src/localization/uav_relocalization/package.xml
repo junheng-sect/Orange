@@ -3,6 +3,7 @@
   <name>uav_relocalization</name><version>0.1.0</version>
   <description>室内一次性全局重定位：SE3匹配、双静止窗口确认、失效保护；不接入飞控。</description>
   <maintainer email="kawhi224@gmail.com">junhengsect</maintainer><license>GPLv2</license>
+  <exec_depend>map_manager</exec_depend>
   <exec_depend>orange_gates</exec_depend>
   <buildtool_depend>catkin</buildtool_depend>
   <exec_depend>uav_mapping</exec_depend><exec_depend>rospy</exec_depend><exec_depend>rosbag</exec_depend>
