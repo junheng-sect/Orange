@@ -189,6 +189,10 @@ def exercise():
     folder_map = Path(folder)/cfg['uav']['map_id']
     folder_map.mkdir()
     (folder_map/'map_world.pcd').write_bytes(b'fixture')
+    # 地图管理同时核对先验是否存在。只给临时场地提供一个已知为空的体素。
+    prior = b'EGO_PRIOR_1 uav_map 0.05 0 0 0 1 1 1\n\x01'
+    (folder_map/cfg['uav']['prior_grid']).write_bytes(prior)
+    cfg['uav']['prior_sha256'] = hashlib.sha256(prior).hexdigest()
     fixture.write_text(yaml.safe_dump(cfg))
     manager = start('rosrun','map_manager','map_manager_node','--session','loop','--site','loopback',
                     '--mapping',str(folder_map))
@@ -282,7 +286,9 @@ def exercise():
     watcher.unregister()
     assert len(samples)>10 and max(b[0]-a[0] for a,b in zip(samples,samples[1:]))<.35
     print('管理暂停和批量转换期间车姿持续输出',len(samples),max(t for _,t in samples))
-    start('python3', 'tools/uav/node.py', '--relative-follow')
+    # 与受管任务一样接入 EGO 悬停段接口，始终只发预览。
+    os.environ['ROS_PACKAGE_PATH'] = str(Path('tools/uav').resolve()) + ':' + os.environ['ROS_PACKAGE_PATH']
+    start('roslaunch','--wait','tools/uav/uav.launch','relative_follow:=true','enable_output:=false')
     assert rospy.ServiceProxy('/ugv/set_map', SetMap)(track['map_id'], track['floor_id'], 0).accepted
     assert rospy.ServiceProxy('/ugv/manage_node', ManageNode)('stop', 'a'*32).success
     assert [c['service'] for c in calls] == ['/publish_map', '/robot_ssh']

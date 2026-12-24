@@ -132,7 +132,15 @@ def execute(task, loader, corridor_type, car_type, mission):
         if grid['prior_grid_file'] != str(prior) or (ceiling is not None and (
                 grid['virtual_ceil_height'] != ceiling or grid['map_size_z'] + grid['ground_height'] != ceiling)):
             raise RuntimeError('EGO 高度范围或先验与本趟任务不一致')
-    winch = WinchClient()
+    if task in FOUR_TASKS:
+        import json
+        from console_rpc import exchange
+        from winch_custody import TripWinch
+        if json.loads(os.environ.get('ORANGE_STATION_POLICY', 'null')) != corridor.policy:
+            raise RuntimeError('站位、避障或绞盘托管策略与底座不符，禁止派发')
+        winch = TripWinch(task, exchange)
+    else:
+        winch = WinchClient()
     with car_type(track, corridor.pnc) as ugv:
         ctx = MissionContext(uav, ugv, winch, cancelled=rospy.is_shutdown)
         if not mission(ctx, route, corridor, inputs):

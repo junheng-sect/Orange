@@ -4,7 +4,9 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import socketserver
+import struct
 import sys
 import time
 import traceback
@@ -18,6 +20,7 @@ sys.path[:0] = [str(ROOT), str(ROOT/'tools/uav'), str(ROOT/'tools/uav/missions')
 from scripts.flight_profile import LIMITS
 from orange_gates import DIGEST
 from base_inputs import PILOT_TAKEOVER_EXIT
+from winch_custody import WinchCustody, describe_winch
 
 MANUAL_TIMEOUT = yaml.safe_load((ROOT/'tools/winch/winch.yaml').read_text())['manual_timeout_s']
 TRIPS = Path.home()/'test_data/nav_test'
@@ -47,12 +50,15 @@ class Session:
         self.window = 0.
         self.finishing = None
         self.photos = None
+        self.custody = None
         self.seen = set()
         self.release_requested = False
 
     def status(self):
         arm = bool(self.active and self.active.get('phase') == 'WAIT_ARM' and self.safe
-                   and self.child and self.child.poll() is None and self.hw.arm_ready())
+                   and self.child and self.child.poll() is None and self.hw.arm_ready()
+                   and (not self.custody or self.custody.phase == 'auto'
+                        and self.hw.confirmed('AUTO', self.window)))
         return dict(**binding(self.data), protocol=PROTOCOL, state=self.state, session=self.session, profile=self.profile,
                     available=self.available and not self.manual, armPrompt=arm,
                     armFreshMs=int(LIMITS['readiness']['track_age_s']*1000) if arm else 0,
@@ -96,6 +102,8 @@ class Session:
                            dll_observer=task['dllObserver'],
                            parameters={k: task[k] for k in ('height','hover','landVel','delay','rows','dwell','heightFrame') if k in task})
         if task['id'] in FOUR_TASKS:
+            self.custody = WinchCustody(self.hw, self.session, key, task)
+            self.flight['stationPolicy'] = task['stationPolicy']
             self.active['capturePhotos'] = self.flight['parameters']['capturePhotos'] = captures_photos(task)
         if task.get('ugvTrack'):
             track = task['ugvTrack']
@@ -170,6 +178,12 @@ class Session:
             raise ValueError('操作不可用')
         return self.status()
 
+    def trip_winch(self, body, pid):
+        if (not self.custody or not self.active or self.active['state'] != 'running'
+                or not self.child or self.child.pid != pid or self.child.poll() is not None):
+            raise ValueError('控线请求未绑定到当前任务子进程')
+        return self.custody.request(body)
+
     def winch(self, body):
         key, seq, action = body.get('id'), body.get('seq'), body.get('action')
         if (not isinstance(key, str) or not ID.fullmatch(key) or type(seq) is not int
@@ -214,6 +228,11 @@ class Session:
     def finish(self, outcome, reason):
         if self.finishing:
             return
+        if self.custody and self.child and outcome != 'done':
+            try:
+                self.custody.interrupt()
+            except Exception as exc:
+                reason += '，停止请求异常，须现场核对 ' + str(exc)
         self.finishing = (outcome, reason)
         self.after = time.monotonic()
         self.off_at = None
@@ -273,7 +292,7 @@ class Session:
         self.phase('DONE' if outcome == 'done' else 'ABORTED', reason)
         self.recent = [self.active, *self.recent][:12]
         write(STATE/'recent', self.recent)
-        self.active = self.child = self.finishing = None
+        self.active = self.child = self.finishing = self.custody = None
         self.message = '等待新一趟底座反馈'
 
     def tick(self):
@@ -300,6 +319,10 @@ class Session:
                 self.available = False
                 self.message = str(exc)
             return
+        if self.custody:
+            if self.child and self.child.poll() is None and not self.finishing:
+                self.custody.tick()
+            a['winchStatus'] = describe_winch(self.hw)
         a['checks']['recording'] = self.hw.evidence(self.folder, self.task)
         a['logs'] = tail(self.folder/'nav_test.log')
         state = a['state']
@@ -322,7 +345,8 @@ class Session:
                 a.update(state='prepared')
                 self.phase('PREPARED', '准备完成，等待人工确认派发')
             elif state == 'starting':
-                self.child = self.hw.execute(self.task, self.folder)
+                kwargs = dict(request_id=a['id']) if self.custody else {}
+                self.child = self.hw.execute(self.task, self.folder, **kwargs)
                 a.update(state='running', canStop=self.child is None)
                 self.phase('RUNNING', '执行本趟任务' if self.child else '手飞中，CH6 拨高录包')
         elif state == 'running' and self.child:
@@ -330,28 +354,30 @@ class Session:
             rc = self.child.poll()
             if rc is not None:
                 self.events()
-                if self.task['id'] in FOUR_TASKS and rc == PILOT_TAKEOVER_EXIT:
+                if self.custody and rc == 0 and not self.hw.ground():
+                    self.finish('failed', '任务退出时着地上锁未确认，已请求车机停止，请核实并接管')
+                elif self.task['id'] in FOUR_TASKS and rc == PILOT_TAKEOVER_EXIT:
                     a['takeover'] = True
                     self.phase('TAKEOVER', '空中切回 POSCTL，已请求停车，底座监护绞盘 AUTO')
                     self.finish('failed', '飞手接管，自动任务已中止')
+                elif self.custody and a.get('phase') == 'STATION_FAULT':
+                    self.finish('failed', a['message'])
                 elif self.task['id'] in ROOF_TASKS and a.get('phase') == 'OBSTACLE':
                     a['obstacle'] = True
-                    self.finish('failed', '遇障中止，路线已取消，请飞手接管')
+                    self.finish('failed', '遇障中止，路线已取消，等待飞手接管')
                 else:
                     failed = '地面往返中止，请核实停车' if self.task['id'] == ROUNDTRIP else '任务异常，请核对停车和飞手接管'
                     self.finish('failed' if rc else 'done', failed if rc else '任务完成')
         if self.finishing:
-            if a.get('takeover') and self.off_at is None:
+            if self.custody and self.off_at is None:
                 if not self.hw.ground(self.after):
-                    if self.hw.takeover_healthy():
-                        a['message'] = ('飞手接管，保持绞盘 AUTO，等待着地上锁 · '
-                                        + ('车已停稳' if self.hw.parked() else '停车待核实'))
-                        return
-                    self.phase('TAKEOVER_FAULT', '接管后反馈异常，请核查绞盘，已请求 OFF')
-                    self.finishing = ('failed', '飞手接管后反馈异常，已请求绞盘 OFF')
+                    parked = '车已停稳' if self.hw.parked() else '停车待核实'
+                    a['message'] = (self.finishing[1] + ' · ' + parked + ' · ' + a['winchStatus']
+                                    + ' · 等待着地上锁，飞控状态不明时请现场核实')
+                    return
                 self.off_at = self.hw.switch('OFF')
                 return
-            if a.get('obstacle'):
+            if not self.custody and a.get('obstacle'):
                 parked = self.hw.parked()
                 if not self.hw.ground(self.after):
                     a['message'] = ('遇障中止，等待飞手接管 · ' + ('车已停稳' if parked else '停车待核实')
@@ -379,7 +405,13 @@ class Handler(socketserver.StreamRequestHandler):
         self.request.settimeout(2)
         try:
             verb, body = json.loads(self.rfile.readline(8192))
-            reply = self.server.session.command(verb, body)
+            if verb == 'trip_winch':
+                # 仅限板端派生的本趟进程，拒绝来自页面、命令行或旧进程的请求。
+                pid, _, _ = struct.unpack('3i', self.request.getsockopt(
+                    socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i')))
+                reply = self.server.session.trip_winch(body, pid)
+            else:
+                reply = self.server.session.command(verb, body)
         except Exception as exc:
             reply = dict(error=str(exc))
         self.wfile.write(json.dumps(reply, allow_nan=False).encode()+b'\n')

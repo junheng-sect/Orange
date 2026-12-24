@@ -37,6 +37,7 @@ class Simulation:
         self.hw.closed = self.hw.still = False
         yield 'HOME', '录包已确认，载机驶至 S29'
         self.hw.still, self.hw.mode = True, 'AUTO'
+        app.custody.phase = 'auto'
         yield 'WAIT_ARM', 'S29 停稳，模拟等待解锁'
         self.hw.landed = False
         yield 'TAKEOFF', '模拟起飞'
