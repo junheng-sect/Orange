@@ -242,10 +242,19 @@ def validate(data, verb, body):
                     or any(body.get(k) != data[k] for k in ("siteId","siteSignature"))):
                 raise ValueError("场地版本已变化")
             validate_map_confirmation(data["site"], body)
+            if "levelEv" in body:
+                if body["levelEv"] is not True or body["siteId"] != "mn_four_level" or body["switchMap"]:
+                    raise ValueError("调平外部定位只允许 MN 调平场地的地面往返，不能切图")
+                common.add("levelEv")
         if set(body) != common | {"profile", "confirmed"} or body["confirmed"] is not True or not isinstance(body["profile"], str) or body["profile"] not in PROFILES:
             raise ValueError("请确认底座与收线方式")
     elif verb in ("prepare", "submit"):
         task = next((t for t in data["tasks"] if body.get("taskId") == t["id"]), None)
+        if "levelEv" in body:
+            if (body["levelEv"] is not True or data["siteId"] != "mn_four_level"
+                    or not task or task["id"] != ROUNDTRIP):
+                raise ValueError("调平外部定位只能用于载机地面往返")
+            common.add("levelEv")
         # 网页仍使用原始目录与版本。仅允许本趟 20 点显式关闭，不能污染后续任务。
         if task and task["id"] == FOUR_20 and body.get("capturePhotos") is False:
             common.add("capturePhotos")

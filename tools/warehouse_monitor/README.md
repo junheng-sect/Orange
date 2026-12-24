@@ -49,6 +49,28 @@ python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --roundtrip -
 
 执行中 Ctrl+C 请求取消并收尾。SSH 断线时先现场确认状态，使用 `python3 -B tools/warehouse_monitor/mn_four.py --status` 查询。只有原底座仍运行且趟次、任务、场地匹配时才用原命令接回。底座已关闭时再次运行会新建一趟。断线、停车未确认时不能靠重发保证停车，遇险现场急停。
 
+### 调平位姿接入 PX4 的上锁载机实验
+
+仅终端显式使用 `--site mn_four_level --roundtrip --level-ev`。不带最后一个参数时继续使用原来的重力对齐输出。先用下面两条命令验证配置和终端流程。
+
+```bash
+python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --roundtrip --level-ev --preview --map-dir "$MAP_ROOT/1224_MN_single_aisle_leveled"
+python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --roundtrip --level-ev --simulate
+```
+
+部署后先核实机图、缓存和重编译后的重力桥，确认飞控着地上锁、飞机固定、小车停在地图 2 点 1 并朝向第 1 列。检查绳路、全程和两端转向净空，安排现场急停监护。仅在已获本次动车授权时使用下列交互命令。
+
+```bash
+ssh -t orange "cd ~/catkin_ws && python3 -uB tools/warehouse_monitor/mn_four.py --site mn_four_level --roundtrip --level-ev"
+```
+
+1. 保持 CH6 低位。重定位确认前不向 MAVROS 输出位姿。核对调平实验提示、场地和外部定位已发送。底座仍会自动收线，准备地面往返时切回 OFF 并核对写零。
+2. **仅按本趟拨高提示操作 CH6。** 录包确认且静止采样后自动发车。全程上锁，五个停稳窗口各 5 秒，遇障取消，不自动续走。
+3. 确认已停车并收到最后关包提示再拨低 CH6。等本趟结束后按一次 Ctrl+C 关闭底座。执行中 Ctrl+C 会请求取消。网络中断不保证停车，现场确认后用 `--status` 查询，相同命令只接回匹配的原会话。
+4. 该底座只接受一次地面往返。更换实验模式或再次初始化须在上锁停车、关包和底座关闭后进行。无飞行控制、解锁、EGO 或 OFFBOARD 输出。禁止用此实验底座接飞行任务。
+
+录包和复盘保留旧入口。新趟以 `flight_uav_mn_roundtrip.json` 的 `level_ev` 标识模式，复盘时对照原始、调平、实际 EV 和 PX4，检查首帧与会话、同戳变换、五段静置和直行。缺少可选观测时标记不完整。仅用有配对清单、SHA-256 和 TIMESYNC 窗口的 ULog 计算融合标志、创新及复位，需安装 pyulog。bag 时差包含记录开销，不能用来认定 EKF2 融合延迟。新观测不改变行车判据。
+
 ### 原网页入口与共用录包流程
 
 在 `mn_four` 右侧选「地面测试 · 载机长距离往返」。M65 地图 2 的点 1 为停车位，入口端两排第 1 列之间为折返点。车轨预览的角度是驶入朝向。点 1 仅作预览和车头方向参考，起步前锁定实测停车位作为返回目标。请先在点 1 附近停稳，固定无人机、全程保持着地上锁，核实绳路、两端转向净空并安排现场急停监护。

@@ -276,7 +276,7 @@ def set_map_once(observed=None, report=lambda level, text: None):
     report('ok', '小车已切换至地图 %s / 楼层 %s，定位通过' % expected)
 
 
-def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, uav_only=False, observed=None):
+def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, uav_only=False, observed=None, level_ev=False):
     busy = set(rosnode.get_node_names()).intersection({
         '/laserMapping', '/gravity_bridge', '/rc_bag_recorder', '/uav_reloc',
         '/map_manager', '/tf_bridge', '/ugv_motion', '/offboard_gateway',
@@ -297,6 +297,15 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
         raise RuntimeError('固定系留不支持切图')
     if not fixed:
         required.append(mapping/'map_world.pcd')
+    if level_ev:
+        if fixed or uav_only or auto_set_map or site.site_id != 'mn_four_level':
+            raise RuntimeError('调平外部定位只支持 MN 调平场地的车载往返')
+        import rosgraph
+        pubs = dict(rosgraph.Master(rospy.get_name()).getSystemState()[0])
+        if any(pubs.get(topic) for topic in ('/mavros/vision_pose/pose_cov', '/mavros/vision_pose/pose',
+                                             '/mavros/odometry/out', '/fastlio/odom_world',
+                                             '/fastlio/odom_world_raw', '/mavros/setpoint_raw/local')):
+            raise RuntimeError('已有定位或飞控指令发布者，不能启动调平实验')
     if not all(f.is_file() for f in required):
         raise RuntimeError('请检查地图、绕线器和录包配置')
     report('phase', '检查飞控连接、着地和上锁状态')
@@ -339,16 +348,24 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
     banner('OFF | 等待定位和录包器就绪，检查通过后自动切换 AUTO')
     report('phase', '正在启动雷达、FAST-LIO、重力桥和 CH6 录包器，等待首帧里程计')
     launch('手飞定位', 'tools/uav/missions/manual_flight.sh', '--no-winch', '--bag-prefix',
-           'manual' if fixed else 'manual_ugv')
-    wait_for('/fastlio/odom_world', Odometry, timeout=180)
+           'manual' if fixed else 'manual_ugv', *(['--level-session', owner] if level_ev else []))
+    wait_for('/fastlio/odom_world_raw' if level_ev else '/fastlio/odom_world', Odometry, timeout=180)
     report('ok', '定位融合已输出里程计')
     if not fixed:
         report('phase', '正在进行场地重定位，等待地图对齐')
-        launch('重定位', sys.executable, '-u', 'scripts/uav_reloc.py', *site.reloc_args())
+        launch('重定位', sys.executable, '-u', 'scripts/uav_reloc.py', *site.reloc_args(),
+               *(['--level-session', owner] if level_ev else []))
         def localized(m):
             s = json.loads(m.data)
-            return s.get('valid') and s.get('state') == 'LOCALIZED' and s.get('map') == mapping.name
+            return (s.get('valid') and s.get('state') == 'LOCALIZED' and s.get('map') == mapping.name
+                    and (not level_ev or s.get('level_session') == owner))
         wait_for('/uav_reloc/status', String, localized, 180)
+        if level_ev:
+            from geometry_msgs.msg import PoseWithCovarianceStamped
+            wait_for('/fastlio/odom_world', Odometry, lambda m: m.header.frame_id == 'uav_odom')
+            wait_for('/mavros/vision_pose/pose_cov', PoseWithCovarianceStamped,
+                     lambda m: m.header.frame_id == 'uav_odom')
+            report('ok', '已锁定本次倾斜修正，正在发送调平外部定位，PX4 融合待复盘')
         report('ok', '重定位成功，地图已对齐')
     report('phase', '等待 CH6 录包器空闲和遥控器信号')
     wait_for('/rc_record/status', String, lambda m: 'state=IDLE' in m.data and 'rc_valid=True' in m.data

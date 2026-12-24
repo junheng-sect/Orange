@@ -202,7 +202,7 @@ class Display:
             self.prompt(expires)
 
 
-def bind_trip(points, stop, api, display, view, owner, site_id=SITE):
+def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev=False):
     task_id = task_key(points)
     if view['state'] != 'stopped':
         trip = board.read(owner, {})
@@ -210,6 +210,8 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE):
             raise ValueError('其他入口或其他任务的底座正在运行，不能接管')
         if trip.get('siteId', SITE) != site_id or view.get('siteId') != site_id:
             raise ValueError('底座场地与指定场地不一致，拒绝接管')
+        if bool(trip.get('levelEv')) != level_ev or bool(view.get('levelEv')) != level_ev:
+            raise ValueError('外部定位模式不符，不能接回原趟')
         display.show('接回原趟', task_id, trip['id'][:8])
         return trip, view
 
@@ -229,9 +231,13 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE):
     body = dict(protocol=PROTOCOL, session=view['session'], id=uuid.uuid4().hex, profile='ugv',
                 siteId=site_id, siteSignature=site['siteSignature'], siteRevision=site['revision'],
                 observedMap=actual, switchMap=False, confirmed=True)
+    if level_ev:
+        body['levelEv'] = True
     validate(data, 'up', body)
     trip = dict(id=uuid.uuid4().hex, siteId=site_id, taskId=task_id, revision=task['revision'], mapKey=task['mapKey'],
                 siteRevision=site['revision'], siteSignature=site['siteSignature'])
+    if level_ev:
+        trip['levelEv'] = True
     def remember(session):
         if stop.is_set():
             raise ValueError('已取消启动')
@@ -247,16 +253,20 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE):
     return trip, checked(api.start(body, on_session=remember))
 
 
-def run(points, stop, api, display, site_id=SITE):
+def run(points, stop, api, display, site_id=SITE, *, level_ev=False):
+    if level_ev and (points != ROUNDTRIP or site_id != 'mn_four_level'):
+        raise ValueError('调平外部定位仅限 mn_four_level 地面往返')
     owner = api.STATE/'mn_four.json'
     sent = time.monotonic()
     view = checked(api.rpc('status', {}))
-    trip, view = bind_trip(points, stop, api, display, view, owner, site_id)
+    trip, view = bind_trip(points, stop, api, display, view, owner, site_id, level_ev=level_ev)
     key = trip['id']
     ground = trip['taskId'] == ROUNDTRIP
     common = dict(protocol=PROTOCOL, session=trip['session'])
     request = dict(common, id=key, taskId=trip['taskId'], revision=trip['revision'],
                    mapKey=trip['mapKey'], confirmed=True)
+    if level_ev:
+        request['levelEv'] = True
     if trip['taskId'] == FOUR_20:
         request['capturePhotos'] = False
     result = None
@@ -272,6 +282,8 @@ def run(points, stop, api, display, site_id=SITE):
             return int(bool(result and result['state'] == 'failed'))
         if view.get('profile') != 'ugv' or view.get('siteId') != site_id:
             raise ValueError('车载底座或场地不匹配')
+        if bool(view.get('levelEv')) != level_ev:
+            raise ValueError('底座外部定位模式已改变，拒绝派发')
         active = view.get('active')
         if active and (any(active.get(k) != request[k] for k in ('id','taskId','revision','mapKey'))
                        or active.get('capturePhotos', False if ground else None) is not False):
@@ -346,6 +358,7 @@ def run(points, stop, api, display, site_id=SITE):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--site', choices=SITES, default=SITE, help='默认保留原图，mn_four_level 使用 1224MN 调平图')
+    parser.add_argument('--level-ev', action='store_true', help='仅 mn_four_level 地面往返，调平定位从首帧送 PX4')
     parser.add_argument('--map-dir', type=Path, help='仅供 --preview 校验离线地图目录')
     target = parser.add_mutually_exclusive_group()
     target.add_argument('--points', type=int, choices=sorted(POINT_TASKS), help='右排点数，56 点仅限 --site mn_four_level')
@@ -356,6 +369,8 @@ def main():
     mode.add_argument('--simulate', action='store_true', help='临时目录隔离模拟，不连接 ROS 或真实控制接口')
     mode.add_argument('--preview', action='store_true', help='预览路线和指纹，不访问设备')
     args = parser.parse_args()
+    if args.level_ev and (args.site != 'mn_four_level' or args.points != ROUNDTRIP or args.status):
+        parser.error('--level-ev 仅限 --site mn_four_level --roundtrip，查询请单独使用 --status')
     if args.points == 56 and args.site != 'mn_four_level':
         parser.error('56 点仅支持调平版，请指定 --site mn_four_level')
     if args.map_dir and not args.preview:
@@ -364,6 +379,8 @@ def main():
     try:
         if args.status:
             view = checked(board.rpc('status', {}))
+            if view.get('levelEv'):
+                display.show('调平外部定位 · PX4 · 地面往返专用')
             active = view.get('active') or {}
             display.show(view['state'], view.get('siteId') or '', active.get('taskId', ''),
                          active.get('state', ''), description(view))
@@ -374,6 +391,8 @@ def main():
             return 0
         if not args.points:
             parser.error('须指定 --roundtrip 或 --points，点数支持 ' + '、'.join(map(str, sorted(POINT_TASKS))))
+        if args.level_ev:
+            display.show('调平外部定位实验 · 重定位锁定后首帧起送 PX4 · 仅限全程上锁地面往返')
         if args.preview:
             preview(args.points, args.site, args.map_dir)
             return 0
@@ -385,14 +404,14 @@ def main():
             from mn_four_sim import simulation
             display.show('只测试终端流程，不连接设备，不录包，请勿解锁。')
             with simulation(args.site) as api:
-                return run(args.points, stop, api, display, args.site)
+                return run(args.points, stop, api, display, args.site, level_ev=args.level_ev)
         board.STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
         with (board.STATE/'mn_four.lock').open('a') as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise ValueError('车载终端已打开，请勿重复启动') from None
-            return run(args.points, stop, board, display, args.site)
+            return run(args.points, stop, board, display, args.site, level_ev=args.level_ev)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:
         display.show('操作未确认，未重发。', exc)
         if not args.simulate and not args.preview:

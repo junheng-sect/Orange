@@ -36,7 +36,8 @@ def tail(path):
 
 
 class Session:
-    def __init__(self, hw, profile, session):
+    def __init__(self, hw, profile, session, *, level_ev=False):
+        self.level_ev = level_ev
         self.hw, self.profile, self.session = hw, profile, session
         self.data = catalog(fixed_only=profile=='fixed', site_id=None if profile=='fixed' else os.getenv('ORANGE_SITE'),
                             include_terminal=True)
@@ -60,7 +61,7 @@ class Session:
                    and self.child and self.child.poll() is None and self.hw.arm_ready()
                    and (not self.custody or self.custody.phase == 'auto'
                         and self.hw.confirmed('AUTO', self.window)))
-        return dict(**binding(self.data), protocol=PROTOCOL, state=self.state, session=self.session, profile=self.profile,
+        return dict(**binding(self.data), levelEv=self.level_ev, protocol=PROTOCOL, state=self.state, session=self.session, profile=self.profile,
                     available=self.available and not self.manual, armPrompt=arm,
                     armFreshMs=int(LIMITS['readiness']['track_age_s']*1000) if arm else 0,
                     message=self.message, recent=self.recent, active=self.active,
@@ -82,6 +83,8 @@ class Session:
         write(STATE/(self.active['id']+'.json'), self.active)
 
     def prepare(self, task, key):
+        if self.level_ev and (task['id'] != ROUNDTRIP or self.seen and key not in self.seen):
+            raise ValueError('调平实验底座仅允许本次地面往返，请结束底座后重新初始化')
         if self.active and key == self.active['id'] and self.task == task:
             return
         if (key in self.seen or (STATE/(key+'.json')).exists() or self.active or self.manual or self.release_requested
@@ -102,6 +105,8 @@ class Session:
                            map_id=task['mapId'], map_sha256=self.data['maps'].get(task['mapId'], {}).get('sha256'),
                            dll_observer=task['dllObserver'],
                            parameters={k: task[k] for k in ('height','hover','landVel','delay','rows','dwell','heightFrame') if k in task})
+        if self.level_ev:
+            self.active['levelEv'] = self.flight['level_ev'] = True
         if task['id'] in FOUR_TASKS:
             self.custody = WinchCustody(self.hw, self.session, key, task)
             self.flight['stationPolicy'] = task['stationPolicy']
@@ -137,6 +142,8 @@ class Session:
             raise ValueError('底座会话已变化')
         if verb == 'winch':
             return self.winch(body)
+        if verb in ('prepare', 'submit') and body.get('levelEv', False) is not self.level_ev:
+            raise ValueError('外部定位模式与本次底座不符')
         task = validate(self.data, verb, body)
         if task and task.get('siteId'):
             current = catalog(site_id=self.data['siteId'], include_terminal=True)
@@ -427,13 +434,14 @@ def run(profile, session, events, request):
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: print("请通过控制台在着地上锁后收尾", flush=True))
     hw = Hardware(profile, session)
-    app = Session(hw, profile, session)
+    app = Session(hw, profile, session, level_ev=request.get('levelEv', False))
     rospy.set_param('~anchor_mode', profile)
     try:
         validate(app.data, 'up', request)
         if request['profile'] != profile:
             raise ValueError('底座类型已变化')
-        hw.start(app.data, events.report, request.get('observedMap'), request.get('switchMap', False))
+        hw.start(app.data, events.report, request.get('observedMap'), request.get('switchMap', False),
+                 level_ev=app.level_ev)
     except BaseException as exc:
         events.report('error', '启动失败，等待地面确认并收尾 · ' + str(exc))
         from tools.uav.missions import base_session

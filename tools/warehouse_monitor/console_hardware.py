@@ -83,14 +83,14 @@ class Hardware:
         except ValueError:
             self.record.pop(key, None)
 
-    def start(self, data, report, observed=None, switch=False):
+    def start(self, data, report, observed=None, switch=False, *, level_ev=False):
         if not self.fixed:
             report('phase', '正在核对场地地图指纹')
             info = data['maps'][base.mapping.name]
             if fingerprint(base.mapping/'map_world.pcd') != info['sha256']:
                 raise ValueError('场地地图指纹不一致')
             report('ok', '场地地图指纹一致')
-        self.mode = base.start(self.fixed, report, observed=observed, auto_set_map=switch)
+        self.mode = base.start(self.fixed, report, observed=observed, auto_set_map=switch, level_ev=level_ev)
 
     def module_states(self):
         """仅取已订阅的反馈，不运行飞行门禁或改变停车计时。"""

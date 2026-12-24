@@ -112,6 +112,11 @@ def _selection():
         wanted = [t for t in wanted if t not in CLOUD_FLAGS.values()]
     if latched is None or (not custom and latched == base.get('latched_topics')):
         latched = [t for t in wanted if TOPICS.get(t, {}).get('latched')]
+    if os.environ.get('ORANGE_LEVEL_EV') == '1':
+        # 实验观测数据不进入行车放行和持续写入判据。
+        wanted = [*wanted, '/fastlio/odom_world_raw', '/fastlio/velocity_world',
+                  '/fastlio/level_start', '/mavros/vision_pose/pose_cov']
+        latched = [*latched, '/fastlio/level_start']
     return list(dict.fromkeys(wanted)), list(latched), mode, sections
 
 

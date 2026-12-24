@@ -27,7 +27,7 @@ class Simulation:
             raise ValueError('模拟会话或地图不符')
         self.session = uuid.uuid4().hex
         on_session(self.session)
-        self.app = cs.Session(self.hw, 'ugv', self.session)
+        self.app = cs.Session(self.hw, 'ugv', self.session, level_ev=body.get('levelEv', False))
         return self.app.status()
 
     def progress(self):

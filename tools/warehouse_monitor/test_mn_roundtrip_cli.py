@@ -36,7 +36,7 @@ class GroundTerminal(unittest.TestCase):
                 self.stop.set()
             return view
         with patch.object(self.api, 'rpc', once), patch.object(cli.time, 'sleep'), redirect_stdout(self.out):
-            return cli.run(cli.ROUNDTRIP, self.stop, self.api, cli.Display(True), self.site)
+            return cli.run(cli.ROUNDTRIP, self.stop, self.api, cli.Display(True), self.site, level_ev=getattr(self,"level_ev",False))
 
     def test_preview_and_exclusion(self):
         for site in cli.SITES:
@@ -58,6 +58,7 @@ class GroundTerminal(unittest.TestCase):
         self.assertIsNone(app.custody)
         data = json.loads((app.folder/'flight_uav_mn_roundtrip.json').read_text())
         self.assertEqual(data['end'], 'SUCCEEDED')
+        self.assertEqual(data.get("level_ev", False), getattr(self, "level_ev", False))
         self.assertEqual(data['site_id'], self.site)
         self.assertIn('nominal_points', data['track'])
         self.assertNotIn('capturePhotos', data['parameters'])
@@ -109,3 +110,25 @@ class GroundTerminal(unittest.TestCase):
             self.assertEqual(cli.main(), 0)
             rpc.assert_called_once_with('status', {})
         self.assertIn('/trip', self.out.getvalue())
+
+
+class LevelTerminal(GroundTerminal):
+    """以同一组准备、派发、取消和断线重接用例验证实验会话。"""
+    level_ev = True
+
+    def test_isolation(self):
+        for options in (['--roundtrip'], ['--site','mn_four_level','--points','8']):
+            with patch('sys.argv',['mn_four.py','--level-ev','--preview',*options]), redirect_stderr(self.out):
+                with self.assertRaises(SystemExit):
+                    cli.main()
+        def interrupted(verb,view):
+            if verb=='prepare':
+                raise ConnectionError()
+        with self.assertRaises(ConnectionError):
+            self.trip(interrupted)
+        self.assertTrue(self.api.app.status()['levelEv'])
+        with self.assertRaisesRegex(ValueError, '模式不符'):
+            cli.run(cli.ROUNDTRIP, self.stop, self.api, cli.Display(True), self.site)
+        with self.assertRaisesRegex(ValueError, '地面往返'):
+            self.api.app.prepare(dict(id='uav_mn_four'), 'another')
+        self.assertEqual(self.api.hw.executions, [])

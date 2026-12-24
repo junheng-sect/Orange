@@ -68,7 +68,7 @@ def idle():
         selected = {}
     return dict(protocol=PROTOCOL, session=session, profile=view.get("profile") if busy else None,
                 state=state if busy else "stopped",
-                **({k:selected.get(k) for k in ("site", "siteId", "siteSignature", "siteRevision", "switchMap")} if busy else {}),
+                **({k:selected.get(k) for k in ("site", "siteId", "siteSignature", "siteRevision", "switchMap", "levelEv")} if busy else {}),
                 active=None, recent=read(STATE/"recent", []), logs=logs,
                 message=message if busy else read(STATE/"last", "底座未启动"))
 
@@ -91,6 +91,8 @@ def start(body, *, on_session=None):
         write(STATE/"generation", session)
         write(STATE/"last", "底座启动中断，请核对终端日志")
         selected = dict(binding(data), switchMap=body.get("switchMap", False))
+        if body.get('levelEv'):
+            selected['levelEv'] = True
         first = dict(time=time.strftime("%H:%M:%S"), level="phase", text="开始启动" + PROFILES[body["profile"]] + "底座")
         try:
             write(STATE/"base.events", dict(session=session, profile=body["profile"], binding=selected, logs=[first]))

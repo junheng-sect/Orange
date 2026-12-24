@@ -295,6 +295,44 @@ class BoardAdapter(unittest.TestCase):
                 base.check_ugv()
             self.assertEqual(read.call_count, 3)
 
+    def test_level_start_requires_raw_then_current_relocation_then_ev(self):
+        import console_session
+        import console_hardware as h
+        base = h.base
+        with ExitStack() as ctx:
+            ctx.enter_context(patch.multiple(base, site=None, mapping=None, owner='b'*32))
+            site = base.select_site('mn_four_level')
+            ctx.enter_context(patch.dict(h.os.environ,RC_RECORD_CONFIG='mock'))
+            ctx.enter_context(patch.object(Path,'is_file',return_value=True))
+            ctx.enter_context(patch.object(h.rosnode,'get_node_names',return_value=[]))
+            master = ctx.enter_context(patch.object(h.rosgraph,'Master'))
+            pubs = master.return_value.getSystemState
+            pubs.return_value = [[('/mavros/vision_pose/pose_cov',['/stale'])],[],[]]
+            with self.assertRaisesRegex(RuntimeError,'已有定位'):
+                base.start(level_ev=True)
+            pubs.return_value = [[],[],[]]
+            ctx.enter_context(patch.object(rospy,'Publisher'))
+            ctx.enter_context(patch.object(rospy,'loginfo'))
+            for name in ('ground','banner','show_pair','check_ugv','start_frames','parking_feedback',
+                         'wait_parked','check_map_link','launch','wait_for'):
+                ctx.enter_context(patch.object(base,name))
+            events = []
+            base.launch.side_effect = lambda key,*args: events.append(key)
+            def wait(topic,*args,**kwargs):
+                events.append(topic)
+                if topic == '/uav_reloc/status':
+                    info = dict(valid=True,state='LOCALIZED',map=site.mapping.name)
+                    self.assertFalse(args[1](NS(data=json.dumps(info))))
+                    self.assertTrue(args[1](NS(data=json.dumps(dict(info,level_session=base.owner)))))
+                return NS(map_id=site.ugv['map_id'],floor_id=site.ugv['floor_id'])
+            base.wait_for.side_effect = wait
+            base.start(level_ev=True)
+            order = ['手飞定位','/fastlio/odom_world_raw','重定位','/uav_reloc/status',
+                     '/fastlio/odom_world','/mavros/vision_pose/pose_cov','/rc_record/status']
+            self.assertEqual([events.index(x) for x in order], sorted(events.index(x) for x in order))
+            self.assertEqual([c.args[-2:] for c in base.launch.call_args_list[1:]],
+                             [('--level-session',base.owner)]*2)
+
     def test_base_progress_follows_evidence(self):
         import console_session  # Load the board's Python search paths.
         import console_hardware as h

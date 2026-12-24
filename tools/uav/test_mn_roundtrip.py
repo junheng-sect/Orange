@@ -68,6 +68,32 @@ class GroundTest(unittest.TestCase):
                 with self.subTest(bad=bad), self.assertRaisesRegex(RuntimeError,'CH6'):
                     monitor(dict(cfg,**bad))
 
+    def test_level_diagnostics_do_not_stop_the_car(self):
+        from scripts.rc_record.recording_registry import quality_rules
+        import json
+        topics = {'/fastlio/odom_world_raw','/fastlio/level_start','/fastlio/velocity_world',
+                  '/mavros/vision_pose/pose_cov','/mavros/estimator_status'}
+        self.assertTrue(topics.isdisjoint(rt.STREAMS))
+        rules = quality_rules(ROUNDTRIP,requested=topics)
+        self.assertFalse(any(rules.get(k,{}).get('required') for k in topics))
+        m = rt.GroundMonitor.__new__(rt.GroundMonitor)
+        m.cancelled = lambda:False
+        m.grounded = m.localized = lambda *args:True
+        m.release, m.record = rt.Event(), Mock()
+        m.record.observe.return_value = True
+        m.base, m.threshold = NS(map_valid=lambda _:True), 1650
+        now = rt.time.monotonic()
+        m.latest = {'/rc_record/health':(now,NS(data='{}')), '/rc_record/session':(now,NS(data='{}'))}
+        data = {'/winch/state':NS(data='OFF'),'/winch/duty':NS(data=0),'/map/status':NS(),
+                '/mavros/rc/in':NS(channels=[1900]*6),'/rc_record/status':NS(data='state=REC')}
+        for i,(topic,frame) in enumerate(zip(rt.ODOM,('uav_odom','px4_map'))):
+            pose = NS(position=NS(x=0.,y=0.,z=100.*i),orientation=NS(x=0.,y=0.,z=i,w=1-i))
+            data[topic] = NS(header=NS(frame_id=frame,stamp=NS(to_sec=lambda:1.)),pose=NS(pose=pose))
+        m.get = data.__getitem__
+        self.assertTrue(m.check())
+        m.latest['/rc_record/health'] = (now,NS(data=json.dumps({'state':'ok','topics':[]})))
+        self.assertTrue(m.check())
+
     def test_recording(self):
         folder = '/test/trip'
         session = dict(bag_dir=folder, bag_prefix=ROUNDTRIP, recording=False)

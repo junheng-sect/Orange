@@ -18,6 +18,9 @@ topics:
   /mavros/vision_pose/pose_cov: {type: geometry_msgs/PoseWithCovarianceStamped, record: true, label: 外部视觉位姿, hz: 5.0}
   /mavros/odometry/out: {type: nav_msgs/Odometry, record: true, label: 外部视觉里程计, hz: 5.0}
   /fastlio/vision_odom: {type: nav_msgs/Odometry, record: true}
+  /fastlio/odom_world_raw: {type: nav_msgs/Odometry, label: 仅重力对齐的原始里程计}
+  /fastlio/velocity_world: {type: geometry_msgs/Vector3Stamped, label: 调平后世界系速度}
+  /fastlio/level_start: {type: std_msgs/String, latched: true, label: 本次调平初始化与首帧}
   /fastlio/odom_world: {type: nav_msgs/Odometry, record: true, label: 重力对齐里程计, hz: 5.0, required_for: [flight]}
   /fastlio/degeneracy: {type: fast_lio/DegeneracyStatus, record: true, label: 几何退化 λ, hz: 5.0, required_for: [flight]}
   /ugv_motion/status: {type: std_msgs/String, record: false, label: 小车运动状态, hz: 5.0, required_for: [motion]}
