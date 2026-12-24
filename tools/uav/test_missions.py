@@ -312,6 +312,56 @@ class PressGuardTest(unittest.TestCase):
         self.assertTrue(result[4])
         self.assertAlmostEqual(result[1][2], -.65)
 
+    def test_fast_depth_steady_descent_does_not_trigger_slow(self):
+        n = self.node
+        n.c = SimpleNamespace(**dict(vars(C), press_policy='fast_depth'))
+        n.p = n.px = .15*Z
+        for i in range(201):
+            n.px = (.15-i*.002)*Z
+            self.assertFalse(self.tick(10+i*.02, -.10)[4])
+        self.assertIsNone(n.slow_low)
+        self.assertLess(n.p[2], -n.c.press_depth_m)
+        self.check_hold(self.tick(14.02,-.41))
+
+    def test_fast_depth_timing_and_logging(self):
+        n = self.node
+        n.c = SimpleNamespace(**dict(vars(C), press_policy='fast_depth'))
+        self.tick(10., -.10)
+        n.px = .04*Z
+        self.assertFalse(self.tick(10.1, .01)[4])
+        n.lio_at = n.fcu_at = 10.6
+        self.assertFalse(n.tick(10.6, .02)[4])  # 同一帧不累计
+        self.assertFalse(self.tick(10.62, .041)[4])
+        with patch('builtins.print') as log:
+            for i in range(25):
+                self.assertFalse(self.tick(10.64+i*.02, .04)[4])
+            self.assertTrue(self.tick(11.14, .04)[4])
+            self.assertTrue(self.tick(11.16, .04)[4])
+            log.assert_called_once()
+            self.assertRegex(log.call_args.args[0], '快速持续.*指令高度.*实测高度.*垂速.*水平速度')
+        self.check_hold(self.tick(16.15,0.))
+
+    def test_fast_depth_strict_boundary_and_pilot_override(self):
+        n = self.node
+        n.c = SimpleNamespace(**dict(vars(C), press_policy='fast_depth'))
+        n.p = -n.c.press_depth_m*Z
+        n.px = .20*Z
+        self.assertFalse(self.tick(10.,0.)[4])
+        self.assertFalse(self.tick(10.5,-.04)[4])
+        self.assertFalse(self.tick(10.52,-.039)[4])
+        self.assertFalse(self.tick(11.01,-.039)[4])
+        with patch('builtins.print') as log:
+            self.assertTrue(self.tick(11.03,-.039)[4])
+            self.assertIn('深度兜底持续',log.call_args.args[0])
+        n.heartbeat(11.04, 'POSCTL', True, True)
+        self.assertIsNone(self.tick(11.05,0.))
+        self.assertEqual(n.state, 'IDLE')
+        n.request.assert_not_called()
+
+    def test_invalid_press_policy_rejected(self):
+        with self.assertRaisesRegex(ValueError,'未知下压策略'):
+            Control(SimpleNamespace(**dict(vars(C), press_policy='bad')))
+
     def test_no_descent_slow_press_and_timeout(self):
         n = self.node
         # 让指令高度远离深度兜底，单独验证慢路径。

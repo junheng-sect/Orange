@@ -42,7 +42,7 @@ def observed_map():
 
 
 def selection(points):
-    data = catalog(site_id=SITE)
+    data = catalog(site_id=SITE, include_terminal=True)
     task = next((t for t in data['tasks'] if t['id'] == POINT_TASKS[points]), None)
     if (not task or task['attachProfile'] != 'ugv' or not task['automatic']
             or len(task['points']) != points or not data['site'].get('fourStations')):
@@ -68,7 +68,11 @@ def description(view):
         return '本趟准备完成，复核任务和地图版本'
     if active['phase'] == 'WAIT_ARM':
         return '等待人工解锁 · 仅以当前动态提示为准'
-    return active['message']
+    message = active['message']
+    winch = active.get('winchStatus')
+    if winch and winch not in message and active['state'] in ('running', 'finishing'):
+        return message + ' · ' + winch
+    return message
 
 
 class Display:
@@ -145,6 +149,8 @@ def bind_trip(points, stop, api, display, view, owner):
     data, task = selection(points)
     site = data['site']
     display.show(task['title'], '· 不拍照、不扫码 · 核对车图和楼层')
+    frames = task['stationPolicy']['obstacle_frames']
+    display.show(f'载机归位和换列均在激光连续命中 {frames} 帧时停车取消，确认前继续行驶。请全程监护急停。')
     actual = api.observed_map(site) if display.simulated else observed_map()
     if (actual['mapId'], actual['floorId']) != (site['ugvMapId'], site['floorId']):
         raise ValueError('地图 2 或楼层不匹配，终端不自动切图')
@@ -273,7 +279,7 @@ def main():
                 display.show('拍照', active.get('capturePhotos'), '本趟目录', active['outDir'])
             return 0
         if not args.points:
-            parser.error('须明确指定 --points 8、20 或 28')
+            parser.error('须明确指定 --points，支持 ' + '、'.join(map(str, sorted(POINT_TASKS))))
         if not sys.stdin.isatty():
             parser.error('请用 ssh -t 打开交互终端')
         stop = Event()

@@ -8,7 +8,8 @@ import sys
 
 import yaml
 from tether_tracks import load_site
-from map_manager.four_stations import FOUR, FOUR_20, FOUR_28, FOUR_TASKS, OPTIONAL_ROUTES, load_four
+from map_manager.four_stations import (FOUR, FOUR_20, FOUR_28, FOUR_40, FOUR_70, FOUR_TASKS,
+                                       DEDICATED_GRIDS, OPTIONAL_ROUTES, load_four)
 from map_manager.validator import digest, read
 from map_manager.roundtrip import ROUNDTRIP, load_roundtrip, preview as trip_preview
 
@@ -27,12 +28,15 @@ TASKS = {
     FOUR_28: ("四站测试", "右排 28 点", "从实测车位载机归位 S29 → 人工解锁 → 第 2–8 行逐点悬停，S29 ↑ S28 ↓ S27 ↑ S26 ↓ → 精准返顶 · 不拍照、不扫码", "mission_mn_four"),
     FOUR_20: ("十站测试", "右排低空 20 点", "从实测车位载机归位 S29 → 人工解锁 → S29 至 S20 逐列往返第 2、3 行 → S20 精准返顶 · 每点拍一张全分辨率灰度图，缺拍继续，落地上锁后保存到板端", "mission_mn_four"),
     ROUNDTRIP: ("地面测试", "载机长距离往返", "实测车位 → 第 1 列走廊中央 → 原地掉头 → 回到出发车位和朝向 · 全程上锁", "mission_mn_roundtrip"),
+    FOUR_40: ("二十站测试", "右排低空 40 点", "从实测车位载机归位 S29 → 人工解锁 → S29 至 S10 逐列往返第 2、3 行 → S10 自动返顶降落 · 仅快速与深度兜底下压，飞手全程监护 · 不拍照、不扫码", "mission_mn_four"),
+    FOUR_70: ("十站测试", "右排 70 点", "载机归位 S29 → 人工解锁 → S29 至 S20 逐列往返第 2–8 行 → S20 自动精准返顶 · 仅快速与深度兜底下压 · 不拍照、不扫码", "mission_mn_four"),
     "uav_mn_follow": ("点 1 自动", "车顶起降与跟随 2 m", "预紧 → CH6 开包 → 人工解锁 → 车顶起飞 → 直行跟随 → 停稳返顶降落", "mission_mn_follow"),
     "uav_test7": ("test7", "双站扫码", "预紧一次 → CH6 开包确认 → 载机归位 P1，左站扫码 → 随动至 P2 → 右站扫码，精准返顶", "mission_test7"),
     "uav_manual_fixed": ("手飞", "固定系留手飞", "固定锚点自动收线，飞手控制起降", None),
     "uav_manual_ugv": ("手飞", "车载系留手飞", "移动锚点自动收线，小车驻车，飞手控制起降", None),
 }
 SCAN = {"uav_test7"}
+TERMINAL_ONLY = {FOUR_70}
 HOME = {"uav_test7"} | FOUR_TASKS
 ROOF = "uav_mn_follow"
 ROOF_TASKS = {ROOF} | FOUR_TASKS
@@ -62,10 +66,11 @@ def cache_matches(cache, version):
         return False
 
 
-def catalog(root=ROOT, cache=None, *, site_id=None, fixed_only=False):
-    """显式指定场地时禁止降级。无默认场地也能使用固定系留。"""
+def catalog(root=ROOT, cache=None, *, site_id=None, fixed_only=False, include_terminal=False):
+    """仅板端会话与终端显式加载终端专用任务。网页展示和派发校验均使用默认目录。"""
     try:
-        return _catalog(root, cache, None if fixed_only else load_site(site_id, root, validate_routes=False))
+        site = None if fixed_only else load_site(site_id, root, validate_routes=False)
+        return _catalog(root, cache, site, include_terminal=include_terminal)
     except SITE_ERRORS as exc:
         if site_id is not None or fixed_only:
             raise ValueError(site_error(exc)) from exc
@@ -81,7 +86,7 @@ def map_version(root, site):
     return version
 
 
-def _catalog(root, cache, site):
+def _catalog(root, cache, site, *, include_terminal=False):
     name = site.uav['map_id'] if site else None
     version = None
     info = None
@@ -100,6 +105,8 @@ def _catalog(root, cache, site):
             info.update(roofOnly=True, warehouseBounds=[site.uav['warehouse_min_m'],site.uav['warehouse_max_m']])
     tasks = []
     for key, (label, title, text, script) in TASKS.items():
+        if key in TERMINAL_ONLY and not include_terminal:
+            continue
         fixed = key == "uav_manual_fixed"
         if not fixed and (not site or not site.ugv or (script and not site.paths)):
             continue
@@ -138,10 +145,10 @@ def _catalog(root, cache, site):
             try:
                 route, track, revision = load_four(site, key)
             except SITE_ERRORS as exc:
-                if key != FOUR_20:
+                if key not in DEDICATED_GRIDS:
                     raise
                 route, track, revision = load_four(site, key, geometry_only=True)
-                task['blocked'] = '20 点仅供预览，禁止启动。' + site_error(exc)
+                task['blocked'] = title + '仅供预览，禁止启动。' + site_error(exc)
             targets = [p for s in track['stations'] for p in s['targets']]
             info['fourStations'] = True
             task.update(ugvTrack=track, routeRevision=revision, stationPolicy=station_policy(track),
@@ -170,11 +177,13 @@ def _catalog(root, cache, site):
         task["revision"] = hashlib.sha256(json.dumps(task, sort_keys=True).encode()).hexdigest()
         tasks.append(task)
     if info:
-        info.update(taskIds=[t["id"] for t in tasks if t.get("siteId") == site.site_id],
-                    trackPoints=max((len(t["ugvTrack"]["points"]) for t in tasks if t.get("ugvTrack")), default=0),
+        # 共用底座向桌面回报同一份场地信息。终端专用任务通过本趟 revision 单独绑定。
+        public = [t for t in tasks if t["id"] not in TERMINAL_ONLY]
+        info.update(taskIds=[t["id"] for t in public if t.get("siteId") == site.site_id],
+                    trackPoints=max((len(t["ugvTrack"]["points"]) for t in public if t.get("ugvTrack")), default=0),
                     # 单项专用文件异常不改变共用底座版本。prepare 和 submit 分别核验所选任务完整版本。
                     revision=digest([site.signature, version, [
-                        t["id"] if t["id"] in (FOUR_20, ROUNDTRIP) else t["revision"] for t in tasks]]))
+                        t["id"] if t["id"] in (FOUR_20, FOUR_40, ROUNDTRIP) else t["revision"] for t in public]]))
     return dict(protocol=PROTOCOL, tasks=tasks, site=info, maps={name: version} if site else {},
                 siteId=site.site_id if site else None, siteSignature=site.signature if site else None)
 

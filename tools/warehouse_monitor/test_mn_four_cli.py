@@ -45,6 +45,11 @@ class TerminalTests(unittest.TestCase):
         with patch.object(self.api, 'rpc', observe), patch.object(cli.time, 'sleep'), redirect_stdout(self.text):
             return cli.run(points, self.stop, self.api, cli.Display(True))
 
+    def test_custody_display(self):
+        for detail in ('绞盘 AUTO · LOW · DUTY 0', '定位保护，已写零', '绞盘写出失败', '绞盘 OFF，已写零'):
+            a = dict(state='running', phase='POINT', message='到位', winchStatus=detail)
+            self.assertIn(detail, cli.description(dict(active=a)))
+
     def assert_one_trip(self, points):
         self.assertEqual(self.run_trip(points), 0)
         self.assertEqual(self.api.hw.executions, [cli.POINT_TASKS[points]])
@@ -60,6 +65,7 @@ class TerminalTests(unittest.TestCase):
         self.assertTrue(app.stop)
         output = self.text.getvalue()
         self.assertIn(f'{points}/{points} · ', output)
+        self.assertIn('激光连续命中 3 帧时停车取消，确认前继续行驶', output)
         self.assertIn('底座继续运行', output)
         self.assertIn('已关闭底座', output)
 
@@ -71,6 +77,77 @@ class TerminalTests(unittest.TestCase):
 
     def test_28(self):
         self.assert_one_trip(28)
+
+    def test_40(self):
+        self.assert_one_trip(40)
+        self.assertIn('40/40 · R10-02', self.text.getvalue())
+        self.assertEqual(self.api.app.flight['track']['planning']['press_policy'], 'fast_depth')
+
+    def test_70(self):
+        self.assert_one_trip(70)
+        self.assertIn('70/70 · R20-02', self.text.getvalue())
+        app = self.api.app
+        saved = json.loads((app.folder/'flight_uav_mn_four_70.json').read_text())
+        self.assertEqual(saved['track']['planning']['press_policy'], 'fast_depth')
+        self.assertEqual(saved['track']['planning']['prior_grid'], 'prior_grid_28.bin')
+        self.assertEqual(saved['track']['labels'][-1], 'S20')
+        self.assertEqual(saved['stationPolicy'], cli.selection(40)[1]['stationPolicy'])
+        self.assertEqual(saved['parameters']['rows'], [1.33,2.09,2.85,3.61,4.37,5.13,5.89])
+        self.assertEqual(saved['parameters']['dwell'], 1.)
+        self.assertEqual(saved['parameters']['hover'], 3.)
+        self.assertEqual(saved['parameters']['delay'], 3.)
+        self.assertEqual(saved['parameters']['landVel'], .1)
+
+    def test_70_ctrl_c_during_last_column_never_queues_ground_cancel(self):
+        def stop(verb, view):
+            active = view.get('active') or {}
+            if verb == 'status' and '64/70' in active.get('message', ''):
+                self.stop.set()
+            if verb == 'cancel_ground':
+                self.assertTrue(view['cancelDenied'])
+                self.api.app.child.send_signal.assert_not_called()
+        self.assertEqual(self.run_trip(70, hook=stop), 0)
+        self.assertEqual([v for v,_ in self.log], ['prepare','submit','cancel_ground','down'])
+        self.assertIn('70/70 · R20-02', self.text.getvalue())
+        self.assertEqual(self.api.app.recent[0]['state'], 'done')
+
+    def test_70_website_cannot_dispatch_even_with_terminal_revision(self):
+        from console_dispatch import Dispatch
+        terminal, task = cli.selection(70)
+        web = cli.catalog(site_id='mn_four')
+        self.assertEqual(terminal['site'], web['site'])
+        self.assertNotIn(task['id'], web['site']['taskIds'])
+        self.assertNotIn(task['id'], [t['id'] for t in web['tasks']])
+        dispatch = Dispatch(None, None, [], self.stop, '')
+        dispatch.board = dict(session='a'*32, profile='ugv', siteId='mn_four',
+                              siteRevision=web['site']['revision'], siteSignature=web['siteSignature'])
+        dispatch.received = time.monotonic()
+        request = dict(protocol=cli.PROTOCOL, session='a'*32, id='b'*32, taskId=task['id'],
+                       revision=task['revision'], mapKey=task['mapKey'], confirmed=True)
+        with patch.object(dispatch, 'update') as send:
+            for verb in ('prepare','submit'):
+                self.assertEqual(cli.validate(terminal, verb, request), task)
+                with self.assertRaisesRegex(ValueError, '请选择新版任务'):
+                    dispatch.control(request, verb)
+            send.assert_not_called()
+
+    def test_70_broken_config_keeps_other_routes_and_blocks_submit(self):
+        from map_manager.validator import read
+        web = cli.catalog(site_id='mn_four')
+        def corrupt(path):
+            data = read(path)
+            if path.name == 'four_70.yaml':
+                section = data if key == 'grid_digest' else data['planning']
+                section[key] = value
+            return data
+        for key,value in [('grid_digest','0'*64), ('prior_grid','prior_grid_20.bin'),
+                          ('prior_sha256','0'*64), ('press_policy','standard')]:
+            with self.subTest(key=key), patch('map_manager.four_stations.read',side_effect=corrupt):
+                self.assertEqual(cli.catalog(site_id='mn_four'), web)
+                data = cli.catalog(site_id='mn_four', include_terminal=True)
+                self.assertEqual([t for t in data['tasks'] if t['id'] != cli.POINT_TASKS[70]], web['tasks'])
+                with self.assertRaisesRegex(ValueError,'禁止启动'):
+                    cli.selection(70)
 
     def test_no_photo_flag_is_per_trip_and_frozen(self):
         data, task = cli.selection(20)

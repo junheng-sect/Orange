@@ -213,6 +213,9 @@ def line_step(t, start, end, c):
 
 
 def validate(c):
+    c.press_policy = getattr(c, 'press_policy', 'standard')
+    if c.press_policy not in ('standard', 'fast_depth'):
+        raise ValueError('未知下压策略')
     if hasattr(c, 'warehouse_min_m') or hasattr(c, 'warehouse_max_m'):
         if (not hasattr(c, 'warehouse_min_m') or not hasattr(c, 'warehouse_max_m')
                 or np.any(np.array(c.warehouse_min_m) >= c.warehouse_max_m)):
@@ -224,6 +227,8 @@ def validate(c):
         if type(getattr(c, key, None)) not in (int, float):
             raise ValueError(f'配置项 {key} 缺失或不是数值')
     for key, val in vars(c).items():
+        if key == 'press_policy':
+            continue
         values = finite(val)
         if values.ndim == 0:
             if values <= 0:

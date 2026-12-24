@@ -1,0 +1,9 @@
+# S29 至 S10 共 20 站。车图沿用地图 2 往返裁图，机图沿用低空 20 点先验。
+# 两个指纹独立绑定本趟，不能因其他路线改图而自动切换。
+grid_digest: 071c36df3ac1b557add72c028167177467d1b6f89be4123fd16a66b4be48d18d
+planning:
+  prior_grid: prior_grid_20.bin
+  prior_sha256: 1b3f33cc3105590cfe0f21c0a9247ec04bf94dfeb69c9fd6287e00c619694daa
+  ego_size_x_m: 40.0
+  local_max_x_m: 19.6
+  press_policy: fast_depth  # 仅本任务停用慢速下压，沿用现有快速及深度判据

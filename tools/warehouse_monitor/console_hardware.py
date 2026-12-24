@@ -248,6 +248,10 @@ class Hardware:
         if task and task['automatic']:
             if task['id'] in ROOF_TASKS and not self.prior_ready:
                 raise ValueError('等待本趟 EGO 先验栅格投影完成')
+            if 'press_policy' in task.get('ugvTrack', {}).get('planning', {}):
+                from four_route import check_long_flight
+                track = task['ugvTrack']
+                check_long_flight(flight_site(base.site, track), track, self.trip_directory, rospy.get_param)
             if self.inputs.get('/mavros/state').mode != 'POSCTL':
                 raise ValueError('等待 POSCTL 模式')
             if (not self.inputs.get('/uav/ready').data or self.inputs.get('/uav/state').data != 'IDLE'
@@ -371,6 +375,9 @@ class Hardware:
             extra.append('config:='+str(path))
             if 'ego_ceil_z_m' in task['ugvTrack'].get('planning', {}):
                 extra.append('ego_ceil_z:='+str(task['ugvTrack']['planning']['ego_ceil_z_m']))
+            if 'ego_size_x_m' in task.get('ugvTrack', {}).get('planning', {}):
+                extra.append('ego_size_x:='+str(task['ugvTrack']['planning']['ego_size_x_m']))
+                extra.append('column_inflation:=true')
             self.prior_ready = False
             self.prior_sub = rospy.Subscriber('/uav_ego/grid_map/prior_ready', Bool,
                 lambda m: setattr(self, 'prior_ready', m.data), queue_size=1)

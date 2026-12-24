@@ -1,0 +1,7 @@
+# 右排 S29 至 S20。复用十站车图和 four_28 的第 04–08 行、先验边界与局部高度。
+# 独立绑定本趟的车图及高位先验指纹，不继承低空先验或长距离 X 窗口。
+grid_digest: a51d7640148b1b492f9ec7ac61af59024a229839f6c665af446b0ee5c466b078
+planning:
+  prior_grid: prior_grid_28.bin
+  prior_sha256: 0b2353f807d478302bae31560fe13bda1d379121710224d733bedb22ffc7e7a4
+  press_policy: fast_depth

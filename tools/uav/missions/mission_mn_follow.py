@@ -2,6 +2,7 @@
 import math
 import os
 import sys
+from pathlib import Path
 
 from map_manager.roof import load_roof
 from map_manager.four_stations import FOUR_TASKS, flight_site
@@ -122,6 +123,11 @@ def execute(task, loader, corridor_type, car_type, mission):
     inputs = Inputs(site.mapping)
     uav = UAVClient(relative_follow=True)
     uav.bind_site(site)
+    if 'press_policy' in track.get('planning', {}):
+        from four_route import check_long_flight
+        check_long_flight(site, track, Path(os.environ['ORANGE_TRIP_FOLDER']), rospy.get_param)
+    if uav.c.press_policy != track.get('planning', {}).get('press_policy', 'standard'):
+        raise RuntimeError('降落策略与本趟任务不一致')
     if (getattr(uav.c, 'warehouse_min_m', None) != site.uav['warehouse_min_m']
             or uav.c.warehouse_max_m != site.uav['warehouse_max_m']
             or list(uav.c.bounds_max) != site.uav['local_max_m']):

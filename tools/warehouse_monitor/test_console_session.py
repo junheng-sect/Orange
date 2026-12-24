@@ -44,7 +44,13 @@ class Simulator:
         self.current = task['id']
         self.starts.append((task['id'], folder))
 
-    def execute(self, task, folder):
+    def winch(self):
+        return ('LOW' if self.mode == 'AUTO' else self.mode), self.duty, 1.
+
+    def stop_motion(self):
+        self.stopped = True
+
+    def execute(self, task, folder, *, request_id=None):
         self.executions.append(task['id'])
         if not task['automatic']:
             return None
@@ -108,7 +114,7 @@ class SessionTests(unittest.TestCase):
             self.app = app = cs.Session(self.sim, 'ugv', 'f'*32)
             app.tick()
             self.assertFalse(app.status()['driveAllowed'])
-            self.assertEqual(app.data['site']['taskIds'], ['uav_mn_four', 'uav_mn_four_28', 'uav_mn_four_20', 'uav_mn_roundtrip'])
+            self.assertEqual(app.data['site']['taskIds'], ['uav_mn_four', 'uav_mn_four_28', 'uav_mn_four_20', 'uav_mn_roundtrip', 'uav_mn_four_40'])
             self.dispatch('uav_mn_four')
             self.assertEqual(self.sim.mode, 'OFF')
             self.assertEqual(app.task['rows'], [1.33, 2.09])
@@ -177,6 +183,25 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(normal['tasks'][:3],current['tasks'][:3])
         self.assertEqual(normal['site']['revision'],current['site']['revision'])
         self.assertTrue(current['tasks'][3]['blocked'])
+        self.assertTrue(current['tasks'][4]['blocked'])
+        self.assertEqual(current['tasks'][4]['stops'][-1]['name'], 'R10-02')
+
+    def test_40_policy_is_bound_to_route(self):
+        from map_manager.validator import read
+        def wrong_policy(path):
+            data = read(path)
+            if path.name == 'four_40.yaml':
+                data['planning']['press_policy'] = 'standard'
+            return data
+        with patch.dict(cs.os.environ, ORANGE_SITE='mn_four'):
+            self.app = cs.Session(self.sim, 'ugv', 'f'*32)
+            request = self.body('uav_mn_four_40')
+            with patch('map_manager.four_stations.read', side_effect=wrong_policy):
+                data = catalog(site_id='mn_four')
+            for verb in ['prepare','submit']:
+                with self.assertRaisesRegex(ValueError,'仅供预览'):
+                    validate(data,verb,request)
+            self.assertEqual(self.app.data['tasks'][:4],data['tasks'][:4])
 
     def test_ten_station_session_and_grid_isolation(self):
         with patch.dict(cs.os.environ, ORANGE_SITE='mn_four'):
@@ -227,7 +252,6 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(app.flight['track']['planning']['prior_grid'],'prior_grid_28.bin')
             self.sim.landed = self.sim.still = False
             self.sim.mode = 'AUTO'
-            self.sim.takeover_healthy = lambda:True
             app.child.poll.return_value = cs.PILOT_TAKEOVER_EXIT
             app.tick()
             self.assertIn('飞手接管',app.active['message'])
@@ -250,7 +274,6 @@ class SessionTests(unittest.TestCase):
             point = dict(phase='POINT', point='R29-02', index=1, message='到位')
             (app.folder/'progress.jsonl').write_text(json.dumps(point)+'\n')
             self.sim.landed = self.sim.closed = False
-            self.sim.takeover_healthy = lambda: True
             self.sim.mode = 'AUTO'
             app.tick()
             photos.observe.assert_called_once_with(point)
@@ -284,14 +307,16 @@ class SessionTests(unittest.TestCase):
             self.dispatch('uav_mn_four')
             self.sim.landed = False
             self.sim.mode = 'AUTO'
-            self.sim.takeover_healthy = lambda:False
+            self.sim.duty = -1
             app.child.poll.return_value = cs.PILOT_TAKEOVER_EXIT
             app.tick()
-            self.assertEqual(self.sim.mode,'OFF')
-            self.sim.takeover_healthy = lambda:True
+            self.assertTrue(self.sim.stopped)
+            self.assertIn('写出失败',app.active['message'])
+            self.assertEqual(self.sim.mode,'AUTO')
+            self.sim.mode, self.sim.duty = 'OFF', 0
             app.tick()
             self.assertEqual(self.sim.mode,'OFF')
-            self.assertIn('反馈异常',app.finishing[1])
+            self.assertIn('已写零',app.active['message'])
 
     def test_short_follow_obstacle_preserves_auto_until_landed(self):
         with patch.dict(cs.os.environ, ORANGE_SITE='mn_follow'):
@@ -349,7 +374,7 @@ class SessionTests(unittest.TestCase):
 
     def test_site_contract(self):
         data = catalog()
-        self.assertEqual(set(TASKS), {'uav_test7','uav_manual_fixed','uav_manual_ugv','uav_mn_follow','uav_mn_four','uav_mn_four_28','uav_mn_four_20','uav_mn_roundtrip'})
+        self.assertEqual(set(TASKS), {'uav_test7','uav_manual_fixed','uav_manual_ugv','uav_mn_follow','uav_mn_four','uav_mn_four_28','uav_mn_four_20','uav_mn_roundtrip','uav_mn_four_40','uav_mn_four_70'})
         self.assertEqual([t['id'] for t in catalog(site_id='outdoor')['tasks']], ['uav_manual_fixed'])
         body = dict(protocol=PROTOCOL, session=self.app.session, id=uuid.uuid4().hex, profile='ugv',
                     observedMap=dict(mapId=data["site"]["ugvMapId"], floorId=data["site"]["floorId"], generation=1),

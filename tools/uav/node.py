@@ -233,7 +233,8 @@ class Control:
                 self.saw_descent = True
             fast = (self.saw_descent and h <= c.press_fast_height_m and
                     abs(v[2]) <= c.press_fast_vz_mps and vxy <= c.press_xy_mps)
-            slow = h <= c.press_slow_height_m and abs(v[2]) <= c.press_slow_vz_mps and vxy <= c.press_xy_mps
+            slow = (c.press_policy == 'standard' and h <= c.press_slow_height_m
+                    and abs(v[2]) <= c.press_slow_vz_mps and vxy <= c.press_xy_mps)
             self.fast_low = held_since(self.fast_low, fast, now)
             self.slow_low = held_since(self.slow_low, slow, now)
             self.v = -Z*self.descent
@@ -241,10 +242,20 @@ class Control:
             # 深度兜底独立计时。到达深度前的低速不累计，同一帧反馈不能撑满等待时间。
             depth = self.p[2] <= depth_z and abs(v[2]) < c.press_fast_vz_mps
             self.depth_low = held_since(self.depth_low, depth, now)
-            if ((self.fast_low is not None and now >= self.fast_low+c.press_fast_hold_s) or
-                    (self.slow_low is not None and now >= self.slow_low+c.press_slow_hold_s) or
-                    (self.depth_low is not None and min(now, self.px_at) >= self.depth_low+c.press_fast_hold_s)):
+            # 双判据任务的两路都需要新反馈。原任务保持原有快速、慢速计时方式。
+            sample_at = min(now, self.px_at)
+            fast_at = sample_at if c.press_policy == 'fast_depth' else now
+            hits = [(name, end-since) for name, since, end, hold in (
+                ('快速', self.fast_low, fast_at, c.press_fast_hold_s),
+                ('慢速', self.slow_low, now, c.press_slow_hold_s),
+                ('深度兜底', self.depth_low, sample_at, c.press_fast_hold_s))
+                if since is not None and end >= since+hold]
+            if hits:
                 self.press, self.phase = now, 'press'
+                reason = '、'.join(f'{name}持续 {duration:.3f} s' for name, duration in hits)
+                print(f'降落下压判据满足 t={now:.3f} s，策略={c.press_policy}，{reason}，'
+                      f'相对起飞面指令高度={self.p[2]-self.ground_z:+.3f} m，实测高度={h:+.3f} m，'
+                      f'垂速={v[2]:+.3f} m/s，水平速度={vxy:.3f} m/s', flush=True)
         # 保留原先到达指令深度即生效的超速停降保护，等待时也要立即定高。
         if (self.press is not None or self.p[2] <= depth_z) and abs(v[2]) > c.press_max_vz_mps:
             self.stop(warning=f'下压实测 vz={v[2]:+.3f} m/s，绝对值超过 {c.press_max_vz_mps:.2f} m/s，已停降，请接管')
@@ -410,6 +421,8 @@ def stamp(m):
 class Node(Control):
     def __init__(self, args):
         super().__init__(SimpleNamespace(**yaml.safe_load(args.config.read_text())))
+        rospy.set_param('~loaded_config', dict(path=str(args.config), press_policy=self.c.press_policy,
+                                               bounds_min=self.c.bounds_min, bounds_max=self.c.bounds_max))
         self.lock, self.samples = threading.RLock(), deque(maxlen=40)
         self.buf = tf2_ros.Buffer(debug=False)
         self.listener = tf2_ros.TransformListener(self.buf)

@@ -94,6 +94,7 @@ class BoardAdapter(unittest.TestCase):
         import console_hardware as h
         from map_manager.site import load_site
         from console_protocol import FOUR, catalog
+        from orange_gates import DIGEST
         from geometry_msgs.msg import PoseStamped
         task = next(t for t in catalog(site_id='mn_four')['tasks'] if t['id'] == FOUR)
         site = load_site('mn_four')
@@ -105,9 +106,11 @@ class BoardAdapter(unittest.TestCase):
         a += math.pi
         pose.pose.orientation.z, pose.pose.orientation.w = math.sin(a/2), math.cos(a/2)
         feedback = {'/ugv/status': NS(map_id=track['map_id'], floor_id=track['floor_id']),
-                    '/ugv/roof_state': NS(data='v1 0 READY'), '/ugv/pose': pose}
+                    '/ugv/mn_roof_state': NS(data=f'mn1 0 READY 3 {DIGEST} 0 0 0'), '/ugv/pose': pose}
         hw = h.Hardware.__new__(h.Hardware)
         hw.inputs = NS(get=feedback.__getitem__)
+        with patch.object(feedback['/ugv/mn_roof_state'], 'data', 'v1 0 READY'), self.assertRaisesRegex(RuntimeError, '激光策略'):
+            hw.check_track(task)
         hw.ready, hw.recorder, hw.observer, hw.aux = Mock(), Mock(), Mock(), {}
         with ExitStack() as ctx:
             root = Path(ctx.enter_context(tempfile.TemporaryDirectory()))
@@ -174,29 +177,69 @@ class BoardAdapter(unittest.TestCase):
             hw.execute(ten, root)
             self.assertEqual(proc.call_args.kwargs['env']['ORANGE_CAPTURE_PHOTOS'], '1')
             self.assertEqual(h.yaml.safe_load((root/'uav.yaml').read_text())['bounds_max'][2],4.7)
+            hw.aux.clear()
+            hw.out.close()
+            long = next(t for t in catalog(site_id='mn_four')['tasks'] if t['id']=='uav_mn_four_40')
+            prior.write_bytes(b'EGO_PRIOR_1 uav_map 0.05 -3 -2 -1 460 100 90\n'+bytes([1])*(460*100*90))
+            hw.prepare(long, root)
+            ctx.callback(hw.out.close)
+            self.assertEqual(set(hw.aux), {'uav'})
+            self.assertIn('ego_size_x:=40.0', proc.call_args.args[0])
+            self.assertIn('column_inflation:=true', proc.call_args.args[0])
+            cfg = h.yaml.safe_load((root/'uav.yaml').read_text())
+            self.assertEqual(cfg['bounds_max'], [19.6,9.6,4.7])
+            self.assertEqual(cfg['press_policy'],'fast_depth')
+            hw.aux.clear()
+            hw.out.close()
+            tasks = catalog(site_id='mn_four',include_terminal=True)['tasks']
+            seventy = next(t for t in tasks if t['id']=='uav_mn_four_70')
+            prior.write_bytes(b'EGO_PRIOR_1 uav_map 0.05 -3 -2 -1 250 90 150\n'+bytes([1])*(250*90*150))
+            with patch.object(h,'PhotoTrip') as photo:
+                hw.prepare(seventy, root)
+                ctx.callback(hw.out.close)
+                photo.assert_not_called()
+            self.assertEqual(set(hw.aux), {'uav'})
+            self.assertIn('ego_ceil_z:=6.0',proc.call_args.args[0])
+            self.assertNotIn('ego_size_x:=40.0',proc.call_args.args[0])
+            self.assertNotIn('column_inflation:=true',proc.call_args.args[0])
+            cfg = h.yaml.safe_load((root/'uav.yaml').read_text())
+            self.assertEqual(cfg['bounds_max'], [9.6,9.6,5.7])
+            self.assertEqual(cfg['press_policy'],'fast_depth')
+            hw.recorder.assert_called_with(root,'uav_mn_four_70')
+            hw.execute(seventy, root)
+            self.assertEqual(proc.call_args.kwargs['env']['ORANGE_CAPTURE_PHOTOS'], '0')
 
-    def test_takeover_rechecks_fresh_inputs_without_reactivating_winch(self):
+    def test_base_checks_home_receipt_and_only_publishes_stop(self):
         import console_session
         import console_hardware as h
         hw = h.Hardware.__new__(h.Hardware)
         hw.inputs = Mock()
         hw.inputs.localized.return_value = True
-        hw.switch = Mock()
-        state = NS(mode='POSCTL',armed=True,connected=True)
-        data = {'/mavros/state':state,'/mavros/extended_state':NS(landed_state=2),
-                '/ugv/pose_map':NS(),'/uav/odom':NS(),'/map/status':NS(),
-                '/winch/state':NS(data='MID'),'/winch/duty':NS(data=130),'/winch/distance':NS(data=1.2)}
-        hw.inputs.get.side_effect=data.__getitem__
+        hw.ground = hw.parked = Mock(return_value=True)
+        from orange_gates import DIGEST
+        hw.home_goal = (2., 1., 0.)
+        pose = NS(pose=NS(position=NS(x=2.,y=1.,z=0.), orientation=NS(x=0.,y=0.,z=0.,w=1.)))
+        path = NS(header=NS(frame_id='ugv_map', stamp=NS(to_nsec=lambda: 456)), poses=[None,pose])
+        hw.inputs.latest = {'/ugv/mn_roof_path': (0.,path)}
+        data = {'/mavros/state':NS(mode='POSCTL'),'/ugv/state':NS(data='ARRIVED'),
+                '/ugv/mn_roof_state':NS(data=f'mn1 456 ARRIVED 3 {DIGEST} 0 0 123'),'/map/status':NS(),
+                '/winch/state':NS(data='OFF'),'/winch/duty':NS(data=0),'/winch/distance':NS(data=1.2)}
+        hw.inputs.get.side_effect = data.__getitem__
         with patch.object(h.base,'map_valid',return_value=True):
-            self.assertTrue(hw.takeover_healthy())
-            for name,value in [('state','OFF'),('duty',-1),('distance',float('nan'))]:
-                with patch.object(data['/winch/'+name],'data',value):
-                    self.assertFalse(hw.takeover_healthy())
-            with patch.object(state,'connected',False):
-                self.assertFalse(hw.takeover_healthy())
-            hw.inputs.get.side_effect=RuntimeError('过期')
-            self.assertFalse(hw.takeover_healthy())
-        hw.switch.assert_not_called()
+            hw.check_ground_winch(456)
+            with self.assertRaises(ValueError):
+                hw.check_ground_winch(455)
+            for key, value in [('state','LOW'),('duty',-1),('distance',float('nan'))]:
+                with patch.object(data['/winch/'+key],'data',value), self.assertRaises(ValueError):
+                    hw.check_ground_winch(456)
+            pose.pose.position.x += .01
+            with self.assertRaises(ValueError):
+                hw.check_ground_winch(456)
+        hw.brakes = dict(ugv=Mock(),uav=Mock())
+        hw.brakes['ugv'].publish.side_effect = RuntimeError('无连接')
+        with self.assertRaises(RuntimeError):
+            hw.stop_motion()
+        hw.brakes['uav'].publish.assert_called_once()
 
     def test_arm_prompt_uses_map_only_on_mobile_base(self):
         import console_session

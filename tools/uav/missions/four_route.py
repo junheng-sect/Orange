@@ -138,6 +138,9 @@ class FourCorridor(Corridor):
     def __init__(self, site, track, prior):
         super().__init__(site, track, prior)
         self.policy = station_policy(track, self.pnc)
+        plan = track.get('planning', {})
+        if 'press_policy' in plan:
+            self.cfg['press_policy'] = plan['press_policy']
 
     def check_snapshot(self, index, actual):
         # 运行时只接受 StationCar.confirmed 返回的合格快照。离线预检也使用同一边界。
@@ -165,7 +168,7 @@ class FourCorridor(Corridor):
         z = [target['xyz'][2] for target in station['targets']]
         # 既核验固定航点，也核验从实际车顶偏置移至航点及返顶的范围。
         self.check_volume([actual, nominal], min(z), offset, odom_from_map, top=max(z))
-        # 十站首末站在 S29 实测绑定后另验车顶至第 2 行，不能将绳路的逐层检查当成机体检查。
+        # 长路线首末站另验车顶至第 2 行，不能将绳路的逐层检查当成机体检查。
         if (self.track.get('check_roof_volume') and odom_from_map is not None
                 and index in (0, len(self.track['stations'])-1)):
             try:
@@ -193,6 +196,37 @@ class FourCorridor(Corridor):
     def check(self, start, offset=(0.,0.,0.), odom_from_map=None):
         check_ground_route(self.track, start, self.pnc)
         self.check_all(offset, odom_from_map)
+
+
+def check_long_flight(site, track, folder, get_param):
+    """在准备、派发及任务进程核对双判据路线的控制器回读、先验和规划窗口。"""
+    plan = track['planning']
+    label = str(sum(len(s['targets']) for s in track['stations'])) + ' 点'
+    ceiling = plan.get('ego_ceil_z_m', 5.)
+    size_x = plan.get('ego_size_x_m', 20.)
+    loaded = get_param('/uav/loaded_config', {})
+    cfg = get_param('/uav/_ego/config', {})
+    grid = get_param('/uav_ego/grid_map', {})
+    if (not isinstance(loaded, dict) or not isinstance(cfg, dict)
+            or loaded.get('path') != str(folder/'uav.yaml')
+            or any(obj.get('press_policy') != plan['press_policy']
+                   or obj.get('bounds_min') != site.uav['local_min_m']
+                   or obj.get('bounds_max') != site.uav['local_max_m'] for obj in (loaded, cfg))):
+        raise ValueError(label + '本趟降落策略或控制边界不一致，禁止派发')
+    if (not isinstance(grid, dict) or grid.get('map_size_x') != size_x
+            or grid.get('map_size_y') != 20. or grid.get('map_size_z') != ceiling + 1.
+            or grid.get('resolution') != .1 or grid.get('ground_height') != -1.
+            or grid.get('virtual_ceil_height') != ceiling
+            or grid.get('prior_grid_file') != str(site.mapping/plan['prior_grid'])
+            or grid.get('prior_map_sha256') != site.uav['map_sha256']
+            or not finite(grid.get('nav_radius'))
+            or site.uav['local_max_m'][0]+grid['nav_radius'] > size_x/2
+            or ('ego_size_x_m' in plan and grid.get('column_inflation_active') is not True)
+            or ('ego_ceil_z_m' in plan and (
+                grid.get('column_inflation') is not False or grid.get('column_inflation_active', False)
+                or not finite(grid.get('nav_half_height'))
+                or site.uav['local_max_m'][2]+grid['nav_half_height'] > ceiling))):
+        raise ValueError(label + ' EGO 栅格、先验或规划范围不一致，禁止派发')
 
 
 def main():

@@ -11,10 +11,13 @@ from .validator import digest, finite, read
 FOUR = 'uav_mn_four'
 FOUR_28 = 'uav_mn_four_28'
 FOUR_20 = 'uav_mn_four_20'
-POINT_TASKS = {8: FOUR, 20: FOUR_20, 28: FOUR_28}
+FOUR_40 = 'uav_mn_four_40'
+FOUR_70 = 'uav_mn_four_70'
+POINT_TASKS = {8: FOUR, 20: FOUR_20, 28: FOUR_28, 40: FOUR_40, 70: FOUR_70}
 FOUR_TASKS = frozenset(POINT_TASKS.values())
 PNC_STATIONS = frozenset((FOUR, FOUR_20, FOUR_28))
-OPTIONAL_ROUTES = {FOUR_20: 'four_20', FOUR_28: 'four_28'}
+OPTIONAL_ROUTES = {FOUR_20: 'four_20', FOUR_28: 'four_28', FOUR_40: 'four_40', FOUR_70: 'four_70'}
+DEDICATED_GRIDS = {FOUR_20: 'ugv_grid_20', FOUR_40: 'ugv_grid_roundtrip', FOUR_70: 'ugv_grid_20'}
 
 
 def flight_site(site, track):
@@ -25,6 +28,8 @@ def flight_site(site, track):
     uav = dict(site.uav, prior_grid=plan['prior_grid'], prior_sha256=plan['prior_sha256'])
     if 'local_max_z_m' in plan:
         uav['local_max_m'] = [*site.uav['local_max_m'][:2], plan['local_max_z_m']]
+    if 'local_max_x_m' in plan:
+        uav['local_max_m'] = [plan['local_max_x_m'], *site.uav['local_max_m'][1:]]
     return replace(site, uav=uav)
 
 
@@ -36,17 +41,25 @@ def coordinates(values):
 def load_four(site, task=FOUR, *, geometry_only=False):
     if task not in FOUR_TASKS or (task in OPTIONAL_ROUTES and OPTIONAL_ROUTES[task] not in site.paths):
         raise ValueError('当前场地未配置此右排任务')
-    if task == FOUR_20 and not geometry_only:
-        extra = read(site.paths['four_20'])
-        base, reference, _ = load_roof(site, grid_key='ugv_grid_20', grid_digest=extra['grid_digest'])
+    if task in DEDICATED_GRIDS and not geometry_only:
+        extra = read(site.paths[OPTIONAL_ROUTES[task]])
+        base, reference, _ = load_roof(site, grid_key=DEDICATED_GRIDS[task], grid_digest=extra['grid_digest'])
+    else:
+        base, reference, _ = load_roof(site)
+    if task in (FOUR_20, FOUR_40) and not geometry_only:
         plan = extra['planning']
-        if (not isinstance(plan, dict) or set(plan) != {'prior_grid','prior_sha256'}
+        expected = {'prior_grid','prior_sha256'}
+        if task == FOUR_40:
+            expected.update(('ego_size_x_m', 'local_max_x_m', 'press_policy'))
+        if (not isinstance(plan, dict) or set(plan) != expected
                 or plan['prior_grid'] != 'prior_grid_20.bin'
                 or not isinstance(plan['prior_sha256'],str)
                 or not re.fullmatch('[0-9a-f]{64}', plan['prior_sha256'])):
-            raise ValueError('20 点独立先验文件或指纹无效')
-    else:
-        base, reference, _ = load_roof(site)
+            raise ValueError('低空任务先验或规划配置无效')
+        if task == FOUR_40 and (plan['press_policy'] != 'fast_depth'
+                               or not all(finite(plan[k]) for k in ('ego_size_x_m','local_max_x_m'))
+                               or not site.uav['local_max_m'][0] < plan['local_max_x_m'] < plan['ego_size_x_m']/2):
+            raise ValueError('40 点降落策略或局部规划范围无效')
     if geometry_only:
         # 仅供专用车图损坏时显示点序，无可执行车轨或派发版本。
         reference['grid'] = None
@@ -61,15 +74,17 @@ def load_four(site, task=FOUR, *, geometry_only=False):
             not 0 < heights[0] < heights[1] or min(step, cfg['initial_hover_s'], cfg['point_hover_s']) <= 0):
         raise ValueError('四站高度、站距、地面标定或悬停时间无效')
 
-    if task == FOUR_28:
-        extra = read(site.paths['four_28'])
-        more, plan = extra['additional_rows_agl_m'], extra['planning']
+    if task in (FOUR_28, FOUR_70):
+        high = read(site.paths['four_28'])
+        more, plan = high['additional_rows_agl_m'], high['planning']
         if not isinstance(more, list) or len(more) != 5 or not all(map(finite, more)):
             raise ValueError('28 点任务须配置第 04–08 行离地高度')
         heights = cfg['rows_agl_m'] = heights + more
         if not all(x < y for x, y in zip(heights, heights[1:])):
             raise ValueError('28 点任务各行高度须严格递增')
-        if (not isinstance(plan, dict) or plan.get('prior_grid') == site.uav['prior_grid']
+        if (not isinstance(plan, dict) or set(plan) != {'prior_grid','prior_sha256','prior_bounds_m',
+                                                       'ego_ceil_z_m','local_max_z_m'}
+                or plan.get('prior_grid') == site.uav['prior_grid']
                 or not isinstance(plan.get('prior_grid'), str) or not isinstance(plan.get('prior_sha256'), str)
                 or not re.fullmatch(r'[A-Za-z0-9_-]+\.bin', plan['prior_grid'])
                 or not re.fullmatch('[0-9a-f]{64}', plan['prior_sha256'])
@@ -78,6 +93,14 @@ def load_four(site, task=FOUR, *, geometry_only=False):
                 or not all(finite(plan[k]) for k in ('local_max_z_m','ego_ceil_z_m'))
                 or not site.uav['local_max_m'][2] < plan['local_max_z_m'] < plan['ego_ceil_z_m']):
             raise ValueError('28 点独立先验或局部规划范围无效')
+        if task == FOUR_70 and not geometry_only:
+            # 十站与四站共用高位窗口，但十站独立确认先验版本及返顶策略。
+            overlay = extra['planning']
+            if (not isinstance(overlay, dict) or set(overlay) != {'prior_grid','prior_sha256','press_policy'}
+                    or overlay['press_policy'] != 'fast_depth' or overlay['prior_grid'] != 'prior_grid_28.bin'
+                    or any(overlay[k] != plan[k] for k in ('prior_grid', 'prior_sha256'))):
+                raise ValueError('70 点高位先验或降落策略无效')
+            plan = dict(plan, **overlay)
 
     world = calib.se2(**site.uav['map_from_uav_map'])
     car = np.linalg.inv(calib.se2(**site.ugv['map_from_ugv_map']))
@@ -90,7 +113,7 @@ def load_four(site, task=FOUR, *, geometry_only=False):
     points = [base['start']]
     stations = []
     rows = list(enumerate(heights, start=2))
-    last_col = 20 if task == FOUR_20 else 26
+    last_col = {FOUR_20: 20, FOUR_40: 10, FOUR_70: 20}.get(task, 26)
     for i, col in enumerate(range(29, last_col-1, -1)):
         u, v = cfg['s29_u_m'] - i*step, cfg['control_v_m']
         center = aisle @ [u, v, a*u+b*v+c, 1.]
@@ -112,7 +135,7 @@ def load_four(site, task=FOUR, *, geometry_only=False):
                  approach_m=round(math.dist(points[0][:2], points[1][:2]), 9), stations=stations, yaw_deg=yaw)
     if geometry_only:
         return cfg, track, None
-    if task == FOUR_20:
+    if task in DEDICATED_GRIDS:
         track['check_roof_volume'] = True
     if task in OPTIONAL_ROUTES:
         track['track_id'] += '_' + task.rsplit('_',1)[1]

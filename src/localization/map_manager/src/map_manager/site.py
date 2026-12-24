@@ -109,7 +109,11 @@ def load_site(site_id=None, root=ROOT, *, validate_routes=True):
                 {'roof_follow','ugv_grid','four_stations','four_28'},
                 {'roof_follow','ugv_grid','four_stations','four_28','four_20','ugv_grid_20'},
                 {'roof_follow','ugv_grid','four_stations','four_28','four_20','ugv_grid_20',
-                 'roundtrip','ugv_grid_roundtrip'}):
+                 'roundtrip','ugv_grid_roundtrip'},
+                {'roof_follow','ugv_grid','four_stations','four_28','four_20','ugv_grid_20',
+                 'roundtrip','ugv_grid_roundtrip','four_40'},
+                {'roof_follow','ugv_grid','four_stations','four_28','four_20','ugv_grid_20',
+                 'roundtrip','ugv_grid_roundtrip','four_40','four_70'}):
             raise ValueError('车顶随动场地须绑定独立的短程路线和车图')
     elif routes and (not ugv or set(routes) != {'scan','test7_track','ugv_grid'}):
         raise ValueError('路线必须同时绑定 UGV 地图、车轨、栅格与观察点')

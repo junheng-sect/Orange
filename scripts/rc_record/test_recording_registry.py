@@ -50,12 +50,14 @@ sections:
         self.assertNotIn('/tether_winch_control/endpoints',required('uav_test7'))
         self.assertFalse(any(k.startswith(('/ugv/','/map/')) for k in required('uav_manual_fixed')))
         self.assertFalse(any(k.startswith('/ugv/') for k in required('uav_only')))
-        for suffix in ('','_20','_28'):
+        self.assertEqual(required('uav_mn_four_40'), required('uav_mn_four_20'))
+        self.assertEqual(required('uav_mn_four_70'), required('uav_mn_four_40'))
+        for suffix in ('','_20','_28','_40','_70'):
             self.assertIn('/ugv/mn_roof_state',required('uav_mn_four'+suffix))
         for prefix in ('uav_mn_follow','uav_mn_roundtrip','uav_test7'):
             self.assertNotIn('/ugv/mn_roof_state',required(prefix))
         self.assertLessEqual({'/map/site_config','/map/frame_status','/ugv/pose_map',
-                              '/ugv/twist_map','/winch/endpoints'}, required('uav_mn_four_20'))
+                              '/ugv/twist_map','/winch/endpoints'}, required('uav_mn_four_40'))
 
     def test_simple_manual_topics_cover_recording_and_archive(self):
         path = Path(__file__).resolve().parents[2] / 'tools/uav/rc_record_simple.yaml'
