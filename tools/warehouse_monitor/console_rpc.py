@@ -9,7 +9,7 @@ import sys
 import time
 import uuid
 
-from console_protocol import ROOT, PROFILES, PROTOCOL, binding, catalog, validate
+from console_protocol import ROOT, PROFILES, PROTOCOL, binding, start_catalog, validate
 
 BOOT = Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-", "")
 STATE = Path.home() / ".cache/warehouse-monitor/uav" / BOOT
@@ -68,13 +68,13 @@ def idle():
         selected = {}
     return dict(protocol=PROTOCOL, session=session, profile=view.get("profile") if busy else None,
                 state=state if busy else "stopped",
-                **({k:selected.get(k) for k in ("site", "siteId", "siteSignature", "siteRevision", "switchMap", "levelEv")} if busy else {}),
+                **({k:selected.get(k) for k in ("site", "siteId", "siteSignature", "siteRevision", "switchMap", "levelEv", "levelFlight")} if busy else {}),
                 active=None, recent=read(STATE/"recent", []), logs=logs,
                 message=message if busy else read(STATE/"last", "底座未启动"))
 
 
 def start(body, *, on_session=None):
-    data = catalog(site_id=body.get("siteId"), fixed_only=body.get("profile")=="fixed")
+    data = start_catalog(body)
     validate(data, "up", body)
     if not any(t["attachProfile"] == body["profile"] for t in data["tasks"]):
         raise ValueError("当前场地不支持所选底座")
@@ -93,6 +93,8 @@ def start(body, *, on_session=None):
         selected = dict(binding(data), switchMap=body.get("switchMap", False))
         if body.get('levelEv'):
             selected['levelEv'] = True
+            if 'levelFlight' in body:
+                selected['levelFlight'] = body['levelFlight']
         first = dict(time=time.strftime("%H:%M:%S"), level="phase", text="开始启动" + PROFILES[body["profile"]] + "底座")
         try:
             write(STATE/"base.events", dict(session=session, profile=body["profile"], binding=selected, logs=[first]))

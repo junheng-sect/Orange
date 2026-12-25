@@ -14,8 +14,11 @@ from console_protocol import captures_photos
 
 
 class TerminalTests(unittest.TestCase):
+    site_id = 'mn_four'
+    level_ev = False
+
     def setUp(self):
-        self.sim = simulation()
+        self.sim = simulation(self.site_id)
         self.api = self.sim.__enter__()
         self.addCleanup(self.sim.__exit__, None, None, None)
         for obj, name in ((cli.board, 'rpc'), (cli.board, 'start'), (cli, 'observed_map')):
@@ -43,7 +46,7 @@ class TerminalTests(unittest.TestCase):
                 self.stop.set()
             return view
         with patch.object(self.api, 'rpc', observe), patch.object(cli.time, 'sleep'), redirect_stdout(self.text):
-            return cli.run(points, self.stop, self.api, cli.Display(True))
+            return cli.run(points, self.stop, self.api, cli.Display(True), self.site_id, level_ev=self.level_ev)
 
     def test_custody_display(self):
         for detail in ('绞盘 AUTO · LOW · DUTY 0', '定位保护，已写零', '绞盘写出失败', '绞盘 OFF，已写零'):
@@ -272,6 +275,81 @@ class TerminalTests(unittest.TestCase):
             self.assertIsNone(display.timer)
         self.assertNotIn('旧消息', self.text.getvalue())
         self.assertIn('回执过期', self.text.getvalue())
+
+
+class LevelFlightTests(TerminalTests):
+    site_id = 'mn_four_level'
+    level_ev = True
+
+    def test_all_six_bind_one_flight(self):
+        from console_protocol import start_catalog, validate
+        for count in cli.POINT_TASKS:
+            with self.subTest(count=count):
+                normal, old = cli.selection(count, self.site_id)
+                data, task = cli.selection(count, self.site_id, level_ev=True)
+                self.assertEqual(normal['site'], data['site'])
+                self.assertEqual([t for t in data['tasks'] if t.get('levelEv')], [task])
+                self.assertEqual(old['routeRevision'], task['routeRevision'])
+                self.assertNotEqual(old['revision'], task['revision'])
+                for key in ('ugvTrack','stationPolicy','points','stops','rows','height','hover','dwell'):
+                    self.assertEqual(task[key],old[key])
+                flight = dict(id='a'*32, taskId=task['id'], revision=task['revision'])
+                site = data['site']
+                body = dict(protocol=cli.PROTOCOL, session='c'*32, id='b'*32, levelEv=True, profile='ugv',
+                            siteId=self.site_id, siteRevision=site['revision'], siteSignature=site['siteSignature'],
+                            switchMap=False, observedMap=self.api.observed_map(site), confirmed=True, levelFlight=flight)
+                validate(start_catalog(body), 'up', body)
+                with self.assertRaises(ValueError):
+                    validate(normal, 'up', body)
+                with self.assertRaises(ValueError):
+                    validate(data, 'up', dict(body, levelFlight=dict(flight, revision=old['revision'])))
+                for verb in ('prepare','submit'):
+                    req = dict(flight, session=body['session'], protocol=cli.PROTOCOL,
+                               mapKey=task['mapKey'], confirmed=True, levelEv=True)
+                    if count == 20:
+                        req['capturePhotos'] = False
+                    self.assertEqual(validate(data,verb,req), task)
+                    with self.assertRaises(ValueError):
+                        validate(normal,verb,req)
+                    with self.assertRaises(ValueError):
+                        validate(data,verb,dict(req,revision=old['revision']))
+                    del req['levelEv']
+                    with self.assertRaises(ValueError):
+                        validate(data,verb,req)
+
+    def test_56(self):
+        self.assert_one_trip(56)
+        self.assertTrue(self.api.app.flight['level_ev'])
+        self.assertIn('56/56 · R02-02', self.text.getvalue())
+
+    def test_no_other_mode_or_second_trip(self):
+        def stop(verb, view):
+            if verb == 'prepare':
+                raise ConnectionError()
+        with self.assertRaises(ConnectionError):
+            self.run_trip(8, stop)
+        app = self.api.app
+        with self.assertRaisesRegex(ValueError,'模式不符'):
+            cli.run(8,self.stop,self.api,cli.Display(True),self.site_id)
+        with self.assertRaisesRegex(ValueError,'趟次'):
+            app.prepare(app.task, 'b'*32)
+        with self.assertRaisesRegex(ValueError,'趟次'):
+            app.prepare(dict(app.task,id=cli.ROUNDTRIP),app.active['id'])
+        self.assertFalse(self.api.hw.executions)
+        self.assertEqual(self.run_trip(8), 0)
+        self.assertEqual(len(self.api.hw.executions), 1)
+
+    def test_70(self):
+        self.assert_one_trip(70)
+        self.assertEqual(self.api.app.flight['track']['planning']['press_policy'], 'fast_depth')
+        self.assertIn('70/70 · R20-02', self.text.getvalue())
+
+    def test_wrong_map_floor_or_generation_before_up(self):
+        site = cli.selection(20, self.site_id)[0]['site']
+        with patch.object(self.api, 'observed_map', return_value=dict(self.api.observed_map(site),floorId='123')):
+            with self.assertRaises(ValueError):
+                self.run_trip()
+        self.assertIsNone(self.api.app)
 
 
 if __name__ == '__main__':

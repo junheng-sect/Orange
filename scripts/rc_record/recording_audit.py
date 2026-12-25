@@ -129,6 +129,9 @@ def attach_mission(config, path, prefix, closed_ns):
         return
     name, flight = candidates[0]
     config['flight_file'] = name
+    if prefix.startswith('uav_mn_four') and flight.get('level_ev') is True:
+        config['level_ev'] = safe_values({k: flight.get(k) for k in
+                                         ('session_id', 'request_id', 'site_id', 'revision', 'route_revision')})
     params = flight.get('parameters')
     values = dict(params) if isinstance(params, dict) else {}
     values.update({k: flight[k] for k in TASK_KEYS if k in flight})
@@ -183,6 +186,17 @@ def finalize(start, end, config):
     attach_mission(config, path, prefix, end['closed_ns'])
     result.update(identity, write_errors=errors, write_counts=end.get('counts', {}),
                   received_counts=end.get('received', {}), latched_counts=end.get('latched', {}))
+    if 'level_ev' in config:
+        # 只检查已封包的实验数据，绝不参与飞行就绪、行车或关包控制。
+        expected = ['/fastlio/level_start', '/fastlio/odom_world_raw', '/fastlio/odom_world',
+                    '/fastlio/velocity_world', '/mavros/vision_pose/pose_cov', '/mavros/local_position/odom',
+                    '/mavros/local_position/velocity_local', '/mavros/estimator_status', '/uav_reloc/result',
+                    '/tf_static', '/tf', '/uav/odom', '/ugv/odom', '/winch/state', '/winch/duty']
+        actual = {row['topic']: row['count'] for row in result['topics']}
+        result['level_ev_missing'] = [topic for topic in expected if not actual.get(topic)]
+        if result['level_ev_missing'] and result['state'] != 'bad':
+            result.update(state='warn', detail='调平巡检录包缺少 ' + '、'.join(result['level_ev_missing'])
+                          + '。' + result['detail'])
     for row in result['topics']:
         row['received'] = result['received_counts'].get(row['topic'], 0)
         row['latched'] = result['latched_counts'].get(row['topic'], 0)

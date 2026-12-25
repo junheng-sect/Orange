@@ -276,7 +276,10 @@ def set_map_once(observed=None, report=lambda level, text: None):
     report('ok', '小车已切换至地图 %s / 楼层 %s，定位通过' % expected)
 
 
-def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, uav_only=False, observed=None, level_ev=False):
+def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, uav_only=False, observed=None,
+          level_ev=False, level_flight=False):
+    if level_flight and not level_ev:
+        raise RuntimeError('调平巡检底座缺少调平定位模式')
     busy = set(rosnode.get_node_names()).intersection({
         '/laserMapping', '/gravity_bridge', '/rc_bag_recorder', '/uav_reloc',
         '/map_manager', '/tf_bridge', '/ugv_motion', '/offboard_gateway',
@@ -299,7 +302,7 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
         required.append(mapping/'map_world.pcd')
     if level_ev:
         if fixed or uav_only or auto_set_map or site.site_id != 'mn_four_level':
-            raise RuntimeError('调平外部定位只支持 MN 调平场地的车载往返')
+            raise RuntimeError('调平外部定位只支持 MN 调平场地的受管车载任务')
         import rosgraph
         pubs = dict(rosgraph.Master(rospy.get_name()).getSystemState()[0])
         if any(pubs.get(topic) for topic in ('/mavros/vision_pose/pose_cov', '/mavros/vision_pose/pose',
@@ -362,6 +365,8 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
         wait_for('/uav_reloc/status', String, localized, 180)
         if level_ev:
             from geometry_msgs.msg import PoseWithCovarianceStamped
+            if level_flight:
+                wait_for('/fastlio/level_start', String, lambda m: json.loads(m.data).get('session_id') == owner)
             wait_for('/fastlio/odom_world', Odometry, lambda m: m.header.frame_id == 'uav_odom')
             wait_for('/mavros/vision_pose/pose_cov', PoseWithCovarianceStamped,
                      lambda m: m.header.frame_id == 'uav_odom')

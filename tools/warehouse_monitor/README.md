@@ -34,6 +34,19 @@ dist/monitor/tools/warehouse_monitor/warehouse-monitor --offline --port 8767
 - 实时轨迹取自 `/uav/odom` 和 `/uav/_ego/bspline`，点云来自 `/uav/_ego/cloud`。
 - 自动任务按趟启停 [DLL](../../src/localization/fastlio_dll/README.md)，两种手飞均关闭。实时态势中的对照面板显示跟踪状态和同帧的水平、高度、航向差。缺帧、失锁或会话不匹配时不沿用上一帧的差值。DLL 不参与任务就绪和中止判定。
 
+## MN 调平巡检
+
+仅车载终端在 `mn_four_level` 上显式传入 `--level-ev` 时，8、20、28、40、56、70 点巡检采用调平外部位姿。省略此参数时仍按原定位方式运行。以下命令只做预览和隔离模拟。
+
+```bash
+python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --points 8 --level-ev --preview --map-dir "$MAP_ROOT/1224_MN_single_aisle_leveled"
+python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --points 8 --level-ev --simulate
+```
+
+每趟独立初始化。确认本次重定位解后，重力桥才发布调平里程计和带协方差的 MAVROS 位姿。底座复核首帧会话，任务绑定趟次、地图和派发版本。此模式不向飞控发送外部速度。终端确认外部定位已经发送，实际融合需独立验证。
+
+实机须经现场确认。核对调平提示，保持着地上锁。按本趟提示拨高 CH6，开包确认后小车自动归位 S29。仅在终端显示实时有效的人工解锁提示时由飞手在 POSCTL 操作。六项均不拍照、不扫码。着地上锁、停车、绞盘 OFF 并写零后拨低 CH6。按终端提示收尾，断电前核对本趟 bag、任务 JSON、进度、配置快照与封包质量报告。报告中的 `level_ev_missing` 只供关包后核对调平观测，不能代替飞行验收。
+
 ## MN 载机长距离往返
 
 命令行和原网页共用地面任务 `uav_mn_roundtrip`。下面是仓库根目录下的离线预览和隔离模拟，均不连接设备。模拟用压缩时间展示五次采样，不会生成实测数据。

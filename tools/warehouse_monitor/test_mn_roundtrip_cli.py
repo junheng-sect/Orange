@@ -151,7 +151,7 @@ class LevelTerminal(GroundTerminal):
                 cli.preview(cli.ROUNDTRIP, self.site, Path('synthetic'), level_ev=True)
 
     def test_isolation(self):
-        for options in (['--roundtrip'], ['--site','mn_four_level','--points','8']):
+        for options in (['--roundtrip'], ['--site','mn_four','--points','8']):
             with patch('sys.argv',['mn_four.py','--level-ev','--preview',*options]), redirect_stderr(self.out):
                 with self.assertRaises(SystemExit):
                     cli.main()

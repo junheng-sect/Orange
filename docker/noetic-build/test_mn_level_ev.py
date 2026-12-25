@@ -1,4 +1,5 @@
 """断网容器实测重力桥、重定位与录包器。静止段重放点云，运动及飞控反馈为合成数据。"""
+import hashlib
 import json
 import math
 import os
@@ -29,6 +30,7 @@ def main(bag, output):
     from std_msgs.msg import String
     from tf2_msgs.msg import TFMessage
     from map_manager.site import load_site
+    from map_manager.four_stations import POINT_TASKS, load_four
     from map_manager.roundtrip import ROUNDTRIP, load_roundtrip
     from scripts.rc_record.recording_registry import TOPICS, quality_rules
     from uav_relocalization.geometry import unpack, quat_R
@@ -236,6 +238,49 @@ def main(bag, output):
             assert v.header.frame_id == 'uav_odom'
             np.testing.assert_allclose([v.vector.x,v.vector.y,v.vector.z], Q @ G @ [1.,.1,.2],atol=1e-10)
         print('同戳位姿和协方差验证通过',len(received[ev]))
+        # 共用已锁定的隔离测试信号源，只切换录包前缀，不派发任务或启动真实控制。
+        # 测试话题均为合成数据，本容器无 MAVROS、飞控及服务连接。
+        flight_topics = {'/uav/odom','/uav/goal','/uav/state','/uav/setpoint_preview',
+                         '/ugv/mn_roof_path','/mavros/setpoint_raw/local','/tf'}
+        for task in POINT_TASKS.values():
+            flight_topics.update(k for k,v in quality_rules(task).items() if v['required'])
+        for k in flight_topics - topics - {od}:
+            msg[k] = roslib.message.get_message_class(TOPICS[k]['type'])()
+            pub[k] = rospy.Publisher(k,type(msg[k]),queue_size=30)
+            topics.add(k)
+        for count, task in POINT_TASKS.items():
+            _, _, route = load_four(site, task)
+            dest = folder / task
+            dest.mkdir()
+            record = dict(flight, test=task, route_revision=route, start_wall=time.time(),
+                          request_id=uuid.uuid4().hex, track={})
+            (dest/('flight_'+task+'.json')).write_text(json.dumps(record))
+            reply = rospy.ServiceProxy('/recorder/set_session', SetRecorderSession)(str(dest),task)
+            assert reply.success and not reply.deferred and reply.active_bag_prefix == task
+            stream(.5,0,0)
+            rc.channels[5] = 1900
+            stream(2.5,0,0)
+            rc.channels[5] = 1100
+            stream(1.5,0,0)
+            for _ in range(80):
+                reports = list(dest.glob('*.recording_quality.json'))
+                if reports:
+                    break
+                time.sleep(.1)
+            audit = json.loads(reports[0].read_text())
+            snapshot = json.loads(next(dest.glob('*.experiment_config.json')).read_text())
+            path = next(dest.glob('*.bag'))
+            assert audit['state'] != 'bad' and not audit['level_ev_missing'], audit['detail']
+            assert snapshot['level_ev']['session_id'] == session
+            assert snapshot['level_ev']['request_id'] == record['request_id']
+            assert snapshot['level_ev']['route_revision'] == route
+            assert snapshot['bag_sha256'] == audit['bag_sha256'] == hashlib.sha256(path.read_bytes()).hexdigest()
+            with rosbag.Bag(str(path)) as bagfile:
+                counts = {k:v.message_count for k,v in bagfile.get_type_and_topic_info().topics.items()}
+            assert counts == audit['write_counts'] and sum(counts.values()) == audit['message_count']
+            assert counts[start] == 1 and not (flight_topics - counts.keys())
+            assert not audit['write_errors'] and '/mavros/odometry/out' not in counts
+            print('巡检合成封包通过', count, '点',len(counts),'话题',sum(counts.values()),audit['state'],audit['detail'])
         # 节点退出后不得切回原始定位。生产任务另由已有地图时效和进程监护处置。
         node.terminate()
         node.wait(timeout=6)

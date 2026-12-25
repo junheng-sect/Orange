@@ -68,15 +68,47 @@ def cache_matches(cache, version):
         return False
 
 
-def catalog(root=ROOT, cache=None, *, site_id=None, fixed_only=False, include_terminal=False, level_ev=False):
+def catalog(root=ROOT, cache=None, *, site_id=None, fixed_only=False, include_terminal=False,
+            level_ev=False, level_task=ROUNDTRIP):
     """仅板端会话与终端显式加载终端专用任务。网页展示和派发校验均使用默认目录。"""
     try:
         site = None if fixed_only else load_site(site_id, root, validate_routes=False)
-        return _catalog(root, cache, site, include_terminal=include_terminal, level_ev=level_ev)
+        flight = level_ev and level_task != ROUNDTRIP
+        if flight and (not include_terminal or site_id != 'mn_four_level' or level_task not in FOUR_TASKS):
+            raise ValueError('调平巡检仅支持 MN 调平场地的指定终端任务')
+        data = _catalog(root, cache, site, include_terminal=include_terminal, level_ev=level_ev and not flight)
+        if flight:
+            # 场地和路线指纹与原任务相同。仅为本次选定的巡检生成独立派发版本。
+            task = next((t for t in data['tasks'] if t['id'] == level_task), None)
+            if not task:
+                raise ValueError('场地缺少指定的调平巡检任务')
+            task.update(levelEv=True, capturePhotos=False)
+            if task['id'] == FOUR_20:
+                task['route'] = '载机归位 S29 → 人工解锁 → 低空 20 点 → S20 精准返顶 · 不拍照、不扫码'
+            task['revision'] = digest([task['revision'], 'level_pose', False])
+            data['levelTask'] = level_task
+        return data
     except SITE_ERRORS as exc:
         if site_id is not None or fixed_only:
             raise ValueError(site_error(exc)) from exc
         return dict(_catalog(root, cache, None), siteError=site_error(exc))
+
+
+def start_catalog(body):
+    """旧的 levelEv 启动请求始终绑定地面往返。巡检还须显式绑定趟次和版本。"""
+    flight = body.get('levelFlight')
+    if 'levelFlight' in body and (body.get('levelEv') is not True or not isinstance(flight, dict)
+            or set(flight) != {'taskId', 'id', 'revision'} or not isinstance(flight['taskId'], str)
+            or flight['taskId'] not in FOUR_TASKS or not isinstance(flight['id'], str)
+            or not ID.fullmatch(flight['id'])):
+        raise ValueError('调平巡检启动绑定无效')
+    return catalog(site_id=body.get('siteId'), fixed_only=body.get('profile') == 'fixed',
+                   include_terminal=bool(flight), level_ev=bool(flight),
+                   level_task=flight['taskId'] if flight else ROUNDTRIP)
+
+
+def flight_binding(trip):
+    return {k: trip[k] for k in ('taskId', 'id', 'revision')}
 
 
 def map_version(root, site):
@@ -242,6 +274,8 @@ def validate(data, verb, body):
         raise ValueError("无效请求或底座会话")
     if verb in ("up", "down"):
         if verb == "up" and body.get("profile") == "ugv":
+            if data.get('levelTask') and body.get('levelEv') is not True:
+                raise ValueError('调平巡检缺少定位模式')
             common |= {"siteId","siteSignature","observedMap","switchMap","siteRevision"}
             if (not data.get("siteId") or body.get("siteRevision") != data["site"]["revision"]
                     or any(body.get(k) != data[k] for k in ("siteId","siteSignature"))):
@@ -249,20 +283,30 @@ def validate(data, verb, body):
             validate_map_confirmation(data["site"], body)
             if "levelEv" in body:
                 if body["levelEv"] is not True or body["siteId"] != "mn_four_level" or body["switchMap"]:
-                    raise ValueError("调平外部定位只允许 MN 调平场地的地面往返，不能切图")
+                    raise ValueError("调平外部定位只允许 MN 调平场地，不能切图")
                 common.add("levelEv")
+                if data.get('levelTask'):
+                    task = next(t for t in data['tasks'] if t['id'] == data['levelTask'])
+                    flight = body.get('levelFlight')
+                    if (not isinstance(flight, dict) or not isinstance(flight.get('id'), str)
+                            or not ID.fullmatch(flight['id']) or task.get('blocked')
+                            or flight != dict(taskId=task['id'], id=flight['id'], revision=task['revision'])):
+                        raise ValueError('本次调平巡检任务或版本不符')
+                    common.add('levelFlight')
         if set(body) != common | {"profile", "confirmed"} or body["confirmed"] is not True or not isinstance(body["profile"], str) or body["profile"] not in PROFILES:
             raise ValueError("请确认底座与收线方式")
     elif verb in ("prepare", "submit"):
         task = next((t for t in data["tasks"] if body.get("taskId") == t["id"]), None)
         if "levelEv" in body:
             if (body["levelEv"] is not True or data["siteId"] != "mn_four_level"
-                    or not task or task["id"] != ROUNDTRIP):
-                raise ValueError("调平外部定位只能用于载机地面往返")
+                    or not task or not task.get('levelEv')):
+                raise ValueError("调平外部定位与本次任务不符")
             common.add("levelEv")
-        if task and task["id"] == ROUNDTRIP and body.get("levelEv", False) is not task.get("levelEv", False):
-            raise ValueError("地面往返路线与外部定位模式不符")
+        if task and body.get("levelEv", False) is not task.get("levelEv", False):
+            raise ValueError("路线与外部定位模式不符")
         # 网页仍使用原始目录与版本。仅允许本趟 20 点显式关闭，不能污染后续任务。
+        if task and task["id"] == FOUR_20 and task.get('levelEv') and body.get("capturePhotos") is not False:
+            raise ValueError('调平巡检须明确关闭拍照')
         if task and task["id"] == FOUR_20 and body.get("capturePhotos") is False:
             common.add("capturePhotos")
             task = dict(task, capturePhotos=False)

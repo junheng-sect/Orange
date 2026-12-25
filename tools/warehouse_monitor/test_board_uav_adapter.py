@@ -69,6 +69,32 @@ class BoardAdapter(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'车头方向'):
             hw.check_track(task)
 
+    def test_level_flight_child_checks_session_before_ros(self):
+        import console_session
+        import console_hardware as h
+        from mn_four import selection, POINT_TASKS
+        from trip_entry import check_flight
+        from map_manager.site import load_site
+        site = load_site('mn_four_level')
+        hw = h.Hardware.__new__(h.Hardware)
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(h.base, site=site, owner='a'*32), \
+                patch.object(h.subprocess,'Popen') as proc:
+            for count, name in POINT_TASKS.items():
+                _, task = selection(count, site.site_id, level_ev=True)
+                hw.execute(task, Path(folder), request_id='b'*32)
+                env = proc.call_args.kwargs['env']
+                self.assertEqual(env['ORANGE_LEVEL_EV'], '1')
+                self.assertEqual(env['ORANGE_CAPTURE_PHOTOS'], '0')
+                data = dict(level_ev=True, end='RUNNING', test=name, site_id=site.site_id,
+                            request_id='b'*32, session_id='a'*32, revision=task['revision'],
+                            route_revision=task['routeRevision'])
+                (Path(folder)/('flight_'+name+'.json')).write_text(json.dumps(data))
+                with patch.dict(h.os.environ,env):
+                    check_flight(name)
+                    for key in ('LEVEL_EV','TRIP_ID','BASE_SESSION','TASK_REVISION','ROUTE_REVISION'):
+                        with patch.dict(h.os.environ,{'ORANGE_'+key:'0'}), self.assertRaises(ValueError):
+                            check_flight(name)
+
     def test_roundtrip_child_uses_session_route(self):
         import console_session
         import console_hardware as h
@@ -351,10 +377,15 @@ class BoardAdapter(unittest.TestCase):
                     info = dict(valid=True,state='LOCALIZED',map=site.mapping.name)
                     self.assertFalse(args[1](NS(data=json.dumps(info))))
                     self.assertTrue(args[1](NS(data=json.dumps(dict(info,level_session=base.owner)))))
+                if topic == '/fastlio/level_start':
+                    self.assertFalse(args[1](NS(data=json.dumps(dict(session_id='a'*32)))))
+                    self.assertTrue(args[1](NS(data=json.dumps(dict(session_id=base.owner)))))
                 return NS(map_id=site.ugv['map_id'],floor_id=site.ugv['floor_id'])
             base.wait_for.side_effect = wait
-            base.start(level_ev=True)
-            order = ['手飞定位','/fastlio/odom_world_raw','重定位','/uav_reloc/status',
+            with self.assertRaisesRegex(RuntimeError, '缺少调平定位'):
+                base.start(level_flight=True)
+            base.start(level_ev=True, level_flight=True)
+            order = ['手飞定位','/fastlio/odom_world_raw','重定位','/uav_reloc/status','/fastlio/level_start',
                      '/fastlio/odom_world','/mavros/vision_pose/pose_cov','/rc_record/status']
             self.assertEqual([events.index(x) for x in order], sorted(events.index(x) for x in order))
             self.assertEqual([c.args[-2:] for c in base.launch.call_args_list[1:]],

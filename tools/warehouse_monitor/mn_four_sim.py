@@ -7,7 +7,7 @@ import uuid
 from unittest.mock import patch
 
 import console_session as cs
-from console_protocol import PROTOCOL, ROUNDTRIP, captures_photos, catalog, validate
+from console_protocol import PROTOCOL, ROUNDTRIP, captures_photos, start_catalog, validate
 from test_console_session import Simulator
 
 
@@ -22,12 +22,13 @@ class Simulation:
         return dict(mapId=site['ugvMapId'], floorId=site['floorId'], generation=1)
 
     def start(self, body, *, on_session):
-        validate(catalog(site_id=cs.os.environ['ORANGE_SITE']), 'up', body)
-        if body['session'] != self.session or self.app or body['switchMap']:
+        validate(start_catalog(body), 'up', body)
+        if body['siteId'] != cs.os.environ['ORANGE_SITE'] or body['session'] != self.session or self.app or body['switchMap']:
             raise ValueError('模拟会话或地图不符')
         self.session = uuid.uuid4().hex
         on_session(self.session)
-        self.app = cs.Session(self.hw, 'ugv', self.session, level_ev=body.get('levelEv', False))
+        self.app = cs.Session(self.hw, 'ugv', self.session, level_ev=body.get('levelEv', False),
+                              level_flight=body.get('levelFlight'))
         return self.app.status()
 
     def progress(self):

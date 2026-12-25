@@ -11,7 +11,7 @@ import uuid
 from threading import Event, Lock, Timer
 
 import console_rpc as board
-from console_protocol import FOUR_20, PROTOCOL, ROOT, ROUNDTRIP, catalog, validate
+from console_protocol import FOUR_20, PROTOCOL, ROOT, ROUNDTRIP, catalog, flight_binding, validate
 from map_manager.four_stations import POINT_TASKS
 from map_manager.roundtrip import check_route
 
@@ -51,12 +51,14 @@ def task_key(target):
 def selection(points, site_id=SITE, *, level_ev=False):
     if points == 56 and site_id != 'mn_four_level':
         raise ValueError('56 点仅支持调平版，请指定 --site mn_four_level')
-    data = catalog(site_id=site_id, include_terminal=True, level_ev=level_ev)
+    data = catalog(site_id=site_id, include_terminal=True, level_ev=level_ev, level_task=task_key(points))
     task = next((t for t in data['tasks'] if t['id'] == task_key(points)), None)
     if not task or task['attachProfile'] != 'ugv' or not task['automatic']:
         raise ValueError('场地与车载任务不匹配')
     if task.get('blocked'):
         raise ValueError(task['blocked'])
+    if bool(task.get('levelEv')) != level_ev:
+        raise ValueError('外部定位模式与任务不匹配')
     if points == ROUNDTRIP:
         if not task.get('groundOnly') or not task['ugvTrack'].get('roundtrip') or task.get('prewind'):
             raise ValueError('须使用全程上锁、无预紧的地面往返任务')
@@ -72,6 +74,8 @@ def preview(points, site_id, folder=None, *, level_ev=False):
     label = task['title'] if ground else f'{points} 点'
     print(f"{site['title']} · {site['mapId']} · {label} · 仅预览，不启动设备")
     print(f"航线 {task['routeRevision']}，机图 {site['mapSha256']}")
+    if level_ev and not ground:
+        print('调平巡检任务版本', task['revision'])
     track = task['ugvTrack']
     if ground:
         from tools.uav.missions.roof_route import config
@@ -237,13 +241,14 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
     body = dict(protocol=PROTOCOL, session=view['session'], id=uuid.uuid4().hex, profile='ugv',
                 siteId=site_id, siteSignature=site['siteSignature'], siteRevision=site['revision'],
                 observedMap=actual, switchMap=False, confirmed=True)
-    if level_ev:
-        body['levelEv'] = True
-    validate(data, 'up', body)
     trip = dict(id=uuid.uuid4().hex, siteId=site_id, taskId=task_id, revision=task['revision'], mapKey=task['mapKey'],
                 siteRevision=site['revision'], siteSignature=site['siteSignature'])
     if level_ev:
-        trip['levelEv'] = True
+        trip['levelEv'] = body['levelEv'] = True
+        if task_id != ROUNDTRIP:
+            body['levelFlight'] = flight_binding(trip)
+            display.show('调平巡检任务版本', task['revision'][:12], '· 本次底座仅执行此趟')
+    validate(data, 'up', body)
     def remember(session):
         if stop.is_set():
             raise ValueError('已取消启动')
@@ -260,8 +265,8 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
 
 
 def run(points, stop, api, display, site_id=SITE, *, level_ev=False):
-    if level_ev and (points != ROUNDTRIP or site_id != 'mn_four_level'):
-        raise ValueError('调平外部定位仅限 mn_four_level 地面往返')
+    if level_ev and site_id != 'mn_four_level':
+        raise ValueError('调平外部定位仅限 mn_four_level')
     owner = api.STATE/'mn_four.json'
     sent = time.monotonic()
     view = checked(api.rpc('status', {}))
@@ -290,6 +295,8 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False):
             raise ValueError('车载底座或场地不匹配')
         if bool(view.get('levelEv')) != level_ev:
             raise ValueError('底座外部定位模式已改变，拒绝派发')
+        if view.get('levelFlight') != (flight_binding(trip) if level_ev and not ground else None):
+            raise ValueError('调平巡检底座与本趟绑定不符')
         active = view.get('active')
         if active and (any(active.get(k) != request[k] for k in ('id','taskId','revision','mapKey'))
                        or active.get('capturePhotos', False if ground else None) is not False):
@@ -300,6 +307,8 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False):
             result = next((r for r in view.get('recent', []) if r['id'] == key), None)
             if result:
                 display.show('本趟结束', result['message'], result['outDir'])
+                if level_ev and not ground:
+                    display.show('请核对本趟关包回执。封包检查会在后台完成，确认质量报告和配置快照后再断电。')
                 if not trip.get('closing'):
                     display.show('底座继续运行。请按一次 Ctrl+C 关闭底座。')
         if state == 'stopping':
@@ -364,7 +373,7 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--site', choices=SITES, default=SITE, help='默认保留原图，mn_four_level 使用 1224MN 调平图')
-    parser.add_argument('--level-ev', action='store_true', help='仅 mn_four_level 地面往返，调平定位从首帧送 PX4')
+    parser.add_argument('--level-ev', action='store_true', help='仅 mn_four_level 巡检或上锁往返，调平位姿从首帧送 PX4')
     parser.add_argument('--map-dir', type=Path, help='仅供 --preview 校验离线地图目录')
     target = parser.add_mutually_exclusive_group()
     target.add_argument('--points', type=int, choices=sorted(POINT_TASKS), help='右排点数，56 点仅限 --site mn_four_level')
@@ -375,8 +384,8 @@ def main():
     mode.add_argument('--simulate', action='store_true', help='临时目录隔离模拟，不连接 ROS 或真实控制接口')
     mode.add_argument('--preview', action='store_true', help='预览路线和指纹，不访问设备')
     args = parser.parse_args()
-    if args.level_ev and (args.site != 'mn_four_level' or args.points != ROUNDTRIP or args.status):
-        parser.error('--level-ev 仅限 --site mn_four_level --roundtrip，查询请单独使用 --status')
+    if args.level_ev and (args.site != 'mn_four_level' or not args.points or args.status):
+        parser.error('--level-ev 仅限 --site mn_four_level 配合 --points 或 --roundtrip，查询请单独使用 --status')
     if args.points == 56 and args.site != 'mn_four_level':
         parser.error('56 点仅支持调平版，请指定 --site mn_four_level')
     if args.map_dir and not args.preview:
@@ -386,7 +395,8 @@ def main():
         if args.status:
             view = checked(board.rpc('status', {}))
             if view.get('levelEv'):
-                display.show('调平外部定位 · PX4 · 地面往返专用')
+                flight = view.get('levelFlight')
+                display.show('调平外部定位 · PX4 ·', '巡检 '+flight['taskId'] if flight else '地面往返专用')
             active = view.get('active') or {}
             display.show(view['state'], view.get('siteId') or '', active.get('taskId', ''),
                          active.get('state', ''), description(view))
@@ -398,7 +408,8 @@ def main():
         if not args.points:
             parser.error('须指定 --roundtrip 或 --points，点数支持 ' + '、'.join(map(str, sorted(POINT_TASKS))))
         if args.level_ev:
-            display.show('调平外部定位实验 · 重定位锁定后首帧起送 PX4 · 仅限全程上锁地面往返')
+            kind = '仅限全程上锁地面往返' if args.points == ROUNDTRIP else f'{args.points} 点巡检 · 初始化期间保持着地上锁'
+            display.show('调平外部定位实验 · 重定位锁定后首帧起送 PX4 · '+kind)
         if args.preview:
             preview(args.points, args.site, args.map_dir, level_ev=args.level_ev)
             return 0

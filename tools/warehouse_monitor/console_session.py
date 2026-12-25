@@ -36,11 +36,13 @@ def tail(path):
 
 
 class Session:
-    def __init__(self, hw, profile, session, *, level_ev=False):
+    def __init__(self, hw, profile, session, *, level_ev=False, level_flight=None):
         self.level_ev = level_ev
+        self.level_flight = level_flight
+        self.level_task = level_flight['taskId'] if level_flight else ROUNDTRIP
         self.hw, self.profile, self.session = hw, profile, session
         self.data = catalog(fixed_only=profile=='fixed', site_id=None if profile=='fixed' else os.getenv('ORANGE_SITE'),
-                            include_terminal=True, level_ev=level_ev)
+                            include_terminal=True, level_ev=level_ev, level_task=self.level_task)
         self.state = 'ready'
         self.message = '等待底座反馈'
         self.active = self.child = self.manual = None
@@ -62,7 +64,7 @@ class Session:
                    and (not self.custody or self.custody.phase == 'auto'
                         and self.hw.confirmed('AUTO', self.window)))
         return dict(**binding(self.data), levelEv=self.level_ev, protocol=PROTOCOL, state=self.state, session=self.session, profile=self.profile,
-                    available=self.available and not self.manual, armPrompt=arm,
+                    levelFlight=self.level_flight, available=self.available and not self.manual, armPrompt=arm,
                     armFreshMs=int(LIMITS['readiness']['track_age_s']*1000) if arm else 0,
                     message=self.message, recent=self.recent, active=self.active,
                     logs=terminal(STATE, self.session).get('logs', []),
@@ -83,8 +85,13 @@ class Session:
         write(STATE/(self.active['id']+'.json'), self.active)
 
     def prepare(self, task, key):
-        if self.level_ev and (task['id'] != ROUNDTRIP or self.seen and key not in self.seen):
-            raise ValueError('调平实验底座仅允许本次地面往返，请结束底座后重新初始化')
+        if self.level_ev:
+            if self.level_flight:
+                if (not task.get('levelEv') or self.level_flight != dict(
+                        taskId=task['id'], id=key, revision=task['revision'])):
+                    raise ValueError('调平巡检与底座绑定的趟次或任务不符')
+            elif task['id'] != ROUNDTRIP or self.seen and key not in self.seen:
+                raise ValueError('调平实验底座仅允许本次地面往返，请结束底座后重新初始化')
         if self.active and key == self.active['id'] and self.task == task:
             return
         if (key in self.seen or (STATE/(key+'.json')).exists() or self.active or self.manual or self.release_requested
@@ -146,7 +153,8 @@ class Session:
             raise ValueError('外部定位模式与本次底座不符')
         task = validate(self.data, verb, body)
         if task and task.get('siteId'):
-            current = catalog(site_id=self.data['siteId'], include_terminal=True, level_ev=self.level_ev)
+            current = catalog(site_id=self.data['siteId'], include_terminal=True,
+                              level_ev=self.level_ev, level_task=self.level_task)
             if current['site']['revision'] != self.data['site']['revision'] or validate(current,verb,body) != task:
                 raise ValueError('任务或场地已变化，需重新准备')
         key = body['id']
@@ -434,7 +442,7 @@ def run(profile, session, events, request):
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: print("请通过控制台在着地上锁后收尾", flush=True))
     hw = Hardware(profile, session)
-    app = Session(hw, profile, session, level_ev=request.get('levelEv', False))
+    app = Session(hw, profile, session, level_ev=request.get('levelEv', False), level_flight=request.get('levelFlight'))
     rospy.set_param('~anchor_mode', profile)
     try:
         validate(app.data, 'up', request)

@@ -90,7 +90,8 @@ class Hardware:
             if fingerprint(base.mapping/'map_world.pcd') != info['sha256']:
                 raise ValueError('场地地图指纹不一致')
             report('ok', '场地地图指纹一致')
-        self.mode = base.start(self.fixed, report, observed=observed, auto_set_map=switch, level_ev=level_ev)
+        self.mode = base.start(self.fixed, report, observed=observed, auto_set_map=switch, level_ev=level_ev,
+                               level_flight=bool(data.get('levelTask')))
 
     def module_states(self):
         """仅取已订阅的反馈，不运行飞行门禁或改变停车计时。"""

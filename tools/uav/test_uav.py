@@ -288,10 +288,20 @@ class Loopback(unittest.TestCase):
         rospy.init_node('uav_loopback')
         self.assertNotIn('/mavros/setpoint_raw/local', dict(rospy.get_published_topics()))
         tf, frames = tf2_ros.StaticTransformBroadcaster(), []
-        for parent, child in [('uav_odom','camera_init'), ('body','uav_base'), ('uav_map','uav_odom')]:
+        level = os.getenv('UAV_LEVEL_LOOPBACK') == '1'
+        local = ([('uav_odom','uav_odom_raw'), ('uav_odom_raw','camera_init')] if level
+                 else [('uav_odom','camera_init')])
+        for parent, child in local + [('body','uav_base'), ('uav_map','uav_odom')]:
             m = TransformStamped()
             m.header.frame_id, m.child_frame_id, m.transform.rotation.w = parent, child, 1.
             frames.append(m)
+        if level:
+            # 构造非零的两次对齐。输入点云和速度先逆变换到 camera_init。
+            from math_util import rotation
+            for frame, axis, angle in zip(frames, ('y','x'), (.012,-.018)):
+                setattr(frame.transform.rotation,axis,np.sin(angle/2))
+                frame.transform.rotation.w = np.cos(angle/2)
+            align = rotation(frames[0].transform.rotation) @ rotation(frames[1].transform.rotation)
         tf.sendTransform(frames)
         topics = {'/fastlio/odom_world': Odometry, '/fastlio/velocity': Vector3Stamped,
                   '/mavros/local_position/odom': Odometry, '/cloud_registered': PointCloud2,
@@ -301,7 +311,8 @@ class Loopback(unittest.TestCase):
         pub = {k: rospy.Publisher(k, v, queue_size=3) for k, v in topics.items()}
         last = {}
         for key, typ in [('state', String), ('ready', Bool), ('setpoint_preview', PositionTarget),
-                         ('_ego/bspline', Bspline), ('pose', PoseStamped), ('_ego/cloud', PointCloud2)]:
+                         ('_ego/bspline', Bspline), ('pose', PoseStamped), ('_ego/cloud', PointCloud2),
+                         ('odom', Odometry)]:
             rospy.Subscriber('/uav/'+key, typ, lambda msg, k=key: last.update({k: msg}))
         f, e = State(connected=True, mode='POSCTL'), ExtendedState(landed_state=1)
         pos, trace, px_vz = ZERO, [], 0.
@@ -315,6 +326,8 @@ class Loopback(unittest.TestCase):
         walls += [[.84, y, z] for z in np.arange(-.8, 2.01, .05) for y in (-.05, 0., .05)]
         # 先投射穿过竖直航段的顶面回波，避免同一帧的其他射线先访问交叉格而提前截断。
         walls[:0] = [[x, y, 2.] for x in (.015, -.015) for y in (.085, -.015)]
+        cloud = (np.asarray(walls) @ align).tolist() if level else walls
+        test_v = np.array([.01, -.015, .005])
         def until(condition, seconds=24):
             nonlocal pos
             end = rospy.get_time()+seconds
@@ -340,8 +353,10 @@ class Loopback(unittest.TestCase):
                     o.twist.twist.linear.z = px_vz if frame == 'px4_map' else 0.
                     pub[topic].publish(o)
                 v = Vector3Stamped(header=Header(stamp=t, frame_id='camera_init'))
+                if level and not f.armed:
+                    v.vector.x, v.vector.y, v.vector.z = align.T @ test_v
                 pub['/fastlio/velocity'].publish(v)
-                pub['/cloud_registered'].publish(create_cloud_xyz32(v.header, [pos]+walls))
+                pub['/cloud_registered'].publish(create_cloud_xyz32(v.header, [align.T @ pos if level else pos]+cloud))
                 rospy.sleep(.03)
         def state(s):
             until(lambda: last['state'].data == s)
@@ -349,6 +364,12 @@ class Loopback(unittest.TestCase):
         until(lambda: last.get('ready') and last['ready'].data)
         self.assertEqual(last['pose'].header.frame_id, 'uav_map')
         self.assertEqual(last['_ego/cloud'].width, len(walls))
+        if level:
+            self.assertEqual(last['_ego/cloud'].header.frame_id, 'uav_odom')
+            np.testing.assert_allclose(np.frombuffer(last['_ego/cloud'].data,dtype='<f4').reshape(-1,3),
+                                       walls,atol=1e-6)
+            np.testing.assert_allclose(xyz(last['odom'].twist.twist.linear), test_v, atol=1e-8)
+            print('调平两级 TF、控制点速度和 EGO 输入点云逐点核对通过',len(walls),flush=True)
         f.armed, started = True, rospy.get_time()
         until(lambda: rospy.get_time()-started > .3)
         pub['/uav/takeoff'].publish(.5)
