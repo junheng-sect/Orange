@@ -216,17 +216,16 @@ class Display:
             self.prompt(expires)
 
 
-def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev=False):
+def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev=False, saved=None):
     task_id = task_key(points)
     if view['state'] != 'stopped':
-        trip = board.read(owner, {})
+        trip = board.read(owner, {}) if saved is None else saved
         if trip.get('session') != view['session'] or trip.get('taskId') != task_id:
             raise ValueError('其他入口或其他任务的底座正在运行，不能接管')
         if trip.get('siteId', SITE) != site_id or view.get('siteId') != site_id:
             raise ValueError('底座场地与指定场地不一致，拒绝接管')
         if bool(trip.get('levelEv')) != level_ev or bool(view.get('levelEv')) != level_ev:
             raise ValueError('外部定位模式不符，不能接回原趟')
-        display.show('接回原趟', task_id, trip['id'][:8])
         return trip, view
 
     data, task = selection(points, site_id, level_ev=level_ev)
@@ -270,14 +269,30 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
     return trip, checked(api.start(body, on_session=remember))
 
 
-def run(points, stop, api, display, site_id=SITE, *, level_ev=False):
-    check_mode(points, site_id, level_ev)
-    if level_ev and site_id != 'mn_four_level':
-        raise ValueError('调平外部定位仅限 mn_four_level')
+def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only=False):
     owner = api.STATE/'mn_four.json'
     sent = time.monotonic()
     view = checked(api.rpc('status', {}))
-    trip, view = bind_trip(points, stop, api, display, view, owner, site_id, level_ev=level_ev)
+    reconnect = view['state'] != 'stopped'
+    saved = None
+    if attach_only:
+        # 只用本次开机的终端记录，仍由 bind_trip 核对当前会话、场地和定位模式。
+        if not reconnect:
+            display.show('底座未运行，未启动新任务。', view['message'])
+            return 0
+        saved = board.read(owner, {})
+        if not isinstance(saved, dict):
+            raise ValueError('MN 终端记录无效，拒绝接回')
+        task = saved.get('taskId')
+        site_id = saved.get('siteId')
+        level_ev = saved.get('levelEv', False)
+        points = ROUNDTRIP if task == ROUNDTRIP else next((n for n, t in POINT_TASKS.items() if t == task), None)
+        if points is None or site_id not in SITES or type(level_ev) is not bool:
+            raise ValueError('没有匹配的 MN 终端记录，拒绝接回')
+    check_mode(points, site_id, level_ev)
+    if level_ev and site_id != 'mn_four_level':
+        raise ValueError('调平外部定位仅限 mn_four_level')
+    trip, view = bind_trip(points, stop, api, display, view, owner, site_id, level_ev=level_ev, saved=saved)
     key = trip['id']
     ground = trip['taskId'] == ROUNDTRIP
     common = dict(protocol=PROTOCOL, session=trip['session'])
@@ -310,6 +325,11 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False):
             raise ValueError('趟次、配置或拍照方式已变更，拒绝接管')
         if ground and (view.get('armPrompt') or (active or {}).get('phase') == 'WAIT_ARM'):
             raise ValueError('地面往返出现飞行提示，保持上锁并核实停车')
+        if reconnect:
+            display.show('接回原趟', trip['taskId'], key[:8])
+            if attach_only:
+                display.show('仅接回原趟，不会准备或派发任务。确认着地上锁后按 Ctrl+C 请求收尾。')
+            reconnect = False
         if not active and not result:
             result = next((r for r in view.get('recent', []) if r['id'] == key), None)
             if result:
@@ -344,7 +364,7 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False):
                 board.write(owner, trip)
                 view = checked(api.rpc('down', dict(common, id=uuid.uuid4().hex, profile='ugv', confirmed=True)))
                 continue
-        elif not result and not uncertain and (
+        elif not attach_only and not result and not uncertain and (
                 (not active and state == 'ready' and view.get('available'))
                 or (active and active['state'] == 'prepared')):
             verb = 'submit' if active else 'prepare'
@@ -379,7 +399,7 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--site', choices=SITES, default=SITE, help='默认保留原图，mn_four_level 使用 1224MN 调平图')
+    parser.add_argument('--site', choices=SITES, help='默认保留原图，mn_four_level 使用 1224MN 调平图')
     parser.add_argument('--level-ev', action='store_true', help='仅 mn_four_level 巡检或上锁往返，调平位姿从首帧送 PX4')
     parser.add_argument('--map-dir', type=Path, help='仅供 --preview 校验离线地图目录')
     target = parser.add_mutually_exclusive_group()
@@ -389,9 +409,13 @@ def main():
                         help='点 1 载机地面往返一次，全程上锁')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--status', action='store_true', help='只查询底座和当前任务，不启动设备')
+    mode.add_argument('--attach', action='store_true', help='只接回当前 MN 终端会话，不启动底座、不准备或派发任务')
     mode.add_argument('--simulate', action='store_true', help='临时目录隔离模拟，不连接 ROS 或真实控制接口')
     mode.add_argument('--preview', action='store_true', help='预览路线和指纹，不访问设备')
     args = parser.parse_args()
+    if args.attach and (args.site or args.points or args.level_ev):
+        parser.error('--attach 自动核对当前趟次，请勿指定场地、点数、往返或定位模式')
+    args.site = args.site or SITE
     if args.level_ev and (args.site != 'mn_four_level' or not args.points or args.status):
         parser.error('--level-ev 仅限 --site mn_four_level 配合 --points 或 --roundtrip，查询请单独使用 --status')
     try:
@@ -415,8 +439,8 @@ def main():
             elif active.get('taskId') == ROUNDTRIP:
                 display.show('地面往返，全程上锁。本趟目录', active['outDir'])
             return 0
-        if not args.points:
-            parser.error('须指定 --roundtrip 或 --points，点数支持 ' + '、'.join(map(str, sorted(POINT_TASKS))))
+        if not args.points and not args.attach:
+            parser.error('须指定 --attach、--roundtrip 或 --points，点数支持 ' + '、'.join(map(str, sorted(POINT_TASKS))))
         if args.level_ev:
             kind = '仅限全程上锁地面往返' if args.points == ROUNDTRIP else f'{args.points} 点巡检 · 初始化期间保持着地上锁'
             display.show('调平外部定位实验 · 重定位锁定后首帧起送 PX4 · '+kind)
@@ -438,7 +462,7 @@ def main():
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise ValueError('车载终端已打开，请勿重复启动') from None
-            return run(args.points, stop, board, display, args.site, level_ev=args.level_ev)
+            return run(args.points, stop, board, display, args.site, level_ev=args.level_ev, attach_only=args.attach)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:
         display.show('操作未确认，未重发。', exc)
         if not args.simulate and not args.preview:

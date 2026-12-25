@@ -24,7 +24,7 @@ class GroundTerminal(unittest.TestCase):
             guard.start()
             self.addCleanup(guard.stop)
 
-    def trip(self, hook=None):
+    def trip(self, hook=None, *, attach=False):
         real = self.api.rpc
         def once(verb, body):
             self.calls.append(verb)
@@ -36,6 +36,8 @@ class GroundTerminal(unittest.TestCase):
                 self.stop.set()
             return view
         with patch.object(self.api, 'rpc', once), patch.object(cli.time, 'sleep'), redirect_stdout(self.out):
+            if attach:
+                return cli.run(None, self.stop, self.api, cli.Display(True), attach_only=True)
             return cli.run(cli.ROUNDTRIP, self.stop, self.api, cli.Display(True), self.site, level_ev=getattr(self,"level_ev",False))
 
     def test_preview_and_exclusion(self):
@@ -86,6 +88,19 @@ class GroundTerminal(unittest.TestCase):
         self.assertEqual([v for v in self.calls if v != 'status'], ['prepare','submit','cancel','down'])
         self.assertTrue(self.api.hw.still and self.api.hw.closed)
         self.assertNotIn('恢复出发朝向', self.out.getvalue())
+
+    def test_attach_after_disconnect_while_driving(self):
+        def disconnect(verb, view):
+            if (view.get('active') or {}).get('phase') == 'OUTBOUND':
+                raise ConnectionError()
+        with self.assertRaises(ConnectionError):
+            self.trip(disconnect)
+        self.stop.set()
+        self.assertEqual(self.trip(attach=True), 0)
+        self.assertEqual([v for v in self.calls if v != 'status'], ['prepare','submit','cancel','down'])
+        self.assertTrue(self.api.hw.still and self.api.hw.closed and self.api.app.stop)
+        self.assertEqual(self.api.hw.mode, 'OFF')
+        self.assertEqual(self.api.hw.executions, [cli.ROUNDTRIP])
 
     def test_lost_submit_reply(self):
         def lost(verb, view):

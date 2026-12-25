@@ -1,5 +1,5 @@
 """终端入口、单次派发与 Ctrl+C。临时目录中的真实会话，禁止访问 ROS 和真实控制接口。"""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import signal
@@ -29,7 +29,7 @@ class TerminalTests(unittest.TestCase):
         self.text = StringIO()
         self.stop = Event()
 
-    def run_trip(self, points=20, hook=None):
+    def run_trip(self, points=20, hook=None, *, attach=False):
         rpc = self.api.rpc
         ticks = 0
         def observe(verb, body):
@@ -46,6 +46,8 @@ class TerminalTests(unittest.TestCase):
                 self.stop.set()
             return view
         with patch.object(self.api, 'rpc', observe), patch.object(cli.time, 'sleep'), redirect_stdout(self.text):
+            if attach:
+                return cli.run(None, self.stop, self.api, cli.Display(True), attach_only=True)
             return cli.run(points, self.stop, self.api, cli.Display(True), self.site_id, level_ev=self.level_ev)
 
     def test_custody_display(self):
@@ -231,6 +233,64 @@ class TerminalTests(unittest.TestCase):
             self.run_trip(hook=lost)
         self.assertEqual(self.run_trip(), 0)
         self.assertEqual([v for v,_ in self.log], ['prepare','submit','down'])
+
+    def test_attach_stopped_and_conflicting_options(self):
+        with patch.object(cli.board, 'STATE', self.api.STATE), patch.object(cli.board, 'rpc', self.api.rpc), \
+                patch.object(cli.sys.stdin, 'isatty', return_value=True), patch.object(cli.signal, 'signal'), \
+                patch('sys.argv', ['mn_four.py','--attach']), redirect_stdout(self.text):
+            self.assertEqual(cli.main(), 0)
+        self.assertIn('未启动新任务', self.text.getvalue())
+        self.assertIsNone(self.api.app)
+        for extra in (['--points','20'], ['--roundtrip'], ['--level-ev'], ['--site','mn_four'], ['--simulate']):
+            with patch('sys.argv', ['mn_four.py','--attach',*extra]), redirect_stderr(self.text):
+                with self.assertRaises(SystemExit):
+                    cli.main()
+
+    def test_attach_prepared_never_submits(self):
+        def lost(verb, view):
+            if (view.get('active') or {}).get('state') == 'prepared':
+                raise ConnectionError()
+        with self.assertRaises(ConnectionError):
+            self.run_trip(hook=lost)
+        def close(verb, view):
+            if '仅接回原趟' in self.text.getvalue() and (view.get('active') or {}).get('state') == 'prepared':
+                self.stop.set()
+        with patch.object(self.api, 'start', side_effect=AssertionError('禁止新建底座')):
+            self.assertEqual(self.run_trip(hook=close, attach=True), 0)
+        self.assertEqual([v for v,_ in self.log], ['prepare','cancel_ground','down'])
+        self.assertFalse(self.api.hw.executions)
+
+    def test_attach_idle_base_does_not_prepare(self):
+        # 断线发生在启动底座后、准备本趟前。接回不能自动进入准备或派发。
+        start = self.api.start
+        def disconnect(*args, **kwargs):
+            start(*args, **kwargs)
+            raise ConnectionError()
+        with patch.object(self.api, 'start', disconnect), self.assertRaises(ConnectionError):
+            self.run_trip()
+        def close(verb, view):
+            if '仅接回原趟' in self.text.getvalue():
+                self.stop.set()
+        self.assertEqual(self.run_trip(hook=close, attach=True), 0)
+        self.assertEqual([v for v,_ in self.log], ['down'])
+        self.assertFalse(self.api.hw.executions)
+
+    def test_attach_running_checks_session_and_keeps_airborne_guard(self):
+        def lost(verb, view):
+            if (view.get('active') or {}).get('phase') == 'TAKEOFF':
+                raise ConnectionError()
+        with self.assertRaises(ConnectionError):
+            self.run_trip(15 if self.level_ev else 20, hook=lost)
+        owner = self.api.STATE/'mn_four.json'
+        with patch.object(cli.board, 'read', return_value=dict(cli.board.read(owner), session='different')):
+            with self.assertRaisesRegex(ValueError, '不能接管'):
+                self.run_trip(attach=True)
+        self.stop.set()
+        self.assertEqual(self.run_trip(attach=True), 0)
+        self.assertIn('未确认着地上锁，未取消', self.text.getvalue())
+        self.assertEqual([v for v,_ in self.log], ['prepare','submit','cancel_ground','down'])
+        self.assertEqual(len(self.api.hw.executions), 1)
+        self.assertEqual(self.api.app.recent[0]['state'], 'done')
 
     def test_no_resend_after_unknown_request(self):
         original = self.api.rpc
