@@ -403,6 +403,7 @@ class Hardware:
             return subprocess.Popen([sys.executable, '-uB', str(ROOT/'tools/warehouse_monitor/trip_entry.py'), task['id']],
                 env=dict(os.environ, ORANGE_TRIP_FOLDER=str(folder), ORANGE_BASE_SESSION=base.owner,
                          ORANGE_TRIP_ID=request_id or '', ORANGE_TASK_REVISION=task['revision'],
+                         ORANGE_LEVEL_EV='1' if task.get('levelEv') else '0',
                          ORANGE_STATION_POLICY=json.dumps(task.get('stationPolicy')),
                          ORANGE_CAPTURE_PHOTOS='1' if captures_photos(task) else '0',
                          ORANGE_SITE=base.site.site_id, ORANGE_ROUTE_REVISION=task['routeRevision']), stdin=subprocess.DEVNULL,

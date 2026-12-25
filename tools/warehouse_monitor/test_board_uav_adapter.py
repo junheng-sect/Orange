@@ -69,6 +69,33 @@ class BoardAdapter(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'车头方向'):
             hw.check_track(task)
 
+    def test_roundtrip_child_uses_session_route(self):
+        import console_session
+        import console_hardware as h
+        import mission_mn_roundtrip as mission
+        from console_protocol import ROUNDTRIP, catalog
+        from map_manager.site import load_site
+        site = load_site('mn_four_level')
+        hw = h.Hardware.__new__(h.Hardware)
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(h.base, site=site, owner='a'*32), \
+                patch.object(h.subprocess, 'Popen') as proc:
+            for level, distance in ((True, 20.), (False, 27.761807535)):
+                data = catalog(site_id=site.site_id, include_terminal=True, level_ev=level)
+                task = next(t for t in data['tasks'] if t['id'] == ROUNDTRIP)
+                hw.execute(task, Path(folder))
+                env = proc.call_args.kwargs['env']
+                self.assertEqual(env['ORANGE_LEVEL_EV'], '1' if level else '0')
+                with patch.dict(mission.os.environ, env), patch.object(h.base, 'select_site', return_value=site), \
+                        patch.object(rospy, 'init_node', side_effect=InterruptedError('before ROS')) as init:
+                    with self.assertRaises(InterruptedError):
+                        mission.main()
+                    init.assert_called_once()
+                    self.assertAlmostEqual(task['ugvTrack']['length_m']/2, distance)
+                    mission.os.environ['ORANGE_LEVEL_EV'] = '0' if level else '1'
+                    with self.assertRaisesRegex(RuntimeError, '受管底座'):
+                        mission.main()
+                    init.assert_called_once()
+
     def test_follow_prepare_uses_live_position_and_keeps_heading_guard(self):
         import console_session
         import console_hardware as h

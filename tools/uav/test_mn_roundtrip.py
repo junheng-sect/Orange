@@ -179,6 +179,33 @@ class GroundTest(unittest.TestCase):
                 self.events.append((phase,kw))
             rt.run(car,guard,event)
 
+    def test_level_ev_short_turn_and_measured_return(self):
+        site = load_site('mn_four_level')
+        old, _ = load_roundtrip(site)
+        self.track, _ = load_roundtrip(site, level_ev=True)
+        start, turn = self.track['points'][:2]
+        self.assertAlmostEqual(math.dist(start[:2], turn[:2]), 20.)
+        self.assertEqual(turn[2], old['points'][1][2])
+        self.assertAlmostEqual(turn[0], 19.975153103)
+        self.assertAlmostEqual(turn[1], -.455598240)
+        self.simulate()
+        goals = [g for _,_,g in self.commands]
+        self.assertEqual([g[:2] for g in goals], [turn[:2], turn[:2], self.start[:2], self.start[:2]])
+        self.assertAlmostEqual(goals[-1][2], self.start[2])
+        self.assertEqual(sum(event=='SAMPLE_DONE' for event,_ in self.events), 5)
+
+    def test_level_ev_invalid_config_never_uses_long_route(self):
+        from map_manager import roundtrip
+        site = load_site('mn_four_level')
+        cfg = roundtrip.read(site.paths['roundtrip'])
+        cfg.pop('level_ev_one_way_m')
+        for value in (None, False, 0, -1, 28, math.nan):
+            bad = cfg if value is None else dict(cfg, level_ev_one_way_m=value)
+            with patch.object(roundtrip, 'read', return_value=bad.copy()), self.assertRaises(ValueError):
+                load_roundtrip(site, level_ev=True)
+        with self.assertRaises(ValueError):
+            load_roundtrip(load_site('mn_four'), level_ev=True)
+
     def test_two_long_runs(self):
         self.simulate()
         holds = [m['hold_s'] for name,m in self.events if name=='SAMPLE_DONE']

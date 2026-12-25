@@ -68,11 +68,11 @@ def cache_matches(cache, version):
         return False
 
 
-def catalog(root=ROOT, cache=None, *, site_id=None, fixed_only=False, include_terminal=False):
+def catalog(root=ROOT, cache=None, *, site_id=None, fixed_only=False, include_terminal=False, level_ev=False):
     """仅板端会话与终端显式加载终端专用任务。网页展示和派发校验均使用默认目录。"""
     try:
         site = None if fixed_only else load_site(site_id, root, validate_routes=False)
-        return _catalog(root, cache, site, include_terminal=include_terminal)
+        return _catalog(root, cache, site, include_terminal=include_terminal, level_ev=level_ev)
     except SITE_ERRORS as exc:
         if site_id is not None or fixed_only:
             raise ValueError(site_error(exc)) from exc
@@ -88,7 +88,7 @@ def map_version(root, site):
     return version
 
 
-def _catalog(root, cache, site, *, include_terminal=False):
+def _catalog(root, cache, site, *, include_terminal=False, level_ev=False):
     name = site.uav['map_id'] if site else None
     version = None
     info = None
@@ -131,11 +131,16 @@ def _catalog(root, cache, site, *, include_terminal=False):
         if key == ROUNDTRIP:
             task.update(groundOnly=True, fixed=True)
             try:
-                track, revision = load_roundtrip(site)
+                track, revision = load_roundtrip(site, level_ev=level_ev)
+                turn = '第 1 列掉头'
+                if level_ev:
+                    turn = f"{track['length_m']/2:g} m 折返点掉头"
+                    task.update(levelEv=True, title='调平定位接入 PX4 · 上锁载机往返',
+                                route=f'实测车位 → {turn} → 返回出发车位并恢复朝向 · 全程上锁')
                 task.update(ugvTrack=track, routeRevision=revision, dwell=track['sample_s'],
                             points=trip_preview(site, track),
                             stops=[dict(index=i, name=name, seconds=track['sample_s']) for i,name in
-                                   enumerate(('点 1 出发', '第 1 列掉头', '点 1 返回'))])
+                                   enumerate(('点 1 出发', turn, '点 1 返回'))])
             except SITE_ERRORS as exc:
                 task['blocked'] = '地面往返不可用。' + site_error(exc)
         elif script:
@@ -255,6 +260,8 @@ def validate(data, verb, body):
                     or not task or task["id"] != ROUNDTRIP):
                 raise ValueError("调平外部定位只能用于载机地面往返")
             common.add("levelEv")
+        if task and task["id"] == ROUNDTRIP and body.get("levelEv", False) is not task.get("levelEv", False):
+            raise ValueError("地面往返路线与外部定位模式不符")
         # 网页仍使用原始目录与版本。仅允许本趟 20 点显式关闭，不能污染后续任务。
         if task and task["id"] == FOUR_20 and body.get("capturePhotos") is False:
             common.add("capturePhotos")

@@ -37,7 +37,8 @@ def main(bag, output):
     rospy.init_node('mn_level_test')
     session = os.environ['TEST_SESSION']
     site = load_site('mn_four_level')
-    track, revision = load_roundtrip(site)
+    track, revision = load_roundtrip(site, level_ev=True)
+    distance = track['length_m']/2
     folder = Path.home()/'test_data/nav_test'/('synthetic_'+session)
     folder.mkdir(parents=True)
     flight = dict(test=ROUNDTRIP, level_ev=True, synthetic=True, session_id=session, site_id=site.site_id,
@@ -175,8 +176,8 @@ def main(bag, output):
             while time.monotonic()-begin < seconds:
                 f = a+(b-a)*(time.monotonic()-begin)/seconds
                 car.pose.position.x,car.pose.position.y = np.array(track['points'][0][:2])*(1-f)+np.array(track['points'][1][:2])*f
-                px.pose.pose.position.x,px.pose.pose.position.z = 27*f, 10*f
-                sensor(0,27*f)
+                px.pose.pose.position.x,px.pose.pose.position.z = distance*f, 10*f
+                sensor(0,distance*f)
                 for k in topics-{'/map/site_config','/Odometry','/fastlio/velocity','/livox/imu'}:
                     m = msg[k]
                     if hasattr(m,'header'):

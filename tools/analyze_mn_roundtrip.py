@@ -100,7 +100,10 @@ def read_bag(folder, sites):
     actual = next((k for k, s in sites.items() if s.site_id == flight['site_id']), None)
     require(actual is not None, '非 MN 新旧场地')
     site = sites[actual]
+    # 早期调平实验与普通 XZ 共用长路线。仅离线按归档指纹识别旧版。
     track, revision = load_roundtrip(site)
+    if flight.get('level_ev') and flight['route_revision'] != revision:
+        track, revision = load_roundtrip(site, level_ev=True)
     require(flight['map_id'] == cfg['map_id'] == site.uav['map_id'] and
             flight['site_signature'] == site.signature and flight['track']['sample_s'] == track['sample_s'] and
             flight['map_sha256'] == site.uav['map_sha256'] and revision == flight['route_revision']

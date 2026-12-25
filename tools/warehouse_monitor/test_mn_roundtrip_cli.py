@@ -59,6 +59,13 @@ class GroundTerminal(unittest.TestCase):
         data = json.loads((app.folder/'flight_uav_mn_roundtrip.json').read_text())
         self.assertEqual(data['end'], 'SUCCEEDED')
         self.assertEqual(data.get("level_ev", False), getattr(self, "level_ev", False))
+        if data.get('level_ev'):
+            self.assertAlmostEqual(data['track']['length_m'], 40.)
+            self.assertIn('单程 20.00 m', self.out.getvalue())
+            self.assertNotIn('第 1 列', self.out.getvalue())
+        else:
+            self.assertAlmostEqual(data['track']['length_m'], 55.523615, places=5)
+            self.assertTrue(data['route_revision'].startswith('75734eb89c'))
         self.assertEqual(data['site_id'], self.site)
         self.assertIn('nominal_points', data['track'])
         self.assertNotIn('capturePhotos', data['parameters'])
@@ -115,6 +122,26 @@ class GroundTerminal(unittest.TestCase):
 class LevelTerminal(GroundTerminal):
     """以同一组准备、派发、取消和断线重接用例验证实验会话。"""
     level_ev = True
+
+    def test_distance_is_bound_to_task_and_session(self):
+        normal, original = cli.selection(cli.ROUNDTRIP, self.site)
+        level, short = cli.selection(cli.ROUNDTRIP, self.site, level_ev=True)
+        self.assertEqual(normal['site'], level['site'])
+        self.assertNotEqual(short['routeRevision'], original['routeRevision'])
+        self.assertNotEqual(short['revision'], original['revision'])
+        self.assertEqual([t for t in normal['tasks'] if t['id'] != cli.ROUNDTRIP],
+                         [t for t in level['tasks'] if t['id'] != cli.ROUNDTRIP])
+        request = dict(id='a'*32, session='b'*32, protocol=cli.PROTOCOL, confirmed=True,
+                       taskId=cli.ROUNDTRIP, mapKey=short['mapKey'], revision=short['revision'], levelEv=True)
+        for verb in ('prepare', 'submit'):
+            self.assertEqual(cli.validate(level, verb, request), short)
+            with self.assertRaises(ValueError):
+                cli.validate(level, verb, dict(request, revision=original['revision']))
+            with self.assertRaises(ValueError):
+                cli.validate(normal, verb, dict(request, revision=original['revision']))
+        with redirect_stdout(self.out):
+            cli.preview(cli.ROUNDTRIP, self.site, level_ev=True)
+        self.assertIn('单程 20.00 m，往返 40.00 m', self.out.getvalue())
 
     def test_level_preview_checks_manager_prior(self):
         from pathlib import Path

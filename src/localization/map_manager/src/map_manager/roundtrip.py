@@ -19,18 +19,29 @@ def waypoints(start, xy):
     return [list(start), [*xy, out], [*xy, back], [*start[:2], back], list(start)]
 
 
-def load_roundtrip(site):
+def load_roundtrip(site, *, level_ev=False):
     cfg = read(site.paths['roundtrip'])
+    # 普通 XZ 路线和历史录包的指纹只绑定原有配置。
+    distance = cfg.pop('level_ev_one_way_m', None)
     base, track, _ = load_roof(site, grid_key='ugv_grid_roundtrip', grid_digest=cfg['grid_digest'])
     xy, hold, start = cfg['turn_xy_m'], cfg['sample_s'], base['start']
     if (not isinstance(xy, list) or len(xy) != 2 or not all(map(finite, xy))
             or not finite(hold) or hold <= 0 or not math.dist(start[:2], xy) > 0):
         raise ValueError('地面往返的折返点或静止采样时间无效')
+    turn = '第 1 列'
+    if level_ev:
+        length = math.dist(start[:2], xy)
+        if site.site_id != 'mn_four_level' or not finite(distance) or not 0 < distance < length:
+            raise ValueError('调平外部定位往返须在调平场地配置原线段内的折返点')
+        # 只对地图上的名义起点做插值。实车偏离点 1 时也不能把折返点向前推。
+        xy = [round(a+(b-a)*distance/length, 9) for a,b in zip(start[:2], xy)]
+        cfg['level_ev_one_way_m'] = distance
+        turn = f'{distance:g} m 折返点'
     points = waypoints(start, xy)
     del track['height_map_m']
     track.update(roundtrip=True, start_source='measured', track_id=track['track_id']+'_roundtrip',
                  points=points, length_m=round(2*math.dist(start[:2], xy), 9),
-                 labels=['点 1 出发前', '第 1 列掉头前', '第 1 列掉头后', '返回点 1 转向前', '恢复出发朝向后'],
+                 labels=['点 1 出发前', turn+'掉头前', turn+'掉头后', '返回点 1 转向前', '恢复出发朝向后'],
                  breaks=[0, 1, 3], sample_s=hold)
     return track, digest([site.signature, cfg, track])
 

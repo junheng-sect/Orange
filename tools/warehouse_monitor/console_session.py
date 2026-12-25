@@ -40,7 +40,7 @@ class Session:
         self.level_ev = level_ev
         self.hw, self.profile, self.session = hw, profile, session
         self.data = catalog(fixed_only=profile=='fixed', site_id=None if profile=='fixed' else os.getenv('ORANGE_SITE'),
-                            include_terminal=True)
+                            include_terminal=True, level_ev=level_ev)
         self.state = 'ready'
         self.message = '等待底座反馈'
         self.active = self.child = self.manual = None
@@ -146,7 +146,7 @@ class Session:
             raise ValueError('外部定位模式与本次底座不符')
         task = validate(self.data, verb, body)
         if task and task.get('siteId'):
-            current = catalog(site_id=self.data['siteId'], include_terminal=True)
+            current = catalog(site_id=self.data['siteId'], include_terminal=True, level_ev=self.level_ev)
             if current['site']['revision'] != self.data['site']['revision'] or validate(current,verb,body) != task:
                 raise ValueError('任务或场地已变化，需重新准备')
         key = body['id']

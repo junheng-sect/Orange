@@ -17,7 +17,7 @@ from trip_progress import report
 from ugv_bridge.ros_client import UGVRosClient, xyyaw
 
 
-ACTIONS = (('OUTBOUND', '从点 1 驶向第 1 列'), ('TURN', '第 1 列原地掉头'),
+ACTIONS = (('OUTBOUND', '从点 1 驶向折返点'), ('TURN', '折返点原地掉头'),
            ('INBOUND', '原路返回点 1'), ('RESTORE', '原地恢复出发朝向'))
 ODOM = ('/fastlio/odom_world', '/mavros/local_position/odom')
 STREAMS = (*ODOM, '/ugv/pose', '/ugv/odom')
@@ -234,7 +234,7 @@ def main():
     from tools.uav.missions import base_session as base
     base.owner = os.environ['ORANGE_BASE_SESSION']
     site = base.select_site(os.environ['ORANGE_SITE'])
-    track, revision = load_roundtrip(site)
+    track, revision = load_roundtrip(site, level_ev=os.environ.get('ORANGE_LEVEL_EV') == '1')
     require(base.owner and os.environ.get('ORANGE_TRIP_FOLDER')
             and os.environ.get('ORANGE_ROUTE_REVISION') == revision, '须由受管底座确认当前地面路线')
     cancelled = Event()

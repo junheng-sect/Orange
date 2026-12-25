@@ -48,10 +48,10 @@ def task_key(target):
     return ROUNDTRIP if target == ROUNDTRIP else POINT_TASKS[target]
 
 
-def selection(points, site_id=SITE):
+def selection(points, site_id=SITE, *, level_ev=False):
     if points == 56 and site_id != 'mn_four_level':
         raise ValueError('56 点仅支持调平版，请指定 --site mn_four_level')
-    data = catalog(site_id=site_id, include_terminal=True)
+    data = catalog(site_id=site_id, include_terminal=True, level_ev=level_ev)
     task = next((t for t in data['tasks'] if t['id'] == task_key(points)), None)
     if not task or task['attachProfile'] != 'ugv' or not task['automatic']:
         raise ValueError('场地与车载任务不匹配')
@@ -66,7 +66,7 @@ def selection(points, site_id=SITE):
 
 
 def preview(points, site_id, folder=None, *, level_ev=False):
-    data, task = selection(points, site_id)
+    data, task = selection(points, site_id, level_ev=level_ev)
     site = data['site']
     ground = points == ROUNDTRIP
     label = task['title'] if ground else f'{points} 点'
@@ -219,12 +219,14 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
         display.show('接回原趟', task_id, trip['id'][:8])
         return trip, view
 
-    data, task = selection(points, site_id)
+    data, task = selection(points, site_id, level_ev=level_ev)
     site = data['site']
     display.show(site['title'], site['mapId'])
     display.show(task['title'], '· 不拍照、不扫码 · 核对车图和楼层')
     if task_id == ROUNDTRIP:
-        display.show('点 1 至第 1 列往返一次。固定飞机，全程着地上锁，核实两端转向及绳路净空。'
+        length = task['ugvTrack']['length_m']
+        display.show(f'点 1 出发，名义单程 {length/2:.2f} m，往返 {length:.2f} m。'
+                     '固定飞机，全程着地上锁，核实两端转向及绳路净空。'
                      '遇障取消，不自动续走。请全程监护急停。')
     else:
         frames = task['stationPolicy']['obstacle_frames']
@@ -337,7 +339,7 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False):
                 continue
             if any(view.get(k) != trip[k] for k in ('siteRevision','siteSignature')):
                 raise ValueError('底座场地版本变化')
-            data, _ = selection(points, site_id)
+            data, _ = selection(points, site_id, level_ev=level_ev)
             if data['site']['revision'] != trip['siteRevision']:
                 raise ValueError('场地配置变化')
             validate(data, verb, request)

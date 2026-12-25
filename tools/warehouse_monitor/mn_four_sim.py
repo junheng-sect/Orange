@@ -55,7 +55,7 @@ class Simulation:
         yield 'WAIT_RECORD', '全程上锁，等待本趟 CH6 开包'
         self.hw.closed = False
         yield 'CHECK_RECORD', '核对本趟关键话题写入'
-        legs = [('OUTBOUND', '去程'), ('TURN', '第 1 列掉头'),
+        legs = [('OUTBOUND', '去程'), ('TURN', '折返点原地掉头'),
                 ('INBOUND', '回程'), ('RESTORE', '恢复出发朝向')]
         for i, label in enumerate(track['labels']):
             yield 'SAMPLE', f"{i+1}/5 · {label}，静止记录 {track['sample_s']:g} 秒"
