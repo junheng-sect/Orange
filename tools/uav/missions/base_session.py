@@ -350,8 +350,10 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
     report('ok', '绞盘 OFF 和写零已确认')
     banner('OFF | 等待定位和录包器就绪，检查通过后自动切换 AUTO')
     report('phase', '正在启动雷达、FAST-LIO、重力桥和 CH6 录包器，等待首帧里程计')
+    # MN 现场可在断开外网前对时。启动仍检查 chrony 一次，未同步时不写飞控 RTC。
+    clock_args = ['--allow-unsynced-clock'] if not fixed and site.site_id in ('mn_four', 'mn_four_level') else []
     launch('手飞定位', 'tools/uav/missions/manual_flight.sh', '--no-winch', '--bag-prefix',
-           'manual' if fixed else 'manual_ugv', *(['--level-session', owner] if level_ev else []))
+           'manual' if fixed else 'manual_ugv', *clock_args, *(['--level-session', owner] if level_ev else []))
     wait_for('/fastlio/odom_world_raw' if level_ev else '/fastlio/odom_world', Odometry, timeout=180)
     report('ok', '定位融合已输出里程计')
     if not fixed:

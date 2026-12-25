@@ -419,6 +419,8 @@ class BoardAdapter(unittest.TestCase):
             self.assertEqual([events.index(x) for x in order], sorted(events.index(x) for x in order))
             self.assertEqual([c.args[-2:] for c in base.launch.call_args_list[1:]],
                              [('--level-session',base.owner)]*2)
+            self.assertEqual([c.args[0] for c in base.launch.call_args_list
+                              if '--allow-unsynced-clock' in c.args], ['手飞定位'])
 
     def test_base_progress_follows_evidence(self):
         import console_session  # Load the board's Python search paths.
@@ -449,6 +451,7 @@ class BoardAdapter(unittest.TestCase):
                 hw.fixed = fixed
                 data = dict(maps={base.mapping.name: dict(sha256='match')})
                 hw.start(data, lambda level, message: events.append((level, message)))
+                self.assertFalse(any('--allow-unsynced-clock' in c.args for c in base.launch.call_args_list))
                 def index(text):
                     return next(i for i, (_, value) in enumerate(events) if text in value)
                 self.assertLess(index('等待首帧'), index('/fastlio/odom_world'))
