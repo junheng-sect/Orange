@@ -2,7 +2,7 @@
 import os
 from functools import partial
 
-from map_manager.four_stations import FOUR as TASK, FOUR_20, load_four
+from map_manager.four_stations import FOUR as TASK, FOUR_20, SPARSE_TASKS, load_four
 from orange_gates import LIMITS
 from base_inputs import PILOT_TAKEOVER_EXIT
 from ugv_bridge.ros_client import RoofObstacle
@@ -38,7 +38,7 @@ def run(ctx, route, corridor, inputs, *, task=TASK, capture_photos=True):
             return False
         ctx.permit()
         last = plan.stations[-1]
-        if plan.track.get('control_point_bounds'):
+        if task in SPARSE_TASKS or plan.track.get('control_point_bounds'):
             # 末点悬停期间车姿可能变化。用本趟绑定及最新停稳回执复查下降通道。
             corridor.check_station(len(plan.stations)-1, ctx.ugv.confirmed(), roof.offset, plan.odom())
         ctx.feedback('ROOF_ALIGN', f"{last['name']} 已停稳，恢复起飞相对航向并精准返顶")

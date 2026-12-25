@@ -9,8 +9,8 @@ import sys
 import yaml
 from tether_tracks import load_site
 from map_manager.site import site_file
-from map_manager.four_stations import (FOUR, FOUR_20, FOUR_28, FOUR_40, FOUR_56, FOUR_70, FOUR_TASKS,
-                                       DEDICATED_GRIDS, OPTIONAL_ROUTES, load_four)
+from map_manager.four_stations import (FOUR, FOUR_15, FOUR_20, FOUR_28, FOUR_40, FOUR_42, FOUR_56, FOUR_70,
+                                       FOUR_TASKS, SPARSE_TASKS, DEDICATED_GRIDS, OPTIONAL_ROUTES, load_four)
 from map_manager.validator import digest, read
 from map_manager.roundtrip import ROUNDTRIP, load_roundtrip, preview as trip_preview
 
@@ -32,13 +32,15 @@ TASKS = {
     FOUR_40: ("二十站测试", "右排低空 40 点", "从实测车位载机归位 S29 → 人工解锁 → S29 至 S10 逐列往返第 2、3 行 → S10 自动返顶降落 · 仅快速与深度兜底下压，飞手全程监护 · 不拍照、不扫码", "mission_mn_four"),
     FOUR_56: ("28 站测试", "右排低空 56 点", "载机归位 S29 → 人工解锁 → S29 至 S02 逐列往返第 2、3 行 → S02 精准返顶 · 仅快速与深度兜底下压 · 不拍照、不扫码", "mission_mn_four"),
     FOUR_70: ("十站测试", "右排 70 点", "载机归位 S29 → 人工解锁 → S29 至 S20 逐列往返第 2–8 行 → S20 自动精准返顶 · 仅快速与深度兜底下压 · 不拍照、不扫码", "mission_mn_four"),
+    FOUR_15: ("五站测试", "右排隔行隔列 15 点", "载机归位 S29 → 人工解锁 → 奇数列 03、05、07 行往复 → S21 第 07 行精准返顶 · 不拍照、不扫码", "mission_mn_four"),
+    FOUR_42: ("十四站测试", "右排隔行隔列 42 点", "载机归位 S29 → 人工解锁 → 奇数列 03、05、07 行往复 → S03 第 03 行精准返顶 · 不拍照、不扫码", "mission_mn_four"),
     "uav_mn_follow": ("点 1 自动", "车顶起降与跟随 2 m", "预紧 → CH6 开包 → 人工解锁 → 车顶起飞 → 直行跟随 → 停稳返顶降落", "mission_mn_follow"),
     "uav_test7": ("test7", "双站扫码", "预紧一次 → CH6 开包确认 → 载机归位 P1，左站扫码 → 随动至 P2 → 右站扫码，精准返顶", "mission_test7"),
     "uav_manual_fixed": ("手飞", "固定系留手飞", "固定锚点自动收线，飞手控制起降", None),
     "uav_manual_ugv": ("手飞", "车载系留手飞", "移动锚点自动收线，小车驻车，飞手控制起降", None),
 }
 SCAN = {"uav_test7"}
-TERMINAL_ONLY = {FOUR_56, FOUR_70}
+TERMINAL_ONLY = {FOUR_56, FOUR_70} | SPARSE_TASKS
 HOME = {"uav_test7"} | FOUR_TASKS
 ROOF = "uav_mn_follow"
 ROOF_TASKS = {ROOF} | FOUR_TASKS
@@ -76,7 +78,8 @@ def catalog(root=ROOT, cache=None, *, site_id=None, fixed_only=False, include_te
         flight = level_ev and level_task != ROUNDTRIP
         if flight and (not include_terminal or site_id != 'mn_four_level' or level_task not in FOUR_TASKS):
             raise ValueError('调平巡检仅支持 MN 调平场地的指定终端任务')
-        data = _catalog(root, cache, site, include_terminal=include_terminal, level_ev=level_ev and not flight)
+        data = _catalog(root, cache, site, include_terminal=include_terminal, level_ev=level_ev and not flight,
+                        level_flight=level_task if flight else None)
         if flight:
             # 场地和路线指纹与原任务相同。仅为本次选定的巡检生成独立派发版本。
             task = next((t for t in data['tasks'] if t['id'] == level_task), None)
@@ -120,7 +123,7 @@ def map_version(root, site):
     return version
 
 
-def _catalog(root, cache, site, *, include_terminal=False, level_ev=False):
+def _catalog(root, cache, site, *, include_terminal=False, level_ev=False, level_flight=None):
     name = site.uav['map_id'] if site else None
     version = None
     info = None
@@ -140,6 +143,9 @@ def _catalog(root, cache, site, *, include_terminal=False, level_ev=False):
     tasks = []
     for key, (label, title, text, script) in TASKS.items():
         if key in TERMINAL_ONLY and not include_terminal:
+            continue
+        # 隔行隔列只为当前绑定的调平巡检生成任务，普通底座没有可派发版本。
+        if key in SPARSE_TASKS and key != level_flight:
             continue
         fixed = key == "uav_manual_fixed"
         if not fixed and (not site or not site.ugv or (script and not site.paths)):

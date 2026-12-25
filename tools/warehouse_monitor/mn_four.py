@@ -12,7 +12,7 @@ from threading import Event, Lock, Timer
 
 import console_rpc as board
 from console_protocol import FOUR_20, PROTOCOL, ROOT, ROUNDTRIP, catalog, flight_binding, validate
-from map_manager.four_stations import POINT_TASKS
+from map_manager.four_stations import POINT_TASKS, SPARSE_TASKS
 from map_manager.roundtrip import check_route
 
 sys.path.insert(0, str(ROOT))
@@ -48,9 +48,15 @@ def task_key(target):
     return ROUNDTRIP if target == ROUNDTRIP else POINT_TASKS[target]
 
 
-def selection(points, site_id=SITE, *, level_ev=False):
+def check_mode(points, site_id, level_ev):
+    if POINT_TASKS.get(points) in SPARSE_TASKS and (site_id != 'mn_four_level' or not level_ev):
+        raise ValueError(f'{points} 点仅支持 --site mn_four_level --level-ev')
     if points == 56 and site_id != 'mn_four_level':
         raise ValueError('56 点仅支持调平版，请指定 --site mn_four_level')
+
+
+def selection(points, site_id=SITE, *, level_ev=False):
+    check_mode(points, site_id, level_ev)
     data = catalog(site_id=site_id, include_terminal=True, level_ev=level_ev, level_task=task_key(points))
     task = next((t for t in data['tasks'] if t['id'] == task_key(points)), None)
     if not task or task['attachProfile'] != 'ugv' or not task['automatic']:
@@ -265,6 +271,7 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
 
 
 def run(points, stop, api, display, site_id=SITE, *, level_ev=False):
+    check_mode(points, site_id, level_ev)
     if level_ev and site_id != 'mn_four_level':
         raise ValueError('调平外部定位仅限 mn_four_level')
     owner = api.STATE/'mn_four.json'
@@ -376,7 +383,8 @@ def main():
     parser.add_argument('--level-ev', action='store_true', help='仅 mn_four_level 巡检或上锁往返，调平位姿从首帧送 PX4')
     parser.add_argument('--map-dir', type=Path, help='仅供 --preview 校验离线地图目录')
     target = parser.add_mutually_exclusive_group()
-    target.add_argument('--points', type=int, choices=sorted(POINT_TASKS), help='右排点数，56 点仅限 --site mn_four_level')
+    target.add_argument('--points', type=int, choices=sorted(POINT_TASKS),
+                        help='右排点数，56 点仅限调平图，15、42 点须用 --site mn_four_level --level-ev')
     target.add_argument('--roundtrip', dest='points', action='store_const', const=ROUNDTRIP,
                         help='点 1 载机地面往返一次，全程上锁')
     mode = parser.add_mutually_exclusive_group()
@@ -386,8 +394,10 @@ def main():
     args = parser.parse_args()
     if args.level_ev and (args.site != 'mn_four_level' or not args.points or args.status):
         parser.error('--level-ev 仅限 --site mn_four_level 配合 --points 或 --roundtrip，查询请单独使用 --status')
-    if args.points == 56 and args.site != 'mn_four_level':
-        parser.error('56 点仅支持调平版，请指定 --site mn_four_level')
+    try:
+        check_mode(args.points, args.site, args.level_ev)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.map_dir and not args.preview:
         parser.error('--map-dir 只能与 --preview 同用')
     display = Display(args.simulate)

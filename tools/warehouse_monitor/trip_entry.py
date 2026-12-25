@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 from console_protocol import ROOT, TASKS, ROOF, FOUR_TASKS, ROUNDTRIP, catalog
+from map_manager.four_stations import SPARSE_TASKS
 
 sys.path[:0] = [str(ROOT/"tools/uav/missions"), str(ROOT/"tools/uav"), str(ROOT)]
 
@@ -14,7 +15,7 @@ def check_flight(task):
     env = os.environ
     path = Path(env['ORANGE_TRIP_FOLDER']) / ('flight_' + task + '.json')
     flight = json.loads(path.read_text(encoding='utf-8'))
-    if not flight.get('level_ev') and env.get('ORANGE_LEVEL_EV') == '0':
+    if task not in SPARSE_TASKS and not flight.get('level_ev') and env.get('ORANGE_LEVEL_EV') == '0':
         return
     if (env.get('ORANGE_LEVEL_EV') != '1' or flight.get('level_ev') is not True
             or flight.get('test') != task or flight.get('end') != 'RUNNING'

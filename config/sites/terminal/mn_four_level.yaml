@@ -47,9 +47,11 @@ ugv:
 routes:
   roof_follow: config/routes/mn_follow/level/four_point1.yaml
   four_stations: config/routes/mn_follow/level/four_stations.yaml
+  four_15: config/routes/mn_follow/level/four_15.yaml
   four_28: config/routes/mn_follow/level/four_28.yaml
   four_20: config/routes/mn_follow/level/four_20.yaml
   four_40: config/routes/mn_follow/level/four_40.yaml
+  four_42: config/routes/mn_follow/level/four_42.yaml
   four_56: config/routes/mn_follow/level/four_56.yaml
   four_70: config/routes/mn_follow/level/four_70.yaml
   ugv_grid_20: config/routes/mn_follow/four_20_grid.json

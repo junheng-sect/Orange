@@ -94,6 +94,10 @@ class BoardAdapter(unittest.TestCase):
                     for key in ('LEVEL_EV','TRIP_ID','BASE_SESSION','TASK_REVISION','ROUTE_REVISION'):
                         with patch.dict(h.os.environ,{'ORANGE_'+key:'0'}), self.assertRaises(ValueError):
                             check_flight(name)
+                    if count in (15,42):
+                        (Path(folder)/('flight_'+name+'.json')).write_text(json.dumps(dict(data, level_ev=False)))
+                        with patch.dict(h.os.environ, ORANGE_LEVEL_EV='0'), self.assertRaises(ValueError):
+                            check_flight(name)
 
     def test_roundtrip_child_uses_session_route(self):
         import console_session
@@ -280,6 +284,31 @@ class BoardAdapter(unittest.TestCase):
             hw.recorder.assert_called_with(root,'uav_mn_four_56')
             hw.execute(low, root)
             self.assertEqual(proc.call_args.kwargs['env']['ORANGE_CAPTURE_PHOTOS'], '0')
+            prior.write_bytes(b'EGO_PRIOR_1 uav_map 0.05 -3 -2 -1 620 110 150\n'+bytes([1])*(620*110*150))
+            for n in (42,15):
+                hw.aux.clear()
+                hw.out.close()
+                key = 'uav_mn_four_'+str(n)
+                tasks = catalog(site_id='mn_four_level',include_terminal=True,level_ev=True,level_task=key)['tasks']
+                with patch.object(h,'PhotoTrip') as photo:
+                    hw.prepare(next(t for t in tasks if t['id']==key), root)
+                    ctx.callback(hw.out.close)
+                    photo.assert_not_called()
+                hw.recorder.assert_called_with(root, key)
+                cfg = h.yaml.safe_load((root/'uav.yaml').read_text())
+                self.assertEqual(cfg['press_policy'], 'fast_depth')
+                args = proc.call_args.args[0]
+                if n == 42:
+                    for arg in ('ego_size_x:=60.0', 'ego_size_y:=16.0', 'ego_ceil_z:=5.0', 'column_inflation:=true'):
+                        self.assertIn(arg, args)
+                    self.assertEqual(cfg['bounds_min'], [-9.6,-7.6,-.5])
+                    self.assertEqual(cfg['bounds_max'], [29.6,7.6,4.7])
+                else:
+                    self.assertIn('ego_ceil_z:=6.0', args)
+                    self.assertNotIn('ego_size_y:=16.0', args)
+                    self.assertNotIn('column_inflation:=true', args)
+                    self.assertEqual(cfg['bounds_min'], [-9.6,-9.6,-.5])
+                    self.assertEqual(cfg['bounds_max'], [9.6,9.6,5.7])
 
     def test_base_checks_home_receipt_and_only_publishes_stop(self):
         import console_session

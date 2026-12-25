@@ -25,7 +25,7 @@ class LevelCLI(unittest.TestCase):
         seen = {}
         for n, task in POINT_TASKS.items():
             cfg, route, revision = load_four(new, task)
-            if n == 56:
+            if n in (15, 42, 56):
                 with self.assertRaisesRegex(ValueError, 'mn_four_level'):
                     load_four(old, task)
                 continue
@@ -49,6 +49,45 @@ class LevelCLI(unittest.TestCase):
                     self.assertAlmostEqual(z, cfg['row02_uav_map_z_m']+(row-2)*.76, places=8)
             self.assertEqual(cli.selection(n)[1]['heightFrame'], 'agl')
             self.assertEqual(cli.selection(n, new.site_id)[1]['heightFrame'], 'uav_map')
+
+    def test_sparse_uses_only_bound_level_session(self):
+        site = 'mn_four_level'
+        public = cli.catalog(site_id=site)
+        normal = cli.catalog(site_id=site, include_terminal=True)
+        sparse = {POINT_TASKS[n] for n in (15, 42)}
+        for data in (public, normal, cli.selection(70, site, level_ev=True)[0]):
+            self.assertTrue(sparse.isdisjoint(t['id'] for t in data['tasks']))
+        for n, last in [(15,'R21-07'), (42,'R03-03')]:
+            with self.assertRaisesRegex(ValueError, 'level-ev'):
+                cli.selection(n, site)
+            with self.assertRaisesRegex(ValueError, 'mn_four_level'):
+                cli.selection(n, 'mn_four', level_ev=True)
+            data, task = cli.selection(n, site, level_ev=True)
+            self.assertEqual(data['site'], public['site'])
+            self.assertEqual(sparse.intersection(t['id'] for t in data['tasks']), {POINT_TASKS[n]})
+            self.assertEqual(task['stops'][-1]['name'], last)
+            self.assertEqual(task['heightFrame'], 'uav_map')
+            self.assertFalse(task['dllObserver'])
+            self.assertFalse(task['capturePhotos'])
+            np.testing.assert_allclose(task['rows'], [1.697457975,3.217457975,4.737457975])
+            stations = task['ugvTrack']['stations']
+            for a,b in zip(stations, stations[1:]):
+                start, end = a['targets'][-1]['uav_map'], b['targets'][0]['uav_map']
+                self.assertEqual(start[2], end[2])
+                self.assertAlmostEqual(np.linalg.norm(np.subtract(end,start)), 2.04, places=8)
+
+    def test_invalid_sparse_window_blocks_only_selected_task(self):
+        for key, value in [('local_half_y_m',8.),('ego_size_y_m',None),('press_policy','standard'),
+                           ('prior_sha256','0'*64),('local_max_x_m',30.),('local_max_z_m',5.)]:
+            def broken(path):
+                obj = read(path)
+                if path.name == 'four_42.yaml':
+                    obj['planning'][key] = value
+                return obj
+            with self.subTest(key=key), patch('map_manager.four_stations.read',side_effect=broken):
+                with self.assertRaisesRegex(ValueError, '禁止启动'):
+                    cli.selection(42, 'mn_four_level', level_ev=True)
+                cli.selection(15, 'mn_four_level', level_ev=True)
 
     def test_56_level_terminal_only(self):
         with self.assertRaisesRegex(ValueError, 'mn_four_level'):
@@ -123,7 +162,8 @@ class LevelCLI(unittest.TestCase):
                             stop.set()
                         return view
                     with patch.object(api, 'rpc', observe):
-                        self.assertEqual(cli.run(count, stop, api, cli.Display(True), 'mn_four_level'), 0)
+                        self.assertEqual(cli.run(count, stop, api, cli.Display(True), 'mn_four_level',
+                                                 level_ev=count in (15,42)), 0)
                     self.assertEqual([v for v in calls if v != 'status'], ['prepare', 'submit', 'down'])
                     record = json.loads(next(api.app.folder.glob('flight_*.json')).read_text())
                     self.assertEqual(record['map_id'], '1224_MN_single_aisle_leveled')

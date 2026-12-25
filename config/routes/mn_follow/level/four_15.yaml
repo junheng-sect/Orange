@@ -1,0 +1,6 @@
+# S29、S27、S25、S23、S21，03/05/07 行。沿用 70 点的车图和高位窗口。
+grid_digest: a51d7640148b1b492f9ec7ac61af59024a229839f6c665af446b0ee5c466b078
+planning:
+  prior_grid: prior_grid_28.bin
+  prior_sha256: 8513a48c726edfb1135c33f7e8ea559a99018eae29ca9c132abbe6250da99328
+  press_policy: fast_depth

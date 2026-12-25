@@ -18,7 +18,8 @@ sys.path[:0] = [str(HERE), str(HERE/'missions'), str(ROOT)]
 for pkg in ('drivers/ugv_bridge', 'localization/map_manager', 'localization/uav_mapping', 'navigation/orange_gates'):
     sys.path.append(str(ROOT/'src'/pkg/'src'))
 from map_manager.site import load_site
-from map_manager.four_stations import FOUR, FOUR_20, FOUR_28, FOUR_40, FOUR_56, FOUR_70, load_four, flight_site
+from map_manager.four_stations import (FOUR, FOUR_15, FOUR_20, FOUR_28, FOUR_40, FOUR_42, FOUR_56,
+                                       FOUR_70, SPARSE_TASKS, load_four, flight_site)
 from ugv_bridge import ros_client
 from four_route import FourCorridor, StationCar, approach, check_long_flight
 from skills import MissionContext, PilotTakeover
@@ -90,6 +91,57 @@ class FourStations(unittest.TestCase):
         self.c = FourCorridor(site, self.track, path)
         return site
 
+    def use_sparse(self, task_id):
+        self.site, self.task = load_site('mn_four_level'), task_id
+        self.cfg, self.track, _ = load_four(self.site, self.task)
+        self.start = self.track['points'][0]
+        path = Path(self.folder.name)/'sparse-high'
+        path.write_bytes(b'EGO_PRIOR_1 uav_map 0.05 -3 -2 -1 620 110 150\n'+bytes([1])*(620*110*150))
+        site = flight_site(self.site, self.track)
+        self.c = FourCorridor(site, self.track, path)
+        return site
+
+    def test_sparse_geometry_and_full_trips(self):
+        for task_id, last, length, end in [(FOUR_15, 21, 8.16, 'R21-07'), (FOUR_42, 3, 26.52, 'R03-03')]:
+            with self.subTest(task=task_id):
+                site = self.use_sparse(task_id)
+                t = self.track
+                cols = range(29, last-1, -2)
+                self.assertEqual(t['labels'], ['点 1']+[f'S{i:02}' for i in cols])
+                full = load_four(self.site, FOUR_56)[1]
+                car_poses = dict(zip(full['labels'], full['points']))
+                self.assertEqual(t['points'], [car_poses[name] for name in t['labels']])
+                self.assertAlmostEqual(t['length_m'], length)
+                self.assertEqual(site.uav['prior_grid'], 'prior_grid_28.bin')
+                self.assertEqual(self.c.cfg['press_policy'], 'fast_depth')
+                self.assertEqual(self.c.policy, dict(end_xy_m=.05, middle_xy_m=.08, yaw_deg=3., frames=3,
+                                 obstacle_frames=3, thresholds_sha256=DIGEST, winch='base-v1'))
+                self.assertTrue(self.simulate())
+                self.assertEqual(self.events[:6], ['prewind','record',('drive',100),('drive',101),'AUTO','arm'])
+                self.assertEqual(self.points, [f'R{col:02}-{row:02}' for i,col in enumerate(cols)
+                                               for row in ((3,5,7) if i%2 == 0 else (7,5,3))])
+                self.assertEqual(self.points[-1], end)
+                self.assertEqual([e[1] for e in self.events if e[0]=='follow'],
+                                 [s['targets'][-1]['uav_map'][2] for s in t['stations'][:-1]])
+                self.assertEqual([e.args[0] for e in self.uav.hover.call_args_list], [3.]+[1.]*len(self.points))
+                self.assertEqual(self.car.goal, tuple(t['points'][-1]))
+                self.assertFalse(self.photos)
+                self.uav.return_to_roof.assert_called_once_with(
+                    (0.,0.,.45), 0., t['stations'][-1]['targets'][-1]['xyz'][2], height_frame='map', precision=True)
+                self.uav.land.assert_called_once_with(.10, precision=True)
+        self.assertEqual(self.track['stations'][:5], load_four(self.site, FOUR_15)[1]['stations'])
+
+    def test_sparse_return_and_obstacle_guards(self):
+        for task_id in (FOUR_15, FOUR_42):
+            self.use_sparse(task_id)
+            for fault, message in [('edge','3/3'), ('lost','定位'), ('last_tf','返顶')]:
+                with self.subTest(task=task_id, fault=fault), self.assertRaisesRegex((RuntimeError,ValueError), message):
+                    self.simulate(fault)
+                self.uav.land.assert_not_called()
+            self.assertFalse(self.simulate('air'))
+            self.uav.land.assert_not_called()
+            self.assertEqual(self.events[-1], 'OBSTACLE')
+
     def test_56_geometry_and_full_trip(self):
         site = self.use_fifty_six()
         t = self.track
@@ -147,23 +199,29 @@ class FourStations(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '非有限'):
             check(float('nan'))
 
+    def test_42_real_grid_and_runtime_contract(self):
+        self.check_column_grid(self.use_sparse(FOUR_42), 16., 6., '42 点')
+
     def test_56_real_grid_and_runtime_contract(self):
-        site = self.use_fifty_six()
+        self.check_column_grid(self.use_fifty_six(), 20., 4., '56 点')
+
+    def check_column_grid(self, site, width, height, label):
         folder, cfg = Path(self.folder.name), self.c.cfg
         loaded = dict(cfg, path=str(folder/'uav.yaml'))
-        grid = dict(map_size_x=60., map_size_y=20., map_size_z=4., ground_height=-1.,
-                    virtual_ceil_height=3., nav_radius=.4, nav_half_height=.3, resolution=.1,
+        grid = dict(map_size_x=60., map_size_y=width, map_size_z=height, ground_height=-1.,
+                    virtual_ceil_height=height-1., nav_radius=.4, nav_half_height=.3, resolution=.1,
                     column_inflation=True, column_inflation_active=True,
                     prior_grid_file=str(site.mapping/site.uav['prior_grid']),
                     prior_map_sha256=site.uav['map_sha256'])
         params = {'/uav/loaded_config':loaded,'/uav/_ego/config':cfg,'/uav_ego/grid_map':grid}
         check_long_flight(site, self.track, folder, params.get)
-        for obj,key,value in [(grid,'map_size_x',40.), (grid,'map_size_z',6.), (grid,'nav_radius',.5),
+        for obj,key,value in [(grid,'map_size_x',40.), (grid,'map_size_y',20. if width==16. else 16.),
+                              (grid,'map_size_z',height+1.), (grid,'nav_radius',.5),
                               (grid,'nav_half_height',.4), (grid,'nav_half_height',None),
                               (grid,'column_inflation',False), (grid,'column_inflation_active',False),
                               (grid,'prior_grid_file','wrong'), (loaded,'bounds_min',[-9.6,-9.6,-.65]),
                               (cfg,'bounds_max',[29.6,9.6,4.7]), (cfg,'press_policy','standard')]:
-            with self.subTest(key=key), patch.dict(obj,{key:value}), self.assertRaisesRegex(ValueError,'56 点'):
+            with self.subTest(key=key), patch.dict(obj,{key:value}), self.assertRaisesRegex(ValueError,label):
                 check_long_flight(site, self.track, folder, params.get)
 
     def test_56_rechecks_before_landing_and_aborts(self):
@@ -673,7 +731,7 @@ class FourStations(unittest.TestCase):
         uav.fcu = NS(connected=True, armed=False, mode='POSCTL')
         uav.ext.landed_state=1
         uav.transform.return_value = (np.eye(3), np.array([0.,0.,-.88]))
-        if self.task in (FOUR_40, FOUR_56, FOUR_70):
+        if self.task in SPARSE_TASKS or self.task in (FOUR_40, FOUR_56, FOUR_70):
             # 走廊沿联合 map 的 -Y，沿本趟里程计的 +X。用场地标定还原两者的转角。
             tf = self.c.air_from_map
             uav.transform.return_value = (tf[:3,:3], tf[:3,3] - np.array([0.,0.,.54]))
@@ -681,7 +739,10 @@ class FourStations(unittest.TestCase):
         uav.roof_goal.return_value = ((0.,0.,1.33,0.),1.13)
         uav.pose.return_value=(0.,0.,.65,0.)
         def takeoff(height):
-            self.assertLess(height,1.)
+            if self.task in SPARSE_TASKS:
+                self.assertAlmostEqual(height, 1.851892895-.65)
+            else:
+                self.assertLess(height,1.)
             uav.pose.return_value=(0.,0.,height+.65,0.)
         uav.takeoff.side_effect=takeoff
         def goto(*point, frame):
@@ -731,9 +792,10 @@ class FourStations(unittest.TestCase):
                 self.points.append(kw['point'])
                 if fault == 'lost':
                     inputs.localized.return_value=False
-                if fault == 'last_tf' and kw['point']=='R02-02':
+                if fault == 'last_tf' and kw['point']==self.track['stations'][-1]['targets'][-1]['name']:
                     uav.transform.return_value[1][2] -= .5
-                self.assertTrue(message.startswith(f"{len(self.points)}/{len(self.cfg['rows_agl_m'])*len(self.track['stations'])} · "))
+                total = sum(len(s['targets']) for s in self.track['stations'])
+                self.assertTrue(message.startswith(f"{len(self.points)}/{total} · "))
                 if fault in ('pilot','pilot_bad','pilot_stale'):
                     inputs.airborne_takeover.return_value=True
                     if fault=='pilot_bad':

@@ -186,7 +186,7 @@ class FourCorridor(Corridor):
         z = [target['xyz'][2] for target in station['targets']]
         # 既核验固定航点，也核验从实际车顶偏置移至航点及返顶的范围。
         self._check_segment(index, '升降段', [actual, nominal], min(z), offset, odom_from_map, top=max(z))
-        # 长路线首末站另验车顶至第 2 行，不能将绳路的逐层检查当成机体检查。
+        # 首末站另验车顶至本站最低行，不能将绳路的逐层检查当成机体检查。
         if (self.track.get('check_roof_volume') and odom_from_map is not None
                 and index in (0, len(self.track['stations'])-1)):
             self._check_segment(index, '起飞段' if index == 0 else '返顶段',
@@ -245,7 +245,7 @@ def check_long_flight(site, track, folder, get_param):
                    or obj.get('bounds_min') != site.uav['local_min_m']
                    or obj.get('bounds_max') != site.uav['local_max_m'] for obj in (loaded, cfg))):
         raise ValueError(label + '本趟降落策略或控制边界不一致，禁止派发')
-    geometry = dict(map_size_x=size_x, map_size_y=20., map_size_z=ceiling + 1.,
+    geometry = dict(map_size_x=size_x, map_size_y=plan.get('ego_size_y_m', 20.), map_size_z=ceiling + 1.,
                     resolution=.1, ground_height=-1., virtual_ceil_height=ceiling)
     if not isinstance(grid, dict):
         raise ValueError(label + ' EGO 栅格回读无效，禁止派发')

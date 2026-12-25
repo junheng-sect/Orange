@@ -379,6 +379,8 @@ class Hardware:
             if 'ego_size_x_m' in task.get('ugvTrack', {}).get('planning', {}):
                 extra.append('ego_size_x:='+str(task['ugvTrack']['planning']['ego_size_x_m']))
                 extra.append('column_inflation:=true')
+            if 'ego_size_y_m' in task['ugvTrack'].get('planning', {}):
+                extra.append('ego_size_y:='+str(task['ugvTrack']['planning']['ego_size_y_m']))
             self.prior_ready = False
             self.prior_sub = rospy.Subscriber('/uav_ego/grid_map/prior_ready', Bool,
                 lambda m: setattr(self, 'prior_ready', m.data), queue_size=1)

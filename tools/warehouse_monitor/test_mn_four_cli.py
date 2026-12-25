@@ -281,18 +281,25 @@ class LevelFlightTests(TerminalTests):
     site_id = 'mn_four_level'
     level_ev = True
 
-    def test_all_six_bind_one_flight(self):
+    def test_all_bind_one_flight(self):
         from console_protocol import start_catalog, validate
         for count in cli.POINT_TASKS:
             with self.subTest(count=count):
-                normal, old = cli.selection(count, self.site_id)
                 data, task = cli.selection(count, self.site_id, level_ev=True)
+                if count in (15,42):
+                    normal = cli.catalog(site_id=self.site_id, include_terminal=True)
+                    wrong_revision = '0'*64
+                    with self.assertRaisesRegex(ValueError, 'level-ev'):
+                        cli.selection(count, self.site_id)
+                else:
+                    normal, old = cli.selection(count, self.site_id)
+                    wrong_revision = old['revision']
+                    self.assertEqual(old['routeRevision'], task['routeRevision'])
+                    self.assertNotEqual(old['revision'], task['revision'])
+                    for key in ('ugvTrack','stationPolicy','points','stops','rows','height','hover','dwell'):
+                        self.assertEqual(task[key],old[key])
                 self.assertEqual(normal['site'], data['site'])
                 self.assertEqual([t for t in data['tasks'] if t.get('levelEv')], [task])
-                self.assertEqual(old['routeRevision'], task['routeRevision'])
-                self.assertNotEqual(old['revision'], task['revision'])
-                for key in ('ugvTrack','stationPolicy','points','stops','rows','height','hover','dwell'):
-                    self.assertEqual(task[key],old[key])
                 flight = dict(id='a'*32, taskId=task['id'], revision=task['revision'])
                 site = data['site']
                 body = dict(protocol=cli.PROTOCOL, session='c'*32, id='b'*32, levelEv=True, profile='ugv',
@@ -302,7 +309,7 @@ class LevelFlightTests(TerminalTests):
                 with self.assertRaises(ValueError):
                     validate(normal, 'up', body)
                 with self.assertRaises(ValueError):
-                    validate(data, 'up', dict(body, levelFlight=dict(flight, revision=old['revision'])))
+                    validate(data, 'up', dict(body, levelFlight=dict(flight, revision=wrong_revision)))
                 for verb in ('prepare','submit'):
                     req = dict(flight, session=body['session'], protocol=cli.PROTOCOL,
                                mapKey=task['mapKey'], confirmed=True, levelEv=True)
@@ -312,10 +319,21 @@ class LevelFlightTests(TerminalTests):
                     with self.assertRaises(ValueError):
                         validate(normal,verb,req)
                     with self.assertRaises(ValueError):
-                        validate(data,verb,dict(req,revision=old['revision']))
+                        validate(data,verb,dict(req,revision=wrong_revision))
                     del req['levelEv']
                     with self.assertRaises(ValueError):
                         validate(data,verb,req)
+
+    def test_15(self):
+        self.assert_one_trip(15)
+        self.assertTrue(self.api.app.flight['level_ev'])
+        self.assertIn('15/15 · R21-07', self.text.getvalue())
+
+    def test_42(self):
+        self.assert_one_trip(42)
+        self.assertTrue(self.api.app.flight['level_ev'])
+        self.assertIn('42/42 · R03-03', self.text.getvalue())
+        self.assertNotIn('S01', self.api.app.flight['track']['labels'])
 
     def test_56(self):
         self.assert_one_trip(56)
