@@ -43,8 +43,13 @@ class AuditJob:
         # waits for hand-off. The independent reader can finish after roslaunch exits.
         try:
             command = [sys.executable, '-B', str(Path(__file__).with_name('recording_audit.py'))]
+            # 仅这个独立读盘进程可在底座退出后完成封包验收。新会话仍会继承
+            # clock_guard 的环境标记，不能让 reap_tagged 在生成附件前将它中断。
+            env = os.environ.copy()
+            env.pop('MID360S_RUN', None)
+            env.pop('MID360S_CLOCK_FROZEN', None)
             with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL, start_new_session=True) as child:
+                                  stderr=subprocess.DEVNULL, start_new_session=True, env=env) as child:
                 with child.stdin as pipe:
                     pipe.write((json.dumps(self._start) + '\n').encode())
                     pipe.flush()

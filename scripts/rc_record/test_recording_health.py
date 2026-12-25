@@ -19,6 +19,20 @@ else:
 
 
 class HealthChecks(unittest.TestCase):
+    def test_audit_only_outlives_aux_cleanup(self):
+        with patch.dict(health.os.environ, MID360S_RUN='test:aux', MID360S_CLOCK_FROZEN='1',
+                        ROS_MASTER_URI='http://127.0.0.1:1'), patch.object(health.subprocess, 'Popen') as popen:
+            popen.return_value.__enter__.return_value.wait.return_value = 1
+            audit_job = health.AuditJob('/unused.bag', 'uav_mn_four', {})
+            audit_job.finish({}, [], {}, {})
+            self.assertTrue(audit_job.done.wait(3))
+            env = popen.call_args.kwargs['env']
+            self.assertNotIn('MID360S_RUN', env)
+            self.assertNotIn('MID360S_CLOCK_FROZEN', env)
+            self.assertEqual(env['ROS_MASTER_URI'], health.os.environ['ROS_MASTER_URI'])
+            self.assertEqual(health.os.environ['MID360S_RUN'], 'test:aux')
+            self.assertEqual(health.os.environ['MID360S_CLOCK_FROZEN'], '1')
+
     def setUp(self):
         self.topic = '/Odometry'
         self.h = health.Health([self.topic, '/livox/imu', health.STATE, health.TARGET])
