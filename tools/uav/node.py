@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """单机控制。uav_odom 与 PX4 共享 ENU 轴，只补偿位置原点差。"""
 import argparse
+import json
+import os
 import threading
 from collections import deque
 from math import radians
@@ -11,6 +13,8 @@ import yaml
 from math_util import (Alignment, Spline, brake_step, cloud_xyz, follow_step, line_step,
                        reference, rotation, rz, turn, wrap, xyz, yaw, validate)
 from p2_landing import RoofAlignment
+from inspection_pace import RowEvidence, pace_profile
+from mn_pace import ENV, Pace, current
 from roof_feed import RoofFeed
 from orange_gates import LIMITS
 
@@ -26,7 +30,11 @@ def held_since(start, condition, now):
 
 
 class Control:
-    def __init__(self, cfg):
+    def __init__(self, cfg, pace=None):
+        self.pace = pace or Pace()
+        self.inspection = self.trajectory_end = self.entry = None
+        self.evidence = RowEvidence()
+        self.progress = lambda **fields: None
         self.c, self.align = validate(cfg), Alignment(cfg)
         self.state, self.mode, self.phase = 'IDLE', '', ''
         self.armed = self.connected = self.ready = self.released = False
@@ -67,6 +75,8 @@ class Control:
             self.released = False
 
     def stop(self, release=False, *, warning=None):
+        self.inspection = self.trajectory_end = self.entry = None
+        self.evidence.reset()
         if warning:
             self.warn(warning)
         if self.follow_lease:
@@ -86,7 +96,29 @@ class Control:
             self.state, self.phase, self.press = 'HOVER', 'brake', None
         self.acc, self.follow_acc, self.settled_at = None, ZERO, None
 
-    def command(self, now, cmd, value=None, *, align=False):
+    def release_entry(self, now, lease_id, token, at, goal):
+        """正常交接先收回当前随动许可，制动延续上一帧位置速度指令。"""
+        if (not self.pace.motion or not self.follow_lease or self.follow_lease != lease_id
+                or type(token) is not int or token <= 0 or not self.fresh(now, at, self.c.follow_timeout_s)
+                or self.state != 'FOLLOWING' or not self.fresh(now, self.begin, self.c.follow_timeout_s)
+                or not self.ready or not self.armed or self.mode != 'OFFBOARD'
+                or not self.rel_feed.ready(now)):
+            return False
+        if not isinstance(goal, list) or len(goal) != 4 or any(
+                type(x) not in (int, float) or not np.isfinite(x) for x in goal):
+            return False
+        self.revoked_leases.add(lease_id)
+        self.follow_lease, self.follow_why = '', '换列后正常交接'
+        self.rel_tf = self.follow_pose = None
+        self.rel_feed.reset()
+        self.follow_cutoff = now
+        self.state, self.phase = 'HOVER', 'brake'
+        self.acc, self.follow_acc, self.settled_at = None, ZERO, None
+        self.entry = (lease_id, token, goal)
+        self.progress(event='released', lease_id=lease_id, roof_token=token)
+        return True
+
+    def command(self, now, cmd, value=None, *, align=False, inspection=None):
         if cmd == 'stop':
             self.follow_cutoff = now
             return self.stop()
@@ -97,6 +129,7 @@ class Control:
             if (self.state != 'IDLE' or self.mode not in ('POSCTL', 'OFFBOARD') or not self.on_ground(now)
                     or not np.isfinite(value) or value <= 0 or not self.inside(self.measured+Z*value)):
                 return
+            self.inspection = self.entry = None
             self.state, self.phase, self.height = 'MOVING', 'prepare', value
             self.attempts, self.next_try, self.released = 0, now, False
             return
@@ -124,6 +157,14 @@ class Control:
             else:
                 self.p, self.v, self.a = self.measured, ZERO, self.heading
         elif cmd == 'goal' and self.state == 'HOVER' and self.inside(value[0]):
+            if inspection is not None and (align or self.pace.mode == 'standard'
+                                            or inspection not in ('row', 'first', 'entry')):
+                return
+            if inspection == 'entry' and (not self.entry or not self.pace.motion):
+                return
+            self.inspection = inspection
+            self.trajectory_end = self.entry = None
+            self.evidence.reset()
             self.target, self.yaw_target = value
             self.alignment = RoofAlignment(self.target, self.yaw_target, c.odom_timeout_s) if align else None
             self.state = 'MOVING'
@@ -167,6 +208,21 @@ class Control:
         if self.phase == 'ego' and status not in ('0', '1', '2', '3', '4', '6'):
             self.stop(warning='规划器停止，取消目标')
 
+    def arrival_sample(self, now):
+        c = self.c
+        stable = norm(self.target-self.measured) <= c.arrival_m and norm(self.speed) <= c.settled_mps
+        return (stable and self.air and self.fresh(now, self.ext_at, c.fcu_timeout_s)
+                and abs(wrap(self.heading-self.yaw_target)) <= radians(c.arrival_deg)
+                and abs(wrap(self.a-self.yaw_target)) < 1e-6)
+
+    def observe_row(self, now):
+        if (self.inspection != 'row' or self.state != 'MOVING'
+                or self.phase not in ('ego', 'turn') or getattr(self, 'spline', None) is None):
+            return
+        valid = (self.lio_at >= self.spline_at and self.ready and self.armed and self.mode == 'OFFBOARD'
+                 and self.fresh(now, self.lio_at) and self.inside(self.measured) and self.arrival_sample(now))
+        self.evidence.update(self.lio_at, valid, self.c.odom_timeout_s)
+
     def move(self, now, dt):
         c = self.c
         if self.phase == 'goal_brake':
@@ -180,6 +236,7 @@ class Control:
             if self.alignment.aligned() and self.fresh(now, self.alignment.last):
                 self.state, self.phase = 'HOVER', 'align_ready'
             return
+        turning = self.inspection == 'first' and self.pace.motion
         if self.phase == 'ego':
             if not self.fresh(now, self.status_at, c.planner_timeout_s):
                 return self.stop(warning='规划器状态过期，刹停悬停')
@@ -190,25 +247,44 @@ class Control:
             t = now-self.spline_at
             self.p, self.v, self.acc = self.spline(t)
             if t < self.spline.duration:
+                if turning:
+                    self.a = turn(self.a, self.yaw_target, dt, c)
                 return
             if t-self.spline.duration > c.planner_timeout_s or norm(self.p-self.target) > c.arrival_m:
                 return self.stop(warning='轨迹已结束但未到目标，取消目标')
+            if self.inspection == 'row':
+                # 轨迹完整走完才允许使用尾段证据，且必须在零速度指令后收到新的定位帧。
+                self.trajectory_end = now
+                self.progress(event='row_end', stamp=now, early_s=min(c.settle_s, self.evidence.elapsed))
         elif self.phase == 'line':
-            self.p, self.v, acc = line_step(elapsed, self.start, self.target, c)
+            self.p, self.v, acc = line_step(elapsed, self.start, self.target, c,
+                                            trim=self.inspection == 'entry' and self.pace.motion)
             # 短段仅发平滑位置与速度引导，禁发加速度前馈，避免近距微调激发飞控姿态突变。
             self.acc = None if norm(self.target-self.start) < c.short_leg_m else acc
             # 五次曲线在起点和终点的速度、加速度都为零。
             if elapsed <= 0 or norm(self.v) or norm(acc):
+                if turning:
+                    self.a = turn(self.a, self.yaw_target, dt, c)
                 return
         self.phase, self.p, self.v, self.acc = 'turn', self.target, ZERO, None
         stable = norm(self.target-self.measured) <= c.arrival_m and norm(self.speed) <= c.settled_mps
         if stable:
             self.a = turn(self.a, self.yaw_target, dt, c)
-        arrived = (stable and self.air and self.fresh(now, self.ext_at, c.fcu_timeout_s)
-                   and abs(wrap(self.heading-self.yaw_target)) <= radians(c.arrival_deg)
-                   and abs(wrap(self.a-self.yaw_target)) < 1e-6)
+        arrived = self.arrival_sample(now)
         self.settled_at = held_since(self.settled_at, arrived, now)
-        if self.settled_at is not None and now >= self.settled_at+c.settle_s:
+        settled = self.settled_at is not None and now >= self.settled_at+c.settle_s
+        if self.inspection == 'row' and self.trajectory_end is not None:
+            if not arrived:
+                self.evidence.reset()
+            if self.pace.timing:
+                settled = (arrived and self.evidence.elapsed >= c.settle_s
+                           and self.evidence.last > self.trajectory_end and self.fresh(now, self.lio_at))
+            if settled:
+                self.progress(event='row_arrived', stamp=now, after_s=now-self.trajectory_end,
+                              observed_s=self.evidence.elapsed)
+        if settled:
+            self.inspection = self.trajectory_end = None
+            self.evidence.reset()
             self.settled_at = None
             if self.alignment is not None:
                 self.phase = 'align_wait'
@@ -316,6 +392,7 @@ class Control:
                 self.stop(warning=self.follow_why)
             return
         if not self.follow_lease:
+            self.entry = None
             self.follow_acc, self.roof_at, self.yaw_target = ZERO, now, self.a
             self.alignment = None
             self.rel_feed.reset()
@@ -420,7 +497,19 @@ def stamp(m):
 
 class Node(Control):
     def __init__(self, args):
-        super().__init__(SimpleNamespace(**yaml.safe_load(args.config.read_text())))
+        bound = current()
+        pace = Pace(mode=rospy.get_param('~mn_pace', 'standard'), ugv_level=bound.ugv_level,
+                    uav_level=rospy.get_param('~uav_speed_level', 0),
+                    velocity_only=rospy.get_param('~velocity_only', False))
+        if ENV in os.environ and pace_profile(current()) != pace_profile(pace):
+            raise ValueError('任务和无人机启动档位不符')
+        if args.enable_output and pace.mode != 'standard':
+            if ENV not in os.environ or not args.relative_follow:
+                raise ValueError('提速输出须由绑定本趟配置的车载底座启动')
+            pace.check_scope(os.environ.get('ORANGE_MN_TASK'), os.environ.get('ORANGE_SITE'),
+                             os.environ.get('ORANGE_LEVEL_EV') == '1', False)
+        super().__init__(SimpleNamespace(**yaml.safe_load(args.config.read_text())), pace)
+        rospy.set_param('~pace_profile', pace_profile(pace, self.c))
         rospy.set_param('~loaded_config', dict(path=str(args.config), press_policy=self.c.press_policy,
                                                bounds_min=self.c.bounds_min, bounds_max=self.c.bounds_max))
         self.lock, self.samples = threading.RLock(), deque(maxlen=40)
@@ -435,6 +524,14 @@ class Node(Control):
         self.warn = rospy.logwarn
         self.cancel = lambda: self.pub['_ego/cancel'].publish(Empty())
         self.relative = args.relative_follow
+        if pace.mode != 'standard':
+            self.pub['_ego/row_segment'] = rospy.Publisher('/uav/_ego/row_segment', PoseArray, queue_size=1)
+            self.pub['pace_status'] = rospy.Publisher('/uav/pace_status', String, queue_size=10)
+            self.progress = lambda **fields: self.pub['pace_status'].publish(json.dumps(fields, allow_nan=False))
+            for key in (('row_goal', 'first_goal', 'entry_goal') if pace.motion else ('row_goal',)):
+                rospy.Subscriber('/uav/'+key, PoseStamped, self.recv, key, queue_size=1)
+            if self.relative and pace.motion:
+                rospy.Subscriber('/uav/entry_release', String, self.recv, 'entry_release', queue_size=1)
         if self.relative:
             from uav_msgs.msg import FollowCommand, FollowStatus
             from map_manager.msg import FrameStatus
@@ -493,6 +590,7 @@ class Node(Control):
         return rotation(tf.rotation), xyz(tf.translation)
 
     def lio(self, o, vel):
+        valid = False
         try:
             s = stamp(o)
             if (o.header.frame_id, o.child_frame_id, vel.header.frame_id) != ('uav_odom', 'uav_base', 'camera_init'):
@@ -526,12 +624,19 @@ class Node(Control):
                               and self.on_ground(rospy.get_time()) and max(norm(v), norm(speed)) <= self.c.settled_mps)
                 self.align.add(s, p, yaw(r), pos, angle, stationary)
                 self.lio_at, self.measured, self.speed, self.heading, self.map_tf = s, p, v, yaw(r), transform
+                if self.inspection == 'row':
+                    self.observe_row(rospy.get_time())
+                valid = True
                 if self.alignment is not None:
                     self.observe_alignment(rospy.get_time())
             self.pub['odom'].publish(nav)
             self.pub['pose'].publish(pose)
         except (ValueError, tf2_ros.TransformException) as e:
             rospy.logwarn_throttle(2., str(e))
+        finally:
+            if not valid:
+                with self.lock:
+                    self.evidence.reset()
 
     def cloud(self, o, m):
         try:
@@ -557,7 +662,8 @@ class Node(Control):
         # 起终点同一帧交付，真实 /uav/odom 保持独立。航向仍由执行器控制。
         def pose(position, angle):
             return Pose(Point(*position), Quaternion(0, 0, np.sin(angle/2), np.cos(angle/2)))
-        self.pub['_ego/segment'].publish(PoseArray(
+        key = '_ego/row_segment' if self.inspection == 'row' else '_ego/segment'
+        self.pub[key].publish(PoseArray(
             Header(stamp=rospy.Time.now(), frame_id='uav_odom'),
             [pose(self.start, self.a), pose(p, a)]))
 
@@ -587,13 +693,28 @@ class Node(Control):
                             return self.stop()
                         self.spline = Spline([xyz(p) for p in m.pos_pts], m.knots)
                         self.spline_at = start
-                elif key in ('goal', 'align_goal'):
+                        self.evidence.reset()
+                elif key == 'entry_release':
+                    data = json.loads(m.data)
+                    if (isinstance(data, dict) and type(data.get('stamp')) in (int, float)
+                            and self.frames_current(now)):
+                        self.release_entry(now, data.get('lease_id'), data.get('roof_token'), data['stamp'], data.get('goal'))
+                elif key in ('goal', 'align_goal', 'row_goal', 'first_goal', 'entry_goal'):
+                    action = key[:-5] if key in ('first_goal', 'row_goal', 'entry_goal') else None
+                    if action and not self.fresh(now, stamp(m)):
+                        return
                     if m.header.frame_id not in ('uav_odom', 'uav_map', 'map'):
                         return
+                    if action == 'entry':
+                        if self.entry is None or m.header.frame_id != 'map':
+                            return
+                        goal = self.entry[2]
+                        if (not np.array_equal(xyz(m.pose.position), goal[:3])
+                                or abs(wrap(yaw(rotation(m.pose.orientation))-radians(goal[3]))) >= 1e-6):
+                            return
                     r, t = self.tf('uav_odom', m.header.frame_id)
                     value = r @ xyz(m.pose.position)+t, yaw(r @ rotation(m.pose.orientation))
-                    self.command(now, 'goal' if key == 'align_goal' else key, value,
-                                 align=key == 'align_goal')
+                    self.command(now, 'goal', value, align=key == 'align_goal', inspection=action)
                 elif key == 'follow':
                     if self.frames_current(now):
                         self.relative_command(now, m, self.tf('uav_odom', 'map'))
@@ -669,7 +790,9 @@ class Node(Control):
                 if self.follow_lease:
                     self.refresh_relative()
                 # 未重编的旧规划器只收单点目标，不能在这种组合下就绪或累计起飞预发时间。
-                if (self.state == 'IDLE' or self.phase == 'prepare') and not self.pub['_ego/segment'].get_num_connections():
+                linked = (self.pub['_ego/segment'].get_num_connections()
+                          and (self.pace.mode == 'standard' or self.pub['_ego/row_segment'].get_num_connections()))
+                if (self.state == 'IDLE' or self.phase == 'prepare') and not linked:
                     if self.phase == 'prepare':
                         self.stop(True, warning='EGO 悬停段接口未连接，已取消起飞')
                     self.ready, self.pre, target = False, None, None

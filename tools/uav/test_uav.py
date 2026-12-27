@@ -276,6 +276,9 @@ class FlightTest(unittest.TestCase):
 @unittest.skipUnless(os.getenv('UAV_LOOPBACK') == '1', '仅隔离 Noetic')
 class Loopback(unittest.TestCase):
     def test_preview(self):
+        self.preview()
+
+    def preview(self, probe=None, *, master_port=11431):
         import rospy, tf2_ros
         from geometry_msgs.msg import PoseStamped, Vector3Stamped, Point, TransformStamped
         from nav_msgs.msg import Odometry
@@ -284,7 +287,7 @@ class Loopback(unittest.TestCase):
         from mavros_msgs.msg import State, ExtendedState, PositionTarget
         from std_msgs.msg import Empty, String, Float32, Bool, Header
         from traj_utils.msg import Bspline
-        self.assertEqual(os.environ['ROS_MASTER_URI'].rstrip('/'), 'http://127.0.0.1:11431')
+        self.assertEqual(os.environ['ROS_MASTER_URI'].rstrip('/'), f'http://127.0.0.1:{master_port}')
         rospy.init_node('uav_loopback')
         self.assertNotIn('/mavros/setpoint_raw/local', dict(rospy.get_published_topics()))
         tf, frames = tf2_ros.StaticTransformBroadcaster(), []
@@ -319,13 +322,14 @@ class Loopback(unittest.TestCase):
         offset, bias = np.array([.31, -.17, .04]), np.zeros(3)
         px_yaw = np.deg2rad(3.053)
         # 每个方向都提供可观测的自由空间，保留规划器的未知栅格保护。
+        ceiling = 2.45 if probe else 2.
         plane = np.arange(-2.6, 2.61, .08)
         walls = [[x, y, z] for x in (-2.6, 2.6) for y in plane for z in np.arange(-.8, 2.1, .08)]
         walls += [[y, x, z] for x, y, z in walls]
-        walls += [[x, y, z] for x in plane for y in plane for z in (-.8, 2.)]
+        walls += [[x, y, z] for x in plane for y in plane for z in (-.8, ceiling)]
         walls += [[.84, y, z] for z in np.arange(-.8, 2.01, .05) for y in (-.05, 0., .05)]
         # 先投射穿过竖直航段的顶面回波，避免同一帧的其他射线先访问交叉格而提前截断。
-        walls[:0] = [[x, y, 2.] for x in (.015, -.015) for y in (.085, -.015)]
+        walls[:0] = [[x, y, ceiling] for x in (.015, -.015) for y in (.085, -.015)]
         cloud = (np.asarray(walls) @ align).tolist() if level else walls
         test_v = np.array([.01, -.015, .005])
         def until(condition, seconds=24):
@@ -353,6 +357,8 @@ class Loopback(unittest.TestCase):
                     o.twist.twist.linear.z = px_vz if frame == 'px4_map' else 0.
                     pub[topic].publish(o)
                 v = Vector3Stamped(header=Header(stamp=t, frame_id='camera_init'))
+                if probe and f.armed and sp and not sp.type_mask & sp.IGNORE_VZ:
+                    v.vector.z = sp.velocity.z
                 if level and not f.armed:
                     v.vector.x, v.vector.y, v.vector.z = align.T @ test_v
                 pub['/fastlio/velocity'].publish(v)
@@ -379,6 +385,8 @@ class Loopback(unittest.TestCase):
         self.assertAlmostEqual(pos[2], .5, places=2)
         goal = PoseStamped()
         goal.header.frame_id, goal.pose.orientation.w = 'uav_map', 1.
+        if probe:
+            return probe(pub, goal, state, until, trace)
         # 复现 R27-04 → R27-05 的朝架残差。观察到的 LIO 位置应与指令独立。
         bias[0] = .1143
         until(lambda: abs(last['pose'].pose.position.x-bias[0]) < 1e-6)

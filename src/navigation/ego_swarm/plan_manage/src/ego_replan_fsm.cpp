@@ -113,6 +113,30 @@ namespace ego_planner
     else if (target_type_ == TARGET_TYPE::HOVER_SEGMENT)
     {
       waypoint_sub_ = nh.subscribe("segment", 1, &EGOReplanFSM::segmentCallback, this);
+      // 标准段、返顶及其他任务使用原始参数。只有专用的同列升降输入可以换档。
+      const auto &pp = planner_manager_->pp_;
+      base_limits_ = {pp.max_vel_, pp.max_acc_, pp.max_vel_z_, pp.max_acc_z_};
+      const bool enabled = nh.param("fsm/row_enabled", false);
+      const int level = nh.param("fsm/row_level", 0);
+      const bool velocity_only = nh.param("fsm/row_velocity_only", false);
+      if (level < 0 || level > 4 || (!enabled && (level || velocity_only)))
+        throw std::invalid_argument("MN 升降档位无效");
+      const double v_scale = 1.0 + 0.25 * level;
+      const double a_scale = velocity_only ? 1.0 : v_scale;
+      row_limits_ = {base_limits_.v * v_scale, base_limits_.a * a_scale,
+                     base_limits_.vz * v_scale, base_limits_.az * a_scale};
+      if (enabled)
+        row_sub_ = nh.subscribe("row_segment", 1, &EGOReplanFSM::rowCallback, this);
+      // 发布实际使用值供底座交叉验证，不能仅核对 launch 传入值。
+      XmlRpc::XmlRpcValue profile;
+      profile["enabled"] = enabled;
+      profile["level"] = level;
+      profile["velocity_only"] = velocity_only;
+      profile["max_vel"] = row_limits_.v;
+      profile["max_acc"] = row_limits_.a;
+      profile["max_vel_z"] = row_limits_.vz;
+      profile["max_acc_z"] = row_limits_.az;
+      nh.setParam("row_profile", profile);
     }
     else if (target_type_ == TARGET_TYPE::PRESET_TARGET)
     {
@@ -312,6 +336,16 @@ namespace ego_planner
 
   void EGOReplanFSM::segmentCallback(const geometry_msgs::PoseArrayConstPtr &msg)
   {
+    acceptSegment(msg, false);
+  }
+
+  void EGOReplanFSM::rowCallback(const geometry_msgs::PoseArrayConstPtr &msg)
+  {
+    acceptSegment(msg, true);
+  }
+
+  void EGOReplanFSM::acceptSegment(const geometry_msgs::PoseArrayConstPtr &msg, bool row)
+  {
     if (msg->header.frame_id != "uav_odom" || msg->poses.size() != 2 ||
         msg->header.stamp <= segment_stamp_)
       return;
@@ -339,6 +373,8 @@ namespace ego_planner
                       << map->getInflateOccupancy(start) << ", " << map->getInflateOccupancy(goal));
       return;
     }
+    if (row_limits_.v != base_limits_.v)
+      planner_manager_->selectMotionLimits(row && !short_segment ? row_limits_ : base_limits_);
     segment_stamp_ = msg->header.stamp;
     init_pt_ = start;
     have_trigger_ = true;

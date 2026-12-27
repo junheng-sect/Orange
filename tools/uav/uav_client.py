@@ -5,6 +5,9 @@ import time
 import threading
 import uuid
 import os
+import json
+from inspection_pace import verify_profiles
+from mn_pace import current
 from trip_progress import report
 from types import SimpleNamespace
 import numpy as np
@@ -34,7 +37,14 @@ class FollowSession:
     def __init__(self, uav, msg):
         self.uav, self.msg = uav, msg
         self.done = threading.Event()
-        self.authorized = self.error = None
+        self.authorized = self.error = self.pending_entry = None
+
+    def prepare_entry(self, token, goal):
+        if (not self.uav.pace.motion or self.uav.session is not self or self.done.is_set()
+                or self.pending_entry is not None or self.msg.yaw_mode != self.msg.YAW_MAP_FIXED
+                or type(token) is not int or token <= 0 or finite(goal).shape != (4,)):
+            raise RuntimeError('换列交接会话、车段或目标无效')
+        self.pending_entry = (self.lease_id, token, tuple(map(float, goal)))
 
     def authorize(self):
         if self.error:
@@ -78,6 +88,7 @@ class FollowSession:
             return False
 
         try:
+            uav.entry = None
             uav.session = self
             self.thread.start()
             uav.wait(acknowledged, FOLLOW['handoff_timeout_s'])
@@ -94,7 +105,17 @@ class FollowSession:
         uav.session = None
         try:
             status = uav.follow_receipt()
-            if not status or not status.active or status.lease_id == self.lease_id:
+            if self.pending_entry is not None and not suppress_errors:
+                if status and status.active and status.lease_id != self.lease_id:
+                    raise RuntimeError('随动租约已更换，拒绝退出其他会话')
+                try:
+                    if not status or not status.active:
+                        raise RuntimeError('换列交接的随动回执失效')
+                    uav.release_entry(self.pending_entry)
+                except BaseException:
+                    uav.stop()
+                    raise
+            elif not status or not status.active or status.lease_id == self.lease_id:
                 uav.stop()
         except Exception as exc:
             if not suppress_errors:
@@ -122,16 +143,25 @@ class UAVClient:
                  feedback=report, check_cancel=lambda: None):
         self.feedback, self.check_cancel = feedback, check_cancel
         self.relative = relative_follow
-        self.session = self.receipt = None
+        self.session = self.receipt = self.entry = self.released = None
+        self.pace = current()
         cfg = rospy.get_param('/uav/_ego/config', yaml.safe_load(Path(__file__).with_name('uav.yaml').read_text()))
         cfg.pop('map_id', None)  # 仅规划器使用的地图路径，不参与数值配置校验。
         self.c = validate(SimpleNamespace(**cfg))
+        verify_profiles(self.c, self.pace, rospy.get_param)
         self.buf = tf2_ros.Buffer(debug=False)
         self.listener = tf2_ros.TransformListener(self.buf)
         self.state, self.last, self.ready = None, 0., False
         self.fcu, self.ext, self.current, self.ugv = State(), ExtendedState(), None, None
         commands = dict(takeoff=Float32, goal=PoseStamped, land=Float32, stop=Empty,
                         align_goal=PoseStamped, align_land=Float32)
+        if self.pace.mode != 'standard':
+            commands['row_goal'] = PoseStamped
+        if self.pace.motion:
+            commands.update(first_goal=PoseStamped, entry_goal=PoseStamped)
+            if relative_follow:
+                commands['entry_release'] = String
+                self.pace_sub = rospy.Subscriber('/uav/pace_status', String, self.pace_feedback, queue_size=10)
         if relative_follow:
             from uav_msgs.msg import FollowCommand, FollowStatus
             if not hasattr(FollowCommand, 'roof_z_m'):
@@ -145,6 +175,22 @@ class UAVClient:
             rospy.Subscriber(topic, typ, lambda m, k=attr: setattr(self, k, m), queue_size=1)
         rospy.Subscriber('/uav/ready', Bool, lambda m: setattr(self, 'ready', m.data), queue_size=1)
         rospy.Subscriber('/uav/state', String, self.status, queue_size=1)
+
+    def pace_feedback(self, msg):
+        try:
+            event = json.loads(msg.data)
+        except ValueError:
+            return
+        if isinstance(event, dict) and event.get('event') == 'released':
+            self.released = (event.get('lease_id'), event.get('roof_token'))
+
+    def release_entry(self, entry):
+        lease, token, goal = entry
+        self.released = None
+        self.pub['entry_release'].publish(json.dumps(dict(
+            stamp=rospy.get_time(), lease_id=lease, roof_token=token, goal=goal), allow_nan=False))
+        self.wait(lambda: self.released == (lease, token), FOLLOW['handoff_timeout_s'])
+        self.entry = entry
 
     def bind_site(self, site):
         from map_manager.msg import MapStatus
@@ -285,7 +331,8 @@ class UAVClient:
 
     def wait_ready(self):
         self.wait(lambda: self.ready and self.state == 'IDLE' and self.current is not None
-                  and all(p.get_num_connections() for p in self.pub.values()))
+                  and all(p.get_num_connections() for p in self.pub.values())
+                  and (not hasattr(self, 'pace_sub') or self.pace_sub.get_num_connections()))
 
     def wait_arm(self, prompt='请拨高 CH6 录包，在 POSCTL 人工解锁'):
         self.wait_ready()
@@ -324,10 +371,23 @@ class UAVClient:
         if abs(self.pose('uav_odom')[2]-z-h) > self.c.arrival_m:
             raise RuntimeError('起飞未到目标高度')
 
-    def goto(self, x, y, z, yaw_deg, frame='uav_map', *, precision=False):
+    def goto(self, x, y, z, yaw_deg, frame='uav_map', *, precision=False, inspection=None, handoff=None):
         self.guard('HOVER')
+        key = 'align_goal' if precision else 'goal'
+        entry = getattr(self, 'entry', None)
+        self.entry = None
+        if inspection is not None:
+            if precision or frame != 'map' or inspection not in ('first', 'entry', 'row'):
+                raise ValueError('普通巡检点动作或坐标系无效')
+            # 未预备交接时使用原有微调，不把识别出的失配当作普通动作。
+            if inspection != 'entry' or entry is not None:
+                if inspection == 'entry' and (handoff != entry[:2] or (x, y, z, yaw_deg) != entry[2]):
+                    raise RuntimeError('换列交接租约、车段或首点不符')
+                key = inspection + '_goal'
+                if key not in self.pub:
+                    raise RuntimeError('本趟未启用该巡检动作')
         self.feedback('ROUTE', '飞往目标点')
-        self.pub['align_goal' if precision else 'goal'].publish(target(x, y, z, yaw_deg, frame))
+        self.pub[key].publish(target(x, y, z, yaw_deg, frame))
         def arrived():
             *p, a = self.pose(frame)
             return (np.linalg.norm(np.array(p)-[x,y,z]) <= self.c.arrival_m
@@ -352,6 +412,7 @@ class UAVClient:
         self.wait(lambda: not self.fcu.armed and self.ext.landed_state == 1 and self.fcu.mode == 'POSCTL', 5)
 
     def stop(self):
+        self.entry = None
         self.pub['stop'].publish(Empty())
         # 任务异常退出前留出一次状态回报的时间。
         end = time.monotonic()+self.c.odom_timeout_s

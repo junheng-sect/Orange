@@ -144,7 +144,11 @@ namespace ego_planner
     void execFSMCallback(const ros::TimerEvent &e);
     void checkCollisionCallback(const ros::TimerEvent &e);
     void waypointCallback(const geometry_msgs::PoseStampedPtr &msg);
+    EGOPlannerManager::MotionLimits base_limits_{}, row_limits_{};
+    ros::Subscriber row_sub_;
     void segmentCallback(const geometry_msgs::PoseArrayConstPtr &msg);
+    void rowCallback(const geometry_msgs::PoseArrayConstPtr &msg);
+    void acceptSegment(const geometry_msgs::PoseArrayConstPtr &msg, bool row);
     bool clearHandoff(const Eigen::Vector3d &from, const Eigen::Vector3d &to) const;
     void startShortGoal(const Eigen::Vector3d &start, const Eigen::Vector3d &goal);
     void invalidateShortGoal();

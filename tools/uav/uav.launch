@@ -10,6 +10,9 @@
   <arg name="ego_size_x" default="20.0"/>
   <arg name="ego_size_y" default="20.0"/>
   <arg name="column_inflation" default="false"/>
+  <arg name="mn_pace" default="standard"/>
+  <arg name="uav_speed_level" default="0"/>
+  <arg name="velocity_only" default="false"/>
   <arg name="max_vel" default="0.5"/>
   <arg name="max_acc" default="0.5"/>
   <arg name="max_vel_z" default="0.3"/>
@@ -26,6 +29,10 @@
     <remap from="~odom_world" to="/uav/odom"/>
     <remap from="~grid_map/odom" to="/uav/_ego/sensor_odom"/>
     <remap from="~grid_map/cloud" to="/uav/_ego/cloud"/>
+    <param name="fsm/row_enabled" type="bool" value="$(eval arg('mn_pace') != 'standard')"/>
+    <param name="fsm/row_level" type="int" value="$(arg uav_speed_level)"/>
+    <param name="fsm/row_velocity_only" type="bool" value="$(arg velocity_only)"/>
+    <remap from="~row_segment" to="/uav/_ego/row_segment"/>
     <remap from="~segment" to="/uav/_ego/segment"/>
     <remap from="~cancel" to="/uav/_ego/cancel"/>
     <remap from="~planning/bspline" to="/uav/_ego/bspline"/>
@@ -86,5 +93,9 @@
   </node>
   <!-- ROS_PACKAGE_PATH="$PWD/tools/uav:$ROS_PACKAGE_PATH" roslaunch tools/uav/uav.launch -->
   <node pkg="uav" type="node.py" name="uav" output="screen" required="true"
-        args="--config '$(arg config)' $(arg output_switch) $(arg relative_switch)"/>
+        args="--config '$(arg config)' $(arg output_switch) $(arg relative_switch)">
+    <param name="mn_pace" type="str" value="$(arg mn_pace)"/>
+    <param name="uav_speed_level" type="int" value="$(arg uav_speed_level)"/>
+    <param name="velocity_only" type="bool" value="$(arg velocity_only)"/>
+  </node>
 </launch>

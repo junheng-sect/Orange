@@ -42,6 +42,20 @@ namespace ego_planner
 
     void deliverTrajToOptimizer(void) { bspline_optimizer_->setSwarmTrajs(&swarm_trajs_buf_); };
 
+    // 悬停段换档只在当前段被接受后生效，重规划沿用同一组限制。
+    struct MotionLimits
+    {
+      double v, a, vz, az;
+    };
+    void selectMotionLimits(const MotionLimits &limits)
+    {
+      pp_.max_vel_ = limits.v;
+      pp_.max_acc_ = limits.a;
+      pp_.max_vel_z_ = limits.vz;
+      pp_.max_acc_z_ = limits.az;
+      bspline_optimizer_->setMotionLimits(limits.v, limits.a, limits.vz, limits.az);
+    }
+
     void setDroneIdtoOpt(void) { bspline_optimizer_->setDroneId(pp_.drone_id); }
 
     double getSwarmClearance(void) { return bspline_optimizer_->getSwarmClearance(); }

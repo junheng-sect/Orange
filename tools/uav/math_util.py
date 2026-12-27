@@ -184,20 +184,27 @@ SHORT_LINE_MAX_ACC = 0.20
 SHORT_LINE_MAX_ACC_Z = 0.15
 
 
-def line_step(t, start, end, c):
+def short_line_duration(length, dz, c, *, trim=False):
+    """零速端点五次曲线的时长。预估和执行共用限幅，执行按实际起点重算。"""
+    if length == 0.:
+        return 0.
+    # s=10u³-15u⁴+6u⁵；一、二阶导数绝对值峰值为 15/8、10/√3。
+    # 短段采用更温和的速度与加速度尺度并拉长最短时长，避免极短位移急推急停。
+    vel, vel_z = min(c.max_vel, SHORT_LINE_MAX_VEL), min(c.max_vel_z, SHORT_LINE_MAX_VEL_Z)
+    acc, acc_z = min(c.max_acc, SHORT_LINE_MAX_ACC), min(c.max_acc_z, SHORT_LINE_MAX_ACC_Z)
+    # 仅通过交接核验的进点可按真实位移计算，保留最短时长与全部导数限幅。
+    return max(SHORT_LINE_MIN_S, (length if trim else c.short_leg_m)/vel,
+               15/8 * max(length/vel, dz/vel_z),
+               sqrt(10/sqrt(3) * max(length/acc, dz/acc_z)))
+
+
+def line_step(t, start, end, c, *, trim=False):
     delta = end-start
     length = np.linalg.norm(delta)
     if not length:
         return end, np.zeros(3), np.zeros(3)
     if length < c.short_leg_m:
-        # s=10u³-15u⁴+6u⁵；一、二阶导数绝对值峰值为 15/8、10/√3。
-        # 短段采用更温和的速度与加速度尺度并拉长最短时长，避免极短位移急推急停。
-        dz = abs(delta[2])
-        vel, vel_z = min(c.max_vel, SHORT_LINE_MAX_VEL), min(c.max_vel_z, SHORT_LINE_MAX_VEL_Z)
-        acc, acc_z = min(c.max_acc, SHORT_LINE_MAX_ACC), min(c.max_acc_z, SHORT_LINE_MAX_ACC_Z)
-        duration = max(SHORT_LINE_MIN_S, c.short_leg_m/vel,
-                       15/8 * max(length/vel, dz/vel_z),
-                       sqrt(10/sqrt(3) * max(length/acc, dz/acc_z)))
+        duration = short_line_duration(length, abs(delta[2]), c, trim=trim)
         if t >= duration:
             return end, np.zeros(3), np.zeros(3)
         u = max(0., t/duration)
