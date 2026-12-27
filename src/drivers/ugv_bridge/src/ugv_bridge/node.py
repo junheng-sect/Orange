@@ -51,7 +51,7 @@ class Node:
         self.status_lock = threading.Lock()
         self.pub = {name: rospy.Publisher('/ugv/' + name, kind, queue_size=2)
                     for name, kind in [('pose', PoseStamped), ('odom', Odometry), ('state', String),
-                                       ('roof_state', String), ('mn_roof_state', String),
+                                       ('roof_state', String), ('mn_roof_state', String), ('mn_pace_state', String),
                                        ('loc_score', Float32), ('status', UGVStatus), ('motor_lock', UInt8)]}
         self.link = Protocol(rospy.get_param('~ugv_host'), LIMITS['bridge']['stale_s'],
                              self.forward, self.warn, self.status,
@@ -60,7 +60,7 @@ class Node:
         self.manager = Manager(self.link)
         self.subs = [rospy.Subscriber('/ugv/' + name, kind, self.command, name, queue_size=1)
                      for name, kind in [('goal', PoseStamped), ('path', Path), ('roof_path', Path),
-                                        ('mn_roof_path', Path), ('stop', Empty)]]
+                                        ('mn_roof_path', Path), ('mn_transfer_path', Path), ('stop', Empty)]]
         self.services = [rospy.Service('/ugv/set_map', SetMap, self.set_map),
                          rospy.Service('/ugv/manage_node', ManageNode, self.manage)]
         hz = rospy.get_param('~status_hz', 2.)
@@ -108,7 +108,7 @@ class Node:
                 vector(raw['twist']['twist'][field], getattr(msg.twist.twist, field))
         else:
             msg = raw['data']
-            if topic in ('/ugv/state', '/ugv/roof_state', '/ugv/mn_roof_state') and not isinstance(msg, str):
+            if topic in ('/ugv/state', '/ugv/roof_state', '/ugv/mn_roof_state', '/ugv/mn_pace_state') and not isinstance(msg, str):
                 raise ValueError('运动状态无效')
         self.pub[topic.split('/')[-1]].publish(msg)
 
@@ -119,12 +119,16 @@ class Node:
                 data = {}
             else:
                 stamp = msg.header.stamp.to_nsec()
-                if name in ('path', 'roof_path', 'mn_roof_path'):
+                if name in ('path', 'roof_path', 'mn_roof_path', 'mn_transfer_path'):
                     if not msg.poses or msg.header.frame_id != 'ugv_map':
                         raise ValueError('路径为空或坐标系无效')
                     data = dict(header=dict(frame_id='map'), poses=[ugv_goal(p) for p in msg.poses])
-                    if name in ('roof_path', 'mn_roof_path'):
-                        if len(msg.poses) != 2:
+                    if name in ('roof_path', 'mn_roof_path', 'mn_transfer_path'):
+                        if name == 'mn_roof_path' and len(msg.poses) == 3:
+                            a, b = (p.pose.position for p in msg.poses[:2])
+                            if a.x != b.x or a.y != b.y:
+                                raise ValueError('首站进站必须由同点转向开始')
+                        elif len(msg.poses) != 2:
                             raise ValueError('短程随动只允许起点和终点')
                         data['header']['stamp'] = dict(secs=msg.header.stamp.secs, nsecs=msg.header.stamp.nsecs)
                 else:

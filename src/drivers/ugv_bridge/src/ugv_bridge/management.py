@@ -25,11 +25,17 @@ read_start_time() {{ ticks=$(cut -d " " -f22 "/proc/$pid/stat") && [[ "$ticks" =
 def node_script(operation, owner=None):
     if owner is not None and not re.fullmatch('[a-f0-9]{32}', owner):
         raise ValueError('底座会话标识无效')
-    if operation == 'start':
+    # 只接受受管会话的离散车速档，禁止拼接任意 ROS 或 shell 参数。
+    fast = re.fullmatch(r'start_mn_([cv][1-4])', operation)
+    if fast and not owner:
+        raise ValueError('车速档必须绑定本趟底座')
+    if operation == 'start' or fast:
         from orange_gates import DIGEST, LIMITS
         mark = f'echo "{owner} $pid $ticks" > owner' if owner else ': > owner'
         policy = (f"_mn_obstacle_frames:={LIMITS['ugv']['mn_obstacle_frames']} "
                   f"_mn_thresholds_sha256:={DIGEST}")
+        if fast:
+            policy += ' --mn-' + fast[1]
         return """exec 9>node.lock
 flock -n 9
 if running; then exit 1; fi
@@ -63,7 +69,7 @@ class Manager:
             raise ValueError('缺少底座会话标识')
         script = node_script(operation, owner)
         with self.lock:
-            if operation == 'start' and self.protocol.snapshot()[0]['ugv_alive']:
+            if operation != 'stop' and self.protocol.snapshot()[0]['ugv_alive']:
                 raise RuntimeError('车端已有 UGV 反馈，取消启动')
             command = SETUP + script + "\necho UGV_OK"
             instruction = "runuser -u spirit -- /bin/bash -c " + shlex.quote(command) + " 2>&1"

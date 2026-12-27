@@ -48,7 +48,8 @@ class Link(unittest.TestCase):
         # 车桥常驻，M65 的 /ugv 发布者要等底座启动才出现。
         types = {'/ugv/pose': 'geometry_msgs/PoseStamped', '/ugv/odom': 'nav_msgs/Odometry',
                  '/ugv/state': 'std_msgs/String', '/ugv/loc_score': 'std_msgs/Float32',
-                 '/ugv/roof_state': 'std_msgs/String', '/ugv/mn_roof_state': 'std_msgs/String'}
+                 '/ugv/roof_state': 'std_msgs/String', '/ugv/mn_roof_state': 'std_msgs/String',
+                 '/ugv/mn_pace_state': 'std_msgs/String'}
         for ws in (self.ws, Mock()):
             self.p.connect(ws)
             packets = [json.loads(call.args[0]) for call in ws.send.call_args_list]
@@ -185,6 +186,21 @@ class Link(unittest.TestCase):
         self.ws.shutdown.assert_called_once_with()
         self.assertEqual(p.gen, (gen+1) % 2**32)
         self.assertFalse(p.snapshot()[0]['ws_connected'])
+
+    def test_mn_managed_profiles(self):
+        from ugv_bridge.pace import decode_pace
+        for code in ('c1','c2','c3','c4','v4'):
+            script = node_script('start_mn_'+code,'a'*32)
+            self.assertIn('--mn-'+code+' ', script)
+            receipt = f'pace2-{code} {DIGEST} 0 42 7 MOVING'
+            self.assertIsNotNone(decode_pace(receipt, DIGEST, code))
+            self.assertIsNone(decode_pace(receipt, DIGEST))
+            self.assertIsNone(decode_pace('pace1 '+DIGEST+' 0 42 7 MOVING', DIGEST, code))
+        for op in ('start_mn_c5', 'start_mn_c4 other', 'start_mn_C4', 'start_mn_v0'):
+            with self.assertRaises(ValueError):
+                node_script(op, 'a'*32)
+        with self.assertRaises(ValueError):
+            node_script('start_mn_c4')
 
     def test_management(self):
         script = node_script('start')

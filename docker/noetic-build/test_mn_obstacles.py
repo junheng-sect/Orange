@@ -26,6 +26,7 @@ from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Empty, String
 from orange_gates import DIGEST, LIMITS
 from ugv_bridge.node import Node
+from ugv_bridge.pace import decode_pace
 from ugv_bridge.ros_client import RoofObstacle, roof_result
 
 
@@ -45,14 +46,14 @@ def exercise():
         replies[key] = msg.data
 
     subscriptions = [rospy.Subscriber('/ugv/'+key, String, receive, key, queue_size=10)
-                     for key in ('roof_state', 'mn_roof_state')]
+                     for key in ('roof_state', 'mn_roof_state', 'mn_pace_state')]
     subscriptions.append(rospy.Subscriber('/cmd_vel', Twist,
                          lambda m: commands.append((m.linear.x, m.angular.z)), queue_size=10))
     subscriptions.extend(rospy.Subscriber('/ugv/'+key, typ, lambda m,k: sensors.add(k), key)
                          for key,typ in [('pose',PoseStamped),('odom',Odometry)])
     pubs = {k: rospy.Publisher(k, kind, queue_size=5) for k,kind in (
         ('/tracked_pose', PoseStamped), ('/raw_odom', Odometry), ('/scan', LaserScan),
-        ('/ugv/mn_roof_path', CarPath), ('/ugv/roof_path', CarPath), ('/ugv/stop', Empty))}
+        ('/ugv/mn_roof_path', CarPath), ('/ugv/mn_transfer_path', CarPath), ('/ugv/roof_path', CarPath), ('/ugv/stop', Empty))}
     wait(lambda: all(p.get_num_connections() for p in [*pubs.values(), *subscriptions]), '等待车端连接')
     base = PoseStamped()
     base.header.frame_id = 'ugv_map'
@@ -153,12 +154,78 @@ def exercise():
     send(13,legacy=True)
     wait(lambda: replies['roof_state']=='v1 13 OBSTACLE', '旧车轨必须单帧取消')
     velocity()
-    send(14)
-    expect(14,'MOVING',0)
+    # 连续进站专用三姿态。起点原地左转，沿 +Y 行驶，终点停车后原地转正。
+    def pose(x, y, yaw):
+        p = PoseStamped()
+        p.header.frame_id = 'ugv_map'
+        p.pose.position.x, p.pose.position.y = x, y
+        p.pose.orientation.w, p.pose.orientation.z = math.cos(yaw/2), math.sin(yaw/2)
+        return p
+
+    def wheels(v=0., w=0.):
+        msg = Odometry()
+        msg.header.stamp = rospy.Time.now()
+        msg.twist.twist.linear.x, msg.twist.twist.angular.z = v,w
+        pubs['/raw_odom'].publish(msg)
+        return msg.header.stamp.to_nsec()
+
+    def paced(token, poses, topic='mn_roof_path'):
+        path = CarPath(poses=poses)
+        path.header.frame_id = 'ugv_map'
+        path.header.stamp = rospy.Time(0, token)
+        Node.command(bridge,path,topic)
+
+    def phase(token, stage):
+        receipt = decode_pace(replies.get('mn_pace_state'), DIGEST, os.getenv("TEST_MN_PROFILE",""))
+        return receipt and receipt[0] == token and receipt[1] > 0 and receipt[-1] == stage
+
+    turned, goal = pose(0,0,math.pi/2), pose(0,1,0)
+    paced(14,[base,base,goal])  # 朝向与第一段不符，不得发车
+    expect(14,'REJECTED',0)
+    paced(15,[base,turned,goal])
+    expect(15,'MOVING',0)
     scan(59,math.inf)
+    velocity(True,turn=True)
+    pubs['/tracked_pose'].publish(turned)
+    wait(lambda: commands[-1] == (0.,0.), '转到位后等待新扫描')
+    velocity()
+    scan(60,math.inf)
+    expect(15,'MOVING',0,0,60)
+    velocity(True)
+    wheels(.1)
+    wait(lambda: phase(15,'MOVING'), '等待新车段原始轮速')
+    for y in (.15,.30,.45,.60,.75,.90,1.):
+        pubs['/tracked_pose'].publish(pose(0,y,math.pi/2))
+        time.sleep(.05)
+    wait(lambda: commands[-1] == (0.,0.), '到制动点时先停车')
+    velocity()
+    wheels()
+    wait(lambda: commands[-1][0] == 0 and commands[-1][1] < 0, '停车后才可调航向')
+    pubs['/tracked_pose'].publish(goal)
+    for _ in range(30):
+        wheels()
+        time.sleep(.04)
+    expect(15,'ARRIVED',0,0,60)
+    wheels()
+    wait(lambda: phase(15,'ARRIVED'), '等待新车段最终停稳证据')
+    paced(16,[goal,pose(1,1,0)],'mn_transfer_path')
+    expect(16,'MOVING',0)
+    velocity()
+    scan(61,math.inf)
+    velocity(True)
+    for n in (62,63,64):
+        scan(n,.4)
+    expect(16,'OBSTACLE',3,62,64)
+    velocity()
+    print('MN 连续进站转后激光、停车再转向、轮速源戳和换列三帧取消通过')
+    pubs['/tracked_pose'].publish(base)
+    time.sleep(.06)
+    send(17)
+    expect(17,'MOVING',0)
+    scan(65,math.inf)
     velocity(True)
     pubs['/scan'].unregister()
-    expect(14,'CANCELLED',0,0,59)
+    expect(17,'CANCELLED',0,0,65)
     velocity()
     print('激光有效性、时间戳、三帧停车锁定、转向、外部停止、旧通道和扫描发布者断开检查通过')
 
@@ -169,7 +236,7 @@ try:
     wait(rosgraph.is_master_online, '私有 Master 启动超时')
     rospy.init_node('mn_obstacle_fixture')
     car = subprocess.Popen([sys.argv[1], f"_mn_obstacle_frames:={LIMITS['ugv']['mn_obstacle_frames']}",
-                            '_mn_thresholds_sha256:='+DIGEST])
+                            '_mn_thresholds_sha256:='+DIGEST]+(["--mn-"+os.environ["TEST_MN_PROFILE"]] if os.getenv("TEST_MN_PROFILE") else []))
     exercise()
 finally:
     for proc in (car,master):

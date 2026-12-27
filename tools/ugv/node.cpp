@@ -46,6 +46,12 @@ class Node {
     ros::Publisher roof_pub=nh.advertise<std_msgs::String>("/ugv/roof_state",1);
     ros::Subscriber mn_sub=nh.subscribe("/ugv/mn_roof_path",1,&Node::mnPath,this);
     ros::Publisher mn_pub=nh.advertise<std_msgs::String>("/ugv/mn_roof_state",1);
+    ros::Subscriber transfer_sub=nh.subscribe("/ugv/mn_transfer_path",1,&Node::transferPath,this);
+    ros::Publisher pace_pub=nh.advertise<std_msgs::String>("/ugv/mn_pace_state",5);
+    Stamp pace_seq=0;
+    std::string profile;
+    Params ordinary, selected;
+    bool transfer=false;
     int mn_frames=0;
     std::string mn_digest;
     Stamp scan_seen=0;
@@ -89,10 +95,26 @@ class Node {
         ugv=planar(msg);
         have_pose=finite(ugv);
     }
+    // 独立于 mn1 的原始轮速时序。桥端时间戳是接收时间，不能证明源帧有更新。
+    void publishPace(const Odom& msg) {
+        if (!mn_frames || !pace_pub.getNumSubscribers()) return;
+        const bool low=odom_time>=0 && std::abs(measured.v)<=control.cfg.rest_speed &&
+            std::abs(measured.w)<=control.cfg.rest_yaw_rate;
+        const bool rest=roof.gate.enabled() && control.aligning && control.rest>=0 &&
+            have_pose && !control.path.empty() && low &&
+            std::abs(wrap(control.path.back().yaw-ugv.yaw))<=control.yawTolerance();
+        const std::string phase=rest && roof.result=="ARRIVED" ? "ARRIVED" :
+            rest && roof.active() ? "REST" : "MOVING";
+        std_msgs::String status;
+        status.data=(profile.empty() ? "pace1 " : "pace2-"+profile+" ")+mn_digest+" "+std::to_string(roof.gate.enabled() ? roof.id : 0)+" "+
+            std::to_string(msg.header.stamp.toNSec())+" "+std::to_string(++pace_seq)+" "+phase;
+        pace_pub.publish(status);
+    }
     void odom(const Odom& msg) {
         odom_pub.publish(msg);
         measured={msg.twist.twist.linear.x,msg.twist.twist.angular.z};
         odom_time=std::isfinite(measured.v+measured.w) ? ros::SteadyTime::now().toSec() : -1;
+        publishPace(msg);
     }
     void scan(const Scan& msg) {
         const Stamp stamp=msg.header.stamp.toNSec();
@@ -137,6 +159,7 @@ class Node {
     }
     void acceptPath(Path points) {
         if (points.empty() || !std::all_of(points.begin(),points.end(),finite)) return;
+        control.cfg=ordinary;
         pending=std::move(points);
         control.state="MOVING";
         publishState();
@@ -151,10 +174,16 @@ class Node {
     void mnPath(const nav_msgs::Path& msg) {
         if (mn_frames) beginRoof(msg,mn_frames);
     }
-    void beginRoof(const nav_msgs::Path& msg, int frames) {
-        if (msg.poses.size()!=2 || msg.header.frame_id!="map") return;
+    void transferPath(const nav_msgs::Path& msg) {
+        if (mn_frames) beginRoof(msg,mn_frames,true);
+    }
+    void beginRoof(const nav_msgs::Path& msg, int frames, bool improved=false) {
+        const bool home=frames && !improved && msg.poses.size()==3;
+        if ((!home && msg.poses.size()!=2) || msg.header.frame_id!="map") return;
         const Pose start=planar(msg.poses.front()), end=planar(msg.poses.back());
-        const bool ready=control.state!="MOVING" && have_pose && scan_time>=0 && odom_time>=0
+        const bool ready=(!home || (finite(planar(msg.poses[1])) &&
+                control.validApproach(start,planar(msg.poses[1]),end)))
+            && control.state!="MOVING" && have_pose && scan_time>=0 && odom_time>=0
             && (!frames || (have_mn_scan && scan_sub.getNumPublishers()))
             && finite(start) && finite(end) && dist(ugv,start)<=control.cfg.goal_xy_tol
             && std::abs(wrap(ugv.yaw-start.yaw))<=control.cfg.goal_yaw_tol_deg*std::acos(-1.)/180
@@ -162,7 +191,10 @@ class Node {
         if (roof.begin(msg.header.stamp.toNSec(),ready,frames)) {
             if (!frames) return acceptPath({start,end});
             // 同一轮 spinOnce 中紧随发车指令到达的扫描也要检查。
-            control.start(ugv,{start,end});
+            transfer=improved;
+            control.cfg=(home || improved) ? selected : ordinary;
+            control.start(ugv,home ? Path{end} : Path{start,end},home || improved);
+            if (home) control.departure=start;  // 绑定预检时的起点，不能连续平移两次容差
         }
         publishState();
     }
@@ -174,7 +206,7 @@ class Node {
         publishState();
     }
 public:
-    Node() {
+    explicit Node(const std::string& code) : profile(code) {
         ros::NodeHandle priv("~");
         int frames;
         if (priv.getParam("mn_obstacle_frames",frames) && frames>0
@@ -199,6 +231,10 @@ public:
         priv.getParam("rest_yaw_rate",c.rest_yaw_rate);
         priv.getParam("rest_hold_s",c.rest_hold_s);
         priv.getParam("zero_hold_s",c.zero_hold_s);
+        ordinary=c;
+        selected=mnProfile(c,profile);
+        if (!profile.empty()) ROS_INFO_STREAM("MN 车速档 " << profile << "，直线速度上限 "
+            << selected.max_v << " m/s，加速度上限 " << selected.accel_v << " m/s²");
     }
     void run() {
         ros::WallRate rate(50);
@@ -208,7 +244,7 @@ public:
             auto before=control.state;
             Twist u;
             const bool connected=roof.gate.enabled()
-                ? mn_sub.getNumPublishers() && scan_sub.getNumPublishers() : roof_sub.getNumPublishers()>0;
+                ? (transfer ? transfer_sub : mn_sub).getNumPublishers() && scan_sub.getNumPublishers() : roof_sub.getNumPublishers()>0;
             if (roof.active() && (!have_pose || scan_time<0 || odom_time<0 || !connected)) {
                 pending.clear();
                 u=roof.cancel(control,"CANCELLED");
@@ -245,7 +281,12 @@ int main(int argc, char** argv) {
     ros::init(argc,argv,"ugv",ros::init_options::NoSigintHandler);
     std::signal(SIGINT,quit);
     std::signal(SIGTERM,quit);
-    Node node;
+    std::string profile;
+    if (argc==2 && std::string(argv[1]).find("--mn-")==0) {
+        profile=std::string(argv[1]).substr(5);
+        if (profile.empty()) return 2;
+    } else if (argc!=1) return 2;
+    Node node(profile);
     node.run();
     return 0;
 }

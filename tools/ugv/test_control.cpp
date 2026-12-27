@@ -100,7 +100,84 @@ static void drive(Pose ugv, Path raw) {
     assert(zero(c.step(ugv,{},100,{},100)));
 }
 
+static void continuousEntry() {
+    const double pi=std::acos(-1.);
+    const Pose start{0,0,-pi/2}, turn{0,0,0}, end{.87,0,pi*.85};
+    Controller c;
+    assert(c.validApproach(start,turn,end));
+    assert(!c.validApproach(start,start,end));
+    assert(!c.validApproach(start,{.01,0,0},end));
+    RoofTrip r;
+    assert(r.begin(1,true,3));
+    c.start(start,{end},true);
+    auto tick=[&](Pose pose,Twist speed,double t) {
+        return r.step(c,pose,speed,t,{},t);
+    };
+    assert(zero(tick(start,{},0)));
+    assert(r.scan(c,start,{},1));
+    assert(tick(start,{},0).w>0);
+    assert(zero(tick(turn,{0,.2},.1)) && c.turning);
+    Pose ready{.003,0,0};
+    assert(zero(tick(ready,{},.2)) && !c.turning);
+    assert(c.path.front().x==ready.x && r.active() && c.line_pending_scan);
+    assert(zero(tick(ready,{},.22)));
+    assert(!r.scan(c,ready,{},1) && zero(tick(ready,{},.24)));
+    assert(r.scan(c,ready,{},2) && tick(ready,{},.26).v>0);
+    // 进站过程中不执行终点掉头，刹车后等线速度回落才转正。
+    for (int i=1;i<=8;++i) {
+        Twist u=tick({i*.1,0,0},{.2,0},.26+i*.5);
+        assert(u.v>0 && std::abs(u.w)<1e-9);
+    }
+    assert(zero(tick({.86,0,0},{.15,0},4.6)) && c.aligning);
+    assert(zero(tick({.87,0,0},{.02,0},4.7)));
+    assert(tick({.87,0,0},{},4.8).w>0);
+    assert(zero(tick(end,{},10)) && r.active());
+    assert(zero(tick(end,{},10.95)) && r.active());
+    assert(zero(tick(end,{},11)) && r.result=="ARRIVED");
+
+    // 车位移出预检胶囊、转向后连续遇障，都不能开始直行。
+    assert(r.begin(2,true,3));
+    c.start(start,{end},true);
+    assert(r.scan(c,start,{},3) && zero(tick({.06,0,0},{},12)));
+    assert(r.result=="CANCELLED" && c.state=="IDLE");
+    assert(r.begin(3,true,3));
+    c.start(start,{end},true);
+    assert(r.scan(c,start,{{.1,0}},4));
+    assert(zero(tick(turn,{},13)));
+    assert(r.scan(c,turn,{{.1,0}},5) && r.scan(c,turn,{{.1,0}},6));
+    assert(zero(tick(turn,{},13.1)) && r.result=="OBSTACLE");
+
+    // 相同速度下比较末端减速曲线，启动普通路径必须彻底恢复旧策略。
+    auto approach=[&](bool enhanced){
+        c.start({},{{},{.2,0}},enhanced);
+        c.previous=.1;
+        return c.step({.15,0,0},{.1,0},14,{},14).v;
+    };
+    double legacy=approach(false), optimized=approach(true);
+    assert(optimized>legacy && optimized<=c.cfg.max_v);
+    assert(legacy==approach(false) && !c.paced && !c.line_pending_scan);
+}
+
 int main() {
+    const Params old;
+    assert(mnProfile(old,"").max_v==old.max_v);
+    assert(mnProfile(old,"v4").max_v==.60 && mnProfile(old,"v4").accel_v==old.accel_v);
+    assert(mnProfile(old,"c4").max_v==.60 && mnProfile(old,"c4").accel_v==.60);
+    assert(mnProfile(old,"c2").max_v==.40 && mnProfile(old,"c3").max_w==old.max_w);
+    assert(mnProfile(old,"c1").rest_hold_s==old.rest_hold_s);
+    try { mnProfile(old,"c5"); assert(false); } catch (const std::invalid_argument&) {}
+    Controller fast;
+    fast.cfg=mnProfile(old,"c4");
+    fast.start({},{{0,0},{4,0}},true);
+    double last=0;
+    for (int i=0; i<60; ++i) {
+        auto u=fast.track({},{last,0},i*.02);
+        assert(u.v>=0 && u.v<=.60 && u.v-last<=.01200001);
+        last=u.v;
+    }
+    assert(last>.59);
+    assert(zero(fast.stop()));
+    continuousEntry();
     scanConfirmation();
     for (bool first : {true,false}) {
         Controller car;

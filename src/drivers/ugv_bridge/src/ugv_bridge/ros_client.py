@@ -5,6 +5,7 @@ import time
 from xmlrpc.client import ServerProxy
 
 from orange_gates import DIGEST, LIMITS
+from .pace import decode_pace, RestWindow
 
 STALE = LIMITS['bridge']['stale_s']
 FRESH = LIMITS['localization']['odom_timeout_s']
@@ -75,10 +76,19 @@ class Arrival:
         self.home = home
         self.moving = self.done = False
         self.since = self.last = None
+        self.window = None
+        self.shadow_credit = self.applied_credit = None
+
+    def observe_rest(self, token, max_credit, *, apply):
+        self.window = RestWindow(token, self.pnc['rest_hold_s'], max_credit, FRESH)
+        self.apply = apply
 
     def on_state(self, state):
         self.moving |= state == 'MOVING'
         if state != 'ARRIVED':
+            if self.window and (state != 'MOVING' or self.since is not None or self.window.arrived is not None):
+                self.window.clear()
+                self.shadow_credit = self.applied_credit = None
             self.since, self.done = None, False
 
     def at_home(self, pose):
@@ -90,15 +100,26 @@ class Arrival:
                 abs(math.degrees(math.atan2(math.sin(a-b), math.cos(a-b)))) <= self.pnc['goal_yaw_tol_deg'])
 
     def update(self, now, state, pose, twist):
-        if self.last is None or now-self.last > FRESH:
-            self.since = None
+        low = (abs(twist.linear.x) <= UGV['rest_speed_mps']
+               and abs(twist.angular.z) <= UGV['rest_yaw_rate_radps'])
+        gap = self.last is None or now-self.last > FRESH
+        if gap:
+            self.since, self.done = None, False
+        if self.window and (gap or not low or state not in ('MOVING', 'ARRIVED') or not self.moving):
+            self.window.clear()
+            self.shadow_credit = self.applied_credit = None
         self.last = now
-        if (state == 'ARRIVED' and (self.moving or self.at_home(pose))
-                and abs(twist.linear.x) <= UGV['rest_speed_mps']
-                and abs(twist.angular.z) <= UGV['rest_yaw_rate_radps']):
+        if state == 'ARRIVED' and (self.moving or self.at_home(pose)) and low:
             if self.since is None:
                 self.since = now
-            self.done = now-self.since >= self.pnc['rest_hold_s']
+            if self.window and not self.done:
+                amount = self.window.eligible(now, self.since)
+                if amount > 0:
+                    self.shadow_credit = amount
+                    if self.apply and now-self.since + amount >= self.pnc['rest_hold_s']:
+                        self.applied_credit = amount
+                        self.done = True
+            self.done = (self.done and self.window is not None) or now-self.since >= self.pnc['rest_hold_s']
         else:
             self.since, self.done = None, False
 
@@ -106,7 +127,7 @@ class Arrival:
 class UGVRosClient:
     recorder_node = '/rc_bag_recorder'
 
-    def __init__(self, route, pnc, *, mn_obstacles=False):
+    def __init__(self, route, pnc, *, mn_obstacles=False, pace=None):
         import rospy
         from geometry_msgs.msg import PoseStamped
         from nav_msgs.msg import Odometry, Path
@@ -122,6 +143,8 @@ class UGVRosClient:
         self.roof = 'height_map_m' in route or 'stations' in route or route.get('roundtrip') is True
         self.roof_state = self.roof_token = self.sent_at = None
         self.mn_obstacles = mn_obstacles
+        self.pace = pace if mn_obstacles else None
+        self.pace_receipt = None
         self.roof_path = 'mn_roof_path' if mn_obstacles else 'roof_path'
         self.receipt = 'mn_roof_state' if mn_obstacles else 'roof_state'
         if self.roof:
@@ -135,6 +158,19 @@ class UGVRosClient:
         if self.roof:
             self.pub[self.roof_path] = rospy.Publisher('/ugv/'+self.roof_path, Path, queue_size=None, tcp_nodelay=True)
             self.subs.append(rospy.Subscriber('/ugv/'+self.receipt, String, self.receive, 'roof_state', queue_size=1))
+            if self.pace and self.pace.mode != 'standard':
+                self.subs.append(rospy.Subscriber('/ugv/mn_pace_state', String, self.receive, 'pace_receipt',
+                                                 queue_size=10))
+                if self.pace.motion:
+                    self.pub['mn_transfer_path'] = rospy.Publisher('/ugv/mn_transfer_path', Path,
+                                                                   queue_size=None, tcp_nodelay=True)
+
+    @property
+    def pace_metrics(self):
+        if not self.arrival.window:
+            return {}
+        return dict(ugv_rest_shadow_s=self.arrival.shadow_credit,
+                    ugv_rest_credit_s=self.arrival.applied_credit)
 
     def __enter__(self):
         import rospy
@@ -145,6 +181,8 @@ class UGVRosClient:
                     break
                 if (self.status and self.status.pose_fresh and self.status.odom_fresh
                         and self.state and self.pose and self.odom and (not self.roof or self.roof_state)
+                        and (not getattr(self, 'pace', None) or not self.pace.motion
+                             or self.fresh('pace_receipt', time.monotonic()))
                         and self.connected(recorder=True)):
                     self.check_ready()
                     return self
@@ -187,12 +225,28 @@ class UGVRosClient:
                 self.arrival.on_state(self.state)
             elif key == 'roof_state':
                 self.roof_state = msg.data
+            elif key == 'pace_receipt':
+                self.pace_receipt = decode_pace(msg.data, DIGEST, self.pace.car_profile)
+                if self.arrival.window:
+                    if self.pace_receipt and not self.dead:
+                        self.arrival.window.feed(now, *self.pace_receipt)
+                    else:
+                        self.arrival.window.clear()
             elif key == 'loc_score':
                 self.loc_score = msg.data if math.isfinite(msg.data) else None
             elif key == 'pose':
                 self.pose = msg
             elif key == 'odom':
                 self.odom = msg
+                if self.arrival.window:
+                    # 可选通道不是到站许可。车桥重新连接、正式回执缺失或换段时不得复用。
+                    try:
+                        result = roof_result(self.fresh('roof_state', now), self.roof_token, mn_obstacles=True)
+                    except RuntimeError:
+                        result = None
+                    if (self.dead or not result or self.fresh('pose', now) is None
+                            or (self.fresh('state', now) == 'ARRIVED' and result != 'ARRIVED')):
+                        self.arrival.window.clear()
                 self.arrival.update(now, self.fresh('state', now), self.fresh('pose', now), msg.twist.twist)
             self.at[key] = now
             self.cv.notify_all()
@@ -255,17 +309,23 @@ class UGVRosClient:
             if not msg.poses:
                 raise ValueError('空路径')
             if self.roof:
-                if home is not None or len(points) != 2:
-                    raise RuntimeError('车顶任务只能发送带起终点的专用路线')
+                motion = self.pace and self.pace.motion
+                if motion and not self.roof_token and not self.fresh('pace_receipt', time.monotonic()):
+                    raise RuntimeError('连续进站和换列需要同版本的 MN 车端与车桥')
+                if home is not None or len(points) != (3 if motion and not self.roof_token else 2):
+                    raise RuntimeError('车顶任务车轨格式或阶段不符')
                 stamp = msg.header.stamp.to_nsec()
-                self._check_roof_leg(points, stamp)
+                observe = self._check_roof_leg(points, stamp)
             self.arrival.reset(home)
             if self.roof:
                 # 首次检查可能早于车端回调。保留最新实测值和原始接收时间，
                 # 仅凭本趟 token 对应的回执及重置后的停稳证据确认到站。
                 self.roof_token = stamp
                 self.sent_at = time.monotonic()
-                self.pub[self.roof_path].publish(msg)
+                if observe and self.pace and (self.pace.shadow or self.pace.timing):
+                    self.arrival.observe_rest(stamp, self.pnc['rest_hold_s'], apply=self.pace.timing)
+                channel = 'mn_transfer_path' if motion and len(points) == 2 else self.roof_path
+                self.pub[channel].publish(msg)
             else:
                 self.state = None
                 if home is None:

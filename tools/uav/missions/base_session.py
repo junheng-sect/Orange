@@ -55,9 +55,9 @@ def manage_ugv(operation):
         raise RuntimeError(reply.reason)
 
 
-def start_ugv():
+def start_ugv(profile=''):
     global own_ugv
-    manage_ugv('start')
+    manage_ugv('start_mn_'+profile if profile else 'start')
     own_ugv = True
 
 
@@ -277,7 +277,9 @@ def set_map_once(observed=None, report=lambda level, text: None):
 
 
 def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, uav_only=False, observed=None,
-          level_ev=False, level_flight=False):
+          level_ev=False, level_flight=False, car_profile=''):
+    if car_profile and not (level_ev and level_flight):
+        raise RuntimeError('提速车档仅支持本趟调平巡检')
     if level_flight and not level_ev:
         raise RuntimeError('调平巡检底座缺少调平定位模式')
     busy = set(rosnode.get_node_names()).intersection({
@@ -329,12 +331,20 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
             set_map_once(observed, report)
         report('phase', '检查小车地图、定位和 UGV 状态')
         if check_ugv(require_alive=own_ugv, generation=generation):
+            if car_profile:
+                raise RuntimeError('提速须使用本趟独立启动的车端节点，不能复用其他会话')
             report('ok', '车端 UGV 进程已启动' if own_ugv else '小车定位通过，复用空闲的 UGV')
         else:
             report('phase', '正在启动车端 UGV')
-            start_ugv()
+            start_ugv(car_profile)
             check_ugv(require_alive=True, generation=generation)
             report('ok', '车端 UGV 进程已启动')
+        if car_profile:
+            from ugv_bridge.pace import decode_pace
+            wait_for('/ugv/mn_pace_state', String,
+                     lambda m: decode_pace(m.data, DIGEST, car_profile) is not None,
+                     LIMITS['readiness']['connect_s'])
+            report('ok', 'M65 本趟速度档回读通过 '+car_profile.upper())
         report('phase', '正在启动车机坐标桥，等待小车里程计')
         wait_for('/map/status', MapStatus, lambda msg: map_valid(msg, combined=False))
         wait_for('/ugv/twist_map', TwistStamped)

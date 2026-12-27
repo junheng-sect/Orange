@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -12,6 +13,16 @@ struct Params {
     double body_radius=.436, obstacle_margin=.10, lookahead_obs_m=1.50, obstacle_hold_s=2.;
     double rest_speed=.01, rest_yaw_rate=.05, rest_hold_s=1., zero_hold_s=.6;
 };
+// 高车速只属于这一趟的连续进站和专用换列。普通指令沿用安装时的 PNC 参数。
+inline Params mnProfile(Params base, const std::string& profile) {
+    if (profile.empty()) return base;
+    const double speeds[]={.35,.40,.45,.60};
+    if (profile.size()!=2 || (profile[0]!='c' && profile[0]!='v') ||
+        profile[1]<'1' || profile[1]>'4') throw std::invalid_argument("invalid MN profile");
+    base.max_v=speeds[profile[1]-'1'];
+    if (profile[0]=='c') base.accel_v=base.max_v;
+    return base;
+}
 struct Pose { double x=0, y=0, yaw=0; };
 struct Twist { double v=0, w=0; };
 using Path = std::vector<Pose>;
@@ -74,6 +85,15 @@ struct Controller {
     size_t edge=0;
     double s=0, previous=0, rest=-1, clear=-1;
     bool turning=false, aligning=false, blocked=false;
+    // 仅 MN 的显式连续进站和优化换列使用。普通 start 每次都恢复旧曲线。
+    bool paced=false, line_pending_scan=false;
+    Pose departure;
+    double yawTolerance() const { return cfg.goal_yaw_tol_deg*std::acos(-1.)/180.; }
+    bool validApproach(Pose start, Pose turn_pose, Pose goal) const {
+        // 三个姿态表达原地转向和前进，不接收可任意绕行的多点路线。
+        const double angle=dist(start,goal)<=cfg.goal_xy_tol ? goal.yaw : bearing(start,goal);
+        return dist(start,turn_pose)==0. && std::abs(wrap(angle-turn_pose.yaw))<=yawTolerance();
+    }
 
     Twist stop() {
         path.clear();
@@ -81,9 +101,12 @@ struct Controller {
         state="IDLE";
         return {};
     }
-    void start(Pose ugv, Path raw) {
+    void start(Pose ugv, Path raw, bool use_pace=false) {
         if (raw.empty()) return;
         turning=raw.size()==1;
+        paced=use_pace;
+        line_pending_scan=false;
+        departure=ugv;
         if (!turning && dist(ugv,raw.front())>cfg.goal_xy_tol) raw.insert(raw.begin(),ugv);
         // 转向时先检查车到目标的线段，转完再从实际位置生成跟踪路径。
         prepare(turning ? Path{ugv,raw.back()} : resamplePath(raw,cfg.resample_ds));
@@ -157,9 +180,18 @@ struct Controller {
     Twist track(Pose ugv, Twist measured, double odom_time) {
         Pose goal=path.back();
         double left=arc.back()-s, gap=dist(ugv,goal);
-        double tol=cfg.goal_yaw_tol_deg*std::acos(-1.)/180.;
+        double tol=yawTolerance();
+        if (paced && turning) {
+            // 车图已按起点位置容差扩大胶囊。偏出该范围不能从新位置直接发车。
+            if (dist(ugv,departure)>cfg.goal_xy_tol) return stop();
+            if (gap<=cfg.goal_xy_tol) aligning=true;
+        }
         double v0=std::max(previous,std::abs(measured.v));
         double roll=.115*v0+.48*v0*v0;  // M65 实测零指令滑行距离
+        // 轮速反馈有窗口延迟。末端同时看上一指令的滑行量和实测制动距离，
+        // 避免把旧轮速重复计入延迟项。超过站位容差仍保留完整滑行量。
+        if (paced && roll<=cfg.goal_xy_tol)
+            roll=std::max(.115*previous+.48*previous*previous,.48*v0*v0);
         // 到达刹车点后只转正，滑过终点也不再掉头回追。
         aligning=aligning || left<=roll+.004 || (arc.back()<=cfg.goal_xy_tol && gap<=cfg.goal_xy_tol);
         if (aligning) {
@@ -177,25 +209,41 @@ struct Controller {
         if (turning) {
             double yaw=wrap(bearing(ugv,goal)-ugv.yaw);
             if (std::abs(yaw)>tol) return turn(yaw);
+            // 仅等待低速反馈，不把中间转向当作一次完整到站。
+            if (paced && (std::abs(measured.w)>cfg.rest_yaw_rate ||
+                          std::abs(measured.v)>cfg.rest_speed)) return {};
             prepare(makeLinePath(ugv,goal,cfg.resample_ds));
             left=arc.back();
             turning=false;
+            if (paced) {
+                line_pending_scan=true;
+                return {};
+            }
         }
         const double lookahead=.15+.30*previous;
         Pose target=at(s+lookahead);
         // 只延伸转向前视点。末段切向来自倒数第二点，避障、刹车和转正仍用真实路径。
         if (lookahead>left && path.size()>=2) {
-            const double extra=lookahead-left, tangent=path[path.size()-2].yaw;
+            const double extra=lookahead-left;
+            double tangent=path[path.size()-2].yaw;
+            // 同方向小角度纠偏只改跟踪前视，不将 S29 末端掉头写入直线路径。
+            if (paced && std::abs(wrap(goal.yaw-tangent))<=tol) tangent=goal.yaw;
             target.x+=extra*std::cos(tangent);
             target.y+=extra*std::sin(tangent);
         }
         double alpha=wrap(bearing(ugv,target)-ugv.yaw);
-        if (std::abs(alpha)>std::acos(-1.)/2) return turn(alpha);
+        if (std::abs(alpha)>std::acos(-1.)/2) {
+            if (paced && std::abs(measured.v)>cfg.rest_speed) return {};
+            return turn(alpha);
+        }
         double k=2*std::sin(alpha)/std::max(.001,dist(ugv,target));  // Pure Pursuit
         double remaining=std::max(left,gap);
+        // 优化段末端沿已有制动包络减速，零速滑行模型决定实际刹车点。
+        // 保持前进、弯道限速、原地对正前的实测停车许可与最终停稳检查。
         double v=std::min({edge+1<path.size() ? speed[edge] : cfg.max_v,
                            previous+cfg.accel_v*.02, std::sqrt(.26*remaining),
-                           std::max(.035,1.65*remaining), cfg.max_w/std::max(.001,std::abs(k))});
+                           cfg.max_w/std::max(.001,std::abs(k))});
+        if (!paced) v=std::min(v,std::max(.035,1.65*remaining));
         previous=v;
         return {v,v*k};
     }
@@ -220,20 +268,24 @@ struct RoofTrip {
     Twist observe(Controller& control, Twist u) {
         if (!active()) return u;
         if (control.blocked) return cancel(control,"OBSTACLE");
+        if (control.state=="IDLE") return cancel(control,"CANCELLED");
         if (control.state=="ARRIVED") result="ARRIVED";
         return u;
     }
     bool scan(Controller& control, Pose ugv, const Path& hits, Stamp stamp) {
         if (!active() || !gate.enabled() || stamp<=gate.last || gate.confirmed()) return false;
         control.advance(ugv);
-        return gate.observe(stamp,control.obstacle(ugv,hits));
+        bool accepted=gate.observe(stamp,control.obstacle(ugv,hits));
+        // 不重置连续命中计数，仅要求转后新直线有一帧有效扫描。
+        if (accepted) control.line_pending_scan=false;
+        return accepted;
     }
     Twist step(Controller& control, Pose ugv, Twist measured, double odom_time,
                const Path& hits, double scan_time) {
         if (!active() || !gate.enabled())
             return observe(control,control.step(ugv,measured,odom_time,hits,scan_time));
         if (gate.confirmed()) return cancel(control,"OBSTACLE");
-        if (!gate.last) return {};  // 新车段须先收到一帧有效激光，不复用上一段
+        if (!gate.last || control.line_pending_scan) return {};  // 新车段须先收到一帧有效激光，不复用上一段
         control.advance(ugv);
         return observe(control,control.track(ugv,measured,odom_time));
     }
