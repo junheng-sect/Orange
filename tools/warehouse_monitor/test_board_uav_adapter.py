@@ -310,6 +310,23 @@ class BoardAdapter(unittest.TestCase):
                     self.assertEqual(cfg['bounds_min'], [-9.6,-9.6,-.5])
                     self.assertEqual(cfg['bounds_max'], [9.6,9.6,5.7])
 
+    def test_pace_child_environment_is_bound_to_selected_trip(self):
+        import os
+        import console_session
+        import console_hardware as h
+        from mn_four import selection
+        from tools.uav.mn_pace import ENV, Pace
+        with patch.dict(os.environ, {ENV:'not inherited'}):
+            self.assertNotIn(ENV, h.trip_environment(dict(id='uav_test7')))
+            for mode in ('shadow','timing','motion','fast'):
+                p = Pace(mode)
+                _, task = selection(15, 'mn_four_level', level_ev=True, pace=p)
+                self.assertEqual(json.loads(h.trip_environment(task)[ENV]),p.as_dict())
+                with self.assertRaises(ValueError):
+                    h.trip_environment(dict(task,id='uav_mn_four_20'))
+                with self.assertRaises(ValueError):
+                    h.trip_environment(dict(task,capturePhotos=True))
+
     def test_base_checks_home_receipt_and_only_publishes_stop(self):
         import console_session
         import console_hardware as h
@@ -328,6 +345,14 @@ class BoardAdapter(unittest.TestCase):
         hw.inputs.get.side_effect = data.__getitem__
         with patch.object(h.base,'map_valid',return_value=True):
             hw.check_ground_winch(456)
+            hw.continuous_home = True
+            with self.assertRaises(ValueError):
+                hw.check_ground_winch(456)
+            with patch.object(path, 'poses', [pose,pose,pose]):
+                hw.check_ground_winch(456)
+                with self.assertRaises(ValueError):
+                    hw.check_ground_winch(455)
+            hw.continuous_home = False
             with self.assertRaises(ValueError):
                 hw.check_ground_winch(455)
             for key, value in [('state','LOW'),('duty',-1),('distance',float('nan'))]:

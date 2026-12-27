@@ -15,6 +15,7 @@ import yaml
 from console_protocol import ROOT, PROTOCOL, ID, PREWIND, ROUNDTRIP, ROOF_TASKS, FOUR_TASKS, binding, captures_photos, catalog, validate
 from console_rpc import SOCKET, STATE, read, terminal, write
 from console_events import BaseEvents
+from console_protocol import binding_pace, expected_flight
 
 sys.path[:0] = [str(ROOT), str(ROOT/'tools/uav'), str(ROOT/'tools/uav/missions')]
 from scripts.flight_profile import LIMITS
@@ -36,13 +37,14 @@ def tail(path):
 
 
 class Session:
-    def __init__(self, hw, profile, session, *, level_ev=False, level_flight=None):
+    def __init__(self, hw, profile, session, *, level_ev=False, level_flight=None, simulated=False):
         self.level_ev = level_ev
         self.level_flight = level_flight
+        self.pace = binding_pace(level_flight, simulated=simulated)
         self.level_task = level_flight['taskId'] if level_flight else ROUNDTRIP
         self.hw, self.profile, self.session = hw, profile, session
         self.data = catalog(fixed_only=profile=='fixed', site_id=None if profile=='fixed' else os.getenv('ORANGE_SITE'),
-                            include_terminal=True, level_ev=level_ev, level_task=self.level_task)
+                            include_terminal=True, level_ev=level_ev, level_task=self.level_task, pace=self.pace)
         self.state = 'ready'
         self.message = '等待底座反馈'
         self.active = self.child = self.manual = None
@@ -87,8 +89,7 @@ class Session:
     def prepare(self, task, key):
         if self.level_ev:
             if self.level_flight:
-                if (not task.get('levelEv') or self.level_flight != dict(
-                        taskId=task['id'], id=key, revision=task['revision'])):
+                if not task.get('levelEv') or self.level_flight != expected_flight(task, key):
                     raise ValueError('调平巡检与底座绑定的趟次或任务不符')
             elif task['id'] != ROUNDTRIP or self.seen and key not in self.seen:
                 raise ValueError('调平实验底座仅允许本次地面往返，请结束底座后重新初始化')
@@ -114,6 +115,8 @@ class Session:
                            parameters={k: task[k] for k in ('height','hover','landVel','delay','rows','rowsByFace','dwell','heightFrame') if k in task})
         if self.level_ev:
             self.active['levelEv'] = self.flight['level_ev'] = True
+        if 'pace' in task:
+            self.active['pace'] = self.flight['pace'] = self.pace.as_dict()
         if task['id'] in FOUR_TASKS:
             self.custody = WinchCustody(self.hw, self.session, key, task)
             self.flight['stationPolicy'] = task['stationPolicy']
@@ -155,7 +158,7 @@ class Session:
         task = validate(self.data, verb, body)
         if task and task.get('siteId'):
             current = catalog(site_id=self.data['siteId'], include_terminal=True,
-                              level_ev=self.level_ev, level_task=self.level_task)
+                              level_ev=self.level_ev, level_task=self.level_task, pace=self.pace)
             if current['site']['revision'] != self.data['site']['revision'] or validate(current,verb,body) != task:
                 raise ValueError('任务或场地已变化，需重新准备')
         key = body['id']

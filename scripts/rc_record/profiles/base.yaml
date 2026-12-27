@@ -83,6 +83,13 @@ topics:
   /uav/ready: {type: std_msgs/Bool}
   /uav/takeoff: {type: std_msgs/Float32}
   /uav/goal: {type: geometry_msgs/PoseStamped}
+  /uav/row_goal: {type: geometry_msgs/PoseStamped, record: false}
+  /uav/first_goal: {type: geometry_msgs/PoseStamped, record: false}
+  /uav/entry_goal: {type: geometry_msgs/PoseStamped, record: false}
+  /uav/entry_release: {type: std_msgs/String, record: false}
+  /uav/pace_status: {type: std_msgs/String, record: false}
+  /ugv/mn_pace_state: {type: std_msgs/String, record: false}
+  /ugv/mn_transfer_path: {type: nav_msgs/Path, record: false}
   /uav/follow_target: {type: geometry_msgs/PoseStamped}
   /uav/follow: {type: uav_msgs/FollowCommand, record: false}
   /uav/follow_status: {type: uav_msgs/FollowStatus, record: false}

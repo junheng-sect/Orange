@@ -79,6 +79,13 @@ sections:
                         '/uav/follow_pose': 'geometry_msgs/PoseStamped',
                         '/uav/align_goal': 'geometry_msgs/PoseStamped',
                         '/uav/align_land': 'std_msgs/Float32'})
+        signals.update({'/uav/row_goal': 'geometry_msgs/PoseStamped',
+                        '/uav/first_goal': 'geometry_msgs/PoseStamped',
+                        '/uav/entry_goal': 'geometry_msgs/PoseStamped',
+                        '/uav/entry_release': 'std_msgs/String',
+                        '/uav/pace_status': 'std_msgs/String',
+                        '/ugv/mn_pace_state': 'std_msgs/String',
+                        '/ugv/mn_transfer_path': 'nav_msgs/Path'})
         for name, kind in signals.items():
             self.assertIn(name, topics)
             self.assertEqual(registry.TOPICS[name]['type'], kind)

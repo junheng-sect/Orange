@@ -22,6 +22,7 @@ from orange_gates import LIMITS
 from tools.uav.missions import base_session as base
 from base_inputs import Inputs
 from tools.uav.dll_observer import Observer
+from tools.uav import mn_pace
 from tools.uav.camera_scan_health import CameraScanTelemetry, SERVICES
 from tools.warehouse_common import fingerprint
 from console_protocol import ROOT, SCAN, FOUR_TASKS, ROOF_TASKS, ROUNDTRIP, captures_photos
@@ -32,6 +33,18 @@ from recording_status import recorder_snapshot, inspect_trip_bags
 
 UGV = LIMITS['ugv']
 FRESH = LIMITS['localization']['odom_timeout_s']
+
+
+def trip_environment(task):
+    """只传播已经绑定在本趟任务上的模式，清除外层 shell 的同名设置。"""
+    env = dict(os.environ)
+    env.pop(mn_pace.ENV, None)
+    env.pop('ORANGE_MN_TASK', None)
+    pace = mn_pace.for_task(task)
+    if pace.mode != 'standard':
+        env.update(ORANGE_MN_TASK=task['id'], ORANGE_SITE=task['siteId'], ORANGE_LEVEL_EV='1')
+        env[mn_pace.ENV] = json.dumps(pace.as_dict(), sort_keys=True)
+    return env
 
 
 class Hardware:
@@ -90,8 +103,10 @@ class Hardware:
             if fingerprint(base.mapping/'map_world.pcd') != info['sha256']:
                 raise ValueError('场地地图指纹不一致')
             report('ok', '场地地图指纹一致')
+        selected = next((t for t in data.get('tasks', ()) if t['id'] == data.get('levelTask')), {})
+        profile = mn_pace.for_task(selected).car_profile
         self.mode = base.start(self.fixed, report, observed=observed, auto_set_map=switch, level_ev=level_ev,
-                               level_flight=bool(data.get('levelTask')))
+                               level_flight=bool(data.get('levelTask')), **({'car_profile': profile} if profile else {}))
 
     def module_states(self):
         """仅取已订阅的反馈，不运行飞行门禁或改变停车计时。"""
@@ -249,6 +264,13 @@ class Hardware:
         if task and task['automatic']:
             if task['id'] in ROOF_TASKS and not self.prior_ready:
                 raise ValueError('等待本趟 EGO 先验栅格投影完成')
+            if 'pace' in task:
+                from types import SimpleNamespace
+                from tools.uav.inspection_pace import verify_profiles
+                from roof_route import controller_config
+                site = flight_site(base.site, task['ugvTrack'])
+                pace = mn_pace.for_task(task)
+                verify_profiles(SimpleNamespace(**pace.follow_config(controller_config(site))), pace, rospy.get_param)
             if 'press_policy' in task.get('ugvTrack', {}).get('planning', {}):
                 from four_route import check_long_flight
                 track = task['ugvTrack']
@@ -313,7 +335,8 @@ class Hardware:
         if token is not None:
             # 车轨是一次性命令。用本趟实际发出的路径和新鲜同号到站回执配对。
             path = self.inputs.latest.get('/ugv/mn_roof_path', (None, None))[1]
-            if (path is None or path.header.stamp.to_nsec() != token or len(path.poses) != 2
+            expected = 3 if getattr(self, 'continuous_home', False) else 2
+            if (path is None or path.header.stamp.to_nsec() != token or len(path.poses) != expected
                     or path.header.frame_id != 'ugv_map'
                     or self.inputs.get('/ugv/state').data != 'ARRIVED'
                     or roof_result(self.inputs.get('/ugv/mn_roof_state').data, token, mn_obstacles=True) != 'ARRIVED'):
@@ -350,6 +373,8 @@ class Hardware:
                         '/ov13855_full_cam', '/barcode_reader_camera', '/ov13855_apriltag_vision_node'}
         if busy or dict(rosgraph.Master('/warehouse_base').getSystemState()[0]).get('/mavros/setpoint_raw/local'):
             raise ValueError('外部节点占用，请先结束外部会话')
+        pace = mn_pace.for_task(task)
+        self.continuous_home = pace.motion
         self.recorder(folder, task['id'])
         self.trip_directory = folder
         if not task['automatic'] or task['id'] == ROUNDTRIP:
@@ -360,6 +385,9 @@ class Hardware:
         if task.get('ugvTrack'):
             self.check_track(task)
         extra = []
+        if pace.mode != 'standard':
+            extra += ['mn_pace:='+pace.mode, 'uav_speed_level:='+str(pace.uav_level),
+                      'velocity_only:='+str(pace.velocity_only).lower()]
         if task['id'] in FOUR_TASKS:
             self.home_goal = task['ugvTrack']['points'][1]
             self.brakes = {k: rospy.Publisher('/'+k+'/stop', Empty, queue_size=1)
@@ -372,7 +400,7 @@ class Hardware:
             corridor = kind(site, task['ugvTrack'], prior)
             corridor.check(xyyaw(self.inputs.get('/ugv/pose')))
             path = folder/'uav.yaml'
-            path.write_text(yaml.safe_dump(corridor.cfg))
+            path.write_text(yaml.safe_dump(pace.follow_config(corridor.cfg) if pace.ugv_level else corridor.cfg))
             extra.append('config:='+str(path))
             if 'ego_ceil_z_m' in task['ugvTrack'].get('planning', {}):
                 extra.append('ego_ceil_z:='+str(task['ugvTrack']['planning']['ego_ceil_z_m']))
@@ -387,7 +415,7 @@ class Hardware:
         self.observer.start(task['id'], folder, base.mapping, site=base.site)
         self.out = (folder/'modules.log').open('ab')
         def launch(name, *args):
-            self.aux[name] = subprocess.Popen(['roslaunch', '--wait', 'tools/uav/'+name+'.launch', *args],
+            self.aux[name] = subprocess.Popen(['roslaunch', '--wait', 'tools/uav/'+name+'.launch', *args], env=trip_environment(task),
                 stdout=self.out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         if task['id'] in SCAN:
             self.camera = CameraScanTelemetry()
@@ -404,7 +432,7 @@ class Hardware:
             return None
         with (folder/'nav_test.log').open('ab') as log:
             return subprocess.Popen([sys.executable, '-uB', str(ROOT/'tools/warehouse_monitor/trip_entry.py'), task['id']],
-                env=dict(os.environ, ORANGE_TRIP_FOLDER=str(folder), ORANGE_BASE_SESSION=base.owner,
+                env=dict(trip_environment(task), ORANGE_TRIP_FOLDER=str(folder), ORANGE_BASE_SESSION=base.owner,
                          ORANGE_TRIP_ID=request_id or '', ORANGE_TASK_REVISION=task['revision'],
                          ORANGE_LEVEL_EV='1' if task.get('levelEv') else '0',
                          ORANGE_STATION_POLICY=json.dumps(task.get('stationPolicy')),

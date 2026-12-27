@@ -38,6 +38,13 @@ rc_bag_recorder:
     - /uav/ready
     - /uav/takeoff
     - /uav/goal
+    - /uav/row_goal
+    - /uav/first_goal
+    - /uav/entry_goal
+    - /uav/entry_release
+    - /uav/pace_status
+    - /ugv/mn_pace_state
+    - /ugv/mn_transfer_path
     - /uav/follow
     - /uav/follow_status
     - /uav/follow_pose

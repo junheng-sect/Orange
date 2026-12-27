@@ -23,13 +23,13 @@ class Simulation:
         return dict(mapId=site['ugvMapId'], floorId=site['floorId'], generation=1)
 
     def start(self, body, *, on_session):
-        validate(start_catalog(body), 'up', body)
+        validate(start_catalog(body, simulated=True), 'up', body)
         if body['siteId'] != cs.os.environ['ORANGE_SITE'] or body['session'] != self.session or self.app or body['switchMap']:
             raise ValueError('模拟会话或地图不符')
         self.session = uuid.uuid4().hex
         on_session(self.session)
         self.app = cs.Session(self.hw, 'ugv', self.session, level_ev=body.get('levelEv', False),
-                              level_flight=body.get('levelFlight'))
+                              level_flight=body.get('levelFlight'), simulated=True)
         return self.app.status()
 
     def progress(self):

@@ -20,6 +20,7 @@ sys.path.append(str(ROOT))
 sys.path.append(str(ROOT/'src/navigation/orange_gates/src'))
 from orange_gates import SOURCE, load, snapshot
 from tools.uav.station_gate import station_policy
+from tools.uav.mn_pace import Pace
 
 REMOTE = "tools/warehouse_monitor/console_rpc.py"
 PROTOCOL = "orange-console-3"
@@ -77,9 +78,10 @@ def cache_matches(cache, version):
 
 
 def catalog(root=ROOT, cache=None, *, site_id=None, fixed_only=False, include_terminal=False,
-            level_ev=False, level_task=ROUNDTRIP):
+            level_ev=False, level_task=ROUNDTRIP, pace=Pace()):
     """仅板端会话与终端显式加载终端专用任务。网页展示和派发校验均使用默认目录。"""
     try:
+        pace.check_scope(level_task, site_id, level_ev, False)
         site = None if fixed_only else load_site(site_id, root, validate_routes=False)
         flight = level_ev and level_task != ROUNDTRIP
         if flight and (not include_terminal or site_id != 'mn_four_level' or level_task not in FOUR_TASKS):
@@ -95,6 +97,11 @@ def catalog(root=ROOT, cache=None, *, site_id=None, fixed_only=False, include_te
             if task['id'] == FOUR_20:
                 task['route'] = '载机归位 S29 → 人工解锁 → 低空 20 点 → S20 精准返顶 · 不拍照、不扫码'
             task['revision'] = digest([task['revision'], 'level_pose', False])
+            if pace.mode != 'standard':
+                task.update(pace=pace.as_dict(), dwell=pace.dwell(task['dwell']))
+                for stop in task['stops']:
+                    stop['seconds'] = task['dwell']
+                task['revision'] = digest([task['revision'], 'mn-pace-v2', task['pace'], task['dwell']])
             data['levelTask'] = level_task
         return data
     except SITE_ERRORS as exc:
@@ -103,21 +110,42 @@ def catalog(root=ROOT, cache=None, *, site_id=None, fixed_only=False, include_te
         return dict(_catalog(root, cache, None), siteError=site_error(exc))
 
 
-def start_catalog(body):
+def binding_pace(binding, *, simulated=False):
+    """标准任务无附加字段。接回、派发与准备都绑定同一档位。"""
+    if not binding or 'pace' not in binding:
+        return Pace()
+    pace = Pace.parse(binding['pace'])
+    if pace.mode == 'standard':
+        raise ValueError('标准任务不应附带提速配置')
+    return pace
+
+
+def start_catalog(body, *, simulated=False):
     """旧的 levelEv 启动请求始终绑定地面往返。巡检还须显式绑定趟次和版本。"""
     flight = body.get('levelFlight')
     if 'levelFlight' in body and (body.get('levelEv') is not True or not isinstance(flight, dict)
-            or set(flight) != {'taskId', 'id', 'revision'} or not isinstance(flight['taskId'], str)
+            or set(flight) - {'pace'} != {'taskId', 'id', 'revision'} or not isinstance(flight['taskId'], str)
             or flight['taskId'] not in FOUR_TASKS or not isinstance(flight['id'], str)
             or not ID.fullmatch(flight['id'])):
         raise ValueError('调平巡检启动绑定无效')
     return catalog(site_id=body.get('siteId'), fixed_only=body.get('profile') == 'fixed',
                    include_terminal=bool(flight), level_ev=bool(flight),
-                   level_task=flight['taskId'] if flight else ROUNDTRIP)
+                   level_task=flight['taskId'] if flight else ROUNDTRIP,
+                   pace=binding_pace(flight, simulated=simulated))
 
 
 def flight_binding(trip):
-    return {k: trip[k] for k in ('taskId', 'id', 'revision')}
+    result = {k: trip[k] for k in ('taskId', 'id', 'revision')}
+    if 'pace' in trip:
+        result['pace'] = Pace.parse(trip['pace']).as_dict()
+    return result
+
+
+def expected_flight(task, key):
+    trip = dict(taskId=task['id'], id=key, revision=task['revision'])
+    if 'pace' in task:
+        trip['pace'] = task['pace']
+    return flight_binding(trip)
 
 
 def map_version(root, site):
@@ -309,7 +337,7 @@ def validate(data, verb, body):
                     flight = body.get('levelFlight')
                     if (not isinstance(flight, dict) or not isinstance(flight.get('id'), str)
                             or not ID.fullmatch(flight['id']) or task.get('blocked')
-                            or flight != dict(taskId=task['id'], id=flight['id'], revision=task['revision'])):
+                            or flight != expected_flight(task, flight['id'])):
                         raise ValueError('本次调平巡检任务或版本不符')
                     common.add('levelFlight')
         if set(body) != common | {"profile", "confirmed"} or body["confirmed"] is not True or not isinstance(body["profile"], str) or body["profile"] not in PROFILES:
@@ -323,6 +351,10 @@ def validate(data, verb, body):
             common.add("levelEv")
         if task and body.get("levelEv", False) is not task.get("levelEv", False):
             raise ValueError("路线与外部定位模式不符")
+        if task and 'pace' in task:
+            if Pace.parse(body.get('pace')).as_dict() != task['pace']:
+                raise ValueError('提速配置与本趟任务不符')
+            common.add('pace')
         # 网页仍使用原始目录与版本。仅允许本趟 20 点显式关闭，不能污染后续任务。
         if task and task["id"] == FOUR_20 and task.get('levelEv') and body.get("capturePhotos") is not False:
             raise ValueError('调平巡检须明确关闭拍照')

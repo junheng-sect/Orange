@@ -11,12 +11,13 @@ import uuid
 from threading import Event, Lock, Timer
 
 import console_rpc as board
-from console_protocol import FOUR_20, PROTOCOL, ROOT, ROUNDTRIP, catalog, flight_binding, validate
+from console_protocol import FOUR_20, PROTOCOL, ROOT, ROUNDTRIP, binding_pace, catalog, flight_binding, validate
 from map_manager.four_stations import CROSSING, LEVEL_ONLY_TASKS, POINT_TASKS, ROUTE_COUNTS, ROUTE_TASKS
 from map_manager.roundtrip import check_route
 
 sys.path.insert(0, str(ROOT))
 from scripts.flight_profile import LIMITS
+from tools.uav.mn_pace import MODES, Pace
 
 SITE = 'mn_four'
 SITES = (SITE, 'mn_four_level')
@@ -58,9 +59,9 @@ def check_mode(points, site_id, level_ev):
         raise ValueError('56 点仅支持调平版，请指定 --site mn_four_level')
 
 
-def selection(points, site_id=SITE, *, level_ev=False):
+def selection(points, site_id=SITE, *, level_ev=False, pace=Pace()):
     check_mode(points, site_id, level_ev)
-    data = catalog(site_id=site_id, include_terminal=True, level_ev=level_ev, level_task=task_key(points))
+    data = catalog(site_id=site_id, include_terminal=True, level_ev=level_ev, level_task=task_key(points), pace=pace)
     task = next((t for t in data['tasks'] if t['id'] == task_key(points)), None)
     if not task or task['attachProfile'] != 'ugv' or not task['automatic']:
         raise ValueError('场地与车载任务不匹配')
@@ -76,8 +77,21 @@ def selection(points, site_id=SITE, *, level_ev=False):
     return data, task
 
 
-def preview(points, site_id, folder=None, *, level_ev=False):
-    data, task = selection(points, site_id, level_ev=level_ev)
+def describe_pace(pace, task):
+    speed = '只调速度' if pace.velocity_only else '速度与加速度联调'
+    from tools.uav.missions.roof_route import config
+    car = config('tools/ugv/pnc.yaml')
+    limits = pace.follow_config(config('tools/uav/uav.yaml'))
+    accel = car['accel_v']*(1. if pace.velocity_only else pace.ugv_scale)
+    return (f"巡检档位 {pace.mode} · S{pace.uav_level} / C{pace.ugv_level} · {speed} · "
+            f"起飞悬停 {task['hover']:g} 秒 · 到点悬停 {task['dwell']:g} 秒\n"
+            f"同列升降速度 ×{pace.uav_scale:g} · 加速度 ×{1. if pace.velocity_only else pace.uav_scale:g} · "
+            f"小车 {car['max_v']*pace.ugv_scale:.2f} m/s、{accel:.2f} m/s² · "
+            f"随动 {limits['follow_max_vel']:.2f} m/s、{limits['follow_max_acc']:.2f} m/s²")
+
+
+def preview(points, site_id, folder=None, *, level_ev=False, pace=Pace()):
+    data, task = selection(points, site_id, level_ev=level_ev, pace=pace)
     site = data['site']
     ground = points == ROUNDTRIP
     label = task['title'] if ground or points in ROUTE_TASKS else f'{points} 点'
@@ -85,6 +99,8 @@ def preview(points, site_id, folder=None, *, level_ev=False):
     print(f"航线 {task['routeRevision']}，机图 {site['mapSha256']}")
     if level_ev and not ground:
         print('调平巡检任务版本', task['revision'])
+        if 'pace' in task:
+            print(describe_pace(pace, task))
     track = task['ugvTrack']
     if points in ROUTE_TASKS:
         print(task['route'])
@@ -122,7 +138,11 @@ def preview(points, site_id, folder=None, *, level_ev=False):
         if ground:
             print('机图与重定位缓存指纹通过。地面任务不使用 EGO，实测车位和现场净空另验。')
             return
-        FourCorridor(selected, track, prior).check(track['points'][0])
+        corridor = FourCorridor(selected, track, prior)
+        corridor.check(track['points'][0])
+        if pace.motion:
+            from tools.uav.missions.four_route import check_continuous_home
+            check_continuous_home(track, track['points'][0], corridor.pnc)
         print(f'{prior.name}、重定位缓存指纹和名义通道通过，实测起降与现场净空另验')
     elif ground:
         print('未核验本地机图及缓存，可加 --map-dir。')
@@ -230,7 +250,7 @@ class Display:
             self.prompt(expires)
 
 
-def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev=False, saved=None):
+def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev=False, saved=None, pace=Pace()):
     task_id = task_key(points)
     if view['state'] != 'stopped':
         trip = board.read(owner, {}) if saved is None else saved
@@ -240,9 +260,16 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
             raise ValueError('底座场地与指定场地不一致，拒绝接管')
         if bool(trip.get('levelEv')) != level_ev or bool(view.get('levelEv')) != level_ev:
             raise ValueError('外部定位模式不符，不能接回原趟')
+        if pace != binding_pace(trip, simulated=display.simulated):
+            raise ValueError('提速模式或档位已变更，不能接回原趟')
+        if pace.mode != 'standard':
+            _, task = selection(points, site_id, level_ev=level_ev, pace=pace)
+            if task['revision'] != trip.get('revision'):
+                raise ValueError('提速配置或版本已变更，不能接回原趟')
+            display.show(describe_pace(pace, task))
         return trip, view
 
-    data, task = selection(points, site_id, level_ev=level_ev)
+    data, task = selection(points, site_id, level_ev=level_ev, pace=pace)
     site = data['site']
     display.show(site['title'], site['mapId'])
     display.show(task['title'], '· 不拍照、不扫码 · 核对车图和楼层')
@@ -265,6 +292,11 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
                 observedMap=actual, switchMap=False, confirmed=True)
     trip = dict(id=uuid.uuid4().hex, siteId=site_id, taskId=task_id, revision=task['revision'], mapKey=task['mapKey'],
                 siteRevision=site['revision'], siteSignature=site['siteSignature'])
+    if 'pace' in task:
+        display.show(describe_pace(pace, task))
+        if pace.ugv_level:
+            display.show('高车速超出已有标定范围，须单独核验制动、车机随动与绳况。')
+        trip['pace'] = task['pace']
     if level_ev:
         trip['levelEv'] = body['levelEv'] = True
         if task_id != ROUNDTRIP:
@@ -286,7 +318,11 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
     return trip, checked(api.start(body, on_session=remember))
 
 
-def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only=False):
+def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only=False, pace=Pace()):
+    if pace.mode != 'standard':
+        if attach_only:
+            raise ValueError('接回时请保留原趟配置')
+        pace.check_scope(POINT_TASKS.get(points), site_id, level_ev, False)
     owner = api.STATE/'mn_four.json'
     sent = time.monotonic()
     view = checked(api.rpc('status', {}))
@@ -300,6 +336,7 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
         saved = board.read(owner, {})
         if not isinstance(saved, dict):
             raise ValueError('MN 终端记录无效，拒绝接回')
+        pace = binding_pace(saved, simulated=display.simulated)
         task = saved.get('taskId')
         site_id = saved.get('siteId')
         level_ev = saved.get('levelEv', False)
@@ -309,12 +346,14 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
     check_mode(points, site_id, level_ev)
     if level_ev and site_id != 'mn_four_level':
         raise ValueError('调平外部定位仅限 mn_four_level')
-    trip, view = bind_trip(points, stop, api, display, view, owner, site_id, level_ev=level_ev, saved=saved)
+    trip, view = bind_trip(points, stop, api, display, view, owner, site_id, level_ev=level_ev, saved=saved, pace=pace)
     key = trip['id']
     ground = trip['taskId'] == ROUNDTRIP
     common = dict(protocol=PROTOCOL, session=trip['session'])
     request = dict(common, id=key, taskId=trip['taskId'], revision=trip['revision'],
                    mapKey=trip['mapKey'], confirmed=True)
+    if 'pace' in trip:
+        request['pace'] = trip['pace']
     if level_ev:
         request['levelEv'] = True
     if trip['taskId'] == FOUR_20:
@@ -338,6 +377,7 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
             raise ValueError('调平巡检底座与本趟绑定不符')
         active = view.get('active')
         if active and (any(active.get(k) != request[k] for k in ('id','taskId','revision','mapKey'))
+                       or binding_pace(active, simulated=display.simulated) != pace
                        or active.get('capturePhotos', False if ground else None) is not False):
             raise ValueError('趟次、配置或拍照方式已变更，拒绝接管')
         if ground and (view.get('armPrompt') or (active or {}).get('phase') == 'WAIT_ARM'):
@@ -392,7 +432,7 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
                 continue
             if any(view.get(k) != trip[k] for k in ('siteRevision','siteSignature')):
                 raise ValueError('底座场地版本变化')
-            data, _ = selection(points, site_id, level_ev=level_ev)
+            data, _ = selection(points, site_id, level_ev=level_ev, pace=pace)
             if data['site']['revision'] != trip['siteRevision']:
                 raise ValueError('场地配置变化')
             validate(data, verb, request)
@@ -418,6 +458,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--site', choices=SITES, help='默认保留原图，mn_four_level 使用 1224MN 调平图')
     parser.add_argument('--level-ev', action='store_true', help='仅 mn_four_level 巡检或上锁往返，调平位姿从首帧送 PX4')
+    parser.add_argument('--pace', choices=MODES, help='默认 standard。其他档位仅限调平右排 15/56/42 点')
+    parser.add_argument('--uav-speed-level', type=int, choices=range(5), help='升降档位 S0～S4，默认 0')
+    parser.add_argument('--ugv-speed-level', type=int, choices=range(5), help='小车档位 C0～C4，默认 0')
+    parser.add_argument('--velocity-only', action='store_true', help='fast 只提升速度，不提升加速度')
     parser.add_argument('--map-dir', type=Path, help='仅供 --preview 校验离线地图目录')
     target = parser.add_mutually_exclusive_group()
     target.add_argument('--points', type=int, choices=sorted(POINT_TASKS),
@@ -432,6 +476,9 @@ def main():
     mode.add_argument('--simulate', action='store_true', help='临时目录隔离模拟，不连接 ROS 或真实控制接口')
     mode.add_argument('--preview', action='store_true', help='预览路线和指纹，不访问设备')
     args = parser.parse_args()
+    if (args.attach or args.status) and (args.pace or args.uav_speed_level is not None
+                                         or args.ugv_speed_level is not None or args.velocity_only):
+        parser.error('查询与接回沿用原趟配置，请勿指定提速参数')
     if args.attach and (args.site or args.points or args.level_ev):
         parser.error('--attach 自动核对当前趟次，请勿指定场地、点数、路线、往返或定位模式')
     args.site = args.site or SITE
@@ -439,6 +486,9 @@ def main():
         parser.error('--level-ev 仅限 --site mn_four_level 配合 --points、--route 或 --roundtrip，查询请单独使用 --status')
     try:
         check_mode(args.points, args.site, args.level_ev)
+        pace = Pace(args.pace or 'standard', args.uav_speed_level or 0, args.ugv_speed_level or 0, args.velocity_only)
+        if pace.mode != 'standard':
+            pace.check_scope(POINT_TASKS.get(args.points), args.site, args.level_ev, False)
     except ValueError as exc:
         parser.error(str(exc))
     if args.map_dir and not args.preview:
@@ -465,7 +515,7 @@ def main():
             kind = '仅限全程上锁地面往返' if args.points == ROUNDTRIP else f'{label}巡检 · 初始化期间保持着地上锁'
             display.show('调平外部定位实验 · 重定位锁定后首帧起送 PX4 · '+kind)
         if args.preview:
-            preview(args.points, args.site, args.map_dir, level_ev=args.level_ev)
+            preview(args.points, args.site, args.map_dir, level_ev=args.level_ev, pace=pace)
             return 0
         if not sys.stdin.isatty():
             parser.error('请用 ssh -t 打开交互终端')
@@ -475,14 +525,14 @@ def main():
             from mn_four_sim import simulation
             display.show('只测试终端流程，不连接设备，不录包，请勿解锁。')
             with simulation(args.site) as api:
-                return run(args.points, stop, api, display, args.site, level_ev=args.level_ev)
+                return run(args.points, stop, api, display, args.site, level_ev=args.level_ev, pace=pace)
         board.STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
         with (board.STATE/'mn_four.lock').open('a') as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise ValueError('车载终端已打开，请勿重复启动') from None
-            return run(args.points, stop, board, display, args.site, level_ev=args.level_ev, attach_only=args.attach)
+            return run(args.points, stop, board, display, args.site, level_ev=args.level_ev, attach_only=args.attach, pace=pace)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:
         display.show('操作未确认，未重发。', exc)
         if not args.simulate and not args.preview:

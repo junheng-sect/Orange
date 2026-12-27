@@ -1,6 +1,8 @@
 """MN 四站闭环测试。ROS 只替换传输，保留车端回执匹配、停稳计时和任务动作。"""
 from contextlib import contextmanager
 import itertools
+import json
+import os
 import math
 from pathlib import Path
 import sys
@@ -799,13 +801,19 @@ class FourStations(unittest.TestCase):
         self.car = car = StationCar(self.track, self.c.pnc, mn_obstacles=not empty)
         car.connected = Mock(return_value=True)
 
-        def sample(pose, state, roof):
+        sequence = itertools.count(1)
+        def sample(pose, state, roof, phase=None):
             x,y,a = pose
             car.receive(NS(ws_connected=True, ugv_alive=True, connection_gen=4, location_ok=True,
                            pose_fresh=True, odom_fresh=True, map_id=self.track['map_id'],
                            floor_id=self.track['floor_id']), 'status')
             car.receive(NS(data=state),'state')
             car.receive(NS(data=roof),'roof_state')
+            if car.pace and car.pace.mode != 'standard':
+                stage = phase or ('ARRIVED' if state == 'ARRIVED' else 'MOVING')
+                tag = 'pace2-'+car.pace.car_profile if car.pace.car_profile else 'pace1'
+                car.receive(NS(data=f'{tag} {DIGEST} {car.roof_token or 0} {round(clock.now*1e9)} '
+                                    f'{next(sequence)} {stage}'), 'pace_receipt')
             car.receive(NS(header=NS(stamp=NS(to_nsec=lambda: round(clock.now*1e9))),pose=NS(position=NS(x=x,y=y,z=0.),
                                   orientation=NS(x=0.,y=0.,z=math.sin(a/2),w=math.cos(a/2)))),'pose')
             car.receive(NS(twist=NS(twist=NS(linear=NS(x=0.),angular=NS(z=0.)))),'odom')
@@ -817,7 +825,7 @@ class FourStations(unittest.TestCase):
         self.assertNotIn('roof_path', car.pub)
         self.assertEqual(car.receipt, 'mn_roof_state')
         def arrival(msg):
-            self.assertEqual(len(msg.poses),2)
+            self.assertEqual(len(msg.poses),3 if car.pace.motion and car.leg == 2 else 2)
             self.assertEqual(msg.header.frame_id,'ugv_map')
             token = car.roof_token
             self.assertIsNone(car.check_ride())
@@ -836,10 +844,15 @@ class FourStations(unittest.TestCase):
             if fault == 'cross_drift' and car.leg in (5,6):
                 goal[0] += .05  # 每次偏移均小于 8 cm，第二次相对 R26 已超限
             sample(goal,'MOVING',receipt(token, 'MOVING'))
+            if car.arrival.window:
+                for _ in range(10):
+                    clock.now += .1
+                    sample(goal,'MOVING',receipt(token,'MOVING'), 'REST')
+                    self.assertFalse(car.wait_arrived(0))
             for i in range(26):
                 clock.now += .1
                 sample(goal,'ARRIVED',receipt(token, 'ARRIVED'))
-                if i<20:
+                if i < (10 if car.arrival.window and car.pace.timing else 20):
                     self.assertFalse(car.wait_arrived(0))
             self.assertTrue(car.wait_arrived(0))
             if (fault in ('old','expired') and car.leg==3) or (fault == 'cross_old' and car.leg == 7):
@@ -848,6 +861,8 @@ class FourStations(unittest.TestCase):
                 reply = token-1 if fault in ('old','cross_old') else token
                 sample(goal,'ARRIVED',receipt(reply, 'ARRIVED'))
         car.pub['mn_roof_path'].publish.side_effect = arrival
+        if car.pace.motion:
+            car.pub['mn_transfer_path'].publish.side_effect = arrival
         return car
 
     def simulate(self, fault=None, *, capture_photos=True):
@@ -872,7 +887,7 @@ class FourStations(unittest.TestCase):
                 self.assertLess(height,1.)
             uav.pose.return_value=(0.,0.,height+.65,0.)
         uav.takeoff.side_effect=takeoff
-        def goto(*point, frame):
+        def goto(*point, frame, **kwargs):
             self.assertEqual(frame,'map')
             uav.pose.return_value=point
         uav.goto.side_effect=goto
@@ -888,7 +903,7 @@ class FourStations(unittest.TestCase):
             self.assertEqual(kwargs['yaw_mode'],mode)
             self.assertEqual(kwargs['height_frame'],'uav_map')
             self.events.append(('follow',args[1]))
-            yield NS(lease_id='test')
+            yield NS(lease_id='test', prepare_entry=lambda token, goal: self.assertEqual(token, car.roof_token))
         uav.follow_ugv.side_effect=lease
         inputs, winch = Mock(), Mock()
         inputs.airborne_takeover.return_value=False
@@ -941,6 +956,14 @@ class FourStations(unittest.TestCase):
             if phase == 'ROOF_ALIGN':
                 self.assertIn(self.track['labels'][-1],message)
             if phase == 'STATION':
+                if car.arrival.window:
+                    self.assertGreater(kw['ugv_rest_shadow_s'], .9)
+                    if car.pace.timing:
+                        self.assertGreater(kw['ugv_rest_credit_s'], .9)
+                    else:
+                        self.assertIsNone(kw['ugv_rest_credit_s'])
+                else:
+                    self.assertNotIn('ugv_rest_credit_s', kw)
                 self.assertGreater(kw['samples'],0)
                 self.assertTrue(math.isfinite(kw['follow_peak_m']))
             if phase=='POINT_DONE' and fault=='planner' and len(self.points)==3:
@@ -989,6 +1012,44 @@ class FourStations(unittest.TestCase):
             self.events.append('record')
         with patch.object(task,'wait_recording',side_effect=record):
             return task.run(ctx,self.cfg,self.c,inputs,task=self.task,capture_photos=capture_photos)
+
+    def test_candidate_is_diagnostic(self):
+        from station_inspection import preview_entry
+        cfg = NS(**self.c.cfg)
+        inputs = Mock()
+        inputs.get.return_value.twist.twist.linear = NS(x=.03,y=.04,z=0.)
+        entry = preview_entry(inputs,(0.,0.,1.,179.),(.01,0.,1.,-179.),cfg)
+        self.assertEqual(entry['next_point_yaw_deg'],2.)
+        self.assertAlmostEqual(entry['entry_speed_mps'],.05)
+        self.assertAlmostEqual(entry['candidate_line_s'],.8)
+        inputs.get.side_effect = RuntimeError('失流')
+        far = preview_entry(inputs,(0.,0.,1.,0.),(1.,0.,1.,0.),cfg)
+        self.assertNotIn('entry_speed_mps',far)
+        self.assertNotIn('candidate_line_s',far)
+
+    def test_pace_end_to_end(self):
+        from tools.uav.mn_pace import ENV, Pace
+        for key in (FOUR_15, FOUR_56, FOUR_42):
+            if key == FOUR_56:
+                self.use_fifty_six()
+            else:
+                self.use_level_route(key)
+            stops = self.track['stations']
+            expected = [p['name'] for st in stops for p in st['targets']]
+            for mode in ('shadow','timing','motion','fast'):
+                pace = Pace('fast',4,4) if mode == 'fast' else Pace(mode)
+                with self.subTest(key=key, mode=mode), patch.dict(os.environ, {ENV:json.dumps(pace.as_dict())}):
+                    self.assertTrue(self.simulate(capture_photos=False))
+                    self.assertEqual(self.points, expected)
+                    self.assertEqual([x.args[0] for x in self.uav.hover.call_args_list],
+                                     [3.] + [pace.dwell(1.)]*len(expected))
+                    actions = [x.kwargs.get('inspection') for x in self.uav.goto.call_args_list]
+                    self.assertEqual(actions.count('row'),len(expected)-len(stops))
+                    self.assertEqual(actions.count('first'),int(pace.motion))
+                    self.assertEqual(actions.count('entry'),len(stops)-1 if pace.motion else 0)
+                    self.assertEqual(self.car.pub['mn_roof_path'].publish.call_count,
+                                     1 if pace.motion else len(stops)+1)
+                    self.uav.land.assert_called_once_with(.10, precision=True)
 
     def test_one_approach_three_leases_eight_points(self):
         x, y, a = self.start

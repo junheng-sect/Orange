@@ -53,6 +53,34 @@ python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --route rl16 
 
 实机须经现场确认。核对调平提示，保持着地上锁。按本趟提示拨高 CH6，开包确认后小车自动归位首站（原右排 S29、左排 L29、双面 R29）。仅在终端显示实时有效的人工解锁提示时由飞手在 POSCTL 操作。终端巡检均不拍照、不扫码。着地上锁、停车、绞盘 OFF 并写零后拨低 CH6。按终端提示收尾，断电前核对本趟 bag、任务 JSON、进度、配置快照与封包质量报告。报告中的 `level_ev_missing` 只供关包后核对调平观测，不能代替飞行验收。
 
+### MN 15、56、42 点提速对照
+
+**提速仅限指定终端任务，实机动态待验。** 使用调平右排 `--site mn_four_level --level-ev` 和 `--points 15`、`56` 或 `42`。不拍照、不扫码。默认 `--pace standard` 沿用原有流程及版本。提速命令必须显式选档。其他路线、网页入口和地面往返不接入此实验。
+
+| `--pace` | 对照内容 | 起飞后悬停 | 每点额外悬停 |
+| --- | --- | --- | --- |
+| `standard` | 原版基线 | 3 秒 | 1 秒 |
+| `shadow` | 旁路计时，沿用原有动作与判据 | 3 秒 | 1 秒 |
+| `timing` | 中间站停稳证据重叠、同列升降提前累计稳定时间、缩短额外悬停 | 3 秒 | 0.5 秒 |
+| `motion` | 在 timing 上叠加连续进站和车机动作衔接 | 3 秒 | 0.5 秒 |
+| `fast` | 在 motion 上叠加指定速度档位 | 3 秒 | 0.5 秒 |
+
+`fast` 可传 `--uav-speed-level 0～4` 和 `--ugv-speed-level 0～4`，两者默认均为 0。S0～S4 表示同列升降速度与加速度按原值的 1、1.25、1.5、1.75、2 倍对照。C0～C4 对应 0.30、0.35、0.40、0.45、0.60 m/s，联调时小车目标加速度使用同档数值，单位 m/s²。追加 `--velocity-only` 保留原加速度。S4/C4 使用 `--pace fast --uav-speed-level 4 --ugv-speed-level 4`。随动速度和加速度限幅随 C 档等比缩放，C4 为 0.90 m/s 和 0.80 m/s²。仅调速度时加速度仍按原值。C1 至 C4 超出车体实测标定范围，模型结果不能证明实车的制动距离、跟随精度或绳路安全。
+
+车桥只在指定调平巡检会话中按档位启动 M65，普通车令沿用原参数。提速前须检查车桥版本、车端回执和 EGO 配置。无法核对时拒绝启动或发车。旧命令不选择提速档。
+
+```bash
+python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --level-ev --points 15 --pace shadow --preview
+python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --level-ev --points 56 --pace timing --preview --map-dir "$MAP_ROOT/1224_MN_single_aisle_leveled"
+python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --level-ev --points 42 --pace motion --simulate
+python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --level-ev --points 15 --pace fast --uav-speed-level 4 --ugv-speed-level 1 --simulate
+python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --level-ev --points 15 --pace fast --uav-speed-level 4 --velocity-only --preview
+```
+
+`--preview` 检查任务版本、档位、悬停时间和坐标。传入 `--map-dir` 后另查地图、先验、重定位缓存和名义通道。`--simulate` 在交互终端用临时会话模拟任务派发及回执，看到「底座继续运行」后按一次 Ctrl+C，等「已关闭底座」。该命令仅核对终端流程，输出进度的间隔不能用来估算车机运动耗时。
+
+每趟仅绑定一套提速参数。任务版本、准备和派发请求、趟次记录均携带该配置。`--status` 与 `--attach` 均不能附加提速参数。接回只接受原来的会话、趟次、版本和档位，不会重新派发。隔离模拟退出时清理临时会话，不能通过实机入口接回模拟任务。
+
 ## MN 局域网启动与断线接回
 
 `mn_four` 和 `mn_four_level` 场地的车载底座启动定位时复用 `fusion.sh --allow-unsynced-clock`。启动只检查一次 chrony，跳过最长 60 秒的对时等待。定位、车桥、录包等就绪检查仍然有效。未同步时使用板端本地时间，跳过本次飞控 RTC 校时，bag 和 ULog 的日期可能不准。运行期间仍冻结 chronyd，正常收尾后恢复。

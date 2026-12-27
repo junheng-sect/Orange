@@ -154,7 +154,7 @@ def _near_transfer(uav, goal):
 
 
 def follow_leg(ctx, roof, path, *, height, height_frame='uav_map', yaw_mode='ugv_relative',
-               yaw_deg=None, yaw_frame='map', pause_s=1., check_ride=None, align_first=False):
+               yaw_deg=None, yaw_frame='map', pause_s=1., check_ride=None, align_first=False, next_entry=None):
     uav, ugv = ctx.uav, ctx.ugv
     ctx.permit()
     options = dict(height_frame=height_frame, yaw_mode=yaw_mode, yaw_frame=yaw_frame,
@@ -169,6 +169,11 @@ def follow_leg(ctx, roof, path, *, height, height_frame='uav_map', yaw_mode='ugv
         ctx.feedback('FOLLOWING', '车顶随动', lease_id=session.lease_id)
         drive_leg(ugv, path, check_cancel=ctx.check_cancel, check_ride=check_ride,
                   keep_following=lambda: uav.guard('FOLLOWING'), pause_s=pause_s)
+        if next_entry is not None:
+            # 只移交本段退出时的制动状态，站位、走廊和下一点仍由 visit 独立验收。
+            ctx.check_cancel()
+            uav.guard('FOLLOWING')
+            session.prepare_entry(ugv.roof_token, next_entry)
     return session.lease_id
 
 

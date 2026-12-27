@@ -12,6 +12,7 @@ from tools.uav.missions.roof_route import (Corridor, check_bounds, confirmed_end
                                            confirmed_rest, require_stationary)
 from tools.uav.station_gate import StationGate, station_policy, station_limit, within, deviation
 from tools.uav.skills import drive_leg
+from tools.uav.mn_pace import current, TASKS as PACE_TASKS
 
 
 def crossing_goal(start, end, phase, bearing=None):
@@ -53,6 +54,12 @@ def approach(track, start, pnc):
     return [start[0], start[1], bearing]
 
 
+def check_continuous_home(track, start, pnc):
+    # 原地转向结束后实测位置仍须位于预检胶囊内，车端在前进前再次核实。
+    padded = dict(pnc, obstacle_margin=pnc['obstacle_margin']+pnc['goal_xy_tol'])
+    require_clear(track, [start, track['points'][1]], padded)
+
+
 def check_ground_route(track, start, pnc):
     approach(track, start, pnc)
     for i, (first, end) in enumerate(zip(track['points'][1:], track['points'][2:]), 1):
@@ -67,7 +74,14 @@ class StationCar(UGVRosClient):
     def __init__(self, route, pnc, *, mn_obstacles=False):
         self.gate = self.policy = None
         self.pose_ns = 0
-        super().__init__(route, pnc, mn_obstacles=mn_obstacles)
+        pace = current()
+        if pace.mode != 'standard':
+            count = sum(len(s['targets']) for s in route['stations'])
+            prefix, _, task = route.get('track_id', '').rpartition('_')
+            if (not mn_obstacles or 'crossover' in route or f'uav_mn_four_{count}' not in PACE_TASKS
+                    or not prefix.startswith('mn_four_level_') or task != str(count)):
+                raise ValueError('启用提速需要指定调平右排巡检车轨')
+        super().__init__(route, pnc, mn_obstacles=mn_obstacles, pace=pace)
         self.before_dispatch = None
         self.leg = 0
         self.goal = None
@@ -129,8 +143,17 @@ class StationCar(UGVRosClient):
     def _check_roof_leg(self, points, stamp):
         if not self.roof or self.leg > len(self.steps):
             raise RuntimeError('MN 任务发车序列已结束')
-        start, goal = points
-        if self.leg:
+        continuous = self.pace and self.pace.motion and self.leg == 0
+        start, goal = points[0], points[-1]
+        if continuous:
+            if not self.policy or len(points) != 3 or tuple(points[1]) != tuple(approach(self.route, start, self.pnc)):
+                raise ValueError('首站连续进站须按实测起点原地转向')
+            index, phase = self.steps[0]
+            actual = require_stationary(self)
+            expected = self.route['points'][1]
+            # 转向可能产生平移。按现有起点容差扩大整段胶囊，车端转完再核实起点。
+            check_continuous_home(self.route, start, self.pnc)
+        elif self.leg:
             if stamp <= self.roof_token:
                 raise RuntimeError('车轨时间戳未递增')
             actual = self.confirmed(dispatch_start=start)
@@ -151,20 +174,27 @@ class StationCar(UGVRosClient):
             raise RuntimeError('MN 任务缺少发车监护')
         self.before_dispatch()
         self.goal = tuple(goal)
-        self.leg += 1
+        # leg 仍按逻辑步骤计数。地面两步合并后直接落在 S29，后续站序不变。
+        self.leg += 2 if continuous else 1
         if self.policy and self.leg >= 2:
             self.gate = StationGate(self.route, self.policy, index, stamp,
                                     command=goal if phase is not None else None)
+        return bool(self.policy and 2 < self.leg < len(self.steps)+1)
 
 
 def arrive_s29(car, guard, feedback):
     start = require_stationary(car)
     turn = approach(car.route, start, car.pnc)
     first = car.route['labels'][1]
-    for label, goal in (('实测起点原地转向', turn), (f'驶向 {first} 并对正', car.route['points'][1])):
+    steps = (('实测起点原地转向', turn), (f'驶向 {first} 并对正', car.route['points'][1]))
+    continuous = car.pace and car.pace.motion
+    if continuous:
+        steps = (('原地转向接直行，停车后对正 S29', car.route['points'][1]),)
+    for label, goal in steps:
         guard()
         feedback('HOME', label + '，保持着地上锁', start=start, goal=goal)
-        drive_leg(car, [start, goal], check_cancel=guard, check_ride=car.check_ride,
+        path = [start, turn, goal] if continuous else [start, goal]
+        drive_leg(car, path, check_cancel=guard, check_ride=car.check_ride,
                   keep_following=lambda: None, pause_s=0.)
         start = car.confirmed()
         feedback('HOME', label+'完成，已停稳', roof_token=car.roof_token, actual=start)

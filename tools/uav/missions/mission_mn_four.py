@@ -6,7 +6,7 @@ from map_manager.four_stations import FOUR as TASK, FOUR_20, LEVEL_ONLY_TASKS, l
 from orange_gates import LIMITS
 from base_inputs import PILOT_TAKEOVER_EXIT
 from ugv_bridge.ros_client import RoofObstacle
-from four_route import FourCorridor, StationCar, arrive_s29
+from four_route import FourCorridor, StationCar, arrive_s29, check_continuous_home
 from mission_mn_follow import execute
 from roof_route import require_stationary
 from skills import (PilotTakeover, home_ugv, land_on_roof, mission_guard, prewind, takeoff_from_ugv)
@@ -21,7 +21,10 @@ def run(ctx, route, corridor, inputs, *, task=TASK, capture_photos=True):
     plan = HoverInspection(route, corridor, monitor, task == FOUR_20 and capture_photos)
     ctx.base_winch = True
     with monitor, mission_guard(ctx):
-        corridor.check(require_stationary(ctx.ugv))
+        start = require_stationary(ctx.ugv)
+        corridor.check(start)
+        if plan.pace.motion:
+            check_continuous_home(ctx.ugv.route, start, ctx.ugv.pnc)
         prewind(ctx)
         wait_recording(ctx.ugv, feedback=ctx.feedback, check_cancel=ctx.check_cancel, task=task)
         monitor.in_transit = True
