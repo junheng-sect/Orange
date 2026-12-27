@@ -7,3 +7,7 @@ control_v_m: 0.340270315752942
 row02_uav_map_z_m: 0.9141450877322064
 row_spacing_m: 0.73
 row02_nominal_agl_m: 1.30
+# 仅 left20 的 EGO 膨胀配置。10 cm 栅格每侧扩 3 / 2 格，含中心为 7 × 7 × 5 格。
+left20_inflation:
+  nav_radius_m: 0.30
+  nav_half_height_m: 0.20

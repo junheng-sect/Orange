@@ -402,13 +402,16 @@ class Hardware:
             path = folder/'uav.yaml'
             path.write_text(yaml.safe_dump(pace.follow_config(corridor.cfg) if pace.ugv_level else corridor.cfg))
             extra.append('config:='+str(path))
-            if 'ego_ceil_z_m' in task['ugvTrack'].get('planning', {}):
-                extra.append('ego_ceil_z:='+str(task['ugvTrack']['planning']['ego_ceil_z_m']))
-            if 'ego_size_x_m' in task.get('ugvTrack', {}).get('planning', {}):
-                extra.append('ego_size_x:='+str(task['ugvTrack']['planning']['ego_size_x_m']))
+            plan = task['ugvTrack'].get('planning', {})
+            if 'nav_radius_m' in plan:
+                extra.extend(['radius:='+str(plan['nav_radius_m']), 'half_height:='+str(plan['nav_half_height_m'])])
+            if 'ego_ceil_z_m' in plan:
+                extra.append('ego_ceil_z:='+str(plan['ego_ceil_z_m']))
+            if 'ego_size_x_m' in plan:
+                extra.append('ego_size_x:='+str(plan['ego_size_x_m']))
                 extra.append('column_inflation:=true')
-            if 'ego_size_y_m' in task['ugvTrack'].get('planning', {}):
-                extra.append('ego_size_y:='+str(task['ugvTrack']['planning']['ego_size_y_m']))
+            if 'ego_size_y_m' in plan:
+                extra.append('ego_size_y:='+str(plan['ego_size_y_m']))
             self.prior_ready = False
             self.prior_sub = rospy.Subscriber('/uav_ego/grid_map/prior_ready', Bool,
                 lambda m: setattr(self, 'prior_ready', m.data), queue_size=1)

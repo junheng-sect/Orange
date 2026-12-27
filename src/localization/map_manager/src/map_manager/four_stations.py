@@ -61,6 +61,8 @@ def coordinates(values):
 
 def _left_face(site, count):
     left = read(site.paths['four_left'])
+    # 单独取出任务参数，避免它进入其他共用左排标定的航线指纹。
+    inflation = left.pop('left20_inflation', None)
     keys = ('s29_u_m', 'control_v_m', 'row02_uav_map_z_m', 'row_spacing_m', 'row02_nominal_agl_m')
     if (set(left) != {'calibration_sha256', *keys}
             or left.get('calibration_sha256') != site.calibration_sha256
@@ -69,7 +71,7 @@ def _left_face(site, count):
         raise ValueError('左排标定、基准高度或行距无效')
     left['rows_agl_m'] = [round(left['row02_nominal_agl_m'] + j*left['row_spacing_m'], 9)
                           for j in range(count)]
-    return left
+    return left, inflation
 
 
 def load_four(site, task=FOUR, *, geometry_only=False):
@@ -217,7 +219,12 @@ def load_four(site, task=FOUR, *, geometry_only=False):
         append_face('R', cfg, outbound, heading, yaw)
     length = (29-last_col)*step
     if named:
-        left = _left_face(site, len(heights))
+        left, inflation = _left_face(site, len(heights))
+        if requested == ROUTE_TASKS['left20'] and not geometry_only:
+            if (not isinstance(inflation, dict) or set(inflation) != {'nav_radius_m', 'nav_half_height_m'}
+                    or not all(finite(v) and v > 0 for v in inflation.values())):
+                raise ValueError('left20 缺少有效的 EGO 膨胀半径或半高（m）')
+            plan = dict(plan, **inflation)
         if left['control_v_m'] <= cfg['control_v_m']:
             raise ValueError('左排车站须位于右排车站的走廊 +V 侧')
         left_yaw = round((yaw % 360.) - 180., 9)

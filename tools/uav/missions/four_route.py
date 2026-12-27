@@ -338,6 +338,8 @@ def check_long_flight(site, track, folder, get_param):
         raise ValueError(label + '本趟降落策略或控制边界不一致，禁止派发')
     geometry = dict(map_size_x=size_x, map_size_y=plan.get('ego_size_y_m', 20.), map_size_z=ceiling + 1.,
                     resolution=.1, ground_height=-1., virtual_ceil_height=ceiling)
+    if 'nav_radius_m' in plan:
+        geometry.update(nav_radius=plan['nav_radius_m'], nav_half_height=plan['nav_half_height_m'])
     if not isinstance(grid, dict):
         raise ValueError(label + ' EGO 栅格回读无效，禁止派发')
     for key, expected in geometry.items():

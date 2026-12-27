@@ -114,6 +114,7 @@ class LevelCLI(unittest.TestCase):
                         self.assertEqual(cli.main(), 0)
                     text = out.getvalue()
                     self.assertIn(task['title'], text)
+                    self.assertEqual('EGO 膨胀半径 0.30 m，半高 0.20 m' in text, name == 'left20')
                     self.assertNotIn('S29', text)
                     self.assertIn(task['stops'][-1]['name'], text)
                     if name.startswith('rl'):
@@ -124,6 +125,19 @@ class LevelCLI(unittest.TestCase):
                 argv = ['mn_four.py','--site',site,'--level-ev','--route','left8','--preview',*extra]
                 with patch('sys.argv', argv), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                     cli.main()
+
+    def test_left20_requires_valid_inflation_without_affecting_other_routes(self):
+        for value in (None, {}, dict(nav_radius_m=.3,nav_half_height_m=0),
+                      dict(nav_radius_m=float('nan'),nav_half_height_m=.2)):
+            def broken(path):
+                data = read(path)
+                if path.name == 'four_left.yaml':
+                    data['left20_inflation'] = value
+                return data
+            with self.subTest(value=value), patch('map_manager.four_stations.read',side_effect=broken):
+                with self.assertRaisesRegex(ValueError, '膨胀半径'):
+                    cli.selection('left20', 'mn_four_level', level_ev=True)
+                cli.selection('left8', 'mn_four_level', level_ev=True)
 
     def test_left_calibration_cannot_disable_old_routes(self):
         def broken(path):

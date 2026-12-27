@@ -104,6 +104,9 @@ def preview(points, site_id, folder=None, *, level_ev=False, pace=Pace()):
     track = task['ugvTrack']
     if points in ROUTE_TASKS:
         print(task['route'])
+        plan = track['planning']
+        if 'nav_radius_m' in plan:
+            print(f"EGO 膨胀半径 {plan['nav_radius_m']:.2f} m，半高 {plan['nav_half_height_m']:.2f} m")
     if ground:
         from tools.uav.missions.roof_route import config
         route = check_route(track, track['points'][0], config('tools/ugv/pnc.yaml'))

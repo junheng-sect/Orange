@@ -278,12 +278,22 @@ class BoardAdapter(unittest.TestCase):
             self.assertEqual(set(hw.aux), {'uav'})
             for arg in ('ego_size_x:=60.0', 'ego_ceil_z:=3.0', 'column_inflation:=true'):
                 self.assertIn(arg, proc.call_args.args[0])
+            self.assertFalse(any(arg.startswith(('radius:=','half_height:=')) for arg in proc.call_args.args[0]))
             cfg = h.yaml.safe_load((root/'uav.yaml').read_text())
             self.assertEqual(cfg['bounds_max'], [29.6,9.6,2.7])
             self.assertEqual(cfg['bounds_min'], [-9.6,-9.6,-.5])
             hw.recorder.assert_called_with(root,'uav_mn_four_56')
             hw.execute(low, root)
             self.assertEqual(proc.call_args.kwargs['env']['ORANGE_CAPTURE_PHOTOS'], '0')
+            hw.aux.clear()
+            hw.out.close()
+            key = 'uav_mn_four_left20'
+            tasks = catalog(site_id='mn_four_level',include_terminal=True,level_ev=True,level_task=key)['tasks']
+            hw.prepare(next(t for t in tasks if t['id']==key), root)
+            ctx.callback(hw.out.close)
+            for arg in ('radius:=0.3','half_height:=0.2','column_inflation:=true'):
+                self.assertIn(arg, proc.call_args.args[0])
+            self.assertEqual(h.yaml.safe_load((root/'uav.yaml').read_text())['body_half_extent'], [.27,.27,.15])
             prior.write_bytes(b'EGO_PRIOR_1 uav_map 0.05 -3 -2 -1 620 110 150\n'+bytes([1])*(620*110*150))
             for n in (42,15):
                 hw.aux.clear()

@@ -110,7 +110,10 @@ class FourStations(unittest.TestCase):
                 site = self.use_level_route(ROUTE_TASKS[key])
                 t = self.track
                 baseline = load_four(self.site, FOUR_70 if high else FOUR_56)[1]
-                self.assertEqual(t['planning'], baseline['planning'])
+                expected_plan = dict(baseline['planning'])
+                if key == 'left20':
+                    expected_plan.update(nav_radius_m=.30, nav_half_height_m=.20)
+                self.assertEqual(t['planning'], expected_plan)
                 self.assertEqual(site.uav['prior_grid'], 'prior_grid_28.bin' if high else 'prior_grid_20.bin')
                 self.assertTrue(t['check_roof_volume'])
                 self.assertEqual(t['station_profile'], 'scan')
@@ -330,16 +333,26 @@ class FourStations(unittest.TestCase):
     def test_56_real_grid_and_runtime_contract(self):
         self.check_column_grid(self.use_fifty_six(), 20., 4., '56 点')
 
-    def check_column_grid(self, site, width, height, label):
+    def test_left20_requires_its_own_inflation_and_body_coverage(self):
+        site = self.use_level_route(ROUTE_TASKS['left20'])
+        self.check_column_grid(site, 20., 4., '20 点', radius=.30, half=.20)
+
+    def check_column_grid(self, site, width, height, label, radius=.4, half=.3):
         folder, cfg = Path(self.folder.name), self.c.cfg
         loaded = dict(cfg, path=str(folder/'uav.yaml'))
         grid = dict(map_size_x=60., map_size_y=width, map_size_z=height, ground_height=-1.,
-                    virtual_ceil_height=height-1., nav_radius=.4, nav_half_height=.3, resolution=.1,
+                    virtual_ceil_height=height-1., nav_radius=radius, nav_half_height=half, resolution=.1,
                     column_inflation=True, column_inflation_active=True,
                     prior_grid_file=str(site.mapping/site.uav['prior_grid']),
                     prior_map_sha256=site.uav['map_sha256'])
         params = {'/uav/loaded_config':loaded,'/uav/_ego/config':cfg,'/uav_ego/grid_map':grid}
         check_long_flight(site, self.track, folder, params.get)
+        if self.task == ROUTE_TASKS['left20']:
+            for key, old in [('nav_radius', .4), ('nav_half_height', .3)]:
+                with self.subTest(key=key), patch.dict(grid, {key:old}), self.assertRaisesRegex(ValueError,key):
+                    check_long_flight(site, self.track, folder, params.get)
+            with patch.dict(cfg, body_half_extent=[.31,.27,.15]), self.assertRaisesRegex(ValueError, '机体半尺寸'):
+                check_long_flight(site, self.track, folder, params.get)
         for obj,key,value in [(grid,'map_size_x',40.), (grid,'map_size_y',20. if width==16. else 16.),
                               (grid,'map_size_z',height+1.), (grid,'nav_radius',.5),
                               (grid,'nav_half_height',.4), (grid,'nav_half_height',None),
