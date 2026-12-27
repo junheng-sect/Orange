@@ -23,6 +23,7 @@ DEFAULT_BOUNDS = (-8, -8, -2, 8, 8, 5)
 AUTO_PAD = (3.0, 3.0, 1.2, 3.8)  # auto_bounds: xy 外扩、下方余量、上方余量（m）
 MAX_CELLS = 25_000_000
 MAX_HEADER = 1024
+EXTRA_CARVE = 'carve_extra.npy'
 
 
 def auto_bounds(traj, rotation, translation, pad_xy=AUTO_PAD[0], pad_z_below=AUTO_PAD[2], pad_z_above=AUTO_PAD[3]):
@@ -58,6 +59,32 @@ def sha256(path):
         for block in iter(lambda: stream.read(1024 * 1024), b''):
             digest.update(block)
     return digest.hexdigest()
+
+
+def extra_carve_indices(folder, meta):
+    """补充去人的行号对应 iter_scan_points 的原始顺序，早于动态过滤、降采样和调平。"""
+    info = meta['carve_extra']
+    path = folder / EXTRA_CARVE
+    if not isinstance(info, dict) or sha256(path) != info.get('indices_sha256'):
+        raise ValueError('补充去人射线索引指纹不符')
+    rows = np.load(path, allow_pickle=False)
+    if (not isinstance(rows, np.ndarray) or rows.ndim != 1 or rows.dtype != np.dtype('<i8') or not rows.size
+            or rows.size != info.get('points_dropped') or rows[0] < 0
+            or rows[-1] >= meta['points_raw'] or np.any(rows[1:] <= rows[:-1])):
+        raise ValueError('补充去人射线索引须递增、唯一且在原始点范围内')
+    return rows
+
+
+def _apply_extra_carve(folder, meta, bag_path, keep):
+    """仅在复现同包、同顺序的基础过滤后，合并人工复核的动态射线。"""
+    rows = extra_carve_indices(folder, meta)
+    info = meta['carve_extra']
+    if (keep is None or len(keep) != meta['points_raw']
+            or sha256(bag_path) != info.get('bag_sha256')
+            or hashlib.sha256(keep.tobytes()).hexdigest() != info.get('base_keep_sha256')
+            or not keep[rows].all()):
+        raise ValueError('补充去人记录与原始包或基础过滤结果不一致')
+    keep[rows] = False
 
 
 def geometry(origin, shape):
@@ -117,6 +144,8 @@ def build(folder, bag_override, bounds, *, raycast_bin=None, high_prior=None):
     meta = json.loads(meta_path.read_text())
     if meta.get('algo') != 'voxelslam':
         raise ValueError('需要 Voxel-SLAM 原始建图包和位姿')
+    if (folder / EXTRA_CARVE).exists() != ('carve_extra' in meta):
+        raise ValueError('补充去人索引与地图元数据未配套')
     state_path = folder / meta['voxelslam']['state']
     bag_path = bag_override or Path(meta['source_bag'])
     world = meta['world_from_voxelslam']
@@ -183,6 +212,9 @@ def build(folder, bag_override, bounds, *, raycast_bin=None, high_prior=None):
             raise ValueError('调平图重放未复现原始动态点剔除记录')
     else:
         keep_all = None
+
+    if 'carve_extra' in meta:
+        _apply_extra_carve(folder, meta, bag_path, keep_all)
 
     with tempfile.TemporaryFile() as ray_result:
         cmd = _raycast_command(origin, shape, params['blind'], raycast_bin=raycast_bin)

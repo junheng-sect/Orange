@@ -1,4 +1,5 @@
 """仅离线检验调平与原始射线的坐标约定。"""
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -13,6 +14,35 @@ from uav_mapping import level, mapio, prior_grid
 
 
 class LevelTest(unittest.TestCase):
+    def test_extra_carve_requires_the_same_raw_stream(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            bag = folder/'raw.bag'
+            bag.write_bytes(b'source')
+            mask = folder/prior_grid.EXTRA_CARVE
+            keep = np.array([True, False, True, True])
+            info = dict(points_dropped=2, bag_sha256=prior_grid.sha256(bag),
+                        base_keep_sha256=hashlib.sha256(keep.tobytes()).hexdigest())
+            meta = dict(points_raw=4, carve_extra=info)
+            for rows in ([0, 0], [2, 0], [-1, 0], [0, 4], [0], [1, 2], [0., 2.]):
+                np.save(mask, rows)
+                info['indices_sha256'] = prior_grid.sha256(mask)
+                with self.subTest(rows=rows), self.assertRaises(ValueError):
+                    prior_grid._apply_extra_carve(folder, meta, bag, keep.copy())
+            np.save(mask, np.array([0, 2], dtype='<i8'))
+            info['indices_sha256'] = prior_grid.sha256(mask)
+            actual = keep.copy()
+            prior_grid._apply_extra_carve(folder, meta, bag, actual)
+            np.testing.assert_array_equal(actual, [False, False, False, True])
+            with self.assertRaises(ValueError):
+                prior_grid._apply_extra_carve(folder, meta, bag, np.ones(4, bool))
+            bag.write_bytes(b'wrong')
+            with self.assertRaises(ValueError):
+                prior_grid._apply_extra_carve(folder, meta, bag, keep)
+            mask.write_bytes(b'wrong')
+            with self.assertRaisesRegex(ValueError, '索引指纹'):
+                prior_grid.extra_carve_indices(folder, meta)
+
     def test_one_vote_per_station_and_half_angle(self):
         # 故意放大其中一个站位的点密度、局部凸起和横坡。
         p = np.array([[x, y, -.2-.01*x+.02*y+(.05 if x == 2 else 0.)]
@@ -71,6 +101,18 @@ class LevelTest(unittest.TestCase):
                                        meta['trajectory']['end_world'], atol=1e-8)
             with self.assertRaises(ValueError):
                 prior_grid._ray_frame(meta, r, t+1)
+            # 带补充去人记录的调平副本应可独立重放，索引与元数据不可拆分。
+            mask = src/prior_grid.EXTRA_CARVE
+            np.save(mask, np.array([1, 3], dtype='<i8'))
+            target = Path(path)/'clean_level'
+            with self.assertRaisesRegex(ValueError, '未配套'):
+                level.level_map(src, target, [.01, 0, 1], basis='unit')
+            original.update(points_raw=len(p)+2, carve_extra=dict(
+                indices_sha256=prior_grid.sha256(mask), points_dropped=2))
+            (src/'meta.json').write_text(json.dumps(original))
+            with patch.object(mapio, 'preview'):
+                result = level.level_map(src, target, [.01, 0, 1], basis='unit')
+            np.testing.assert_array_equal(prior_grid.extra_carve_indices(target, result), [1, 3])
             for a, b in [(src, dst), (src, src/'nested'), (dst, Path(path)/'twice')]:
                 with self.assertRaises(ValueError):
                     level.level_map(a, b, [0, 0, 1], basis='unit')

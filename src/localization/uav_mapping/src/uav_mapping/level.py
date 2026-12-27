@@ -9,7 +9,7 @@ import tempfile
 import numpy as np
 
 from . import assemble, mapio
-from .prior_grid import sha256
+from .prior_grid import EXTRA_CARVE, extra_carve_indices, sha256
 
 
 def unit_up(up):
@@ -74,6 +74,11 @@ def level_map(source, destination, up, *, basis, aisle=None):
             or not np.allclose(r0.T @ r0, np.eye(3)) or not np.isclose(np.linalg.norm(old['q_xyzw']), 1.)):
         raise ValueError('原图变换或轨迹无效')
     hashes = {f: sha256(src/f) for f in ('map_world.pcd', 'meta.json', 'voxelslam.yaml', state)}
+    if (src / EXTRA_CARVE).exists() != ('carve_extra' in meta):
+        raise ValueError('补充去人索引与地图元数据未配套')
+    if 'carve_extra' in meta:
+        extra_carve_indices(src, meta)
+        hashes[EXTRA_CARVE] = meta['carve_extra']['indices_sha256']
     source_hash = hashes['map_world.pcd']
     pts, intensity = mapio.read_pcd(src/'map_world.pcd')
     if (len(pts) != meta['points_world'] or len(traj) != meta['trajectory']['n']
@@ -112,6 +117,8 @@ def level_map(source, destination, up, *, basis, aisle=None):
         target.mkdir()
         for name in (state, 'voxelslam.yaml'):
             shutil.copyfile(src/name, target/name)
+        if 'carve_extra' in meta:
+            shutil.copyfile(src/EXTRA_CARVE, target/EXTRA_CARVE)
         mapio.write_pcd(target/'map_world.pcd', p, intensity)
         meta['map_sha256'] = sha256(target/'map_world.pcd')
         mapio.preview(target/'preview.png', dst.name, p, path, floor,

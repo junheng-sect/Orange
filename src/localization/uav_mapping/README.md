@@ -158,6 +158,13 @@ python3 -B -m uav_mapping.level "$SOURCE_MAP" "$OUTPUT_DIR/1224_MN_single_aisle_
 副本不继承栅格或重定位缓存。重建先验时用 `--bag` 明确指定原始包，先在源图坐标下复现动态点过滤，
 再同步旋转射线两端。机图、先验、缓存、外参和航线指纹必须成套更新。
 
+如果在基础过滤后离线复核了残留人影，生成清理版 PCD 时，同时保留被补充剔除的原始射线行号。
+`carve_extra.npy` 保存按 `iter_scan_points` 拼接顺序从零开始、严格递增的一维小端 int64 数组。
+行号指向降采样前的射线，不能直接使用 PCD 行号。`meta.json` 的 `carve_extra` 记录
+`indices_sha256`、`bag_sha256`、基础过滤布尔数组原始字节的 `base_keep_sha256` 和新增的
+`points_dropped`。调平时复制索引。默认先验和任务专用先验重放时均核对索引及来源，
+将这些射线按原有动态点规则处理，穿透证据不足的栅格保留未知状态。
+
 ### 先验栅格（`build_prior_grid`）
 
 ```bash
