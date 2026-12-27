@@ -1,0 +1,34 @@
+# 12 月 20 日双走廊去人调平图。仅限 mnpq 的「1」附近驻车，未绑定行车或巡检任务。
+# 联合 map 以系统初始点地面为原点。两条走廊的局部配准不一致，此处使用「1」所在走廊的外参。
+# 重定位中心为调平后 uav_map 中的车顶雷达 IMU 位置估计，待同图实车静置复核。
+site_id: mnpq_level
+title: MNPQ 双走廊 · 1 号点驻车（第一走廊标定）
+mode: ugv_and_uav
+uav:
+  map_id: 20261220_170822_mnpq_clean_level
+  map_sha256: f8e4e941a285a51431f0e9cd8e03abdd43b5f806a3d0973d67ab680a18e67e74
+  prior_grid: prior_grid.bin
+  prior_sha256: e2dafb2118c5f3dec2d025a5dfc3265975d9c4bd5ee98151672a13156d42560e
+  reloc_config: src/localization/uav_relocalization/config/outdoor.yaml
+  reloc_center_xy_m:
+  - -4.356304651369163
+  - -0.1690364320189719
+  reloc_center_z_m: 0.5310532409723131
+  reloc_pipeline_workers: 4
+  map_from_uav_map:
+    x: 2.459673238907306
+    y: 0.1458294632369359
+    z: 0.1779690533876419
+    yaw_deg: -91.8533460914772
+ugv:
+  map_id: '1797759159851'
+  floor_id: '1797649731878'
+  ugv_base_height: 0.2
+  parked_only: true
+  map_from_ugv_map:
+    x: 8.136663431915428
+    y: -8.221705401263678
+    z: 0.0
+    yaw_deg: 93.4345977585545
+routes: {}
+uav_overrides: {}

@@ -23,6 +23,10 @@
     "1224_MN_single_aisle_leveled": {
       "key": "1224_MN_single_aisle_leveled-1798120267360000000-20975216",
       "sha256": "37800def1746a4292a211d357fdf112a69cb7aa93a6f7acd1e50f2d161deacec"
+    },
+    "20261220_170822_mnpq_clean_level": {
+      "key": "20261220_170822_mnpq_clean_level-1798265784000000000-32681408",
+      "sha256": "f8e4e941a285a51431f0e9cd8e03abdd43b5f806a3d0973d67ab680a18e67e74"
     }
   }
 }
