@@ -22,7 +22,8 @@ LEGACY = files("scripts/flight_archive", "__init__.py legacy.py")
 
 # 明确列出随包文件，避免收进 .env、设备端点、开发工具或其他网页程序。
 RELEASES = {
-    "monitor": VIEW + files("tools/warehouse_monitor", """
+    "monitor": VIEW + GATES + files("tools/uav", "station_gate.py mn_pace.py")
+    + files("tools/ugv", "pnc.yaml") + files("tools/warehouse_monitor", """
         warehouse-monitor desktop.py check_desktop.py README.md requirements.txt tasks.json
         archive_service.py board_connection.py camera_view.py console_dispatch.py console_protocol.py
         inspection.py scan_connection.py scan_records.py telemetry_session.py tether_config.py tether_tracks.py
