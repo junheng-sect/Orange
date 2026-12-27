@@ -1,4 +1,4 @@
-"""MN 右排的统一几何定义。Web、空车和载机任务共用，不依赖 ROS。"""
+"""MN 货架巡检几何。Web、空车和载机任务共用，不依赖 ROS。"""
 import math
 import re
 from dataclasses import replace
@@ -8,6 +8,7 @@ from . import calib
 from .roof import load_roof
 from .validator import digest, finite, read
 
+CROSSING = ('右转对准跨侧方向', '跨侧直行', '右转对准返程方向')
 FOUR = 'uav_mn_four'
 FOUR_15 = 'uav_mn_four_15'
 FOUR_28 = 'uav_mn_four_28'
@@ -18,13 +19,25 @@ FOUR_56 = 'uav_mn_four_56'
 FOUR_70 = 'uav_mn_four_70'
 POINT_TASKS = {8: FOUR, 15: FOUR_15, 20: FOUR_20, 28: FOUR_28, 40: FOUR_40,
                42: FOUR_42, 56: FOUR_56, 70: FOUR_70}
-FOUR_TASKS = frozenset(POINT_TASKS.values())
+# 命名路线独立于旧右排点数。依次为规划配置来源、最小列号、是否右出左回。
+_ROUTES = {
+    'left8': (FOUR_56, 26, False), 'left20': (FOUR_56, 20, False),
+    'left28': (FOUR_70, 26, False),
+    'rl16': (FOUR_56, 26, True), 'rl56': (FOUR_70, 26, True),
+}
+ROUTE_TASKS = {name: FOUR+'_'+name for name in _ROUTES}
+ROUTE_COUNTS = {name: (30-last) * (7 if source == FOUR_70 else 2) * (2 if both else 1)
+                for name, (source, last, both) in _ROUTES.items()}
+FOUR_TASKS = frozenset(POINT_TASKS.values()) | frozenset(ROUTE_TASKS.values())
 SPARSE_TASKS = frozenset((FOUR_15, FOUR_42))
+LEVEL_ONLY_TASKS = SPARSE_TASKS | frozenset(ROUTE_TASKS.values())
 PNC_STATIONS = frozenset((FOUR, FOUR_20, FOUR_28))
 OPTIONAL_ROUTES = {task: f'four_{n}' for n, task in POINT_TASKS.items() if task != FOUR}
+OPTIONAL_ROUTES.update(dict.fromkeys(ROUTE_TASKS.values(), 'four_left'))
 DEDICATED_GRIDS = {FOUR_15: 'ugv_grid_20', FOUR_20: 'ugv_grid_20', FOUR_40: 'ugv_grid_roundtrip',
                    FOUR_42: 'ugv_grid_roundtrip',
                    FOUR_56: 'ugv_grid_roundtrip', FOUR_70: 'ugv_grid_20'}
+DEDICATED_GRIDS.update({ROUTE_TASKS[k]: DEDICATED_GRIDS[source] for k, (source, _, _) in _ROUTES.items()})
 
 
 def flight_site(site, track):
@@ -46,7 +59,28 @@ def coordinates(values):
     return [round(float(x), 9) for x in values]
 
 
+def _left_face(site, count):
+    left = read(site.paths['four_left'])
+    keys = ('s29_u_m', 'control_v_m', 'row02_uav_map_z_m', 'row_spacing_m', 'row02_nominal_agl_m')
+    if (set(left) != {'calibration_sha256', *keys}
+            or left.get('calibration_sha256') != site.calibration_sha256
+            or not all(finite(left.get(k)) for k in keys)
+            or min(left['row02_nominal_agl_m'], left['row_spacing_m']) <= 0):
+        raise ValueError('左排标定、基准高度或行距无效')
+    left['rows_agl_m'] = [round(left['row02_nominal_agl_m'] + j*left['row_spacing_m'], 9)
+                          for j in range(count)]
+    return left
+
+
 def load_four(site, task=FOUR, *, geometry_only=False):
+    requested = task
+    named = task in ROUTE_TASKS.values()
+    both = False
+    if named:
+        if site.site_id != 'mn_four_level' or 'four_left' not in site.paths:
+            raise ValueError('左排及双面巡检仅支持 mn_four_level 调平场地')
+        # 直接复用已绑定的车图、先验、规划窗口及降落策略，不再复制一套配置。
+        task, last_col, both = _ROUTES[requested.rsplit('_', 1)[1]]
     sparse = task in SPARSE_TASKS
     if (sparse or task == FOUR_56) and site.site_id != 'mn_four_level':
         raise ValueError(task.rsplit('_', 1)[1] + ' 点仅支持 mn_four_level 调平场地')
@@ -87,7 +121,7 @@ def load_four(site, task=FOUR, *, geometry_only=False):
     cfg = read(site.paths['four_stations'])
     heights = cfg['rows_agl_m']
     level = 'row02_uav_map_z_m' in cfg or 'row_spacing_m' in cfg
-    if (sparse or task == FOUR_56) and not level:
+    if (named or sparse or task == FOUR_56) and not level:
         raise ValueError(task.rsplit('_', 1)[1] + ' 点须使用调平机图等高航点')
     if base.get('row_height_frame', 'agl') != ('uav_map' if level else 'agl'):
         raise ValueError('点 1 绑定的航点高度坐标系与右排配置不一致')
@@ -144,47 +178,69 @@ def load_four(site, task=FOUR, *, geometry_only=False):
     world = calib.se2(**site.uav['map_from_uav_map'])
     car = np.linalg.inv(calib.se2(**site.ugv['map_from_ugv_map']))
     aisle = calib.se2(0, 0, 0, cfg['aisle_yaw_deg'])
-    # 车朝 -U，机头朝 -V。地图中两者的航向相差 90°。
+    # 车去程朝 -U、返程朝 +U。右架面在 -V，左架面在 +V。
     direction = (car @ world @ aisle)[:2, 0]
     heading = round(math.atan2(-direction[1], -direction[0]), 9)
     yaw = round(math.degrees(calib.yaw(world @ aisle)) - 90., 9)
     a, b, c = floor
     points = [base['start']]
     stations = []
-    rows = list(enumerate(heights, start=2))
-    last_col = {FOUR_15: 21, FOUR_20: 20, FOUR_40: 10, FOUR_42: 3, FOUR_56: 2, FOUR_70: 20}.get(task, 26)
-    if sparse:
-        # 先保留货架原行号，再按实际访问的站序交替升降。
-        rows = [(row, h) for row, h in rows if row in (3, 5, 7)]
-    for i, col in enumerate(range(29, last_col-1, -2 if sparse else -1)):
-        u, v = cfg['s29_u_m'] - (29-col)*step, cfg['control_v_m']
-        center = aisle @ [u, v, a*u+b*v+c, 1.]
-        xy = coordinates((car @ world @ center)[:2])
-        points.append([*xy, heading])
-        targets = []
-        for row, h in (rows if i % 2 == 0 else reversed(rows)):
-            raw = center.copy()
-            # 等高路线的 h 仅作历史名义行高标注，不参与地图目标计算。
-            raw[2] += (row-2)*cfg['row_spacing_m'] if level else h*(1-a*a-b*b)
-            xyz = (world @ raw)[:3]
-            if not (np.all(xyz > site.uav['warehouse_min_m']) and np.all(xyz < site.uav['warehouse_max_m'])):
-                raise ValueError(f'R{col:02}-{row:02} 超出仓库范围')
-            target = dict(name=f'R{col:02}-{row:02}', xyz=coordinates(xyz), uav_map=coordinates(raw[:3]))
-            target['nominal_agl_m' if level else 'agl'] = h
-            targets.append(target)
-        stations.append(dict(name=f'S{col:02}', targets=targets))
+
+    def append_face(side, face, columns, car_yaw, camera_yaw):
+        rows = [(r, h) for r, h in enumerate(face['rows_agl_m'], 2) if not sparse or r in (3, 5, 7)]
+        for i, col in enumerate(columns):
+            u, v = face['s29_u_m'] - (29-col)*step, face['control_v_m']
+            center = aisle @ [u, v, face['row02_uav_map_z_m'] if level else a*u+b*v+c, 1.]
+            xy = coordinates((car @ world @ center)[:2])
+            points.append([*xy, car_yaw])
+            targets = []
+            for row, h in (rows if i % 2 == 0 else reversed(rows)):
+                raw = center.copy()
+                # 等高路线的 h 仅作历史名义行高标注，不参与地图目标计算。
+                raw[2] += (row-2)*face['row_spacing_m'] if level else h*(1-a*a-b*b)
+                xyz = (world @ raw)[:3]
+                name = f'{side}{col:02}-{row:02}'
+                if not (np.all(xyz > site.uav['warehouse_min_m']) and np.all(xyz < site.uav['warehouse_max_m'])):
+                    raise ValueError(f'{name} 超出仓库范围')
+                target = dict(name=name, xyz=coordinates(xyz), uav_map=coordinates(raw[:3]))
+                target['nominal_agl_m' if level else 'agl'] = h
+                targets.append(target)
+            station = dict(name=f'{side if named else "S"}{col:02}', targets=targets)
+            if named:
+                station['yaw_deg'] = camera_yaw
+            stations.append(station)
+
+    if not named:
+        last_col = {FOUR_15: 21, FOUR_20: 20, FOUR_40: 10, FOUR_42: 3, FOUR_56: 2, FOUR_70: 20}.get(task, 26)
+    outbound = range(29, last_col-1, -2 if sparse else -1)
+    if not named or both:
+        append_face('R', cfg, outbound, heading, yaw)
+    length = (29-last_col)*step
+    if named:
+        left = _left_face(site, len(heights))
+        if left['control_v_m'] <= cfg['control_v_m']:
+            raise ValueError('左排车站须位于右排车站的走廊 +V 侧')
+        left_yaw = round((yaw % 360.) - 180., 9)
+        inbound = round(math.atan2(direction[1], direction[0]), 9)
+        append_face('L', left, reversed(outbound) if both else outbound, inbound if both else heading, left_yaw)
+        cfg = dict(cfg, left=left) if both else dict(cfg, **left)
+        yaw = stations[0]['yaw_deg']
+        if both:
+            length = round(2*length + math.dist(points[len(outbound)][:2], points[len(outbound)+1][:2]), 9)
     track = {k:reference[k] for k in ('map_id','floor_id','grid','calibration_sha256')}
     track.update(station_profile='pnc' if task in PNC_STATIONS else 'scan',
                  track_id=site.site_id+'_'+base['point_id'], labels=['点 1']+[s['name'] for s in stations],
-                 points=points, breaks=list(range(len(points))), length_m=(29-last_col)*step,
+                 points=points, breaks=list(range(len(points))), length_m=length,
                  approach_m=round(math.dist(points[0][:2], points[1][:2]), 9), stations=stations, yaw_deg=yaw)
     if task in (FOUR_42, FOUR_56):
         track['control_point_bounds'] = True
+    if both:
+        track['crossover'] = dict(after=len(outbound)-1, relative_yaw_deg=90.)
     if geometry_only:
         return cfg, track, None
     if task in DEDICATED_GRIDS:
         track['check_roof_volume'] = True
     if task in OPTIONAL_ROUTES:
-        track['track_id'] += '_' + task.rsplit('_',1)[1]
+        track['track_id'] += '_' + requested.rsplit('_',1)[1]
         track['planning'] = plan
     return cfg, track, digest([site.signature, base, cfg, track])

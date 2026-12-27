@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import console_session as cs
 from console_protocol import PROTOCOL, ROUNDTRIP, captures_photos, start_catalog, validate
+from map_manager.four_stations import CROSSING
 from test_console_session import Simulator
 
 
@@ -38,16 +39,30 @@ class Simulation:
             return
         yield 'PREWIND', '预紧，CH6 低位'
         yield 'WAIT_RECORD', '等待本趟 CH6 开包'
+        track = app.task['ugvTrack']
+        first = track['stations'][0]['name']
         self.hw.closed = self.hw.still = False
-        yield 'HOME', '录包已确认，载机驶至 S29'
+        yield 'HOME', '录包已确认，载机驶至 ' + first
         self.hw.still, self.hw.mode = True, 'AUTO'
         app.custody.phase = 'auto'
-        yield 'WAIT_ARM', 'S29 停稳，模拟等待解锁'
+        yield 'WAIT_ARM', first + ' 停稳，模拟等待解锁'
         self.hw.landed = False
         yield 'TAKEOFF', '模拟起飞'
-        for stop in app.task['stops']:
-            yield 'POINT_DONE', f"{stop['index']+1}/{len(app.task['stops'])} · {stop['name']} 完成"
-        yield 'ROOF_ALIGN', '末站精准返顶'
+        completed = 0
+        for i, station in enumerate(track['stations']):
+            for target in station['targets']:
+                completed += 1
+                yield 'POINT_DONE', f"{completed}/{len(app.task['stops'])} · {target['name']} 完成"
+            if i == track.get('crossover', {}).get('after'):
+                label = station['name'] + ' → ' + track['stations'][i+1]['name']
+                for n, action in enumerate(CROSSING, 1):
+                    step = f'{label} · {n}/{len(CROSSING)} {action}'
+                    self.hw.still = False
+                    yield 'CROSSOVER', step
+                    self.hw.still = True
+                    event = 'STATION' if n == len(CROSSING) else 'CROSSOVER_DONE'
+                    yield event, step + ' 已停稳'
+        yield 'ROOF_ALIGN', track['stations'][-1]['name'] + ' 末站精准返顶'
         self.hw.landed = True
         app.child.poll.return_value = 0
 

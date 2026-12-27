@@ -108,7 +108,8 @@ class Corridor:
         self.check_volume(points, track['height_map_m'], offset, odom_from_map)
         return points
 
-    def volume_slices(self, points, goal, offset, odom_from_map, *, top=None, include_roof=False):
+    def volume_slices(self, points, goal, offset, odom_from_map, *, top=None, include_roof=False,
+                      turning=False):
         """按实际预检几何逐个给出通道切片、机体底层相对下标和检查位置。"""
         cfg = self.cfg
         # 两个端点间取凸包，覆盖实测车顶偏置及锚点上方。栅格 0/1/2 为未知/空闲/占用。
@@ -125,6 +126,11 @@ class Corridor:
             roof = np.array([*(pos[:2]+shift), roof_z])
             targets = np.array([[*roof[:2], goal], [*roof[:2], top],
                                 roof+(goal-roof_z)*up, roof+(top-roof_z)*up])
+            if turning:
+                # 换面时偏置随车头转动。用旋转圆盘的外接方形包住整段弧，含倾斜投影。
+                radius = np.linalg.norm(offset[:2])
+                corners = np.array([[x, y, 0.] for x in (-radius, radius) for y in (-radius, radius)])
+                targets = (targets[:, None, :] - [*shift, 0.] + corners).reshape(-1, 3)
             if self.track.get('check_roof_volume'):
                 # 同时覆盖固定货架点、车顶目标及倾斜里程计下的竖直投影。
                 targets = np.vstack((targets, pos[:3], [pos[0],pos[1],top]))
@@ -161,13 +167,14 @@ class Corridor:
                 raise ValueError('跟随通道超出先验栅格')
             yield np.s_[lo[0]:hi[0],lo[1]:hi[1],base:hi[2]], lo[2]-base, a
 
-    def check_volume(self, points, goal, offset, odom_from_map, *, top=None, include_roof=False):
+    def check_volume(self, points, goal, offset, odom_from_map, *, top=None, include_roof=False,
+                     turning=False):
         """在给定车图线段或单站上检查跟随高度，竖向航段同时检查到 top。"""
         def location(p):
             return f'（uav_map 平面位置 {p[0]:.2f}, {p[1]:.2f} m）'
 
         for region, body, a in self.volume_slices(
-                points, goal, offset, odom_from_map, top=top, include_roof=include_roof):
+                points, goal, offset, odom_from_map, top=top, include_roof=include_roof, turning=turning):
             tube = self.cells[region]
             if np.any(tube == 2):
                 detail = location(a) if self.track.get('control_point_bounds') else ''

@@ -19,9 +19,9 @@ for pkg in ('drivers/ugv_bridge', 'localization/map_manager', 'localization/uav_
     sys.path.append(str(ROOT/'src'/pkg/'src'))
 from map_manager.site import load_site
 from map_manager.four_stations import (FOUR, FOUR_15, FOUR_20, FOUR_28, FOUR_40, FOUR_42, FOUR_56,
-                                       FOUR_70, SPARSE_TASKS, load_four, flight_site)
+                                       FOUR_70, SPARSE_TASKS, ROUTE_TASKS, load_four, flight_site)
 from ugv_bridge import ros_client
-from four_route import FourCorridor, StationCar, approach, check_long_flight
+from four_route import FourCorridor, StationCar, approach, check_long_flight, crossing_goal
 from skills import MissionContext, PilotTakeover
 from base_inputs import Inputs
 from tools.uav.four_prior import combine, nominal_mask, pass_counts
@@ -91,20 +91,143 @@ class FourStations(unittest.TestCase):
         self.c = FourCorridor(site, self.track, path)
         return site
 
-    def use_sparse(self, task_id):
+    def use_level_route(self, task_id):
         self.site, self.task = load_site('mn_four_level'), task_id
         self.cfg, self.track, _ = load_four(self.site, self.task)
         self.start = self.track['points'][0]
-        path = Path(self.folder.name)/'sparse-high'
+        path = Path(self.folder.name)/'level-prior'
         path.write_bytes(b'EGO_PRIOR_1 uav_map 0.05 -3 -2 -1 620 110 150\n'+bytes([1])*(620*110*150))
         site = flight_site(self.site, self.track)
         self.c = FourCorridor(site, self.track, path)
         return site
 
+    def test_left_and_two_face_routes(self):
+        for key, last, high, both in [('left8',26,False,False), ('left20',20,False,False),
+                                      ('left28',26,True,False), ('rl16',26,False,True), ('rl56',26,True,True)]:
+            with self.subTest(key=key):
+                site = self.use_level_route(ROUTE_TASKS[key])
+                t = self.track
+                baseline = load_four(self.site, FOUR_70 if high else FOUR_56)[1]
+                self.assertEqual(t['planning'], baseline['planning'])
+                self.assertEqual(site.uav['prior_grid'], 'prior_grid_28.bin' if high else 'prior_grid_20.bin')
+                self.assertTrue(t['check_roof_volume'])
+                self.assertEqual(t['station_profile'], 'scan')
+                self.assertEqual(self.c.cfg['press_policy'], 'fast_depth')
+                cols = list(range(29, last-1, -1))
+                names = ([f'R{k}' for k in cols]+[f'L{k}' for k in reversed(cols)] if both
+                         else [f'L{k}' for k in cols])
+                self.assertEqual(t['labels'], ['点 1']+names)
+                self.assertAlmostEqual(t['length_m'], 6.844390749 if both else (29-last)*1.02)
+                self.assertTrue(self.simulate())
+                expected = []
+                for i, (name, station) in enumerate(zip(names, t['stations'])):
+                    left = name.startswith('L')
+                    rows = range(2,9 if high else 4)
+                    expected.extend(f'{name}-{r:02}' for r in (rows if i%2 == 0 else reversed(rows)))
+                    self.assertAlmostEqual(station['yaw_deg'], -179.462203715 if left else .537796285)
+                    if not left:
+                        self.assertEqual(station['targets'], baseline['stations'][i]['targets'])
+                        self.assertEqual(t['points'][i+1], baseline['points'][i+1])
+                    for p in station['targets']:
+                        if left:
+                            row = int(p['name'][-2:])
+                            self.assertAlmostEqual(p['uav_map'][2], .914145088+(row-2)*.73)
+                        self.assertIn((*p['xyz'], station['yaw_deg']), [c.args for c in self.uav.goto.call_args_list])
+                self.assertEqual(self.points, expected)
+                self.assertEqual(self.events.count('arm'), 1)
+                self.assertEqual(self.events.count('AUTO'), 1)
+                self.assertEqual(self.events.count('record'), 1)
+                self.assertEqual([c.args[0] for c in self.uav.hover.call_args_list], [3.]+[1.]*len(expected))
+                self.assertEqual(self.car.goal, tuple(t['points'][-1]))
+                self.assertEqual(self.car.gate.xy_m,.05)
+                self.assertFalse(self.photos)
+                self.uav.return_to_roof.assert_called_once_with(
+                    (0.,0.,.45), 0., 1.068580007, height_frame='map', precision=True)
+                self.uav.land.assert_called_once_with(.10,precision=True)
+                leases = self.uav.follow_ugv.call_args_list
+                self.assertEqual(len(leases), len(names)-1+(2 if both else 0))
+                self.assertEqual(len(self.crossings),3 if both else 0)
+                for i, call in enumerate(leases):
+                    if both and 3 <= i <= 5:
+                        self.assertEqual(call.kwargs['yaw_mode'], 'ugv_relative')
+                        self.assertEqual(call.kwargs['yaw_deg'],90.)
+                        self.assertEqual(call.args[1], t['stations'][3]['targets'][-1]['uav_map'][2])
+                    else:
+                        self.assertEqual(call.kwargs['yaw_mode'], 'map_fixed')
+                        self.assertEqual(call.kwargs['yaw_deg'],t['stations'][i-2 if both and i>5 else i]['yaw_deg'])
+                if both:
+                    self.assertEqual([a['roof_token'] for a in self.crossings], [105,106,107])
+                    self.assertTrue(all('relative_yaw_end_deg' in a for a in self.crossings))
+                    self.assertAlmostEqual(t['points'][5][2]-t['points'][4][2], math.pi)
+
+    def test_crossing_uses_actual_turn_centres_and_three_stops(self):
+        self.use_level_route(ROUTE_TASKS['rl16'])
+        self.assertTrue(self.simulate('shift_turns'))
+        a,b,c = self.crossings
+        self.assertAlmostEqual(a['goal'][0],self.track['points'][4][0]+.04)
+        self.assertEqual(b['goal'][:2],self.track['points'][5][:2])
+        self.assertEqual(a['goal'][2], b['goal'][2])
+        self.assertAlmostEqual(c['goal'][0],self.track['points'][5][0]+.04)
+        self.assertEqual(c['goal'][2],self.track['points'][5][2])
+        for first, second in [(self.track['points'][4],a['goal']), (b['goal'],c['goal'])]:
+            delta = (second[2]-first[2]+math.pi)%(2*math.pi)-math.pi
+            self.assertTrue(-math.pi < delta < 0)
+
+    def test_crossing_rejects_mirrored_or_collapsed_route(self):
+        from map_manager import four_stations
+        site = load_site('mn_four_level')
+        read = four_stations.read
+        def invalid(path):
+            cfg = read(path)
+            if path == site.paths['four_left']:
+                cfg['control_v_m'] = read(site.paths['four_stations'])['control_v_m']
+            return cfg
+        with patch.object(four_stations, 'read', invalid), self.assertRaisesRegex(ValueError, '左排车站'):
+            load_four(site, ROUTE_TASKS['rl16'])
+        for phase in (0,1,2):
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError,'换面'):
+                crossing_goal([0.,0.,0.], [0.,1.,math.pi/2], phase, -math.pi/2)
+
+    def test_crossing_guards(self):
+        self.use_level_route(ROUTE_TASKS['rl16'])
+        for leg in (6,7,8):
+            with self.subTest(leg=leg):
+                self.assertFalse(self.simulate(('obstacle',leg)))
+                self.assertEqual(self.car.leg,leg)
+                self.assertEqual(len(self.points),8)
+                self.uav.land.assert_not_called()
+                self.assertNotIn('OFF',self.events)
+        for fault, error, text in [('cross_old', RuntimeError, '回执'), ('cross_drift', RuntimeError, '3/3'),
+                                   ('cross_winch', RuntimeError, '绞盘'), ('cross_pilot', task.PilotTakeover, 'POSCTL'),
+                                   ('cross_skip', ValueError, '站序')]:
+            with self.subTest(fault=fault), self.assertRaisesRegex(error,text):
+                self.simulate(fault)
+            self.assertEqual(len(self.points),8)
+            self.car.pub['stop'].publish.assert_called()
+            self.uav.land.assert_not_called()
+            self.assertNotIn('OFF',self.events)
+
+    def test_crossing_sweep_includes_rotated_roof(self):
+        self.use_level_route(ROUTE_TASKS['rl56'])
+        start = self.track['points'][4]
+        off = (.11,0.,.45)
+        with self.assertRaisesRegex(ValueError,'逐段'):
+            self.c.check_leg(3,start,off,None)
+        path = self.c.check_crossing(3,0,start,off,None)
+        z = self.track['stations'][3]['targets'][-1]['xyz'][2]
+        before = next(self.c.volume_slices(path,z,off,None))[0]
+        sweep = next(self.c.volume_slices(path,z,off,None,turning=True))[0]
+        bad = (sweep[0].start, sweep[1].start, sweep[2].stop-1)
+        self.assertFalse(all(s.start <= j < s.stop for s,j in zip(before,bad)))
+        self.c.cells[bad] = 2
+        self.c.check_volume(path,z,off,None)
+        with self.assertRaisesRegex(ValueError,'占用'):
+            self.c.check_all(off)
+
     def test_sparse_geometry_and_full_trips(self):
         for task_id, last, length, end in [(FOUR_15, 21, 8.16, 'R21-07'), (FOUR_42, 3, 26.52, 'R03-03')]:
             with self.subTest(task=task_id):
-                site = self.use_sparse(task_id)
+                site = self.use_level_route(task_id)
                 t = self.track
                 cols = range(29, last-1, -2)
                 self.assertEqual(t['labels'], ['点 1']+[f'S{i:02}' for i in cols])
@@ -133,7 +256,7 @@ class FourStations(unittest.TestCase):
 
     def test_sparse_return_and_obstacle_guards(self):
         for task_id in (FOUR_15, FOUR_42):
-            self.use_sparse(task_id)
+            self.use_level_route(task_id)
             for fault, message in [('edge','3/3'), ('lost','定位'), ('last_tf','返顶')]:
                 with self.subTest(task=task_id, fault=fault), self.assertRaisesRegex((RuntimeError,ValueError), message):
                     self.simulate(fault)
@@ -200,7 +323,7 @@ class FourStations(unittest.TestCase):
             check(float('nan'))
 
     def test_42_real_grid_and_runtime_contract(self):
-        self.check_column_grid(self.use_sparse(FOUR_42), 16., 6., '42 点')
+        self.check_column_grid(self.use_level_route(FOUR_42), 16., 6., '42 点')
 
     def test_56_real_grid_and_runtime_contract(self):
         self.check_column_grid(self.use_fifty_six(), 20., 4., '56 点')
@@ -701,13 +824,17 @@ class FourStations(unittest.TestCase):
             self.assertFalse(car.wait_arrived(0))
             goal = list(car.goal)
             self.events.append(('drive',token))
-            if fault == 'ground' and car.leg==1 or fault == 'air' and car.leg==4:
+            if fault == 'ground' and car.leg==1 or fault == 'air' and car.leg==4 or fault == ('obstacle',car.leg):
                 sample(goal,'IDLE',receipt(token, 'OBSTACLE'))
                 return
             if fault == 'miss' and car.leg==2:
                 goal[0] += .09
             if fault == 'offset' and car.leg==3 or fault == 'edge' and car.leg==len(car.route['points']):
                 goal[0] += .07
+            if fault == 'shift_turns' and car.leg in (5,7):
+                goal[0] += .04
+            if fault == 'cross_drift' and car.leg in (5,6):
+                goal[0] += .05  # 每次偏移均小于 8 cm，第二次相对 R26 已超限
             sample(goal,'MOVING',receipt(token, 'MOVING'))
             for i in range(26):
                 clock.now += .1
@@ -715,23 +842,23 @@ class FourStations(unittest.TestCase):
                 if i<20:
                     self.assertFalse(car.wait_arrived(0))
             self.assertTrue(car.wait_arrived(0))
-            if fault in ('old','expired') and car.leg==3:
+            if (fault in ('old','expired') and car.leg==3) or (fault == 'cross_old' and car.leg == 7):
                 # 旧段回执和轮速断流分别验证，不同时制造两个首发故障。
-                clock.now += .1 if fault=='old' else ros_client.FRESH+.01
-                reply = token-1 if fault=='old' else token
+                clock.now += .1 if fault in ('old','cross_old') else ros_client.FRESH+.01
+                reply = token-1 if fault in ('old','cross_old') else token
                 sample(goal,'ARRIVED',receipt(reply, 'ARRIVED'))
         car.pub['mn_roof_path'].publish.side_effect = arrival
         return car
 
     def simulate(self, fault=None, *, capture_photos=True):
-        self.events = []
+        self.events, self.crossings = [], []
         car = self.transport(fault)
         self.uav = uav = Mock()
         uav.c = NS(**self.c.cfg)
         uav.fcu = NS(connected=True, armed=False, mode='POSCTL')
         uav.ext.landed_state=1
         uav.transform.return_value = (np.eye(3), np.array([0.,0.,-.88]))
-        if self.task in SPARSE_TASKS or self.task in (FOUR_40, FOUR_56, FOUR_70):
+        if self.task in SPARSE_TASKS or self.task in ROUTE_TASKS.values() or self.task in (FOUR_40, FOUR_56, FOUR_70):
             # 走廊沿联合 map 的 -Y，沿本趟里程计的 +X。用场地标定还原两者的转角。
             tf = self.c.air_from_map
             uav.transform.return_value = (tf[:3,:3], tf[:3,3] - np.array([0.,0.,.54]))
@@ -757,7 +884,8 @@ class FourStations(unittest.TestCase):
         uav.wait_arm.side_effect=lambda **kw:self.events.append('arm')
         @contextmanager
         def lease(*args,**kwargs):
-            self.assertEqual(kwargs['yaw_mode'],'map_fixed')
+            mode = 'ugv_relative' if 'crossover' in self.track and 5 <= car.leg <= 7 else 'map_fixed'
+            self.assertEqual(kwargs['yaw_mode'],mode)
             self.assertEqual(kwargs['height_frame'],'uav_map')
             self.events.append(('follow',args[1]))
             yield NS(lease_id='test')
@@ -783,6 +911,14 @@ class FourStations(unittest.TestCase):
         data['/winch/state'] = NS(data='OFF')
         self.points, self.photos = [], []
         def report(phase, message, **kw):
+            if phase == 'CROSSOVER' and fault == 'cross_skip':
+                car.send_path([car.confirmed(),self.track['points'][5]])
+            if phase in ('CROSSOVER_DONE','STATION') and 'relative_yaw_end_deg' in kw:
+                self.crossings.append(kw)
+                if fault == 'cross_pilot':
+                    inputs.airborne_takeover.return_value=True
+                if fault == 'cross_winch':
+                    data['/winch/duty'].data=-1
             if phase == 'POINT':
                 self.assertEqual('photo_start_ns' in kw, self.task == FOUR_20 and capture_photos)
                 self.assertEqual('photo_end_mono' in kw, self.task == FOUR_20 and capture_photos)

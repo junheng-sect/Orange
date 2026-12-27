@@ -111,7 +111,7 @@ class Session:
                            session_id=self.session, revision=task['revision'], route_revision=task.get('routeRevision'), request_id=key, start_wall=time.time(), phases=[], end='RUNNING',
                            map_id=task['mapId'], map_sha256=self.data['maps'].get(task['mapId'], {}).get('sha256'),
                            dll_observer=task['dllObserver'],
-                           parameters={k: task[k] for k in ('height','hover','landVel','delay','rows','dwell','heightFrame') if k in task})
+                           parameters={k: task[k] for k in ('height','hover','landVel','delay','rows','rowsByFace','dwell','heightFrame') if k in task})
         if self.level_ev:
             self.active['levelEv'] = self.flight['level_ev'] = True
         if task['id'] in FOUR_TASKS:
@@ -129,8 +129,9 @@ class Session:
             if 'stations' in track:
                 self.flight['track'].update(stations=track['stations'], points=track['points'],
                                             labels=track['labels'], yaw_deg=track['yaw_deg'])
-                if 'planning' in track:
-                    self.flight['track']['planning'] = track['planning']
+                for field in ('planning', 'crossover'):
+                    if field in track:
+                        self.flight['track'][field] = track[field]
         self.phase('PREPARE', '准备本趟资源，保持上锁')
         try:
             if task['id'] == ROUNDTRIP:

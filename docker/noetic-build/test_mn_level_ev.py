@@ -30,7 +30,7 @@ def main(bag, output):
     from std_msgs.msg import String
     from tf2_msgs.msg import TFMessage
     from map_manager.site import load_site
-    from map_manager.four_stations import POINT_TASKS, load_four
+    from map_manager.four_stations import FOUR_TASKS, load_four
     from map_manager.roundtrip import ROUNDTRIP, load_roundtrip
     from scripts.rc_record.recording_registry import TOPICS, quality_rules
     from uav_relocalization.geometry import unpack, quat_R
@@ -242,13 +242,13 @@ def main(bag, output):
         # 测试话题均为合成数据，本容器无 MAVROS、飞控及服务连接。
         flight_topics = {'/uav/odom','/uav/goal','/uav/state','/uav/setpoint_preview',
                          '/ugv/mn_roof_path','/mavros/setpoint_raw/local','/tf'}
-        for task in POINT_TASKS.values():
+        for task in FOUR_TASKS:
             flight_topics.update(k for k,v in quality_rules(task).items() if v['required'])
         for k in flight_topics - topics - {od}:
             msg[k] = roslib.message.get_message_class(TOPICS[k]['type'])()
             pub[k] = rospy.Publisher(k,type(msg[k]),queue_size=30)
             topics.add(k)
-        for count, task in POINT_TASKS.items():
+        for task in sorted(FOUR_TASKS):
             _, _, route = load_four(site, task)
             dest = folder / task
             dest.mkdir()
@@ -280,7 +280,7 @@ def main(bag, output):
             assert counts == audit['write_counts'] and sum(counts.values()) == audit['message_count']
             assert counts[start] == 1 and not (flight_topics - counts.keys())
             assert not audit['write_errors'] and '/mavros/odometry/out' not in counts
-            print('巡检合成封包通过', count, '点',len(counts),'话题',sum(counts.values()),audit['state'],audit['detail'])
+            print('巡检合成封包通过',task,len(counts),'话题',sum(counts.values()),audit['state'],audit['detail'])
         # 节点退出后不得切回原始定位。生产任务另由已有地图时效和进程监护处置。
         node.terminate()
         node.wait(timeout=6)

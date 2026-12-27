@@ -43,11 +43,15 @@ python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --points 8 --
 python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --points 8 --level-ev --simulate
 python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --points 15 --level-ev --preview --map-dir "$MAP_ROOT/1224_MN_single_aisle_leveled"
 python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --points 42 --level-ev --simulate
+python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --route left8 --level-ev --preview --map-dir "$MAP_ROOT/1224_MN_single_aisle_leveled"
+python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --route rl16 --level-ev --simulate
 ```
+
+[左排和同走廊双面巡检](../uav/README.md#左排和同走廊双面巡检)使用 `--route left8`、`left20`、`left28`、`rl16` 或 `rl56`，须同时指定 `--site mn_four_level --level-ev`。仅终端可选，与 `--points`、`--roundtrip` 互斥。`--points 56` 仍为右排低空 56 点，`--route rl56` 为右 28 接左 28。断线时先核对 `--status`，再单独用 `--attach` 接回原趟，勿重发启动命令。
 
 每趟独立初始化。确认本次重定位解后，重力桥才发布调平里程计和带协方差的 MAVROS 位姿。底座复核首帧会话，任务绑定趟次、地图和派发版本。此模式不向飞控发送外部速度。终端确认外部定位已经发送，实际融合需独立验证。
 
-实机须经现场确认。核对调平提示，保持着地上锁。按本趟提示拨高 CH6，开包确认后小车自动归位 S29。仅在终端显示实时有效的人工解锁提示时由飞手在 POSCTL 操作。八项均不拍照、不扫码。着地上锁、停车、绞盘 OFF 并写零后拨低 CH6。按终端提示收尾，断电前核对本趟 bag、任务 JSON、进度、配置快照与封包质量报告。报告中的 `level_ev_missing` 只供关包后核对调平观测，不能代替飞行验收。
+实机须经现场确认。核对调平提示，保持着地上锁。按本趟提示拨高 CH6，开包确认后小车自动归位首站（原右排 S29、左排 L29、双面 R29）。仅在终端显示实时有效的人工解锁提示时由飞手在 POSCTL 操作。终端巡检均不拍照、不扫码。着地上锁、停车、绞盘 OFF 并写零后拨低 CH6。按终端提示收尾，断电前核对本趟 bag、任务 JSON、进度、配置快照与封包质量报告。报告中的 `level_ev_missing` 只供关包后核对调平观测，不能代替飞行验收。
 
 ## MN 局域网启动与断线接回
 

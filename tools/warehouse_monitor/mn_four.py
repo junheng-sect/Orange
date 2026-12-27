@@ -1,4 +1,4 @@
-"""MN 车载终端。选择右排点数或全程上锁的地面往返，每次只派发一趟。"""
+"""MN 车载终端。选择右排点数、左排或双面路线、全程上锁的地面往返，每次只派发一趟。"""
 import argparse
 import fcntl
 import json
@@ -12,7 +12,7 @@ from threading import Event, Lock, Timer
 
 import console_rpc as board
 from console_protocol import FOUR_20, PROTOCOL, ROOT, ROUNDTRIP, catalog, flight_binding, validate
-from map_manager.four_stations import POINT_TASKS, SPARSE_TASKS
+from map_manager.four_stations import CROSSING, LEVEL_ONLY_TASKS, POINT_TASKS, ROUTE_COUNTS, ROUTE_TASKS
 from map_manager.roundtrip import check_route
 
 sys.path.insert(0, str(ROOT))
@@ -20,6 +20,8 @@ from scripts.flight_profile import LIMITS
 
 SITE = 'mn_four'
 SITES = (SITE, 'mn_four_level')
+# 数字只指原右排任务。具名路线独立绑定，断线接回时也不能按点数猜测。
+PATROL_TASKS = {**POINT_TASKS, **ROUTE_TASKS}
 
 
 def probe_map():
@@ -45,12 +47,13 @@ def observed_map():
 
 
 def task_key(target):
-    return ROUNDTRIP if target == ROUNDTRIP else POINT_TASKS[target]
+    return ROUNDTRIP if target == ROUNDTRIP else PATROL_TASKS[target]
 
 
 def check_mode(points, site_id, level_ev):
-    if POINT_TASKS.get(points) in SPARSE_TASKS and (site_id != 'mn_four_level' or not level_ev):
-        raise ValueError(f'{points} 点仅支持 --site mn_four_level --level-ev')
+    if PATROL_TASKS.get(points) in LEVEL_ONLY_TASKS and (site_id != 'mn_four_level' or not level_ev):
+        label = points if points in ROUTE_TASKS else f'{points} 点'
+        raise ValueError(f'{label} 仅支持 --site mn_four_level --level-ev')
     if points == 56 and site_id != 'mn_four_level':
         raise ValueError('56 点仅支持调平版，请指定 --site mn_four_level')
 
@@ -68,8 +71,8 @@ def selection(points, site_id=SITE, *, level_ev=False):
     if points == ROUNDTRIP:
         if not task.get('groundOnly') or not task['ugvTrack'].get('roundtrip') or task.get('prewind'):
             raise ValueError('须使用全程上锁、无预紧的地面往返任务')
-    elif len(task['points']) != points or not data['site'].get('fourStations'):
-        raise ValueError('场地与右排点数不匹配')
+    elif len(task['points']) != ROUTE_COUNTS.get(points, points) or not data['site'].get('fourStations'):
+        raise ValueError('场地与巡检点数不匹配')
     return data, task
 
 
@@ -77,12 +80,14 @@ def preview(points, site_id, folder=None, *, level_ev=False):
     data, task = selection(points, site_id, level_ev=level_ev)
     site = data['site']
     ground = points == ROUNDTRIP
-    label = task['title'] if ground else f'{points} 点'
+    label = task['title'] if ground or points in ROUTE_TASKS else f'{points} 点'
     print(f"{site['title']} · {site['mapId']} · {label} · 仅预览，不启动设备")
     print(f"航线 {task['routeRevision']}，机图 {site['mapSha256']}")
     if level_ev and not ground:
         print('调平巡检任务版本', task['revision'])
     track = task['ugvTrack']
+    if points in ROUTE_TASKS:
+        print(task['route'])
     if ground:
         from tools.uav.missions.roof_route import config
         route = check_route(track, track['points'][0], config('tools/ugv/pnc.yaml'))
@@ -124,11 +129,20 @@ def preview(points, site_id, folder=None, *, level_ev=False):
         return
     else:
         print('仅检查任务配置。可加 --map-dir 核验本地地图、先验和名义通道。')
-    print("点位       uav_map X/Y/Z (m)             map X/Y/Z (m)")
-    for station in task['ugvTrack']['stations']:
+    named = points in ROUTE_TASKS
+    heading = "点位       uav_map X/Y/Z (m)             map X/Y/Z (m)"
+    print("站位  " + heading + "             map 机头 (°)" if named else heading)
+    for i, station in enumerate(track['stations']):
+        yaw = station.get('yaw_deg', track['yaw_deg'])
         for p in station['targets']:
-            print(f"{p['name']:<8}", '   '.join(' '.join(f'{v:8.4f}' for v in p[key])
-                                               for key in ('uav_map', 'xyz')))
+            coords = '   '.join(' '.join(f'{v:8.4f}' for v in p[key]) for key in ('uav_map', 'xyz'))
+            if named:
+                print(f"{station['name']:<5} {p['name']:<8} {coords}    {yaw:8.2f}")
+            else:
+                print(f"{p['name']:<8}", coords)
+        if i == track.get('crossover', {}).get('after'):
+            print(f"第 {i+1} 站后同列换面 · {station['name']} → {track['stations'][i+1]['name']} · "
+                  f"保持 {station['targets'][-1]['name']} 高度，{' → '.join(CROSSING)}")
 
 
 def checked(reply):
@@ -232,6 +246,9 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
     site = data['site']
     display.show(site['title'], site['mapId'])
     display.show(task['title'], '· 不拍照、不扫码 · 核对车图和楼层')
+    if points in ROUTE_TASKS:
+        stations = ' → '.join(s['name'] for s in task['ugvTrack']['stations'])
+        display.show('巡检站序', stations, '· 一次起降，末站精准返顶')
     if task_id == ROUNDTRIP:
         length = task['ugvTrack']['length_m']
         display.show(f'点 1 出发，名义单程 {length/2:.2f} m，往返 {length:.2f} m。'
@@ -286,7 +303,7 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
         task = saved.get('taskId')
         site_id = saved.get('siteId')
         level_ev = saved.get('levelEv', False)
-        points = ROUNDTRIP if task == ROUNDTRIP else next((n for n, t in POINT_TASKS.items() if t == task), None)
+        points = ROUNDTRIP if task == ROUNDTRIP else next((n for n, t in PATROL_TASKS.items() if t == task), None)
         if points is None or site_id not in SITES or type(level_ev) is not bool:
             raise ValueError('没有匹配的 MN 终端记录，拒绝接回')
     check_mode(points, site_id, level_ev)
@@ -405,6 +422,8 @@ def main():
     target = parser.add_mutually_exclusive_group()
     target.add_argument('--points', type=int, choices=sorted(POINT_TASKS),
                         help='右排点数，56 点仅限调平图，15、42 点须用 --site mn_four_level --level-ev')
+    target.add_argument('--route', dest='points', choices=tuple(ROUTE_TASKS),
+                        help='左排或右排转左排，须用 --site mn_four_level --level-ev')
     target.add_argument('--roundtrip', dest='points', action='store_const', const=ROUNDTRIP,
                         help='点 1 载机地面往返一次，全程上锁')
     mode = parser.add_mutually_exclusive_group()
@@ -414,10 +433,10 @@ def main():
     mode.add_argument('--preview', action='store_true', help='预览路线和指纹，不访问设备')
     args = parser.parse_args()
     if args.attach and (args.site or args.points or args.level_ev):
-        parser.error('--attach 自动核对当前趟次，请勿指定场地、点数、往返或定位模式')
+        parser.error('--attach 自动核对当前趟次，请勿指定场地、点数、路线、往返或定位模式')
     args.site = args.site or SITE
     if args.level_ev and (args.site != 'mn_four_level' or not args.points or args.status):
-        parser.error('--level-ev 仅限 --site mn_four_level 配合 --points 或 --roundtrip，查询请单独使用 --status')
+        parser.error('--level-ev 仅限 --site mn_four_level 配合 --points、--route 或 --roundtrip，查询请单独使用 --status')
     try:
         check_mode(args.points, args.site, args.level_ev)
     except ValueError as exc:
@@ -434,15 +453,16 @@ def main():
             active = view.get('active') or {}
             display.show(view['state'], view.get('siteId') or '', active.get('taskId', ''),
                          active.get('state', ''), description(view))
-            if active.get('taskId') in POINT_TASKS.values():
+            if active.get('taskId') in PATROL_TASKS.values():
                 display.show('拍照', active.get('capturePhotos'), '本趟目录', active['outDir'])
             elif active.get('taskId') == ROUNDTRIP:
                 display.show('地面往返，全程上锁。本趟目录', active['outDir'])
             return 0
         if not args.points and not args.attach:
-            parser.error('须指定 --attach、--roundtrip 或 --points，点数支持 ' + '、'.join(map(str, sorted(POINT_TASKS))))
+            parser.error('须指定 --attach、--roundtrip、--route 或 --points，点数支持 ' + '、'.join(map(str, sorted(POINT_TASKS))))
         if args.level_ev:
-            kind = '仅限全程上锁地面往返' if args.points == ROUNDTRIP else f'{args.points} 点巡检 · 初始化期间保持着地上锁'
+            label = f'{args.points} ' if args.points in ROUTE_TASKS else f'{args.points} 点'
+            kind = '仅限全程上锁地面往返' if args.points == ROUNDTRIP else f'{label}巡检 · 初始化期间保持着地上锁'
             display.show('调平外部定位实验 · 重定位锁定后首帧起送 PX4 · '+kind)
         if args.preview:
             preview(args.points, args.site, args.map_dir, level_ev=args.level_ev)

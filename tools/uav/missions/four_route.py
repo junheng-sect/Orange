@@ -1,8 +1,9 @@
-"""右排空车、载机共用的车端回执顺序和路线检查。"""
+"""MN 空车、载机共用的车端回执顺序和路线检查。"""
 import math
 
 import numpy as np
 
+from map_manager.four_stations import CROSSING
 from map_manager.roof import check_pose, check_start_heading, require_clear
 from map_manager.validator import finite
 from orange_gates import LIMITS
@@ -13,14 +14,41 @@ from tools.uav.station_gate import StationGate, station_policy, station_limit, w
 from tools.uav.skills import drive_leg
 
 
+def crossing_goal(start, end, phase, bearing=None):
+    """转向只改变航向，直行到对面固定站位。跨侧方向由第一次发车位锁定。"""
+    dx, dy = end[0]-start[0], end[1]-start[1]
+    if phase == 1 and finite(bearing):
+        if dx*math.cos(bearing)+dy*math.sin(bearing) <= 0:
+            raise ValueError('换面直行目标不在跨侧方向前方')
+        return [*end[:2], bearing]
+    if phase not in (0, 2):
+        raise ValueError('换面动作或跨侧航向无效')
+    angle = math.atan2(dy, dx) if phase == 0 else end[2]
+    if not -math.pi < (angle-start[2]+math.pi) % (2*math.pi)-math.pi < 0:
+        raise ValueError('换面车轨须沿最短弧右转')
+    return [*start[:2], angle]
+
+
+def station_steps(track):
+    """每道车令对应的监护站号和换面动作。归位前的原地转向单独处理。"""
+    cross = track.get('crossover', {}).get('after')
+    for i in range(len(track['stations'])):
+        if cross is not None and i == cross+1:
+            yield cross, 0
+            yield i, 1
+            yield i, 2
+        else:
+            yield i, None
+
+
 def approach(track, start, pnc):
-    """点 1 仅供预览。按实测起点复核通道，先原地转向，再驶入固定的 S29。"""
+    """点 1 仅供预览。按实测起点复核通道，先原地转向，再驶入固定首站。"""
     if len(start) != 3 or not all(map(finite, start)):
         raise ValueError('起点车姿无效')
     goal = track['points'][1]
     require_clear(track, [start, goal], pnc)
     dx, dy = goal[0]-start[0], goal[1]-start[1]
-    # 已在 S29 的到位范围内时直接转正，避免按定位噪声计算进站方向。
+    # 已在首站的到位范围内时直接转正，避免按定位噪声计算进站方向。
     bearing = goal[2] if math.hypot(dx, dy) <= pnc['goal_xy_tol'] else math.atan2(dy, dx)
     return [start[0], start[1], bearing]
 
@@ -43,11 +71,12 @@ class StationCar(UGVRosClient):
         self.before_dispatch = None
         self.leg = 0
         self.goal = None
+        self.steps = list(station_steps(route))
 
     def monitor_stations(self, check_pending, warn):
         # 只由载机巡检显式启用。独立空车仍用原来的单次确认。
         if not self.mn_obstacles:
-            raise RuntimeError('右排载机巡检缺少专用激光避障回执')
+            raise RuntimeError('MN 载机巡检缺少专用激光避障回执')
         self.policy = station_policy(self.route, self.pnc)
         self.check_pending, self.warn = check_pending, warn
 
@@ -98,14 +127,18 @@ class StationCar(UGVRosClient):
                 self.cv.wait(.02)  # 放开车姿回调锁，等待期间仍检查取消和其他保护
 
     def _check_roof_leg(self, points, stamp):
-        if not self.roof or self.leg >= len(self.route['points']):
-            raise RuntimeError('右排任务发车序列已结束')
+        if not self.roof or self.leg > len(self.steps):
+            raise RuntimeError('MN 任务发车序列已结束')
         start, goal = points
         if self.leg:
             if stamp <= self.roof_token:
                 raise RuntimeError('车轨时间戳未递增')
             actual = self.confirmed(dispatch_start=start)
-            expected = self.route['points'][self.leg]
+            index, phase = self.steps[self.leg-1]
+            expected = self.route['points'][index+1]
+            if phase is not None:
+                end = self.route['points'][self.route['crossover']['after']+2]
+                expected = crossing_goal(start, end, phase, self.goal[2])
         else:
             actual = require_stationary(self)
             expected = approach(self.route, start, self.pnc)
@@ -115,18 +148,20 @@ class StationCar(UGVRosClient):
             raise ValueError('本段目标与预定站序不一致')
         require_clear(self.route, [actual, goal], self.pnc)
         if self.before_dispatch is None:
-            raise RuntimeError('右排任务缺少发车监护')
+            raise RuntimeError('MN 任务缺少发车监护')
         self.before_dispatch()
         self.goal = tuple(goal)
         self.leg += 1
         if self.policy and self.leg >= 2:
-            self.gate = StationGate(self.route, self.policy, self.leg-2, stamp)
+            self.gate = StationGate(self.route, self.policy, index, stamp,
+                                    command=goal if phase is not None else None)
 
 
 def arrive_s29(car, guard, feedback):
     start = require_stationary(car)
     turn = approach(car.route, start, car.pnc)
-    for label, goal in (('实测起点原地转向', turn), ('驶向 S29 并对正', car.route['points'][1])):
+    first = car.route['labels'][1]
+    for label, goal in (('实测起点原地转向', turn), (f'驶向 {first} 并对正', car.route['points'][1])):
         guard()
         feedback('HOME', label + '，保持着地上锁', start=start, goal=goal)
         drive_leg(car, [start, goal], check_cancel=guard, check_ride=car.check_ride,
@@ -141,7 +176,7 @@ class SegmentError(ValueError):
 
 
 class FourCorridor(Corridor):
-    """在实测起点、S29 实测车顶绑定后及每次发车前复查。"""
+    """在实测起点、首站实测车顶绑定后及每次发车前复查。"""
     def __init__(self, site, track, prior):
         super().__init__(site, track, prior)
         self.policy = station_policy(track, self.pnc)
@@ -157,6 +192,8 @@ class FourCorridor(Corridor):
             raise ValueError(f"{self.track['stations'][index]['name']}未对准，偏差 {xy:.4f} m / {yaw:.3f}°")
 
     def check_leg(self, index, start, offset, odom_from_map):
+        if index == self.track.get('crossover', {}).get('after'):
+            raise ValueError('换面须逐段核实转向、直行和转正')
         points = self.track['points']
         self.check_snapshot(index, start)
         end = points[index+2]
@@ -167,6 +204,24 @@ class FourCorridor(Corridor):
         height = self.track['stations'][index]['targets'][-1]['xyz'][2]
         self._check_segment(index, '换列至 '+self.track['labels'][index+2],
                             path, height, offset, odom_from_map)
+        return path
+
+    def check_crossing(self, index, phase, start, offset, odom_from_map, bearing=None):
+        if index != self.track.get('crossover', {}).get('after'):
+            raise ValueError('当前车段不允许换面')
+        if phase == 0:
+            self.check_snapshot(index, start)
+        else:
+            check_start_heading(start, bearing, self.pnc)
+        end = self.track['points'][index+2]
+        path = [start, crossing_goal(start, end, phase, bearing)]
+        require_clear(self.track, path, self.pnc)
+        stations = self.track['stations']
+        z = stations[index]['targets'][-1]['xyz'][2]
+        # 先保持右排末点高度完成转向。转正后还需覆盖转入左排首点的高度差。
+        arrival = stations[index+1]['targets'][0]['xyz'][2] if phase == 2 else z
+        self._check_segment(index, CROSSING[phase], path, min(z, arrival), offset,
+                            odom_from_map, top=max(z, arrival), turning=True)
         return path
 
     def _check_segment(self, index, stage, *args, **kwargs):
@@ -202,12 +257,18 @@ class FourCorridor(Corridor):
                 problems.append(str(exc) if isinstance(exc, SegmentError) else f'{label} 升降段：{exc}')
             if i < len(self.track['stations'])-1:
                 try:
-                    self.check_leg(i, pos, offset, odom_from_map)
+                    if i == self.track.get('crossover', {}).get('after'):
+                        start, bearing = pos, None
+                        for phase in range(len(CROSSING)):
+                            _, start = self.check_crossing(i, phase, start, offset, odom_from_map, bearing)
+                            bearing = start[2]
+                    else:
+                        self.check_leg(i, pos, offset, odom_from_map)
                 except ValueError as exc:
                     problems.append(str(exc) if isinstance(exc, SegmentError) else
                                     f"{label} 至 {self.track['labels'][i+2]}：{exc}")
         if problems:
-            raise ValueError('右排预检未通过，禁止发车和起飞。'+'。'.join(problems))
+            raise ValueError('MN 巡检预检未通过，禁止发车和起飞。'+'。'.join(problems))
 
     def check(self, start, offset=(0.,0.,0.), odom_from_map=None):
         check_ground_route(self.track, start, self.pnc)
@@ -275,27 +336,29 @@ def main():
     """默认只读预检。显式指定原始包时可在隔离目录生成独立先验。"""
     import argparse
     from pathlib import Path
-    from map_manager.four_stations import POINT_TASKS, flight_site, load_four
+    from map_manager.four_stations import POINT_TASKS, ROUTE_TASKS, flight_site, load_four
     from map_manager.site import load_site
     from uav_mapping.prior_grid import build, sha256, verify
 
-    parser = argparse.ArgumentParser(description='离线复核右排路段及飞行空间，不连接设备')
+    parser = argparse.ArgumentParser(description='离线复核货架路段及飞行空间，不连接设备')
     parser.add_argument('--site', choices=('mn_four', 'mn_four_level'), default='mn_four')
     parser.add_argument('--map-dir', type=Path, help='包含 map_world.pcd 的地图目录')
     parser.add_argument('--prior', type=Path, help='该图对应的 prior_grid.bin')
-    parser.add_argument('--points', type=int, choices=sorted(POINT_TASKS), default=8, help='选择右排点数')
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument('--points', type=int, choices=sorted(POINT_TASKS), default=8, help='选择右排点数')
+    target.add_argument('--route', choices=tuple(ROUTE_TASKS), help='调平场地的左排或换面巡检')
     build_from = parser.add_mutually_exclusive_group()
     for n in (20, 28):
         build_from.add_argument(f'--build-{n}-from', type=Path, metavar='BAG',
                                 help=f'从原始包生成 {n} 点独立先验，保留默认先验')
     args = parser.parse_args()
     site = load_site(args.site)
-    _, track, _ = load_four(site, POINT_TASKS[args.points])
+    _, track, _ = load_four(site, ROUTE_TASKS[args.route] if args.route else POINT_TASKS[args.points])
     site = flight_site(site, track)
     folder = args.map_dir or site.mapping
     bag = args.build_20_from or args.build_28_from
     if bag:
-        if args.points != (20 if args.build_20_from else 28) or args.prior:
+        if args.route or args.points != (20 if args.build_20_from else 28) or args.prior:
             parser.error('建图参数必须与 --points 点数一致，且不可同时指定 --prior')
         if folder.name != site.uav['map_id'] or sha256(folder/'map_world.pcd') != site.uav['map_sha256']:
             raise ValueError('独立先验需要与当前场地指纹一致的原图')
@@ -306,7 +369,7 @@ def main():
     verify(folder, prior)
     corridor = FourCorridor(site, track, prior)
     check_ground_route(track, track['points'][0], corridor.pnc)
-    print(f"车图已核验，参考点 1 至 S29 约 {track['approach_m']:.2f} m，换列共 {track['length_m']:.2f} m")
+    print(f"车图已核验，参考点 1 至 {track['labels'][1]} 约 {track['approach_m']:.2f} m，换列共 {track['length_m']:.2f} m")
     for station in track['stations']:
         print(station['name'], ' → '.join(
             f"{t['name']} 机图 Z {t['uav_map'][2]:.3f} m" if 'nominal_agl_m' in t

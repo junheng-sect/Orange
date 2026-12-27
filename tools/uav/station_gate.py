@@ -42,10 +42,13 @@ class StationFault(RuntimeError):
 
 
 class StationGate:
-    def __init__(self, track, policy, index, token):
+    def __init__(self, track, policy, index, token, *, command=None):
         self.token = token
         self.name = track['stations'][index]['name']
-        self.goal = tuple(track['points'][index+1])
+        nominal = track['points'][index+1]
+        self.goal = tuple(nominal if command is None else command)
+        # 原地转向按实测位置发车，但仍以固定站位检查 XY，不能逐段累积停靠误差。
+        self.reference = (*nominal[:2], self.goal[2])
         self.xy_m = station_limit(policy, index, len(track['stations']))
         self.yaw_deg, self.frames = policy['yaw_deg'], policy['frames']
         self.last_ns = token
@@ -66,7 +69,7 @@ class StationGate:
         if not all(map(math.isfinite, pose)):
             self.reject('车姿无效')
             return
-        xy, yaw = deviation(pose, self.goal)
+        xy, yaw = deviation(pose, self.reference)
         exceeded = []
         for i, (name, value, limit) in enumerate((('XY', xy, self.xy_m), ('航向', yaw, self.yaw_deg))):
             if within(value, limit):

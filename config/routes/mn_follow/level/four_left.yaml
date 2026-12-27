@@ -1,0 +1,9 @@
+# 原矩阵 L29-02 相对 R29 的 U、V 分别增加 0.095、0.718 m。
+# 在 175804 斜面按 1.30 m 名义高度求点，再用 1224 的 leveling.rotation 转入调平机图。
+# 共用走廊轴和列距。实际 Z 自本排 02 行起算，历史名义高度不作飞行指令。
+calibration_sha256: 3fbcdf9f2e9e6bce5339e222fdd522da24a0067e4646958b954c8e7a48e5a0d5
+s29_u_m: 0.8312612502102757
+control_v_m: 0.340270315752942
+row02_uav_map_z_m: 0.9141450877322064
+row_spacing_m: 0.73
+row02_nominal_agl_m: 1.30

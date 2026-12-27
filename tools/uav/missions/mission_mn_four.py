@@ -1,8 +1,8 @@
-"""MN 右排任务只组合归位、起飞、巡检和返顶动作。"""
+"""MN 货架任务只组合归位、起飞、巡检和返顶动作。"""
 import os
 from functools import partial
 
-from map_manager.four_stations import FOUR as TASK, FOUR_20, SPARSE_TASKS, load_four
+from map_manager.four_stations import FOUR as TASK, FOUR_20, LEVEL_ONLY_TASKS, load_four
 from orange_gates import LIMITS
 from base_inputs import PILOT_TAKEOVER_EXIT
 from ugv_bridge.ros_client import RoofObstacle
@@ -29,7 +29,7 @@ def run(ctx, route, corridor, inputs, *, task=TASK, capture_photos=True):
         monitor.arrived()
         roof = takeoff_from_ugv(ctx, plan.climb, route['initial_hover_s'],
                                 before_bind=monitor.enable_auto, before_arm=plan.before_arm,
-                                prompt='S29 停稳，绞盘 AUTO 已确认。保持 CH6 高位，在 POSCTL 人工解锁')
+                                prompt=f"{plan.stations[0]['name']} 停稳，绞盘 AUTO 已确认。保持 CH6 高位，在 POSCTL 人工解锁")
         try:
             inspect_stations(ctx, plan, roof, visit=plan.visit, transfer_leg=plan.transfer)
         except RoofObstacle as exc:
@@ -38,7 +38,7 @@ def run(ctx, route, corridor, inputs, *, task=TASK, capture_photos=True):
             return False
         ctx.permit()
         last = plan.stations[-1]
-        if task in SPARSE_TASKS or plan.track.get('control_point_bounds'):
+        if task in LEVEL_ONLY_TASKS or plan.track.get('control_point_bounds'):
             # 末点悬停期间车姿可能变化。用本趟绑定及最新停稳回执复查下降通道。
             corridor.check_station(len(plan.stations)-1, ctx.ugv.confirmed(), roof.offset, plan.odom())
         ctx.feedback('ROOF_ALIGN', f"{last['name']} 已停稳，恢复起飞相对航向并精准返顶")

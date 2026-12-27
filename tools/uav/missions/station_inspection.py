@@ -1,8 +1,9 @@
-"""右排巡检的车位监护和悬停作业。复用公共起降、转场和站序循环。"""
+"""MN 巡检的车位监护和悬停作业。复用公共起降、转场和站序循环。"""
 import math
 import time
 
 from orange_gates import LIMITS
+from four_route import CROSSING
 from mission_mn_follow import healthy_auto
 from roof_route import require_stationary, climb
 from skills import PilotTakeover, check_ground, follow_leg, transfer_point
@@ -110,7 +111,8 @@ class StationMonitor:
 
     def enable_auto(self):
         ctx, inputs = self.ctx, self.inputs
-        ctx.feedback('WINCH_AUTO', 'S29 已停稳，等待底座绞盘 AUTO 回执，请保持上锁')
+        first = self.car.route['labels'][1]
+        ctx.feedback('WINCH_AUTO', f'{first} 已停稳，等待底座绞盘 AUTO 回执，请保持上锁')
         sent = time.monotonic()
         ctx.winch.enable_auto(self.car.roof_token, check_cancel=ctx.permit)
 
@@ -121,11 +123,11 @@ class StationMonitor:
         ctx.uav.wait(confirmed, LIMITS['readiness']['connect_s'])
         self.auto = True
         check_ground(ctx)
-        ctx.feedback('WINCH_READY', 'S29 绞盘 AUTO 已确认，正在复核车顶与航线')
+        ctx.feedback('WINCH_READY', f'{first} 绞盘 AUTO 已确认，正在复核车顶与航线')
 
 
 class HoverInspection:
-    """与扫码作业共用 inspect_stations，按本站末点的高度和固定航向转场。"""
+    """与扫码作业共用 inspect_stations。换列保持架面航向，跨侧跟随车头转动。"""
     def __init__(self, route, corridor, monitor, photo):
         self.corridor, self.monitor, self.photo = corridor, monitor, photo
         self.track = monitor.car.route
@@ -151,36 +153,65 @@ class HoverInspection:
 
     def visit(self, ctx, i, station, roof):
         if i == 0 and not abs(ctx.uav.pose('map')[2]-self.height) <= ctx.uav.c.arrival_m:
-            raise RuntimeError('S29 起飞高度偏差超限，取消换列')
+            raise RuntimeError(f"{station['name']} 起飞高度偏差超限，取消换列")
         self.corridor.check_station(i, ctx.ugv.confirmed(), roof.offset, self.odom())
         for target in station['targets']:
             self.index += 1
-            hover_point(ctx, self.index, self.total, target, self.yaw, self.dwell, photo=self.photo)
+            hover_point(ctx, self.index, self.total, target, station.get('yaw_deg', self.yaw),
+                        self.dwell, photo=self.photo)
 
     def transfer(self, ctx, i, roof):
+        station = self.stations[i]
+        label = station['name']+' → '+self.stations[i+1]['name']
+        options = dict(height=station['targets'][-1]['uav_map'][2], height_frame='uav_map', yaw_frame='map')
+        cross = self.track.get('crossover')
+        if cross and i == cross['after']:
+            options.update(yaw_mode='ugv_relative', yaw_deg=cross['relative_yaw_deg'])
+            bearing = None
+            for phase, action in enumerate(CROSSING):
+                path = self.corridor.check_crossing(i, phase, ctx.ugv.confirmed(),
+                                                    roof.offset, self.odom(), bearing)
+                bearing = path[-1][2]
+                step = f'{label} · {phase+1}/{len(CROSSING)} {action}'
+                ctx.feedback('CROSSOVER', step, start=path[0], goal=path[-1], **options)
+                self._ride(ctx, roof, path, step, options, phase=phase)
+            return
+        path = self.corridor.check_leg(i, ctx.ugv.confirmed(), roof.offset, self.odom())
+        options.update(yaw_mode='map_fixed', yaw_deg=station.get('yaw_deg', self.yaw))
+        self._ride(ctx, roof, path, label, options)
+
+    def _ride(self, ctx, roof, path, label, options, *, phase=None):
         car = ctx.ugv
-        path = self.corridor.check_leg(i, car.confirmed(), roof.offset, self.odom())
-        label = self.stations[i]['name']+' → '+self.stations[i+1]['name']
-        options = dict(height=self.stations[i]['targets'][-1]['uav_map'][2], height_frame='uav_map',
-                       yaw_mode='map_fixed', yaw_deg=self.yaw, yaw_frame='map')
         previous, peak, samples = None, None, 0
+        relative = []
 
         def receipt():
             nonlocal previous, peak, samples
             state = car.check_ride()
             if state is not None:
                 goal = transfer_point(ctx.uav, roof, **options)
-                error = math.dist(goal[:3], ctx.uav.pose('map')[:3])
+                pose = ctx.uav.pose('map')
+                error = math.dist(goal[:3], pose[:3])
                 if math.isfinite(error):
                     peak = max(peak or 0., error)
                     samples += 1
+                if phase is not None and math.isfinite(pose[3]-goal[3]):
+                    # 只记录车机相对航向趋势。跨 ±180° 展开，不据此推断实际绳扭矩。
+                    angle = pose[3]-goal[3]+options['yaw_deg']
+                    ref = relative[-1] if relative else options['yaw_deg']
+                    relative.append(ref + (angle-ref+180.) % 360. - 180.)
             if state and state != previous:
                 previous = state
                 text = '随车行进' if state == 'MOVING' else '核实连续停稳'
                 ctx.feedback('FOLLOWING', label+' · '+text, roof_token=car.roof_token, ugv_state=state)
 
         self.monitor.in_transit = True
-        lease = follow_leg(ctx, roof, path, pause_s=0., check_ride=receipt, **options)
+        lease = follow_leg(ctx, roof, path, pause_s=0., check_ride=receipt, align_first=phase == 0, **options)
         actual = self.monitor.arrived()
-        ctx.feedback('STATION', label+' 已停稳', actual=actual, goal=path[-1],
-                     roof_token=car.roof_token, lease_id=lease, samples=samples, follow_peak_m=peak)
+        details = {}
+        if relative:
+            details.update(relative_yaw_min_deg=min(relative), relative_yaw_max_deg=max(relative),
+                           relative_yaw_end_deg=relative[-1])
+        event = 'STATION' if phase is None or phase == len(CROSSING)-1 else 'CROSSOVER_DONE'
+        ctx.feedback(event, label+' 已停稳', actual=actual, goal=path[-1],
+                     roof_token=car.roof_token, lease_id=lease, samples=samples, follow_peak_m=peak, **details)

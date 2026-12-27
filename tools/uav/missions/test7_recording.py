@@ -63,7 +63,7 @@ def wait_recording(ugv, *, feedback=report, check_cancel=lambda: None, task='uav
                 recording_open(session, status, expected)
                 message = '请保持上锁，确认净空后拨高 CH6，开包确认后小车自动归位 P1'
                 if task in FOUR_TASKS:
-                    message = '保持着地上锁，确认转向及绳路净空后拨高 CH6。开包后小车自动转向并驶至 S29'
+                    message = f"保持着地上锁，确认转向及绳路净空后拨高 CH6。开包后小车自动转向并驶至 {ugv.route['labels'][1]}"
                 elif task == 'uav_mn_follow':
                     message = '小车保持点 1 驻车，请保持上锁，确认净空后拨高 CH6，等待人工解锁提示'
                 print(message, flush=True)

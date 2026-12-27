@@ -1,5 +1,5 @@
 """1224MN 纯命令行回归。隔离模拟，不接板端或 ROS。"""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from threading import Event
@@ -89,6 +89,54 @@ class LevelCLI(unittest.TestCase):
                     cli.selection(42, 'mn_four_level', level_ev=True)
                 cli.selection(15, 'mn_four_level', level_ev=True)
 
+    def test_named_routes_preview_and_mode(self):
+        site = 'mn_four_level'
+        public = cli.catalog(site_id=site)
+        named = set(cli.ROUTE_TASKS.values())
+        for data in (public, cli.catalog(site_id=site, include_terminal=True),
+                     cli.selection(56, site, level_ev=True)[0]):
+            self.assertTrue(named.isdisjoint(t['id'] for t in data['tasks']))
+        self.assertEqual(cli.ROUTE_COUNTS, dict(left8=8, left20=20, left28=28, rl16=16, rl56=56))
+        with patch.object(cli.board, 'rpc', side_effect=AssertionError), \
+                patch.object(cli.board, 'start', side_effect=AssertionError):
+            for name, task_id in cli.ROUTE_TASKS.items():
+                with self.subTest(name=name):
+                    with self.assertRaisesRegex(ValueError, 'mn_four_level'):
+                        cli.selection(name, 'mn_four', level_ev=True)
+                    data, task = cli.selection(name, site, level_ev=True)
+                    self.assertEqual(data['site'], public['site'])
+                    self.assertEqual(named.intersection(t['id'] for t in data['tasks']), {task_id})
+                    self.assertEqual(task['id'], task_id)
+                    self.assertFalse(task['capturePhotos'] or task['dllObserver'])
+                    self.assertEqual(len(task['points']), cli.ROUTE_COUNTS[name])
+                    args = ['mn_four.py','--site',site,'--level-ev','--route',name,'--preview']
+                    with patch('sys.argv', args), redirect_stdout(StringIO()) as out:
+                        self.assertEqual(cli.main(), 0)
+                    text = out.getvalue()
+                    self.assertIn(task['title'], text)
+                    self.assertNotIn('S29', text)
+                    self.assertIn(task['stops'][-1]['name'], text)
+                    if name.startswith('rl'):
+                        self.assertLess(text.index('第 4 站后同列换面'), text.index('L26-02'))
+                    else:
+                        self.assertNotIn('同列换面', text)
+            for extra in (['--points','8'], ['--roundtrip'], ['--route','right8']):
+                argv = ['mn_four.py','--site',site,'--level-ev','--route','left8','--preview',*extra]
+                with patch('sys.argv', argv), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                    cli.main()
+
+    def test_left_calibration_cannot_disable_old_routes(self):
+        def broken(path):
+            data = read(path)
+            if path.name == 'four_left.yaml':
+                data['calibration_sha256'] = '0'*64
+            return data
+        with patch('map_manager.four_stations.read', side_effect=broken):
+            for name in ('left8','rl56'):
+                with self.assertRaisesRegex(ValueError, '左排标定'):
+                    cli.selection(name, 'mn_four_level', level_ev=True)
+            cli.selection(56, 'mn_four_level', level_ev=True)
+
     def test_56_level_terminal_only(self):
         with self.assertRaisesRegex(ValueError, 'mn_four_level'):
             cli.selection(56)
@@ -150,8 +198,8 @@ class LevelCLI(unittest.TestCase):
     def test_switch_and_simulation(self):
         with patch.object(cli.board, 'rpc', side_effect=AssertionError), \
                 patch.object(cli.board, 'start', side_effect=AssertionError), patch.object(cli.time, 'sleep'):
-            for count in POINT_TASKS:
-                with self.subTest(count=count), simulation('mn_four_level') as api, redirect_stdout(StringIO()):
+            for target, task_id in cli.PATROL_TASKS.items():
+                with self.subTest(target=target), simulation('mn_four_level') as api, redirect_stdout(StringIO()):
                     stop, rpc = Event(), api.rpc
                     calls = []
                     def observe(verb, body):
@@ -162,17 +210,47 @@ class LevelCLI(unittest.TestCase):
                             stop.set()
                         return view
                     with patch.object(api, 'rpc', observe):
-                        self.assertEqual(cli.run(count, stop, api, cli.Display(True), 'mn_four_level',
-                                                 level_ev=count in (15,42)), 0)
+                        self.assertEqual(cli.run(target, stop, api, cli.Display(True), 'mn_four_level',
+                                                 level_ev=task_id in cli.LEVEL_ONLY_TASKS), 0)
                     self.assertEqual([v for v in calls if v != 'status'], ['prepare', 'submit', 'down'])
                     record = json.loads(next(api.app.folder.glob('flight_*.json')).read_text())
                     self.assertEqual(record['map_id'], '1224_MN_single_aisle_leveled')
                     self.assertEqual(record['parameters']['heightFrame'], 'uav_map')
                     self.assertFalse(record['parameters']['capturePhotos'])
-                    if count == 56:
+                    self.assertEqual(api.hw.executions, [task_id])
+                    if target == 56:
                         self.assertEqual(record['track']['labels'][-1], 'S02')
-                        self.assertEqual(api.hw.executions, ['uav_mn_four_56'])
+                    if target in cli.ROUTE_TASKS:
+                        track, params = record['track'], record['parameters']
+                        self.assertEqual(record['test'], task_id)
+                        self.assertTrue(record['level_ev'])
+                        self.assertEqual(track['planning']['press_policy'], 'fast_depth')
+                        phases = [p['phase'] for p in record['phases']]
+                        self.assertEqual(phases.count('POINT_DONE'), cli.ROUTE_COUNTS[target])
+                        self.assertEqual(phases.count('TAKEOFF'), 1)
+                        self.assertEqual(phases.count('ROOF_ALIGN'), 1)
+                        both = target.startswith('rl')
+                        self.assertEqual(phases.count('CROSSOVER'), 3 if both else 0)
+                        self.assertEqual(set(params['rowsByFace']), {'R','L'} if both else {'L'})
+                        self.assertEqual(params['rows'], params['rowsByFace']['R' if both else 'L'])
+                        for face, rows in params['rowsByFace'].items():
+                            station = next(s for s in track['stations'] if s['name'].startswith(face))
+                            self.assertEqual(rows, [p['uav_map'][2] for p in station['targets']])
+                        if both:
+                            self.assertEqual(track['crossover'], dict(after=3, relative_yaw_deg=90.))
+                            self.assertEqual(track['labels'][4:6], ['R26','L26'])
+                            self.assertNotEqual(params['rowsByFace']['R'], params['rowsByFace']['L'])
+                            start = phases.index('CROSSOVER')
+                            self.assertEqual(phases[:start].count('POINT_DONE'), cli.ROUTE_COUNTS[target]//2)
+                            self.assertEqual(phases[start:start+7],
+                                             ['CROSSOVER','CROSSOVER_DONE','CROSSOVER','CROSSOVER_DONE',
+                                              'CROSSOVER','STATION','POINT_DONE'])
+                            for n, action in enumerate(cli.CROSSING):
+                                step = record['phases'][start+2*n]['message']
+                                self.assertEqual(step, f'R26 → L26 · {n+1}/3 {action}')
+                        else:
+                            self.assertNotIn('crossover', track)
                     owner = api.STATE/'mn_four.json'
                     view = dict(state='ready', siteId='mn_four_level', session=api.session)
                     with self.assertRaisesRegex(ValueError, '场地'):
-                        cli.bind_trip(count, stop, api, cli.Display(True), view, owner, 'mn_four')
+                        cli.bind_trip(target, stop, api, cli.Display(True), view, owner, 'mn_four')

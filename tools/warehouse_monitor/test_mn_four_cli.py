@@ -241,7 +241,8 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(cli.main(), 0)
         self.assertIn('未启动新任务', self.text.getvalue())
         self.assertIsNone(self.api.app)
-        for extra in (['--points','20'], ['--roundtrip'], ['--level-ev'], ['--site','mn_four'], ['--simulate']):
+        for extra in (['--points','20'], ['--route','left8'], ['--roundtrip'], ['--level-ev'],
+                      ['--site','mn_four'], ['--simulate']):
             with patch('sys.argv', ['mn_four.py','--attach',*extra]), redirect_stderr(self.text):
                 with self.assertRaises(SystemExit):
                     cli.main()
@@ -343,16 +344,16 @@ class LevelFlightTests(TerminalTests):
 
     def test_all_bind_one_flight(self):
         from console_protocol import start_catalog, validate
-        for count in cli.POINT_TASKS:
-            with self.subTest(count=count):
-                data, task = cli.selection(count, self.site_id, level_ev=True)
-                if count in (15,42):
+        for target, task_id in cli.PATROL_TASKS.items():
+            with self.subTest(target=target):
+                data, task = cli.selection(target, self.site_id, level_ev=True)
+                if task_id in cli.LEVEL_ONLY_TASKS:
                     normal = cli.catalog(site_id=self.site_id, include_terminal=True)
                     wrong_revision = '0'*64
                     with self.assertRaisesRegex(ValueError, 'level-ev'):
-                        cli.selection(count, self.site_id)
+                        cli.selection(target, self.site_id)
                 else:
-                    normal, old = cli.selection(count, self.site_id)
+                    normal, old = cli.selection(target, self.site_id)
                     wrong_revision = old['revision']
                     self.assertEqual(old['routeRevision'], task['routeRevision'])
                     self.assertNotEqual(old['revision'], task['revision'])
@@ -373,7 +374,7 @@ class LevelFlightTests(TerminalTests):
                 for verb in ('prepare','submit'):
                     req = dict(flight, session=body['session'], protocol=cli.PROTOCOL,
                                mapKey=task['mapKey'], confirmed=True, levelEv=True)
-                    if count == 20:
+                    if target == 20:
                         req['capturePhotos'] = False
                     self.assertEqual(validate(data,verb,req), task)
                     with self.assertRaises(ValueError):
@@ -383,6 +384,25 @@ class LevelFlightTests(TerminalTests):
                     del req['levelEv']
                     with self.assertRaises(ValueError):
                         validate(data,verb,req)
+
+    def test_route_status_and_attach_never_alias_right_56(self):
+        def lost(verb, view):
+            if (view.get('active') or {}).get('phase') == 'CROSSOVER':
+                raise ConnectionError()
+        with self.assertRaises(ConnectionError):
+            self.run_trip('rl56', hook=lost)
+        with patch.object(cli.board, 'rpc', self.api.rpc), patch('sys.argv', ['mn_four.py','--status']), \
+                redirect_stdout(self.text):
+            self.assertEqual(cli.main(), 0)
+        self.assertIn('uav_mn_four_rl56', self.text.getvalue())
+        self.assertIn('本趟目录', self.text.getvalue())
+        with self.assertRaisesRegex(ValueError, '不能接管'):
+            self.run_trip(56)
+        self.assertEqual(self.run_trip(attach=True), 0)
+        self.assertIn('接回原趟', self.text.getvalue())
+        self.assertEqual([verb for verb,_ in self.log], ['prepare','submit','down'])
+        self.assertEqual(self.api.hw.executions, ['uav_mn_four_rl56'])
+        self.assertIn('56/56 · L29-02', self.text.getvalue())
 
     def test_15(self):
         self.assert_one_trip(15)

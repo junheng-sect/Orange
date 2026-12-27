@@ -50,17 +50,15 @@ sections:
         self.assertNotIn('/tether_winch_control/endpoints',required('uav_test7'))
         self.assertFalse(any(k.startswith(('/ugv/','/map/')) for k in required('uav_manual_fixed')))
         self.assertFalse(any(k.startswith('/ugv/') for k in required('uav_only')))
-        self.assertEqual(required('uav_mn_four_40'), required('uav_mn_four_20'))
-        self.assertEqual(required('uav_mn_four_70'), required('uav_mn_four_40'))
-        self.assertEqual(required('uav_mn_four_56'), required('uav_mn_four_40'))
-        for suffix in ('_15', '_42'):
-            self.assertEqual(required('uav_mn_four'+suffix), required('uav_mn_four_70'))
-        for suffix in ('','_15','_20','_28','_40','_42','_56','_70'):
-            self.assertIn('/ugv/mn_roof_state',required('uav_mn_four'+suffix))
+        mn = required('uav_mn_four_56')
+        for suffix in ('','_15','_20','_28','_40','_42','_56','_70',
+                       '_left8','_left20','_left28','_rl16','_rl56'):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(required('uav_mn_four'+suffix), mn)
         for prefix in ('uav_mn_follow','uav_mn_roundtrip','uav_test7'):
             self.assertNotIn('/ugv/mn_roof_state',required(prefix))
-        self.assertLessEqual({'/map/site_config','/map/frame_status','/ugv/pose_map',
-                              '/ugv/twist_map','/winch/endpoints'}, required('uav_mn_four_40'))
+        self.assertLessEqual({'/map/site_config','/map/status','/map/frame_status','/ugv/pose_map',
+                              '/ugv/twist_map','/uav/pose_map','/winch/endpoints','/ugv/mn_roof_state'}, mn)
 
     def test_simple_manual_topics_cover_recording_and_archive(self):
         path = Path(__file__).resolve().parents[2] / 'tools/uav/rc_record_simple.yaml'
@@ -69,8 +67,9 @@ sections:
         self.assertEqual(len(topics), len(cfg['topics']))
         self.assertLessEqual(topics, {t for t, s in registry.TOPICS.items() if s['source'] == 'bag'})
         self.assertLessEqual(set(cfg['latched_topics']), topics)
-        rules = registry.quality_rules('manual', requested=topics)
-        self.assertLessEqual({t for t, rule in rules.items() if rule['required']}, topics)
+        for prefix in ('manual','uav_mn_four_56'):
+            rules = registry.quality_rules(prefix, requested=topics)
+            self.assertLessEqual({t for t, rule in rules.items() if rule['required']}, topics)
         self.assertFalse(topics & registry.CLOUDS)
         signals = {cfg['rc_topic']: 'mavros_msgs/RCIn', '/winch/state': 'std_msgs/String',
                    '/winch/duty': 'std_msgs/Int32', '/winch/distance': 'std_msgs/Float32'}
