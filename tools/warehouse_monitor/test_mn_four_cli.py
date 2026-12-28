@@ -35,7 +35,7 @@ class TerminalTests(unittest.TestCase):
         def observe(verb, body):
             nonlocal ticks
             ticks += 1
-            self.assertLess(ticks, 110, self.text.getvalue())
+            self.assertLess(ticks, 320 if points == 203 else 110, self.text.getvalue())
             if verb != 'status':
                 self.log.append((verb, dict(body)))
             view = rpc(verb, body)
@@ -384,6 +384,18 @@ class LevelFlightTests(TerminalTests):
                     del req['levelEv']
                     with self.assertRaises(ValueError):
                         validate(data,verb,req)
+
+    def test_full_face_attach_during_recovery_never_dispatches_again(self):
+        def disconnect(verb, view):
+            if (view.get('active') or {}).get('phase') == 'RETURN_ROW':
+                raise ConnectionError()
+        with self.assertRaises(ConnectionError):
+            self.run_trip(203, hook=disconnect)
+        self.assertEqual(self.run_trip(attach=True), 0)
+        self.assertEqual(self.api.hw.executions, ['uav_mn_four_203'])
+        self.assertEqual([v for v,_ in self.log], ['prepare', 'submit', 'down'])
+        self.assertIn('203/203 · R01-08', self.text.getvalue())
+        self.assertIn('接回原趟', self.text.getvalue())
 
     def test_route_status_and_attach_never_alias_right_56(self):
         def lost(verb, view):

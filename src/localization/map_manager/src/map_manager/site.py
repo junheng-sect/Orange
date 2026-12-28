@@ -187,10 +187,11 @@ def load_site(site_id=None, root=ROOT, *, validate_routes=True, allow_unbound=Fa
             if name != 'mn_four_level' or not {'four_56', 'four_70', 'four_28'} <= keys:
                 raise ValueError('左排及双面巡检须绑定调平场地、低空和高位路线')
             keys.remove('four_left')
-        for route, grid in (('four_15', 'ugv_grid_20'), ('four_42', 'ugv_grid_roundtrip')):
+        for route, grid in (('four_15', 'ugv_grid_20'), ('four_42', 'ugv_grid_roundtrip'),
+                            ('four_203', 'ugv_grid_roundtrip')):
             if route in keys:
                 if name != 'mn_four_level' or not {'four_28', grid} <= keys:
-                    raise ValueError('隔行隔列任务须绑定调平场地、高位先验和对应车图')
+                    raise ValueError(f'{route} 须绑定调平场地、高位先验和对应车图')
                 keys.remove(route)
         if 'four_56' in keys:
             if name != 'mn_four_level' or 'four_40' not in keys:

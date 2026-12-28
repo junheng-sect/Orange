@@ -51,7 +51,7 @@ sections:
         self.assertFalse(any(k.startswith(('/ugv/','/map/')) for k in required('uav_manual_fixed')))
         self.assertFalse(any(k.startswith('/ugv/') for k in required('uav_only')))
         mn = required('uav_mn_four_56')
-        for suffix in ('','_15','_20','_28','_40','_42','_56','_70',
+        for suffix in ('','_15','_20','_28','_40','_42','_56','_70','_203',
                        '_left8','_left20','_left28','_rl16','_rl56'):
             with self.subTest(suffix=suffix):
                 self.assertEqual(required('uav_mn_four'+suffix), mn)

@@ -17,8 +17,9 @@ FOUR_40 = 'uav_mn_four_40'
 FOUR_42 = 'uav_mn_four_42'
 FOUR_56 = 'uav_mn_four_56'
 FOUR_70 = 'uav_mn_four_70'
+FOUR_203 = 'uav_mn_four_203'
 POINT_TASKS = {8: FOUR, 15: FOUR_15, 20: FOUR_20, 28: FOUR_28, 40: FOUR_40,
-               42: FOUR_42, 56: FOUR_56, 70: FOUR_70}
+               42: FOUR_42, 56: FOUR_56, 70: FOUR_70, 203: FOUR_203}
 # 命名路线独立于旧右排点数。依次为规划配置来源、最小列号、是否右出左回。
 _ROUTES = {
     'left8': (FOUR_56, 26, False), 'left20': (FOUR_56, 20, False),
@@ -30,12 +31,12 @@ ROUTE_COUNTS = {name: (30-last) * (7 if source == FOUR_70 else 2) * (2 if both e
                 for name, (source, last, both) in _ROUTES.items()}
 FOUR_TASKS = frozenset(POINT_TASKS.values()) | frozenset(ROUTE_TASKS.values())
 SPARSE_TASKS = frozenset((FOUR_15, FOUR_42))
-LEVEL_ONLY_TASKS = SPARSE_TASKS | frozenset(ROUTE_TASKS.values())
+LEVEL_ONLY_TASKS = SPARSE_TASKS | frozenset(ROUTE_TASKS.values()) | {FOUR_203}
 PNC_STATIONS = frozenset((FOUR, FOUR_20, FOUR_28))
 OPTIONAL_ROUTES = {task: f'four_{n}' for n, task in POINT_TASKS.items() if task != FOUR}
 OPTIONAL_ROUTES.update(dict.fromkeys(ROUTE_TASKS.values(), 'four_left'))
 DEDICATED_GRIDS = {FOUR_15: 'ugv_grid_20', FOUR_20: 'ugv_grid_20', FOUR_40: 'ugv_grid_roundtrip',
-                   FOUR_42: 'ugv_grid_roundtrip',
+                   FOUR_42: 'ugv_grid_roundtrip', FOUR_203: 'ugv_grid_roundtrip',
                    FOUR_56: 'ugv_grid_roundtrip', FOUR_70: 'ugv_grid_20'}
 DEDICATED_GRIDS.update({ROUTE_TASKS[k]: DEDICATED_GRIDS[source] for k, (source, _, _) in _ROUTES.items()})
 
@@ -86,7 +87,7 @@ def load_four(site, task=FOUR, *, geometry_only=False):
         # 直接复用已绑定的车图、先验、规划窗口及降落策略，不再复制一套配置。
         task, last_col, both = _ROUTES[requested.rsplit('_', 1)[1]]
     sparse = task in SPARSE_TASKS
-    if (sparse or task == FOUR_56) and site.site_id != 'mn_four_level':
+    if (sparse or task in (FOUR_56, FOUR_203)) and site.site_id != 'mn_four_level':
         raise ValueError(task.rsplit('_', 1)[1] + ' 点仅支持 mn_four_level 调平场地')
     if task not in FOUR_TASKS or (task in OPTIONAL_ROUTES and OPTIONAL_ROUTES[task] not in site.paths):
         raise ValueError('当前场地未配置此右排任务')
@@ -125,7 +126,7 @@ def load_four(site, task=FOUR, *, geometry_only=False):
     cfg = read(site.paths['four_stations'])
     heights = cfg['rows_agl_m']
     level = 'row02_uav_map_z_m' in cfg or 'row_spacing_m' in cfg
-    if (named or sparse or task == FOUR_56) and not level:
+    if (named or sparse or task in (FOUR_56, FOUR_203)) and not level:
         raise ValueError(task.rsplit('_', 1)[1] + ' 点须使用调平机图等高航点')
     if base.get('row_height_frame', 'agl') != ('uav_map' if level else 'agl'):
         raise ValueError('点 1 绑定的航点高度坐标系与右排配置不一致')
@@ -144,7 +145,7 @@ def load_four(site, task=FOUR, *, geometry_only=False):
             not 0 < heights[0] < heights[1] or min(step, cfg['initial_hover_s'], cfg['point_hover_s']) <= 0):
         raise ValueError('四站高度、站距、地面标定或悬停时间无效')
 
-    if sparse or task in (FOUR_28, FOUR_70):
+    if sparse or task in (FOUR_28, FOUR_70, FOUR_203):
         high = read(site.paths['four_28'])
         more, plan = high['additional_rows_agl_m'], high['planning']
         if not isinstance(more, list) or len(more) != 5 or not all(map(finite, more)):
@@ -163,20 +164,34 @@ def load_four(site, task=FOUR, *, geometry_only=False):
                 or not all(finite(plan[k]) for k in ('local_max_z_m','ego_ceil_z_m'))
                 or not site.uav['local_max_m'][2] < plan['local_max_z_m'] < plan['ego_ceil_z_m']):
             raise ValueError('28 点独立先验或局部规划范围无效')
-        if (sparse or task == FOUR_70) and not geometry_only:
-            # 高位先验共用，长走廊另选本趟规划窗口。
+        if (sparse or task in (FOUR_70, FOUR_203)) and not geometry_only:
+            # 203 点单独使用同包全量射线先验，其余路线沿用 28 点先验。
             overlay = extra['planning']
             window = {'ego_size_x_m', 'ego_size_y_m', 'ego_ceil_z_m', 'local_max_x_m',
-                      'local_half_y_m', 'local_max_z_m'} if task == FOUR_42 else set()
+                      'local_half_y_m', 'local_max_z_m'} if task in (FOUR_42, FOUR_203) else set()
+            if task == FOUR_203:
+                window.add('ego_center_x_m')
             if (not isinstance(overlay, dict) or set(overlay) != {'prior_grid','prior_sha256','press_policy'} | window
-                    or overlay['press_policy'] != 'fast_depth' or overlay['prior_grid'] != 'prior_grid_28.bin'
-                    or any(overlay[k] != plan[k] for k in ('prior_grid', 'prior_sha256'))):
+                    or overlay['press_policy'] != 'fast_depth'):
                 raise ValueError(task.rsplit('_', 1)[1] + ' 点高位先验或降落策略无效')
-            if window and (not all(finite(overlay[k]) for k in window)
-                    or not site.uav['local_max_m'][0] < overlay['local_max_x_m'] < overlay['ego_size_x_m']/2
-                    or not 0 < overlay['local_half_y_m'] < overlay['ego_size_y_m']/2
-                    or not 0 < overlay['local_max_z_m'] < overlay['ego_ceil_z_m']):
-                raise ValueError('42 点长走廊规划窗口无效')
+            if task == FOUR_203:
+                if (overlay['prior_grid'] != 'prior_grid_203.bin'
+                        or not isinstance(overlay['prior_sha256'], str)
+                        or not re.fullmatch('[0-9a-f]{64}', overlay['prior_sha256'])
+                        or overlay['prior_sha256'] == plan['prior_sha256']):
+                    raise ValueError('203 点须使用独立的调平高位先验')
+            elif (overlay['prior_grid'] != 'prior_grid_28.bin'
+                  or any(overlay[k] != plan[k] for k in ('prior_grid', 'prior_sha256'))):
+                raise ValueError(task.rsplit('_', 1)[1] + ' 点高位先验或降落策略无效')
+            if window:
+                if not all(finite(overlay[k]) for k in window):
+                    raise ValueError('长走廊规划窗口参数无效')
+                center, half = overlay.get('ego_center_x_m', 0.), overlay['ego_size_x_m']/2
+                if (not center-half < site.uav['local_min_m'][0]
+                        or not site.uav['local_max_m'][0] < overlay['local_max_x_m'] < center+half
+                        or not 0 < overlay['local_half_y_m'] < overlay['ego_size_y_m']/2
+                        or not 0 < overlay['local_max_z_m'] < overlay['ego_ceil_z_m']):
+                    raise ValueError(task.rsplit('_', 1)[1] + ' 点长走廊规划窗口无效')
             plan = dict(plan, **overlay)
 
     world = calib.se2(**site.uav['map_from_uav_map'])
@@ -215,7 +230,8 @@ def load_four(site, task=FOUR, *, geometry_only=False):
             stations.append(station)
 
     if not named:
-        last_col = {FOUR_15: 21, FOUR_20: 20, FOUR_40: 10, FOUR_42: 3, FOUR_56: 2, FOUR_70: 20}.get(task, 26)
+        last_col = {FOUR_15: 21, FOUR_20: 20, FOUR_40: 10, FOUR_42: 3, FOUR_56: 2,
+                    FOUR_70: 20, FOUR_203: 1}.get(task, 26)
     outbound = range(29, last_col-1, -2 if sparse else -1)
     if not named or both:
         append_face('R', cfg, outbound, heading, yaw)
@@ -241,8 +257,11 @@ def load_four(site, task=FOUR, *, geometry_only=False):
                  track_id=site.site_id+'_'+base['point_id'], labels=['点 1']+[s['name'] for s in stations],
                  points=points, breaks=list(range(len(points))), length_m=length,
                  approach_m=round(math.dist(points[0][:2], points[1][:2]), 9), stations=stations, yaw_deg=yaw)
-    if task in (FOUR_42, FOUR_56):
+    if task in (FOUR_42, FOUR_56, FOUR_203):
         track['control_point_bounds'] = True
+    if task == FOUR_203:
+        # S01 最后一个巡检点在 08 行。回收单独绑定在路线指纹中，不增加巡检点。
+        track['return_via'] = stations[-1]['targets'][-2::-1]
     if both:
         track['crossover'] = dict(after=len(outbound)-1, relative_yaw_deg=90.)
     if geometry_only:

@@ -29,7 +29,7 @@ def main():
     register.add_argument('map_id')
     register.add_argument('output', type=Path)
     template = sub.add_parser('template', help='导出现有 MN 路线为可编辑的 YAML')
-    template.add_argument('profile', choices=sorted(plan.FOUR_TASKS))
+    template.add_argument('profile', choices=sorted(plan.PRESET_TASKS))
     template.add_argument('output', type=Path)
     template.add_argument('--pace', type=Path, help='原版提速实验的 Pace YAML')
     pack = sub.add_parser('pack', help='校验并发布任务')

@@ -9,7 +9,7 @@ import sys
 import yaml
 from tether_tracks import load_site
 from map_manager.site import BCLEAR, MONITOR_SITES, site_file
-from map_manager.four_stations import (FOUR, FOUR_15, FOUR_20, FOUR_28, FOUR_40, FOUR_42, FOUR_56, FOUR_70,
+from map_manager.four_stations import (FOUR, FOUR_15, FOUR_20, FOUR_28, FOUR_40, FOUR_42, FOUR_56, FOUR_70, FOUR_203,
                                        FOUR_TASKS, LEVEL_ONLY_TASKS, ROUTE_TASKS, DEDICATED_GRIDS,
                                        OPTIONAL_ROUTES, load_four)
 from map_manager.validator import digest, read
@@ -34,6 +34,7 @@ TASKS = {
     FOUR_40: ("二十站测试", "右排低空 40 点", "从实测车位载机归位 S29 → 人工解锁 → S29 至 S10 逐列往返第 2、3 行 → S10 自动返顶降落 · 仅快速与深度兜底下压，飞手全程监护 · 不拍照、不扫码", "mission_mn_four"),
     FOUR_56: ("28 站测试", "右排低空 56 点", "载机归位 S29 → 人工解锁 → S29 至 S02 逐列往返第 2、3 行 → S02 精准返顶 · 仅快速与深度兜底下压 · 不拍照、不扫码", "mission_mn_four"),
     FOUR_70: ("十站测试", "右排 70 点", "载机归位 S29 → 人工解锁 → S29 至 S20 逐列往返第 2–8 行 → S20 自动精准返顶 · 仅快速与深度兜底下压 · 不拍照、不扫码", "mission_mn_four"),
+    FOUR_203: ("29 站巡检", "右排整面 203 点 · 标准档", "S29 至 S01 逐列往返 02–08 行 → R01-08 后沿原列逐行降至 02 行（不计点）→ S01 精准返顶 · 不拍照、不扫码", "mission_mn_four"),
     FOUR_15: ("五站测试", "右排隔行隔列 15 点", "载机归位 S29 → 人工解锁 → 奇数列 03、05、07 行往复 → S21 第 07 行精准返顶 · 不拍照、不扫码", "mission_mn_four"),
     FOUR_42: ("十四站测试", "右排隔行隔列 42 点", "载机归位 S29 → 人工解锁 → 奇数列 03、05、07 行往复 → S03 第 03 行精准返顶 · 不拍照、不扫码", "mission_mn_four"),
     ROUTE_TASKS['left8']: ("四站测试", "左排低空 8 点", "载机归位 L29 → 人工解锁 → L29 至 L26 逐列往返第 2、3 行 → L26 精准返顶 · 不拍照、不扫码", "mission_mn_four"),

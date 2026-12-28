@@ -36,6 +36,20 @@ dist/monitor/tools/warehouse_monitor/warehouse-monitor --offline --port 8767
 
 ## MN 调平巡检
 
+**右排整面 203 点** 仅在单走廊调平场地用标准档执行。点 1 载机进 S29，右排 R29-02 起，逐列往返 02 至 08 行，28 次换列共 28.56 m，至 R01-08 完成。S01 停车后沿原列依次降至 07、06、05、04、03、02 行，再精准返顶慢降。六段回收只记录 `RETURN_ROW`，不重复计点。初悬 3 秒，每点悬停 1 秒，不拍照、不扫码。
+
+车图为单走廊，机图为 `1224_MN_single_aisle_leveled`。203 点使用同一原包全量射线生成的 `prior_grid_203.bin`，与 28、70 点原先验分开核验。用 [203 点配置](../../config/routes/mn_follow/level/four_203.yaml) 核对指纹。EGO 栅格 40 × 17 × 7 m，X 中心 10 m。准备和派发时核对柱状膨胀已启用、实际层数为 70。以下预览需传入包含专用先验和重定位缓存的机图目录。
+
+```bash
+python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --points 203 --level-ev --preview --map-dir "$MAP_ROOT/1224_MN_single_aisle_leveled"
+```
+
+需要重建专用先验时，在已加载工作区的隔离 Noetic 环境使用不含目标文件的同名地图副本。指定原始单走廊建图包，生成后自动核对目标指纹和名义通道。
+
+```bash
+python3 -B -m tools.uav.missions.four_route --site mn_four_level --points 203 --map-dir "$MAP_COPY/1224_MN_single_aisle_leveled" --build-203-from "$RAW_BAG"
+```
+
 仅车载终端在 `mn_four_level` 上显式传入 `--level-ev` 时，8、20、28、40、56、70 点巡检采用调平外部位姿。这六项省略此参数时仍按原定位方式运行。新增[隔行隔列 15、42 点](../uav/README.md#右排隔行隔列巡检)仅接受调平场地与调平外部定位，普通底座和网页均不可派发。以下命令只做预览和隔离模拟。
 
 ```bash
@@ -334,7 +348,7 @@ SSH 断开时板端会话仍可运行。脚本名后加 `--status` 只查状态�
 
 右排载机任务的激光确认帧数保存在 `stationPolicy.obstacle_frames`。每段发车、转向、车旁及前方路径统一连续命中 3 帧才停车取消，前两帧不刹车。准备和派发均核对 M65 回执，见[车桥接口](../../src/drivers/ugv_bridge/README.md#右排载机行车)。请同时更新板端车桥与 M65 控制器。主包记录专用车轨和连续命中计数，未记录原始激光。
 
-右排任务将站位策略写入任务版本和 `flight_*.json` 的 `stationPolicy`。所有首末站及旧 8、20、28 点中间站为 5 cm，15、40、42、56、70 点中间站为 8 cm。XY 和 3° 航向各自连续 3 帧超限才中止。空中中止后底座继续监护绞盘，核实停车与悬停并由飞手接管。界面区分 AUTO、定位保护、写出失败与 OFF。反馈过期时现场核实，严禁另一入口同时控线。更新时需在地面同步桌面、底座、任务及全局门限，重新加载后核对版本。
+右排任务将站位策略写入任务版本和 `flight_*.json` 的 `stationPolicy`。所有首末站及旧 8、20、28 点中间站为 5 cm，15、40、42、56、70、203 点中间站为 8 cm。XY 和 3° 航向各自连续 3 帧超限才中止。空中中止后底座继续监护绞盘，核实停车与悬停并由飞手接管。界面区分 AUTO、定位保护、写出失败与 OFF。反馈过期时现场核实，严禁另一入口同时控线。更新时需在地面同步桌面、底座、任务及全局门限，重新加载后核对版本。
 
 Windows PowerShell 和 CMD 使用 OpenSSH。以下命令中的 `orange` 是板端 SSH 别名，也可换为 `-p 端口 用户名@板端地址`。**实飞前确认小车停稳、无人机着地上锁、POSCTL 和 CH6 低位。实测车位至 S29 的转向范围、全程航线、车顶及绳路均需净空，安排现场急停监护。** 一次只执行一行，勿同时从网页操作。
 
@@ -347,16 +361,17 @@ ssh -t orange "cd ~/catkin_ws && python3 -uB tools/warehouse_monitor/mn_four.py 
 ssh -t orange "cd ~/catkin_ws && python3 -uB tools/warehouse_monitor/mn_four.py --site mn_four_level --points 56"
 ssh -t orange "cd ~/catkin_ws && python3 -uB tools/warehouse_monitor/mn_four.py --site mn_four_level --points 15 --level-ev"
 ssh -t orange "cd ~/catkin_ws && python3 -uB tools/warehouse_monitor/mn_four.py --site mn_four_level --points 42 --level-ev"
+ssh -t orange "cd ~/catkin_ws && python3 -uB tools/warehouse_monitor/mn_four.py --site mn_four_level --points 203 --level-ev"
 ```
 
-[终端入口](mn_four.py) 默认使用 `mn_four` 的车载底座。8 点和 28 点在 S26 返顶，20 点和 70 点在 S20 返顶，40 点在 S10 返顶。56 点仅使用调平场地 `mn_four_level`，在 S02 返顶。15 点在 S21 第 07 行返顶，42 点在 S03 第 03 行返顶。15、42、56、70 点仅限终端，网页不列出这些任务，也不接受其准备或派发请求。八种终端任务都不拍照、不扫码，每点仍悬停 1 秒。20 点准备和派发均携带 `capturePhotos=false`，不启动相机或缓存照片。网页独立派发 20 点时默认拍照。详见[飞行范围与接管](../uav/README.md#mn-右排四站、十站与二十站运动验证)。
+[终端入口](mn_four.py) 默认使用 `mn_four` 的车载底座。8 点和 28 点在 S26 返顶，20 点和 70 点在 S20 返顶，40 点在 S10 返顶。56 点仅使用调平场地 `mn_four_level`，在 S02 返顶。15 点在 S21 第 07 行返顶，42 点在 S03 第 03 行返顶。203 点在 S01 低位返顶。15、42、56、70、203 点仅限终端，网页不列出这些任务，也不接受其准备或派发请求。右排终端任务均不拍照、不扫码，标准档每点悬停 1 秒。20 点准备和派发均携带 `capturePhotos=false`，不启动相机或缓存照片。网页独立派发 20 点时默认拍照。详见[飞行范围与接管](../uav/README.md#mn-右排四站、十站与二十站运动验证)。
 
 1. 命令自动核对车图、楼层和车桥代次，不自动切图。检查通过后绞盘自动收线，随后准备、派发并预紧。保持上锁、CH6 低位，等开包提示再拨高 CH6。**本趟开包确认后小车会在无人机解锁前自动转向并驶向 S29。**
 2. S29 停稳后保持 CH6 高位，只在终端当前显示「实时有效」并确认现场状态时于 POSCTL 人工解锁。倒计时 3 秒后起飞。提示过期、断线或画面冻结时保持上锁。
 3. 返顶后确认着地上锁、停车、绞盘 OFF 与写零，拨低 CH6 关包。出现「底座继续运行」后按一次 **Ctrl+C**，等「已关闭底座」再断电。提前按键会阻止尚未派发的任务继续推进，已有任务仅在板端确认着地上锁后才取消。空中或状态不明时按键无取消作用，需按既有飞手接管流程处理。
 4. SSH 断开不会停止已派发的任务。先用 `--status` 查状态，再用 [`--attach` 接回原趟](#mn-局域网启动与断线接回)。**底座已停止时重跑点数命令会开始新的一趟。** 状态未知时核对现场，禁止重复派发。
 
-只读查询和隔离模拟可使用以下命令。模拟时可将 8 改为 20、28、40 或 70，56 点需同时指定 `--site mn_four_level`，15、42 点需同时指定 `--site mn_four_level --level-ev`。保持 `--simulate`，等模拟结束提示后按 Ctrl+C。模拟使用临时目录和模拟硬件，不访问真实控制接口。
+只读查询和隔离模拟可使用以下命令。模拟时可将 8 改为 20、28、40 或 70，56 点需同时指定 `--site mn_four_level`，15、42、203 点需同时指定 `--site mn_four_level --level-ev`。保持 `--simulate`，等模拟结束提示后按 Ctrl+C。模拟使用临时目录和模拟硬件，不访问真实控制接口。
 
 ```powershell
 ssh orange "cd ~/catkin_ws && python3 -uB tools/warehouse_monitor/mn_four.py --status"
@@ -405,7 +420,7 @@ ssh -t orange 'cd ~/catkin_ws && bash tools/uav/missions/manual_ugv.sh --site mn
 
 任务接口依次为 `/task/prepare` 和 `/task/submit`，两次携带同一请求 ID、底座会话、地图和任务版本。板端控制入口为 `console_rpc.py`，仅显式启动时创建 `warehouse-uav` 会话。与终端共用启动逻辑及占用锁。终端独立运行的任务可以监看，网页不能接管。
 
-网页通过 `/recorder/set_session` 切至本趟目录 `~/test_data/nav_test/<时间>_<任务>_<请求短码>`。使用 `uav_mn_four`、`uav_mn_four_28`、`uav_mn_four_20`、`uav_mn_four_40`、`uav_mn_follow`、`uav_test7`、`uav_manual_fixed` 和 `uav_manual_ugv` 前缀。任务文件记录地图、阶段、路线及扫码会话。没有独立车包时只展示机包。终端任务同样按任务 ID 命名，15、42、56、70 点分别使用 `uav_mn_four_15`、`uav_mn_four_42`、`uav_mn_four_56`、`uav_mn_four_70`。
+网页通过 `/recorder/set_session` 切至本趟目录 `~/test_data/nav_test/<时间>_<任务>_<请求短码>`。使用 `uav_mn_four`、`uav_mn_four_28`、`uav_mn_four_20`、`uav_mn_four_40`、`uav_mn_follow`、`uav_test7`、`uav_manual_fixed` 和 `uav_manual_ugv` 前缀。任务文件记录地图、阶段、路线及扫码会话。没有独立车包时只展示机包。终端任务同样按任务 ID 命名，15、42、56、70、203 点分别使用 `uav_mn_four_15`、`uav_mn_four_42`、`uav_mn_four_56`、`uav_mn_four_70`、`uav_mn_four_203`。
 
 ## 空地系留联合视图
 

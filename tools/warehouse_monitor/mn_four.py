@@ -80,6 +80,8 @@ def selection(points, site_id=SITE, *, level_ev=False, pace=Pace()):
 
 def describe_pace(pace, task):
     speed = '只调速度' if pace.velocity_only else '速度与加速度联调'
+    if pace.mode == 'standard':
+        speed = '沿用原速度与加速度'
     from tools.uav.missions.roof_route import config
     car = config('tools/ugv/pnc.yaml')
     limits = pace.follow_config(config('tools/uav/uav.yaml'))
@@ -103,6 +105,9 @@ def preview(points, site_id, folder=None, *, level_ev=False, pace=Pace()):
         if 'pace' in task:
             print(describe_pace(pace, task))
     track = task['ugvTrack']
+    if track.get('return_via'):
+        print(task['route'])
+        print(describe_pace(pace, task))
     if points in ROUTE_TASKS:
         print(task['route'])
         plan = track['planning']
@@ -293,6 +298,9 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
     site = data['site']
     display.show(site['title'], site['mapId'])
     display.show(task['title'], '· 不拍照、不扫码 · 核对车图和楼层')
+    if task['ugvTrack'].get('return_via'):
+        display.show(task['route'])
+        display.show(describe_pace(pace, task))
     if points in ROUTE_TASKS or import_task is not None:
         stations = ' → '.join(s['name'] for s in task['ugvTrack']['stations'])
         display.show('巡检站序', stations, '· 一次起降，末站精准返顶')
@@ -517,7 +525,7 @@ def main():
     parser.add_argument('--map-dir', type=Path, help='仅供 --preview 校验离线地图目录')
     target = parser.add_mutually_exclusive_group()
     target.add_argument('--points', type=int, choices=sorted(POINT_TASKS),
-                        help='右排点数，56 点仅限调平图，15、42 点须用 --site mn_four_level --level-ev')
+                        help='右排点数，56 点仅限调平图，15、42、203 点须用 --site mn_four_level --level-ev')
     target.add_argument('--route', dest='points', choices=tuple(ROUTE_TASKS),
                         help='左排或右排转左排，须用 --site mn_four_level --level-ev')
     target.add_argument('--roundtrip', dest='points', action='store_const', const=ROUNDTRIP,

@@ -493,7 +493,7 @@ def main():
     target.add_argument('--points', type=int, choices=sorted(POINT_TASKS), default=8, help='选择右排点数')
     target.add_argument('--route', choices=tuple(ROUTE_TASKS), help='调平场地的左排或换面巡检')
     build_from = parser.add_mutually_exclusive_group()
-    for n in (20, 28):
+    for n in (20, 28, 203):
         build_from.add_argument(f'--build-{n}-from', type=Path, metavar='BAG',
                                 help=f'从原始包生成 {n} 点独立先验，保留默认先验')
     args = parser.parse_args()
@@ -501,15 +501,16 @@ def main():
     _, track, _ = load_four(site, ROUTE_TASKS[args.route] if args.route else POINT_TASKS[args.points])
     site = flight_site(site, track)
     folder = args.map_dir or site.mapping
-    bag = args.build_20_from or args.build_28_from
+    bag = args.build_20_from or args.build_28_from or args.build_203_from
     if bag:
-        if args.route or args.points != (20 if args.build_20_from else 28) or args.prior:
+        if args.route or getattr(args, f'build_{args.points}_from', None) != bag or args.prior:
             parser.error('建图参数必须与 --points 点数一致，且不可同时指定 --prior')
         if folder.name != site.uav['map_id'] or sha256(folder/'map_world.pcd') != site.uav['map_sha256']:
             raise ValueError('独立先验需要与当前场地指纹一致的原图')
         if (folder/site.uav['prior_grid']).exists():
             raise ValueError('独立先验已存在，请使用新目录重建或直接校验')
-        build(folder, bag, track['planning'].get('prior_bounds_m'), high_prior=site.uav['prior_grid'])
+        build(folder, bag, track['planning'].get('prior_bounds_m'), high_prior=site.uav['prior_grid'],
+              dense_rays=args.points == 203)
     prior = site.verify_map(folder, prior_path=args.prior)
     verify(folder, prior)
     corridor = FourCorridor(site, track, prior)

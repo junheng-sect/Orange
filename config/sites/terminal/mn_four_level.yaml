@@ -55,6 +55,7 @@ routes:
   four_42: config/routes/mn_follow/level/four_42.yaml
   four_56: config/routes/mn_follow/level/four_56.yaml
   four_70: config/routes/mn_follow/level/four_70.yaml
+  four_203: config/routes/mn_follow/level/four_203.yaml
   ugv_grid_20: config/routes/mn_follow/four_20_grid.json
   ugv_grid: config/routes/mn_follow/point1_grid.json
   roundtrip: config/routes/mn_follow/roundtrip.yaml

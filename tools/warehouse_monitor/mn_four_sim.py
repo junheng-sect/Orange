@@ -66,12 +66,14 @@ class Simulation:
                     self.hw.still = True
                     event = 'STATION' if n == len(actions) else 'CROSSOVER_DONE'
                     yield event, step + ' 已停稳'
-            elif track.get('imported') and i+1 < len(track['stations']):
+            elif (track.get('imported') or track.get('return_via')) and i+1 < len(track['stations']):
                 label = station['name'] + ' → ' + track['stations'][i+1]['name']
                 self.hw.still = False
                 yield 'FOLLOWING', label + (' · 原地转向' if station.get('pivot') else ' · 随车转场')
                 self.hw.still = True
                 yield 'STATION', label+' 已停稳'
+        for target in track.get('return_via', ()):
+            yield 'RETURN_ROW', '末站回收，沿原列下降至 ' + target['name'] + '（不计点）'
         yield 'ROOF_ALIGN', track['stations'][-1]['name'] + ' 末站精准返顶'
         self.hw.landed = True
         app.child.poll.return_value = 0

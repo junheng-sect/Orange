@@ -294,8 +294,8 @@ class BoardAdapter(unittest.TestCase):
             for arg in ('radius:=0.3','half_height:=0.2','column_inflation:=true'):
                 self.assertIn(arg, proc.call_args.args[0])
             self.assertEqual(h.yaml.safe_load((root/'uav.yaml').read_text())['body_half_extent'], [.27,.27,.15])
-            prior.write_bytes(b'EGO_PRIOR_1 uav_map 0.05 -3 -2 -1 620 110 150\n'+bytes([1])*(620*110*150))
-            for n in (42,15):
+            prior.write_bytes(b'EGO_PRIOR_1 uav_map 0.05 -3 -2 -1 640 110 150\n'+bytes([1])*(640*110*150))
+            for n in (42,15,203):
                 hw.aux.clear()
                 hw.out.close()
                 key = 'uav_mn_four_'+str(n)
@@ -308,7 +308,15 @@ class BoardAdapter(unittest.TestCase):
                 cfg = h.yaml.safe_load((root/'uav.yaml').read_text())
                 self.assertEqual(cfg['press_policy'], 'fast_depth')
                 args = proc.call_args.args[0]
-                if n == 42:
+                if n == 203:
+                    for arg in ('ego_size_x:=40.0', 'ego_size_y:=17.0', 'ego_center_x:=10.0',
+                                'ego_ceil_z:=6.0', 'column_inflation:=true'):
+                        self.assertIn(arg, args)
+                    self.assertNotIn('column_inflation:=false', args)
+                    self.assertEqual(cfg['bounds_min'], [-9.6,-8.1,-.5])
+                    self.assertEqual(cfg['bounds_max'], [29.6,8.1,5.7])
+                    self.assertFalse(any(s.startswith(('radius:=','half_height:=')) for s in args))
+                elif n == 42:
                     for arg in ('ego_size_x:=60.0', 'ego_size_y:=16.0', 'ego_ceil_z:=5.0', 'column_inflation:=true'):
                         self.assertIn(arg, args)
                     self.assertEqual(cfg['bounds_min'], [-9.6,-7.6,-.5])

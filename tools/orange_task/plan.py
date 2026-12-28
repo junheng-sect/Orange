@@ -9,13 +9,15 @@ for rel in ('', 'tools/warehouse_monitor', 'src/localization/uav_mapping/src',
         sys.path.append(str(ROOT/rel))
 
 from console_protocol import FOUR_TASKS, TASKS, catalog, load_site
-from map_manager.four_stations import FOUR, flight_site, load_four
+from map_manager.four_stations import FOUR, FOUR_203, flight_site, load_four
 from map_manager.site import MN_LEVEL as SITE, MONITOR_SITES
 from map_manager.validator import digest, finite
 from tools.uav.mn_pace import Pace
 from .profiles import RACK_PROFILES, resources
 
 META = {'schema', 'siteSignature', 'mapSha256', 'profileRevision'}
+# 203 点专用末站回收绑定固定列序，不可作为任意坐标的导入模板。
+PRESET_TASKS = FOUR_TASKS - {FOUR_203}
 
 
 def independent(task):
@@ -35,7 +37,7 @@ def task_site(task, *, allow_unbound=False):
 
 def preset(profile, pace=Pace()):
     """生成可编辑的联合 map 配置。车图坐标不直接交给开发者填写。"""
-    if profile not in FOUR_TASKS:
+    if profile not in PRESET_TASKS:
         raise ValueError('未知 MN 模板')
     site = load_site(SITE)
     data = catalog(site_id=SITE, include_terminal=True, level_ev=True,
@@ -72,7 +74,7 @@ def validate(task):
     if task['frame'] != 'map':
         raise ValueError('只支持调平场地的联合 map 坐标')
     profile = task['profile']
-    if not independent(task) and (not isinstance(profile, str) or profile not in FOUR_TASKS):
+    if not independent(task) and (not isinstance(profile, str) or profile not in PRESET_TASKS):
         raise ValueError('任务模板不受支持')
     if not isinstance(task['stations'], list) or not task['stations']:
         raise ValueError('至少需要一个车站')

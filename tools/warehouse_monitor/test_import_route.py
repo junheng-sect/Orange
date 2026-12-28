@@ -58,6 +58,12 @@ class ImportedTrip(unittest.TestCase):
                 return mn_four.run(None, self.stop, self.api, display, attach_only=True)
             return mn_four.run_imported(self.task, self.stop, self.api, display, request_id=self.key)
 
+    def test_full_face_return_is_not_an_import_template(self):
+        with self.assertRaisesRegex(ValueError, '模板'):
+            preset('uav_mn_four_203')
+        with self.assertRaisesRegex(ValueError, '模板'):
+            prepare(dict(preset('uav_mn_four_70'), profile='uav_mn_four_203'))
+
     def test_freeze_and_run_once(self):
         self.assertEqual(self.exercise(), 0)
         self.assertEqual(self.sent, ['prepare','submit','down'])

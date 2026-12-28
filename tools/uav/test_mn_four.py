@@ -21,7 +21,7 @@ for pkg in ('drivers/ugv_bridge', 'localization/map_manager', 'localization/uav_
     sys.path.append(str(ROOT/'src'/pkg/'src'))
 from map_manager.site import load_site
 from map_manager.four_stations import (FOUR, FOUR_15, FOUR_20, FOUR_28, FOUR_40, FOUR_42, FOUR_56,
-                                       FOUR_70, SPARSE_TASKS, ROUTE_TASKS, load_four, flight_site)
+                                       FOUR_70, FOUR_203, SPARSE_TASKS, ROUTE_TASKS, load_four, flight_site)
 from ugv_bridge import ros_client
 from four_route import FourCorridor, StationCar, approach, check_long_flight, crossing_goal
 from skills import MissionContext, PilotTakeover
@@ -98,7 +98,7 @@ class FourStations(unittest.TestCase):
         self.cfg, self.track, _ = load_four(self.site, self.task)
         self.start = self.track['points'][0]
         path = Path(self.folder.name)/'level-prior'
-        path.write_bytes(b'EGO_PRIOR_1 uav_map 0.05 -3 -2 -1 620 110 150\n'+bytes([1])*(620*110*150))
+        path.write_bytes(b'EGO_PRIOR_1 uav_map 0.05 -3 -2 -1 640 110 150\n'+bytes([1])*(640*110*150))
         site = flight_site(self.site, self.track)
         self.c = FourCorridor(site, self.track, path)
         return site
@@ -364,6 +364,26 @@ class FourStations(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, '膨胀范围 uav_odom X'):
                     check_long_flight(site, self.track, folder, params.get)
 
+    def test_203_requires_actual_70_layer_column_inflation(self):
+        site = self.use_level_route(FOUR_203)
+        folder, cfg = Path(self.folder.name), self.c.cfg
+        grid = dict(map_size_x=40., map_size_y=17., map_size_z=7., ground_height=-1.,
+                    virtual_ceil_height=6., map_center_x=10., map_center_x_active=10.,
+                    nav_radius=.4, nav_half_height=.3, resolution=.1,
+                    column_inflation=True, column_inflation_active=True, column_inflation_layers=70,
+                    prior_grid_file=str(site.mapping/site.uav['prior_grid']),
+                    prior_map_sha256=site.uav['map_sha256'])
+        params = {'/uav/loaded_config':dict(cfg,path=str(folder/'uav.yaml')),
+                  '/uav/_ego/config':cfg, '/uav_ego/grid_map':grid}
+        check_long_flight(site, self.track, folder, params.get)
+        for key in ('column_inflation', 'column_inflation_active', 'column_inflation_layers'):
+            with self.subTest(key=key), patch.dict(grid), self.assertRaisesRegex(ValueError, '203 点'):
+                del grid[key]
+                check_long_flight(site, self.track, folder, params.get)
+        for layers in (64, 69, 85):
+            with patch.dict(grid, column_inflation_layers=layers), self.assertRaisesRegex(ValueError, '70 层'):
+                check_long_flight(site, self.track, folder, params.get)
+
     def test_left20_requires_its_own_inflation_and_body_coverage(self):
         site = self.use_level_route(ROUTE_TASKS['left20'])
         self.check_column_grid(site, 20., 4., '20 点', radius=.30, half=.20)
@@ -404,6 +424,50 @@ class FourStations(unittest.TestCase):
         self.assertFalse(self.simulate('air'))
         self.uav.land.assert_not_called()
         self.assertEqual(self.events[-1], 'OBSTACLE')
+
+    def test_203_serpentine_and_low_return(self):
+        site = self.use_level_route(FOUR_203)
+        t = self.track
+        _, high, _ = load_four(self.site, FOUR_70)
+        _, long, _ = load_four(self.site, FOUR_56)
+        self.assertEqual(t['stations'][:10], high['stations'])
+        self.assertEqual(t['points'][:-1], long['points'])
+        self.assertEqual(t['grid'], long['grid'])
+        self.assertEqual(site.uav['prior_grid'], 'prior_grid_203.bin')
+        self.assertEqual(self.c.cfg['bounds_min'], [-9.6,-8.1,-.5])
+        self.assertEqual(self.c.cfg['bounds_max'], [29.6,8.1,5.7])
+        self.assertTrue(t['check_roof_volume'] and t['control_point_bounds'])
+        self.assertEqual(t['labels'], ['点 1']+[f'S{k:02}' for k in range(29,0,-1)])
+        self.assertAlmostEqual(t['length_m'], 28.56)
+        self.assertTrue(self.simulate(capture_photos=False))
+        self.assertEqual(self.events[:6], ['prewind','record',('drive',100),('drive',101),'AUTO','arm'])
+        self.assertEqual(self.points, [f'R{col:02}-{row:02}' for col in range(29,0,-1)
+                                       for row in (range(2,9) if col%2 else range(8,1,-1))])
+        self.assertEqual(len(set(self.points)), 203)
+        self.assertFalse(self.photos)
+        self.assertEqual([c.args[0] for c in self.uav.hover.call_args_list], [3.] + [1.]*203)
+        self.assertEqual([e[1] for e in self.events if e[0]=='follow'],
+                         [high['stations'][i]['targets'][-1]['uav_map'][2] for i in (0,1)]*14)
+        self.assertEqual(self.car.goal, tuple(t['points'][-1]))
+        # 模拟车顶目标固定在原点，28 次随动前均需对正。
+        self.assertEqual(self.uav.goto.call_count, 203+28+6)
+        last = t['stations'][-1]['targets']
+        self.assertEqual([c.args for c in self.uav.goto.call_args_list[-6:]],
+                         [(*p['xyz'], t['yaw_deg']) for p in reversed(last[:-1])])
+        self.uav.return_to_roof.assert_called_once_with(
+            (0.,0.,.45), 0., last[0]['xyz'][2], height_frame='map', precision=True)
+        self.uav.land.assert_called_once_with(.1, precision=True)
+
+    def test_203_lost_or_shifted_during_recovery(self):
+        self.use_level_route(FOUR_203)
+        for fault, reason in [('last_tf','S01.*返顶'), ('return_lost','定位'), ('return_pilot','切回 POSCTL')]:
+            with self.subTest(fault=fault), self.assertRaisesRegex((RuntimeError, ValueError), reason):
+                self.simulate(fault, capture_photos=False)
+            self.assertEqual(len(self.points), 203)
+            self.uav.return_to_roof.assert_not_called()
+            self.uav.land.assert_not_called()
+            self.uav.stop.assert_called_once()
+            self.assertNotIn('OFF', self.events)
 
     def test_70_geometry_and_full_trip(self):
         site = self.use_seventy()
@@ -917,7 +981,7 @@ class FourStations(unittest.TestCase):
         uav.fcu = NS(connected=True, armed=False, mode='POSCTL')
         uav.ext.landed_state=1
         uav.transform.return_value = (np.eye(3), np.array([0.,0.,-.88]))
-        if self.task in SPARSE_TASKS or self.task in ROUTE_TASKS.values() or self.task in (FOUR_40, FOUR_56, FOUR_70):
+        if self.task in SPARSE_TASKS or self.task in ROUTE_TASKS.values() or self.task in (FOUR_40, FOUR_56, FOUR_70, FOUR_203):
             # 走廊沿联合 map 的 -Y，沿本趟里程计的 +X。用场地标定还原两者的转角。
             tf = self.c.air_from_map
             uav.transform.return_value = (tf[:3,:3], tf[:3,3] - np.array([0.,0.,.54]))
@@ -979,6 +1043,11 @@ class FourStations(unittest.TestCase):
         data['/winch/state'] = NS(data='OFF')
         self.points, self.photos = [], []
         def report(phase, message, **kw):
+            if phase == 'RETURN_ROW' and 'R01-05' in message:
+                if fault == 'return_lost':
+                    inputs.localized.return_value = False
+                if fault == 'return_pilot':
+                    inputs.airborne_takeover.return_value = True
             if phase == 'CROSSOVER' and fault == 'cross_skip':
                 car.send_path([car.confirmed(),self.track['points'][5]])
             if phase in ('CROSSOVER_DONE','STATION') and 'relative_yaw_end_deg' in kw:

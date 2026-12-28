@@ -41,12 +41,22 @@ def run(ctx, route, corridor, inputs, *, task=TASK, capture_photos=True):
             return False
         ctx.permit()
         last = plan.stations[-1]
+        return_z = last['targets'][-1]['xyz'][2]
+        # 最高行结束的整面任务先逐行回到低位。保持站位监护，回收不产生巡检或采集事件。
+        for target in plan.track.get('return_via', ()):
+            corridor.check_station(len(plan.stations)-1, ctx.ugv.confirmed(), roof.offset, plan.odom())
+            ctx.feedback('RETURN_ROW', f"末站回收，沿原列下降至 {target['name']}（不计点）",
+                         target=target['xyz'])
+            ctx.permit()
+            ctx.uav.goto(*target['xyz'], plan.yaw, frame='map')
+            ctx.permit()
+            return_z = target['xyz'][2]
         if task in LEVEL_ONLY_TASKS or plan.track.get('control_point_bounds') or plan.track.get('imported'):
             # 末点悬停期间车姿可能变化。用本趟绑定及最新停稳回执复查下降通道。
             corridor.check_station(len(plan.stations)-1, ctx.ugv.confirmed(), roof.offset, plan.odom())
         plan.check_entry(len(plan.stations)-1, roof)
         ctx.feedback('ROOF_ALIGN', f"{last['name']} 已停稳，恢复起飞相对航向并精准返顶")
-        land_on_roof(ctx, roof, last['targets'][-1]['xyz'][2], height_frame='map',
+        land_on_roof(ctx, roof, return_z, height_frame='map',
                      precision=True, land_vel=LIMITS['landing']['default_velocity_mps'])
     return True
 

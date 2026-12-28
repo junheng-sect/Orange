@@ -1,0 +1,15 @@
+# 右排 S29 至 S01，沿用往返车图和七行调平坐标。末站沿原列回到 02 行。
+grid_digest: 071c36df3ac1b557add72c028167177467d1b6f89be4123fd16a66b4be48d18d
+planning:
+  # 同一原包、four_28 的边界和高位射程，使用全部抽样相位，保留原图占用。
+  prior_grid: prior_grid_203.bin
+  prior_sha256: e9b4cfa62406045fd4bfe4b6c302583f6e97f4892d8ac5aac3ed1375f53f92c9
+  # uav_odom 窗口 X [-10,30]、Y [-8.5,8.5]、Z [-1,6] m。70 层，使用 128 位柱状膨胀。
+  ego_size_x_m: 40.0
+  ego_center_x_m: 10.0
+  ego_size_y_m: 17.0
+  ego_ceil_z_m: 6.0
+  local_max_x_m: 29.6
+  local_half_y_m: 8.1
+  local_max_z_m: 5.7
+  press_policy: fast_depth

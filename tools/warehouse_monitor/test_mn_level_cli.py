@@ -25,7 +25,7 @@ class LevelCLI(unittest.TestCase):
         seen = {}
         for n, task in POINT_TASKS.items():
             cfg, route, revision = load_four(new, task)
-            if n in (15, 42, 56):
+            if n in (15, 42, 56, 203):
                 with self.assertRaisesRegex(ValueError, 'mn_four_level'):
                     load_four(old, task)
                 continue
@@ -75,6 +75,37 @@ class LevelCLI(unittest.TestCase):
                 start, end = a['targets'][-1]['uav_map'], b['targets'][0]['uav_map']
                 self.assertEqual(start[2], end[2])
                 self.assertAlmostEqual(np.linalg.norm(np.subtract(end,start)), 2.04, places=8)
+
+    def test_full_face_only_with_level_ev_and_standard_pace(self):
+        site = 'mn_four_level'
+        for name, ev in [('mn_four', True), (site, False)]:
+            with self.assertRaisesRegex(ValueError, 'level-ev'):
+                cli.selection(203, name, level_ev=ev)
+        for mode in ('shadow', 'timing', 'motion', 'fast'):
+            with self.assertRaises(ValueError):
+                cli.selection(203, site, level_ev=True, pace=cli.Pace(mode))
+        for data in (cli.catalog(site_id=site), cli.catalog(site_id=site, include_terminal=True),
+                     cli.selection(70, site, level_ev=True)[0]):
+            self.assertNotIn(POINT_TASKS[203], [t['id'] for t in data['tasks']])
+        _, task = cli.selection(203, site, level_ev=True)
+        self.assertFalse(task['capturePhotos'] or task['dllObserver'])
+        self.assertNotIn('pace', task)
+        self.assertEqual((task['hover'], task['dwell'], task['landVel']), (3., 1., .1))
+        self.assertEqual(len(task['stops']), 203)
+        self.assertEqual(task['stops'][-1]['name'], 'R01-08')
+
+    def test_full_face_bad_prior_or_window_isolated(self):
+        for key, value in [('prior_grid', 'prior_grid_28.bin'), ('prior_sha256', 'bad'),
+                           ('ego_center_x_m', 0.), ('ego_center_x_m', 11.), ('local_max_z_m', 6.)]:
+            def broken(path):
+                obj = read(path)
+                if path.name == 'four_203.yaml':
+                    obj['planning'][key] = value
+                return obj
+            with self.subTest(key=key), patch('map_manager.four_stations.read', side_effect=broken):
+                with self.assertRaisesRegex(ValueError, '禁止启动'):
+                    cli.selection(203, 'mn_four_level', level_ev=True)
+                cli.selection(70, 'mn_four_level', level_ev=True)
 
     def test_invalid_sparse_window_blocks_only_selected_task(self):
         for key, value in [('local_half_y_m',8.),('ego_size_y_m',None),('press_policy','standard'),
@@ -218,7 +249,7 @@ class LevelCLI(unittest.TestCase):
                     calls = []
                     def observe(verb, body):
                         calls.append(verb)
-                        self.assertLess(len(calls), 120)
+                        self.assertLess(len(calls), 320 if target == 203 else 120)
                         view = rpc(verb, body)
                         if view.get('recent') and view['state'] == 'ready':
                             stop.set()
@@ -234,6 +265,14 @@ class LevelCLI(unittest.TestCase):
                     self.assertEqual(api.hw.executions, [task_id])
                     if target == 56:
                         self.assertEqual(record['track']['labels'][-1], 'S02')
+                    if target == 203:
+                        phases = [p['phase'] for p in record['phases']]
+                        self.assertEqual(phases.count('POINT_DONE'), 203)
+                        self.assertEqual(phases.count('STATION'), 28)
+                        i = phases.index('ROOF_ALIGN')
+                        self.assertEqual(phases[i-7:i], ['POINT_DONE']+['RETURN_ROW']*6)
+                        self.assertEqual([p['name'] for p in record['track']['return_via']],
+                                         [f'R01-{n:02}' for n in range(7,1,-1)])
                     if target in cli.ROUTE_TASKS:
                         track, params = record['track'], record['parameters']
                         self.assertEqual(record['test'], task_id)
