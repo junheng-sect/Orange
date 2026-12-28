@@ -111,8 +111,10 @@ def _iter_lidar_raw(bag):
             yield raw[1]
 
 
-def iter_scan_points(bag, traj, prm):
-    """Yield filtered lidar coordinates, intensities and acquisition times by scan."""
+def iter_scan_points(bag, traj, prm, *, phase=0):
+    """按帧返回坐标、强度和时间。默认使用建图时的抽样相位。"""
+    if not 0 <= phase < prm['every']:
+        raise ValueError('雷达抽样相位超出步长')
     t_lo, t_hi = traj[0, 0], traj[-1, 0]
     for d in _iter_lidar_raw(bag):
         secs, nsecs = struct.unpack_from('<II', d, 4)
@@ -124,7 +126,7 @@ def iter_scan_points(bag, traj, prm):
         n = struct.unpack_from('<I', d, off)[0]
         c = np.frombuffer(d, PT, count=n, offset=off + 4)
         tg = c['tag'] & 0x30
-        c = c[(tg == 0x00) | (tg == 0x10)][::prm['every']]
+        c = c[(tg == 0x00) | (tg == 0x10)][phase::prm['every']]
         xyz = np.stack([c['x'], c['y'], c['z']], 1).astype(np.float64)
         times = tb + c['t'] * 1e-9
         keep = ((np.einsum('ij,ij->i', xyz, xyz) > prm['blind'] ** 2)

@@ -4,6 +4,7 @@ import io
 import json
 import math
 import os
+import struct
 from contextlib import redirect_stdout
 from pathlib import Path
 import sys
@@ -283,6 +284,52 @@ class TestAssemble(unittest.TestCase):
         np.testing.assert_allclose(limits, np.rint(limits), atol=1e-7)
         self.assertLessEqual(bounds[0], 0.12 - 3.0)
         self.assertGreaterEqual(bounds[3], 26.83 + 3.0)
+
+    def test_prior_scan_phases_preserve_original_order_and_time(self):
+        # 每帧先按 tag 筛选，盲区、非法点和时间范围在分相后剔除。
+        pts = np.zeros(10, dtype=assemble.PT)
+        pts['x'] = [1., 2., 3., .2, 5., np.nan, 7., 8., 9., 10.]
+        pts['r'] = np.arange(len(pts))
+        pts['tag'][1] = 0x20
+        pts['tag'][4] = 0x10
+        pts['t'][-1] = 200000000
+        # 16 字节头、16 字节雷达元数据，紧接 points 数组长度。
+        raw = struct.pack('<9I', 0, 10, 0, 0, 0, 0, len(pts), 0, len(pts)) + pts.tobytes()
+        traj = np.array([[10.], [10.1]])
+        def rows(stride, **kw):
+            return [int(x) for _, intensity, _ in assemble.iter_scan_points(
+                'unused', traj, dict(blind=.5, every=stride), **kw) for x in intensity]
+        with mock.patch.object(assemble, '_iter_lidar_raw', return_value=[raw]):
+            parts = [rows(3, phase=p) for p in range(3)]
+            self.assertEqual(rows(3), [0, 4, 7])
+            self.assertEqual(parts[0], rows(3))
+            self.assertEqual(sorted(sum(parts, [])), rows(1))
+            with self.assertRaises(ValueError):
+                rows(3, phase=3)
+
+    def test_dense_prior_uses_source_cells_not_extra_row_numbers(self):
+        # 原流的动态格、人工去人格、补充流自己的动态点均不能贡献穿通证据。
+        traj = np.array([[0.,0.,0.,0.,0.,0.,0.,1.], [2.,0.,0.,0.,0.,0.,0.,1.]])
+        params = dict(R=np.eye(3), T=np.zeros(3), every=3, blind=.5)
+        meta = dict(lidar_msgs_used=1, voxel_m=.05, carve_extra=dict(pcd_count=1))
+        excluded = []
+        def gather(phase, xs, flags):
+            scan = (np.column_stack((xs,np.zeros((len(xs), 2)))), None, np.full(len(xs), .6))
+            with mock.patch.object(assemble,'iter_scan_points',return_value=[scan]), \
+                 mock.patch.object(assemble,'filter_dynamic',return_value=(np.array(flags, bool),)), \
+                 mock.patch.object(prior_grid,'_apply_extra_carve',
+                                   side_effect=lambda *args: args[-1].__setitem__(1, False)) as extra, \
+                 mock.patch.object(prior_grid,'extra_carve_indices',return_value=[1]), \
+                 redirect_stdout(io.StringIO()):
+                rays, = prior_grid._ray_batches(None, meta, None, traj, params, np.eye(3),
+                                               np.zeros(3), None, .25, phase, True, excluded)
+                self.assertEqual(extra.call_count, int(phase == 0))
+                np.testing.assert_array_equal(rays[:, 6], np.zeros(len(xs)))
+                return rays[:, 7]
+        np.testing.assert_array_equal(gather(0, [-1.01, 2.01, 3.01], [0,1,1]), [1,1,0])
+        np.testing.assert_array_equal(gather(1, [2.04, 2.07, -1.08, 3.1], [1,1,1,0]), [1,0,1,1])
+        with self.assertRaisesRegex(ValueError, '仅用于独立'):
+            prior_grid.build(None, None, None, dense_rays=True)
 
     def test_prior_grid_raycast_carved_vs_static(self):
         """验证 C++ prior_grid_raycast 的 8 字段协议：
