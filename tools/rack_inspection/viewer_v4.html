@@ -1,0 +1,603 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>双走廊巡检点位 · V4</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#162f43;--muted:#516d80;--rule:#d5e1e8;--blue:#1559bd;--green:#006f62;--red:#ac303d}
+body{margin:0;font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;color:var(--ink);background:#f2f6f8}
+main{width:min(1690px,96%);margin:auto;padding:19px 0}
+h1,h2,p,dl,dd{margin:0}h1{font-size:21px;letter-spacing:.02em}h2{font-size:16px}
+footer,small,dt,.muted{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+footer{line-height:1.8;margin:12px 4px}
+.row,.group,form,label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.row{justify-content:space-between}
+header{margin:0 2px 15px}
+header svg{color:var(--green);margin-right:4px}
+header .group:last-child{gap:19px}
+header small{display:block}
+header b{font-size:19px}
+nav,.detail{display:grid;gap:10px;grid-template-columns:repeat(4,minmax(0,1fr));margin:10px 0}
+button,input,select{font:inherit;color:inherit;background:white;min-width:0;max-width:100%;padding:5px 10px;border:1px solid #c7d7e1;border-radius:7px}
+button,select,label,input[type=checkbox]{cursor:pointer}
+button:hover:not(:disabled),select:hover{background:#eef6fb;border-color:#90b1ca}
+button:disabled{opacity:.42;cursor:default}
+:focus-visible{outline:3px solid #609fe9;outline-offset:2px}
+nav button{display:flex;gap:5px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:10px 14px;text-align:left}
+nav strong{margin-right:6px}
+nav button[aria-pressed=true]{color:#064f4a;background:#e0f4ef;border-color:#007469;box-shadow:inset 0 -2px #007469}
+nav button[aria-pressed=true] small{color:#09685c}
+article,section{border:1px solid var(--rule);border-radius:12px;background:white;min-width:0}
+.bar,.legend{padding:11px 14px;gap:10px 18px}
+.bar{border-bottom:1px solid var(--rule)}
+form{flex-wrap:nowrap;gap:5px}
+#query{width:178px}
+#message{color:var(--red);font-size:13px}
+#message:not(:empty){padding:5px 14px}
+label{gap:4px;white-space:nowrap}
+input[type=checkbox]{width:16px;height:16px;accent-color:var(--green);margin:0}
+#scale{min-width:47px;text-align:center;font-size:13px}
+.square{font:19px/1 system-ui;width:35px;height:34px;padding:0}
+.plot{position:relative;height:clamp(310px,28vw,476px);margin:0 10px}
+canvas{width:100%;height:100%;display:block;cursor:grab;touch-action:none}
+#tip{pointer-events:none;position:absolute;display:none;padding:7px 10px;background:#102b40ed;color:white;white-space:pre-line;font-size:13px;border-radius:6px;max-width:95%;overflow-wrap:anywhere}
+.legend{border-top:1px solid var(--rule);font-size:13px;color:#365265}
+.legend span{display:flex;align-items:center;gap:6px}
+.legend span[hidden]{display:none}
+.legend small{margin-left:auto}
+.key{display:inline-block;border-radius:2px;width:15px;height:12px;background:#658193}
+.dot{border-radius:50%;width:12px;background:var(--blue)}
+.frame{border:2px solid var(--blue);background:#d7e7ff}
+.covered{background:#b1e9d9;border:1px solid #6fbcae}
+.missing{background:repeating-linear-gradient(135deg,#ffc5b9 0 4px,#c45342 4px 6px)}
+.omit{background:#dbe2e7;border:1px solid #9aaebd}
+.warn,#warning:not(:disabled){color:var(--red)}
+.detail{grid-template-columns:minmax(0,1.24fr) minmax(0,1fr)}
+article{padding:14px 16px}
+article .row{margin-bottom:10px}
+article .group{max-width:100%;gap:5px}
+article button,article select{font-size:13px;min-height:34px}
+#point{max-width:calc(100% - 80px)}
+dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px}
+dd{overflow-wrap:anywhere;font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;font-size:13px}
+#notice{background:#edf5fe;color:#184e96;border-radius:6px;padding:7px 10px;margin-bottom:11px;font-size:13px}
+#notice.warn{color:#962531;background:#fff0ed}
+#rate{font-size:24px;color:var(--green)}
+#area{margin:7px 0}
+progress{display:block;width:100%;height:10px;border:0;border-radius:6px;overflow:hidden;background:#ffcabd;accent-color:var(--green)}
+progress::-webkit-progress-bar{background:#ffcabd}
+progress::-webkit-progress-value{background:#16887a}
+#slotDetail{font-size:13px;line-height:1.8;background:#f1f6f8;border-radius:7px;padding:10px;margin-top:10px}
+@media(max-width:1000px){
+ .detail{grid-template-columns:1fr}
+ nav button{display:grid;gap:1px}
+ .legend small{margin-left:0}
+}
+@media(max-width:660px){
+ main{padding-top:10px}
+ header svg{display:none}
+ h1{font-size:18px}header b{font-size:16px}
+ nav{grid-template-columns:1fr 1fr;gap:6px}
+ nav button{padding:6px 9px;font-size:13px}
+ article,.bar,.legend{padding:10px}
+ .bar,.legend{gap:8px 13px;font-size:13px}
+ .bar>.group:first-child{width:100%}
+ form{flex:1;min-width:180px}
+ #query{width:0;flex:1}
+ .plot{height:245px;margin:0}
+ .group{gap:8px}
+ button,select,input[type=search]{min-height:36px}
+ #point{max-width:calc(100% - 80px)}
+ #pointInfo{gap:8px}
+ dd{font-size:12px}
+ .legend small{width:100%}
+}
+</style>
+</head>
+<body>
+<main>
+  <header class="row">
+    <div class="group">
+      <svg width="45" height="45" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+        <path d="M5 4v32M35 4v32M5 9h30M5 31h30M5 20h6m18 0h6"/><circle cx="20" cy="20" r="6"/><circle cx="20" cy="20" r="1"/>
+      </svg>
+      <div><h1>双走廊巡检点位 · V4</h1><p id="map" class="muted"></p></div>
+    </div>
+    <div class="group">
+      <div><small>航点总数</small><b id="total"></b></div>
+      <div><small>光心到架面</small><b id="lens"></b></div>
+      <div><small>车站和机控点到架面</small><b id="stand"></b></div>
+    </div>
+  </header>
+  <nav id="faces" aria-label="选择架面"></nav>
+  <section aria-label="架面正视图">
+    <div class="row bar">
+      <div class="group">
+        <select id="bay" aria-label="选择跨号"></select>
+        <form id="search">
+          <input id="query" type="search" placeholder="点号、完整编号或 B10" aria-label="查找当前架面点号、完整编号或跨号" autocomplete="off">
+          <button>定位</button>
+        </form>
+      </div>
+      <div class="group">
+        <label><input id="cloud" type="checkbox" checked>点云</label>
+        <label><input id="rack" type="checkbox" checked>梁柱</label>
+        <label><input id="cover" type="checkbox" checked>覆盖</label>
+        <label><input id="dots" type="checkbox" checked>航点</label>
+        <label><input id="frames" type="checkbox">全部画幅</label>
+        <label><input id="misses" type="checkbox">未入镜回波</label>
+      </div>
+      <div class="group">
+        <button id="minus" class="square" aria-label="缩小">−</button>
+        <span id="scale"></span>
+        <button id="plus" class="square" aria-label="放大">+</button>
+        <button id="fit">全排复位</button>
+      </div>
+    </div>
+    <p id="message" role="status"></p>
+    <div class="plot">
+      <canvas id="view" tabindex="0" aria-label="入口在左，端墙在右。拖动平移，滚轮或双指缩放。也可在下方按编号选择。"></canvas>
+      <div id="tip"></div>
+    </div>
+    <div class="group legend">
+      <span><i class="key dot"></i>光轴落点</span>
+      <span class="warn">◆ 光轴落在梁柱</span>
+      <span><i class="key"></i>梁柱</span>
+      <span><i class="key covered"></i>画幅覆盖</span>
+      <span><i class="key missing"></i>未覆盖</span>
+      <span><i class="key frame"></i>选中画幅</span>
+      <span id="echo" hidden><i class="key dot" style="background:#bd1170"></i>未入镜回波</span>
+      <span id="excluded"><i class="key omit"></i>排除区</span>
+      <small>点击选点或库位 · 拖动平移 · 滚轮或双指缩放</small>
+    </div>
+  </section>
+  <div class="detail">
+    <article>
+      <div class="row">
+        <h2>航点与画幅</h2>
+        <div class="group">
+          <button id="prev" class="square" aria-label="上一点">‹</button>
+          <select id="point" aria-label="本排航点"></select>
+          <button id="next" class="square" aria-label="下一点">›</button>
+          <button id="fitPoint">看全画幅</button>
+          <button id="warning"></button>
+        </div>
+      </div>
+      <p id="notice" aria-live="polite"></p>
+      <dl id="pointInfo"></dl>
+    </article>
+    <article>
+      <div class="row">
+        <h2>净开口覆盖</h2>
+        <div class="group">
+          <select id="slot" aria-label="选择库位"></select>
+          <button id="gap">下一处缺口</button>
+        </div>
+      </div>
+      <div class="row"><strong id="rate"></strong><span id="scope"></span></div>
+      <progress id="progress" max="100" aria-label="净开口覆盖率"></progress>
+      <p id="area"></p>
+      <p id="slotDetail"></p>
+      <p id="returns" class="muted"></p>
+      <p id="exception" class="muted"></p>
+    </article>
+  </div>
+  <footer>
+    坐标使用联合 map，长度单位为米。架面图左侧为入口，右侧为端墙。跨号从入口起算，沿架坐标 u 向入口增加。编号在每个架面内独立。<br>
+    覆盖率按同跨全部画幅与净开口相交的并集面积计算，含顶格，排除最底格和灰色开口。光轴落在梁柱上的画幅仍可能覆盖部分开口。图示为几何估算，实际遮挡、识读效果及通行条件需另行验证。
+  </footer>
+</main>
+<script>
+'use strict';
+const DATA=__INSPECTION_DATA__;
+const $=id=>document.getElementById(id);
+const text=(id,value)=>{$(id).textContent=value;};
+const options=(id,rows)=>$(id).replaceChildren(...rows.map(([key,name])=>new Option(name,key)));
+const fmt=n=>Number.isFinite(n)?n.toFixed(3):'—';
+const percent=n=>n<100&&n>99.995?'>99.99%':n.toFixed(2)+'%';
+const size=n=>n>0&&n<.0005?'<0.001':fmt(n);
+const bayId=n=>'B'+String(n).padStart(2,'0');
+const blocked=p=>p.beam_gap===0||p.post_gap===0;
+const inside=([a,b,c,d],u,h)=>a<=u&&u<=b&&c<=h&&h<=d;
+const mid=(a,b)=>(a+b)/2;
+function summary(slots){
+  const total=slots.reduce((n,s)=>n+s.area,0);
+  const missing=slots.reduce((n,s)=>n+s.coverage_missing_m2,0);
+  return {total,missing,rate:total?Math.max(0,100*(1-missing/total)):0};
+}
+function bounds(boxes){
+  return [Math.min(...boxes.map(b=>b[0])),Math.max(...boxes.map(b=>b[1])),
+          Math.min(...boxes.map(b=>b[2])),Math.max(...boxes.map(b=>b[3]))];
+}
+const canvas=$('view'), ctx=canvas.getContext('2d');
+let face,cloud,points,point,bays,bay,slot,warnings;
+let width,height,left,right,topY,bottom,centerU,centerH,scale,base,zoom;
+const x=u=>mid(left,right)+(centerU-u)*scale;
+const y=h=>mid(topY,bottom)+(centerH-h)*scale;
+const axisU=px=>centerU-(px-mid(left,right))/scale;
+const axisH=py=>centerH-(py-mid(topY,bottom))/scale;
+function selectFace(f){
+  face=f;
+  for(const b of $('faces').children)b.setAttribute('aria-pressed',String(b.dataset.face===f.id));
+  points=[...face.points].sort((p,q)=>p.order-q.order);
+  warnings=points.filter(blocked);
+  $('warning').disabled=!warnings.length;
+  text('warning','梁柱告警 '+warnings.length+(warnings.length?' ›':''));
+  bays=[...new Set(f.slots.map(s=>s.bay))].sort((a,b)=>a-b);
+  options('bay',[[0,'全部跨'],...bays.map(n=>[n,bayId(n)])]);
+  options('point', [['','选择航点'],...points.map(p=>[p.id,p.order+' · '+p.id+(blocked(p)?' ◆':'')])]);
+  options('slot',[['','本排全部库位'],...f.slots.map(s=>[s.id,s.id+' · '+percent(s.coverage)])]);
+  $('excluded').hidden=!face.excluded.length;
+  text('exception',face.excluded.length?'本排 B10 下方灰色开口不设航点，不计入覆盖面积。':'');
+  text('message','');
+  $('query').value='';
+  cloud=new Image();
+  cloud.onload=draw;
+  cloud.onerror=()=>{if(face===f)text('message','点云底图未载入，仍可查看航点和梁柱。');};
+  cloud.src=face.cloud;
+  reset();
+}
+function reset(){
+  bay=0;slot=null;point=null;
+  text('message','');
+  $('query').value='';
+  fit(face.extent);
+  update();
+}
+function update(){
+  $('bay').value=bay;
+  $('point').value=point?.id||'';
+  $('slot').value=slot?.id||'';
+  $('slot').options[0].text=bay?bayId(bay)+' 全部库位':'本排全部库位';
+  const index=points.indexOf(point);
+  $('prev').disabled=index<=0;
+  $('next').disabled=index===points.length-1;
+  $('fitPoint').disabled=!point;
+  $('pointInfo').replaceChildren();
+  $('notice').classList.toggle('warn',!!point&&blocked(point));
+  if(!point){
+    text('notice','点击图中航点或输入本排点号，查看画幅、车站与无人机位置。用“梁柱告警”依次查看红色菱形。');
+    const group=points.filter(p=>!bay||p.bay===bay);
+    const z=group.map(p=>p.z);
+    for(const [label,value] of [
+      ['车站 / 航点',new Set(group.map(p=>p.station)).size+' 站 / '+group.length+' 点'],
+      ['控制点高度 Z',fmt(Math.min(...z))+' ～ '+fmt(Math.max(...z))+' m'],
+      ['光轴落在梁柱',group.filter(blocked).length+' 点'],
+      ['光轴落在底层范围',group.filter(p=>p.axis_hit==='底层范围').length+' 点']
+    ])detail(label,value);
+  }else{
+    const p=point,[a,b,c,d]=p.box;
+    const hit=[p.post_gap===0?'立柱':'',p.beam_gap===0?'横梁':''].filter(Boolean).join('、');
+    const where=hit?'光轴落在'+hit+'上，画幅可能仍覆盖部分开口。':(p.slot?'光轴落在 '+p.slot:'光轴落在底层范围，底层不计入覆盖率。');
+    text('notice',p.id+'　'+where);
+    for(const [label,value] of [
+      ['本排点号 / 车站',p.order+' / '+p.station],['跨号 / 行号',bayId(p.bay)+' / '+String(p.row).padStart(2,'0')],
+      ['无人机控制点 X, Y, Z',[p.x,p.y,p.z].map(fmt).join(', ')],['车站 X, Y',[p.car_x,p.car_y].map(fmt).join(', ')],
+      ['机头 / 车头航向',fmt(p.yaw_deg)+'° / '+fmt(p.car_yaw_deg)+'°'],['光心 / 车站距架',fmt(p.distance)+' / '+fmt(p.car_distance)+' m'],
+      ['光轴落点 u, Z',fmt(p.u)+', '+fmt(p.h)],['距立柱 / 横梁',fmt(p.post_gap)+' / '+fmt(p.beam_gap)+' m'],
+      ['画幅 u 范围',fmt(a)+' ～ '+fmt(b)],['画幅 Z 范围',fmt(c)+' ～ '+fmt(d)],
+      ['画幅宽 × 高',fmt(b-a)+' × '+fmt(d-c)+' m'],['控制点离地 / 地面 Z',fmt(p.agl)+' / '+fmt(p.ground)+' m']
+    ])detail(label,value);
+  }
+  const slots=slot?[slot]:face.slots.filter(s=>!bay||s.bay===bay);
+  const {total,missing,rate}=summary(slots);
+  text('rate',percent(rate));
+  $('progress').value=rate;
+  text('scope',slot?slot.id:((bay?bayId(bay):face.id)+' · '+slots.length+' 个库位'));
+  text('area','净面积 '+fmt(total)+' m²　未覆盖 '+size(missing)+' m²');
+  const top=summary(slots.filter(s=>s.is_top));
+  text('slotDetail',slot?'净宽 '+fmt(slot.box[1]-slot.box[0])+' m，净高 '+fmt(slot.box[3]-slot.box[2])+' m。'+
+    (slot.is_top?'顶格。':'')+'本跨所有相交画幅均计入覆盖。':
+    '完整覆盖 '+slots.filter(s=>!s.coverage_missing_m2).length+' / '+slots.length+' 格。顶格未覆盖 '+size(top.missing)+' m²，其余统计开口未覆盖 '+size(Math.max(0,missing-top.missing))+' m²。');
+  const sum=key=>slots.reduce((n,s)=>n+s[key],0).toLocaleString('zh-CN');
+  text('returns','前排回波 '+sum('samples')+' 点，入镜 '+sum('seen')+'，超出画幅 '+sum('outside')+'，疑似遮挡 '+sum('blocked')+'。');
+  $('gap').disabled=!face.slots.some(s=>s.coverage_missing_m2>0);
+  draw();
+}
+function detail(label,value){
+  const group=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
+  dt.textContent=label;dd.textContent=value;group.append(dt,dd);$('pointInfo').append(group);
+}
+function choosePoint(p,focus=true){
+  if(!p)return;
+  text('message','');
+  $('query').value=p.order;
+  point=p;slot=face.slots.find(s=>s.id===p.slot)||null;bay=p.bay;
+  $('dots').checked=true;
+  if(focus)fit(p.box);
+  else if(x(p.u)<left||x(p.u)>right||y(p.h)<topY||y(p.h)>bottom){centerU=p.u;centerH=p.h;}
+  update();
+}
+function chooseBay(n){
+  if(!n){reset();return;}
+  bay=n;point=null;slot=null;
+  text('message','');
+  $('query').value=bayId(n);
+  fit(bounds([...face.slots,...face.excluded].filter(s=>s.bay===n).map(s=>s.box)));
+  update();
+}
+function chooseSlot(s,focus=true){
+  if(!s){chooseBay(bay);return;}
+  text('message','');
+  slot=s;point=null;bay=s.bay;
+  $('query').value=bayId(bay);
+  if(focus)fit(s.box);
+  update();
+}
+$('search').onsubmit=e=>{
+  e.preventDefault();
+  const value=$('query').value.trim().toUpperCase().replace(/^#/,'');
+  const match=value.match(/^B(\d+)$/);
+  if(match&&bays.includes(Number(match[1])))return chooseBay(Number(match[1]));
+  const f=DATA.faces.find(q=>value.startsWith(q.id+'-'))||face;
+  const p=f.points.find(q=>q.id===value||(value&&q.order===Number(value)));
+  if(!p){text('message','未找到该编号。请输入当前架面的点号、完整航点编号或跨号。');return;}
+  if(f!==face)selectFace(f);
+  choosePoint(p);
+};
+$('bay').onchange=()=>chooseBay(Number($('bay').value));
+$('point').onchange=()=>{
+  const p=points.find(q=>q.id===$('point').value);
+  if(p)choosePoint(p);else chooseBay(bay);
+};
+$('slot').onchange=()=>chooseSlot(face.slots.find(s=>s.id===$('slot').value));
+$('prev').onclick=()=>choosePoint(points[points.indexOf(point)-1],false);
+$('next').onclick=()=>choosePoint(points[points.indexOf(point)+1],false);
+$('warning').onclick=()=>choosePoint(warnings[(warnings.indexOf(point)+1)%warnings.length]);
+$('gap').onclick=()=>{
+  $('cover').checked=true;
+  const holes=face.slots.filter(s=>s.coverage_missing_m2>0);
+  chooseSlot(holes[(holes.indexOf(slot)+1)%holes.length]);
+};
+$('fitPoint').onclick=()=>fit(point.box);
+$('fit').onclick=reset;
+function layout() {
+  const [a,b,c,d]=face.extent;
+  width=canvas.clientWidth; height=canvas.clientHeight;
+  const ratio=window.devicePixelRatio||1;
+  canvas.width=Math.round(width*ratio); canvas.height=Math.round(height*ratio);
+  ctx.setTransform(ratio,0,0,ratio,0,0);
+  left=44; right=width-18; topY=31; bottom=height-37;
+  base=Math.min((right-left)/(b-a),(bottom-topY)/(d-c));
+}
+function fit(box) {
+  layout();
+  const [a,b,c,d]=box;
+  centerU=mid(a,b); centerH=mid(c,d);
+  zoom=box===face.extent ? 1 : Math.max(1,Math.min(40,0.84*Math.min((right-left)/(b-a),(bottom-topY)/(d-c))/base));
+  draw();
+}
+function zoomAt(factor,px=mid(left,right),py=mid(topY,bottom)) {
+  const u=axisU(px),h=axisH(py);
+  zoom=Math.max(1,Math.min(40,zoom*factor));
+  scale=base*zoom;
+  centerU+=u-axisU(px); centerH+=h-axisH(py);
+  draw();
+}
+function clamp(value,a,b,span) {
+  return span>=b-a ? mid(a,b) : Math.min(b-span/2,Math.max(a+span/2,value));
+}
+function ticks(lo,hi) {
+  const unit=10**Math.floor(Math.log10(46/scale));
+  const step=[1,2,5,10].find(n=>n*unit*scale>=46)*unit;
+  const result=[];
+  for(let i=Math.ceil(lo/step);i<=Math.floor(hi/step);i++) result.push(+(i*step).toFixed(3));
+  return result;
+}
+
+function marker(p,r) {
+  const u=x(p.u),h=y(p.h);
+  if(u<left-r||u>right+r||h<topY-r||h>bottom+r)return;
+  ctx.beginPath();
+  if(blocked(p)){
+    const d=1.35*r;
+    ctx.moveTo(u-d,h);ctx.lineTo(u,h-d);ctx.lineTo(u+d,h);ctx.lineTo(u,h+d);ctx.closePath();
+  }else ctx.arc(u,h,r,0,Math.PI*2);
+  ctx.fillStyle=blocked(p)?'#ad1c37':'#1559bd';
+  ctx.fill();ctx.lineWidth=1.1;ctx.strokeStyle='white';ctx.stroke();
+  if(r>=11){
+    ctx.fillStyle='white';ctx.font='bold '+(r>=14?11:9)+'px system-ui,sans-serif';
+    ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(String(p.order),u,h,1.55*r);
+  }
+}
+function draw() {
+  if (!face || !width || !height) return;
+  $('tip').style.display='none';
+  const [a,b,c,d]=face.extent;
+  scale=base*zoom;
+  centerU=clamp(centerU,a,b,(right-left)/scale);
+  centerH=clamp(centerH,c,d,(bottom-topY)/scale);
+  text('scale',Math.round(zoom*100)+'%');
+  $('minus').disabled=zoom<=1;
+  $('plus').disabled=zoom>=40;
+  ctx.clearRect(0,0,width,height);
+  const rect=([u0,u1,h0,h1])=>[x(u1),y(h1),(u1-u0)*scale,(h1-h0)*scale];
+  ctx.save();
+  ctx.beginPath();ctx.rect(left,topY,right-left,bottom-topY);ctx.clip();
+  ctx.fillStyle='#f6f9fb';ctx.fillRect(left,topY,right-left,bottom-topY);
+  if ($('cloud').checked && cloud.naturalWidth) ctx.drawImage(cloud,...rect(face.extent));
+  const cols=ticks(Math.max(a,axisU(right)),Math.min(b,axisU(left)));
+  const rows=ticks(Math.max(c,axisH(bottom)),Math.min(d,axisH(topY)));
+  ctx.beginPath();
+  for (const v of cols) {ctx.moveTo(x(v),topY);ctx.lineTo(x(v),bottom);}
+  for (const v of rows) {ctx.moveTo(left,y(v));ctx.lineTo(right,y(v));}
+  ctx.strokeStyle='#3655701c';ctx.lineWidth=1;ctx.stroke();
+  if ($('cover').checked) {
+    ctx.fillStyle='#26b78e31';
+    for (const s of face.slots) ctx.fillRect(...rect(s.box));
+    const gaps=face.gaps.all;
+    if (gaps.length) {
+      ctx.save();ctx.beginPath();
+      for (const gap of gaps) ctx.rect(...rect(gap));
+      ctx.clip();
+      ctx.fillStyle='#ffb0a2b8';ctx.fillRect(left,topY,right-left,bottom-topY);
+      ctx.beginPath();
+      for(let i=left-height;i<right;i+=8) {ctx.moveTo(i,bottom);ctx.lineTo(i+height,topY);}
+      ctx.lineWidth=1.5;ctx.strokeStyle='#c84a3899';ctx.stroke();ctx.restore();
+    }
+  }
+  for (const s of face.excluded) {
+    const [xx,yy,w,h] = rect(s.box);
+    ctx.fillStyle='#dbe3eacc';ctx.fillRect(xx,yy,w,h);
+    if (w>45) {
+      ctx.fillStyle='#344d64';ctx.textAlign='center';
+      ctx.font='bold '+Math.min(19,w/5)+'px system-ui,sans-serif';
+      ctx.fillText('不设航点',xx+w/2,yy+h/2);
+    }
+  }
+  if ($('rack').checked) {
+    ctx.fillStyle='#375a73a6';ctx.strokeStyle='#36556c';ctx.lineWidth=.65;
+    for (const box of [...face.posts,...face.beams]) {
+      ctx.fillRect(...rect(box));ctx.strokeRect(...rect(box));
+    }
+  }
+  if ($('frames').checked) {
+    ctx.fillStyle='#00569515';ctx.strokeStyle='#11569388';ctx.lineWidth=1;
+    for(const p of points) {
+      ctx.fillRect(...rect(p.box));
+      ctx.strokeRect(...rect(p.box));
+    }
+  }
+  $('echo').hidden=!$('misses').checked;
+  if ($('misses').checked) {
+    const r=Math.min(3,Math.max(1.25,.008*scale));
+    ctx.fillStyle='#bd1170';
+    for (const [u,h] of face.misses || []) ctx.fillRect(x(u)-r,y(h)-r,2*r,2*r);
+  }
+  if (slot) {
+    ctx.strokeStyle='#133953';ctx.lineWidth=2.4;ctx.strokeRect(...rect(slot.box));
+  }
+  if (point) {
+    ctx.fillStyle='#457cfa2a';ctx.fillRect(...rect(point.box));
+    ctx.strokeStyle='#1559bd';ctx.lineWidth=2.5;ctx.strokeRect(...rect(point.box));
+  }
+  if ($('dots').checked) {
+    const r=scale>=66 ? 14 : scale>=38 ? 11 : Math.max(2.2,Math.min(6,scale*.16));
+    for (const p of points) if(p!==point) marker(p,r);
+    if (point) {
+      ctx.beginPath();ctx.arc(x(point.u),y(point.h),r+4,0,Math.PI*2);
+      ctx.strokeStyle='#1559bd';ctx.lineWidth=2;ctx.stroke();
+      marker(point,r+1);
+    }
+  }
+  ctx.restore();
+  ctx.font='12px system-ui,sans-serif';ctx.textAlign='center';ctx.fillStyle='#51677d';
+  for(const v of cols) ctx.fillText(v,x(v),bottom+17);
+  ctx.textAlign='right';
+  for(const v of rows) ctx.fillText(v,left-8,y(v)+4);
+  ctx.fillText('端墙 →',right,20);
+  ctx.textAlign='center';
+  const labeled = new Set();
+  for (const s of face.slots) {
+    const bx=x(mid(s.box[0],s.box[1]));
+    if (!labeled.has(s.bay) && bx>left+67 && bx<right-62 && (s.box[1]-s.box[0])*scale>40) {
+      ctx.fillText('B'+String(s.bay).padStart(2,'0'),bx,20);
+    }
+    labeled.add(s.bay);
+  }
+  ctx.textAlign='left';ctx.fillText('← 入口',left,20);
+  ctx.fillText('Z (m)',6,20);
+  ctx.textAlign='center';ctx.fillText('沿架距离 u (m)',mid(left,right),bottom+33);
+}
+function hit(px,py) {
+  if (px<left || px>right || py<topY || py>bottom) return {};
+  let picked=null,dist=scale>=66 ? 15 : 11;
+  if ($('dots').checked && !face.excluded.some(s=>inside(s.box,axisU(px),axisH(py)))) for (const p of points) {
+    const r=Math.hypot(px-x(p.u),py-y(p.h));
+    if (r<dist) { picked=p; dist=r; }
+  }
+  const s=face.slots.find(s=>inside(s.box,axisU(px),axisH(py)));
+  return {p:picked,s};
+}
+const pos=e=>{
+  const rect=canvas.getBoundingClientRect();
+  return [e.clientX-rect.left,e.clientY-rect.top];
+};
+const pointers=new Map();
+let gesture;
+function beginGesture(moved=false){
+  if(!pointers.size){gesture=null;return;}
+  const [[ax,ay],[bx,by]=[ax,ay]]=[...pointers.values()];
+  const px=mid(ax,bx),py=mid(ay,by);
+  gesture={px,py,u:axisU(px),h:axisH(py),distance:Math.hypot(bx-ax,by-ay),zoom,moved};
+}
+canvas.onpointerdown=e=>{
+  if(e.button!==0||pointers.size>=2)return;
+  canvas.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId,pos(e));
+  beginGesture(pointers.size===2);
+};
+canvas.onpointermove=e=>{
+  const [px,py]=pos(e);
+  if(gesture){
+    if(!pointers.has(e.pointerId))return;
+    pointers.set(e.pointerId,[px,py]);
+    const [[ax,ay],[bx,by]=[ax,ay]]=[...pointers.values()];
+    if(Math.hypot(px-gesture.px,py-gesture.py)>4)gesture.moved=true;
+    if(gesture.moved){
+      if(gesture.distance)zoom=Math.min(40,Math.max(1,gesture.zoom*Math.hypot(bx-ax,by-ay)/gesture.distance));
+      scale=base*zoom;
+      centerU=gesture.u+(mid(ax,bx)-mid(left,right))/scale;
+      centerH=gesture.h+(mid(ay,by)-mid(topY,bottom))/scale;
+      canvas.style.cursor='grabbing';
+      draw();
+    }
+    return;
+  }
+  const {p,s}=hit(px,py),tip=$('tip');
+  canvas.style.cursor=p||s?'pointer':'grab';
+  if(!p&&!s){tip.style.display='none';return;}
+  tip.textContent=p?p.order+' · '+p.id+'\n光轴落点　'+p.axis_hit+'　Z '+fmt(p.h)+' m':s.id+' · '+percent(s.coverage);
+  tip.style.display='block';
+  tip.style.left=Math.max(0,Math.min(width-tip.offsetWidth,px+10))+'px';
+  tip.style.top=(py>tip.offsetHeight+8?py-tip.offsetHeight-8:py+8)+'px';
+};
+canvas.onpointerup=e=>{
+  if(!pointers.delete(e.pointerId))return;
+  if(!gesture.moved){
+    const {p,s}=hit(...pos(e));
+    if(p)choosePoint(p,false);
+    else if(s)chooseSlot(s,false);
+    else{point=slot=null;bay=0;$('query').value='';update();}
+  }
+  beginGesture(true);
+  canvas.style.cursor='grab';
+};
+canvas.onlostpointercapture=canvas.onpointercancel=e=>{if(pointers.delete(e.pointerId))beginGesture(true);};
+canvas.onpointerleave=()=>{$('tip').style.display='none';};
+canvas.ondblclick=e=>zoomAt(2,...pos(e));
+canvas.addEventListener('wheel',e=>{
+  e.preventDefault();
+  zoomAt(Math.exp(-Math.max(-300,Math.min(300,e.deltaY*(e.deltaMode?16:1)))*.002),...pos(e));
+},{passive:false});
+canvas.onkeydown=e=>{
+  if(e.key==='Escape'||e.key==='0')reset();
+  if(e.key==='+'||e.key==='=')zoomAt(1.5);
+  if(e.key==='-')zoomAt(1/1.5);
+};
+$('plus').onclick=()=>zoomAt(1.5);
+$('minus').onclick=()=>zoomAt(1/1.5);
+for(const layer of ['cloud','rack','cover','frames','dots','misses'])$(layer).onchange=draw;
+text('map',DATA.map_id+'　·　离线拍摄设计');
+text('total',DATA.summary.points);
+text('lens',fmt(DATA.faces[0].points[0].distance)+' m');
+text('stand',fmt(DATA.faces[0].points[0].car_distance)+' m');
+for(const f of DATA.faces){
+  const button=document.createElement('button'),title=document.createElement('span');
+  const id=document.createElement('strong'),sub=document.createElement('small');
+  id.textContent=f.id;
+  title.append(id,f.title);
+  sub.textContent=f.points.length+' 点 · 覆盖 '+percent(summary(f.slots).rate);
+  button.append(title,sub);
+  button.dataset.face=f.id;
+  button.onclick=()=>selectFace(f);
+  $('faces').append(button);
+}
+selectFace(DATA.faces[0]);
+new ResizeObserver(()=>{layout();draw();}).observe(canvas);
+</script>
+</body>
+</html>
