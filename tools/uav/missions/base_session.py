@@ -111,7 +111,7 @@ def show_pair():
 def select_site(name=None):
     global site, mapping
     from map_manager.site import load_site
-    site = load_site(name)
+    site = load_site(name, validate_routes=not os.getenv('ORANGE_IMPORT_DIGEST'))
     mapping = site.mapping
     return site
 
@@ -302,8 +302,11 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
         raise RuntimeError('固定系留不支持切图')
     if not fixed:
         required.append(mapping/'map_world.pcd')
+        from map_manager.site import BCLEAR, MONITOR_SITES
+        if site.site_id == BCLEAR and not (level_ev and level_flight and os.getenv('ORANGE_IMPORT_DIGEST')):
+            raise RuntimeError('双走廊 B-clear 底座只允许已绑定的签名巡检')
     if level_ev:
-        if fixed or uav_only or auto_set_map or site.site_id != 'mn_four_level':
+        if fixed or uav_only or auto_set_map or site.site_id not in MONITOR_SITES:
             raise RuntimeError('调平外部定位只支持 MN 调平场地的受管车载任务')
         import rosgraph
         pubs = dict(rosgraph.Master(rospy.get_name()).getSystemState()[0])
@@ -361,7 +364,7 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
     banner('OFF | 等待定位和录包器就绪，检查通过后自动切换 AUTO')
     report('phase', '正在启动雷达、FAST-LIO、重力桥和 CH6 录包器，等待首帧里程计')
     # MN 现场可在断开外网前对时。启动仍检查 chrony 一次，未同步时不写飞控 RTC。
-    clock_args = ['--allow-unsynced-clock'] if not fixed and site.site_id in ('mn_four', 'mn_four_level') else []
+    clock_args = ['--allow-unsynced-clock'] if not fixed and site.site_id in ('mn_four', *MONITOR_SITES) else []
     launch('手飞定位', 'tools/uav/missions/manual_flight.sh', '--no-winch', '--bag-prefix',
            'manual' if fixed else 'manual_ugv', *clock_args, *(['--level-session', owner] if level_ev else []))
     wait_for('/fastlio/odom_world_raw' if level_ev else '/fastlio/odom_world', Odometry, timeout=180)

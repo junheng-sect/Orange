@@ -1,0 +1,42 @@
+# 只含执行资源，不含车站和巡检点。start 为原点 1 预检车姿，运行时仍用实测车姿。
+start: [-0.017773693427443504, 0.07626461237668991, -0.024235968503400807]
+initial_hover_s: 3.0
+grids:
+  rack: [config/monitor/mn_four_level_rack.json, 135a7aee2dcbd1d9311f4b6d7e4aec40ef4ea7adff5878275368f03ec317c688]
+  near: [config/routes/mn_follow/point1_grid.json, 7f8b70f7f4b340006fa8ef24db425d3d99f1489cbcc424b3feae34d9b73240ed]
+  aisle: [config/routes/mn_follow/four_20_grid.json, a51d7640148b1b492f9ec7ac61af59024a229839f6c665af446b0ee5c466b078]
+  full: [config/routes/mn_follow/roundtrip_grid.json, 071c36df3ac1b557add72c028167177467d1b6f89be4123fd16a66b4be48d18d]
+priors:
+  rack: [prior_grid_rack.bin, 040bd1bfcfd890453e1d4079df65379a358c3d2af1a8e2c0249486848b7b4d3e]
+  low: [prior_grid_20.bin, 3f30f9010077d601232f5b613f057ac2b9c046a08eaad1a2675ce0ecfe73b3df]
+  high: [prior_grid_28.bin, 8513a48c726edfb1135c33f7e8ea559a99018eae29ca9c132abbe6250da99328]
+profiles:
+  aisle-short: {grid: near, station_profile: pnc}
+  aisle-long: {grid: aisle, station_profile: pnc, prior: low}
+  aisle-high:
+    grid: near
+    station_profile: pnc
+    prior: high
+    planning: {ego_ceil_z_m: 6.0, local_max_z_m: 5.7}
+  aisle-scan:
+    grid: full
+    station_profile: scan
+    prior: low
+    control_point_bounds: true
+    planning: {ego_size_x_m: 60.0, local_max_x_m: 29.6, ego_ceil_z_m: 3.0, local_max_z_m: 2.7, press_policy: fast_depth}
+  # 仅显式选择库位巡检时使用，原任务窗口和场地指纹不变。
+  aisle-rack:
+    grid: rack
+    station_profile: pnc
+    prior: rack
+    control_point_bounds: true
+    planning: &rack_window
+      ego_size_x_m: 40.0
+      ego_center_x_m: 10.0
+      ego_size_y_m: 17.0
+      ego_ceil_z_m: 7.5
+      local_max_x_m: 29.6
+      local_half_y_m: 8.1
+      local_max_z_m: 7.2
+      warehouse_max_z_m: 8.0
+      press_policy: standard

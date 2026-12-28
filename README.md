@@ -2,6 +2,8 @@
 
 Orange 是 Orange Pi 5 Max 上的 ROS 1 Noetic 工作空间，用于仓库无人机的激光惯性定位、先验地图导航和货架扫码。板端连接 MID-360S、相机与 PX4，Ubuntu 开发机通过 Docker 编译和测试。工作空间按功能分目录组织 ROS 包。
 
+**Orange Monitor 1.3**　桌面应用在 [Orange-Monitor 私有仓库](https://github.com/junheng-sect/Orange-Monitor) 独立维护，本版先交付 Ubuntu x64。实机工作台与离线练习共用选图和任务界面。V2 地图包含三维货架和静态点云，仍可导入 V1 地图。Orange 负责制作和签发地图与只读任务、板端预检与执行。现场人员可分别导入签名地图和任务，离线核对后再预览板端返回的计划，逐趟确认下发。见[任务制作、接口与验收](tools/orange_task/README.md)。支持 MN 单走廊和双走廊 B-clear 第一走廊。B-clear 需单独注册及绑定车图，保留原 mnpq 驻车场地。实机验收独立进行。
+
 ## 系统架构
 
 ```mermaid

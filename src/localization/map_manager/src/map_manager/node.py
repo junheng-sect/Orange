@@ -2,6 +2,7 @@
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 import threading
 import time
@@ -23,7 +24,7 @@ def transform(out, cfg):
 
 class Manager:
     def __init__(self, args):
-        site = self.site = load_site(args.site)
+        site = self.site = load_site(args.site, validate_routes=not os.getenv('ORANGE_IMPORT_DIGEST'))
         site.verify_map(args.mapping or site.mapping)
         if args.signature and args.signature != site.signature:
             raise ValueError('场地配置与底座不一致')

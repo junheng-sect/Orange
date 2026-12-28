@@ -9,6 +9,63 @@ from . import calib
 from .validator import bounded, digest, extrinsic, finite, read, validate_route
 
 ROOT = Path(__file__).resolve().parents[5]
+MN_LEVEL = 'mn_four_level'
+BCLEAR = 'mnpq_bclear_level'
+MONITOR_SITES = (MN_LEVEL, BCLEAR)
+MN_FLOOR = '1797649731878'
+SINGLE_MAP = '1797652541960'
+MNPQ_MAP = '1797759159851'
+# 原 ID 只可绑定这一版 B-clear，包括将 image 指向车端同名 PGM 后的 YAML。
+REPLACEMENT_SHA = {
+    'pgm': 'bf1187b64351fa9726db3680fd3eb9de2763fb32b3901a9dd75cc453dbc345b5',
+    'pbstream': '1d9fe94f75000eab5c9b71562bfbddf5de2000ed4f8c64bf463bdc3c7486cc57',
+    'yaml': 'a6123e7c4d5a04c9661851a7c01487b2cb5183119799d9bba473b29c0ead3d6d',
+}
+
+
+def replacement_binding():
+    return dict(site=BCLEAR, map_id=MNPQ_MAP, floor_id=MN_FLOOR,
+                mode='replace-mnpq', preview_only=True,
+                **{ext + '_sha256': sha for ext, sha in REPLACEMENT_SHA.items()})
+
+
+def require_executable(name):
+    """原 ID 换图尚未验收，预览和模拟不授予设备执行权。"""
+    if name == BCLEAR:
+        site = load_site(name, validate_routes=False)
+        if site.ugv['map_id'] == MNPQ_MAP:
+            raise ValueError('双走廊仅可预览，实车定位与车机外参尚未验收，禁止启动')
+
+
+def registration_path():
+    return Path.home() / '.config/orange-task' / (BCLEAR + '.json')
+
+
+def registered_map(ugv, *, allow_unbound):
+    """任务绑定地图内容。厂商后分配的车图 ID 只在设备端绑定，不能由任务指定。"""
+    if (ugv.get('map_id') is not None or ugv.get('roof_only') is not True
+            or any(not re.fullmatch('[0-9a-f]{64}', ugv.get(k, ''))
+                   for k in ('pgm_sha256', 'pbstream_sha256'))):
+        raise ValueError('B-clear 须保留空车图 ID 并指定车图文件指纹')
+    path = registration_path()
+    if not path.exists():
+        if allow_unbound:
+            return None
+        raise ValueError('双走廊 B-clear 尚未绑定 M65 新地图 ID，仅可离线预览')
+    binding = read(path)
+    mid = binding.get('map_id')
+    if mid == MNPQ_MAP:
+        if (binding != replacement_binding() or binding.get('preview_only') is not True
+                or ugv['floor_id'] != MN_FLOOR
+                or any(ugv[k+'_sha256'] != REPLACEMENT_SHA[k] for k in ('pgm', 'pbstream'))):
+            raise ValueError('B-clear 原 ID 替换凭据、文件指纹或楼层不符')
+        return mid
+    if (not isinstance(mid, str) or not re.fullmatch('[1-9][0-9]*', mid)
+            or mid in (SINGLE_MAP, ugv['floor_id'])
+            or binding != dict(site=BCLEAR, map_id=mid, floor_id=ugv['floor_id'],
+                               pgm_sha256=ugv['pgm_sha256'], pbstream_sha256=ugv['pbstream_sha256'])):
+        raise ValueError('B-clear 车图绑定与地图文件、楼层不符或冒用旧 ID')
+    return mid
 
 
 @dataclass(frozen=True)
@@ -20,6 +77,7 @@ class Site:
     reloc_config: Path
     signature: str
     calibration_sha256: str
+    asset_signature: str = ''
 
     @property
     def mapping(self):
@@ -74,8 +132,10 @@ def site_file(root, name):
     return terminal if terminal.is_file() else public
 
 
-def load_site(site_id=None, root=ROOT, *, validate_routes=True):
+def load_site(site_id=None, root=ROOT, *, validate_routes=True, allow_unbound=False):
     name = site_id if site_id is not None else os.environ.get('ORANGE_SITE','indoor_fly')
+    if name == 'mnpq_level':
+        raise ValueError('旧 mnpq_level 标定已经停用，请使用双走廊 B-clear')
     src = read(site_file(root, name))
     uav, ugv = src['uav'], src['ugv']
     if (src['site_id'] != name or src.get('uav_overrides', {}) != {}
@@ -104,16 +164,24 @@ def load_site(site_id=None, root=ROOT, *, validate_routes=True):
             not isinstance(uav.get('prior_sha256'), str) or not re.fullmatch('[a-f0-9]{64}', uav['prior_sha256'])):
         raise ValueError('场地先验栅格指纹无效')
     uav['map_from_uav_map'] = extrinsic(uav['map_from_uav_map'])
+    if name == BCLEAR:
+        if not ugv or routes or ugv.get('parked_only'):
+            raise ValueError('双走廊 B-clear 只支持独立签名任务')
+        ugv['map_id'] = registered_map(ugv, allow_unbound=allow_unbound)
     if ugv is not None:
-        if (not all(re.fullmatch('[1-9][0-9]*', str(ugv[k])) for k in ('map_id','floor_id'))
+        if name != BCLEAR and str(ugv.get('map_id')) == MNPQ_MAP:
+            raise ValueError('原 mnpq 车图 ID 已专用于 B-clear，旧标定停用')
+        unbound = name == BCLEAR and allow_unbound and ugv['map_id'] is None
+        if (not re.fullmatch('[1-9][0-9]*', str(ugv['floor_id']))
+                or (not unbound and not re.fullmatch('[1-9][0-9]*', str(ugv['map_id'])))
                 or not finite(ugv['ugv_base_height'])):
             raise ValueError('UGV 地图身份或高度无效')
-        ugv.update(map_id=str(ugv['map_id']),floor_id=str(ugv['floor_id']))
+        ugv.update(map_id=None if unbound else str(ugv['map_id']),floor_id=str(ugv['floor_id']))
         ugv['map_from_ugv_map'] = extrinsic(ugv['map_from_ugv_map'])
     if ugv and 'parked_only' in ugv:
         if type(ugv['parked_only']) is not bool or (ugv['parked_only'] and routes):
             raise ValueError('parked_only 须为布尔值，驻车场地不能绑定行车路线')
-    if ugv and ugv.get('roof_only'):
+    if ugv and ugv.get('roof_only') and name != BCLEAR:
         keys = set(routes)
         if 'four_left' in keys:
             if name != 'mn_four_level' or not {'four_56', 'four_70', 'four_28'} <= keys:
@@ -142,11 +210,14 @@ def load_site(site_id=None, root=ROOT, *, validate_routes=True):
     elif routes and (not ugv or set(routes) != {'scan','test7_track','ugv_grid'}):
         raise ValueError('路线必须同时绑定 UGV 地图、车轨、栅格与观察点')
     paths = {k:bounded(root, v) for k,v in routes.items()}
-    signature = digest([name,src['mode'],uav,ugv,hashlib.sha256(reloc.read_bytes()).hexdigest()])
+    reloc_sha = hashlib.sha256(reloc.read_bytes()).hexdigest()
+    signature = digest([name,src['mode'],uav,ugv,reloc_sha])
+    # 预览、底座与 ROS 桥仍核对含真实车图 ID 的完整 signature。
+    asset = digest([name,src['mode'],uav,dict(ugv,map_id=None),reloc_sha]) if name == BCLEAR else signature
     calibration = calib.signature(dict(uav_map=uav['map_id'],map_uav=calib.se2(**uav['map_from_uav_map']),
-        ugv_map_id=int(ugv['map_id']) if ugv else None, height=float(ugv['ugv_base_height']) if ugv else None,
+        ugv_map_id=int(ugv['map_id']) if ugv and ugv['map_id'] else None, height=float(ugv['ugv_base_height']) if ugv else None,
         map_ugv=calib.se2(**ugv['map_from_ugv_map']) if ugv else None))
-    site = Site(name,uav,ugv,paths,reloc,signature,calibration)
+    site = Site(name,uav,ugv,paths,reloc,signature,calibration,asset)
     if validate_routes and 'roof_follow' in paths:
         from .roof import load_roof
         if 'four_stations' in paths:

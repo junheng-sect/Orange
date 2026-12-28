@@ -2,7 +2,10 @@ import mixedMapRooms from "./mixed_map_rooms.json";
 
 export const indoorMap = "20261114_101654_indoor_fly_raw_000001";
 export const previousIndoorMap = "20261021_110311_indoor";
+export const singleAisleMap = "1224_MN_single_aisle_leveled";
 export const mapNames = {
+  [singleAisleMap]: "单走廊",
+  "20261220_170822_mnpq_clean_level": "双走廊",
   [indoorMap]: "室内图 · 11.14",
   [previousIndoorMap]: "旧室内图 · 10.21",
   "20261105_114605_outdoor": "室外图 · 11.05",

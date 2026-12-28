@@ -12,10 +12,19 @@ from tools.uav.missions.roof_route import (Corridor, check_bounds, confirmed_end
                                            confirmed_rest, require_stationary)
 from tools.uav.station_gate import StationGate, station_policy, station_limit, within, deviation
 from tools.uav.skills import drive_leg
+from tools.uav.math_util import odom_vertical
 from tools.uav.mn_pace import current, TASKS as PACE_TASKS
 
 
-def crossing_goal(start, end, phase, bearing=None):
+TURN_STEPS = ('原地对准下一站', '直行至下一站', '原地对准目标航向')
+
+
+def needs_turns(track, index):
+    return (index == track.get('crossover', {}).get('after')
+            or bool(track['stations'][index].get('turns')))
+
+
+def crossing_goal(start, end, phase, bearing=None, *, imported=False):
     """转向只改变航向，直行到对面固定站位。跨侧方向由第一次发车位锁定。"""
     dx, dy = end[0]-start[0], end[1]-start[1]
     if phase == 1 and finite(bearing):
@@ -25,18 +34,19 @@ def crossing_goal(start, end, phase, bearing=None):
     if phase not in (0, 2):
         raise ValueError('换面动作或跨侧航向无效')
     angle = math.atan2(dy, dx) if phase == 0 else end[2]
-    if not -math.pi < (angle-start[2]+math.pi) % (2*math.pi)-math.pi < 0:
+    if not imported and not -math.pi < (angle-start[2]+math.pi) % (2*math.pi)-math.pi < 0:
         raise ValueError('换面车轨须沿最短弧右转')
     return [*start[:2], angle]
 
 
 def station_steps(track):
     """每道车令对应的监护站号和换面动作。归位前的原地转向单独处理。"""
-    cross = track.get('crossover', {}).get('after')
     for i in range(len(track['stations'])):
-        if cross is not None and i == cross+1:
-            yield cross, 0
+        if i and needs_turns(track, i-1):
+            yield i-1, 0
             yield i, 1
+            yield i, 2
+        elif i and track['stations'][i-1].get('pivot'):
             yield i, 2
         else:
             yield i, None
@@ -160,8 +170,9 @@ class StationCar(UGVRosClient):
             index, phase = self.steps[self.leg-1]
             expected = self.route['points'][index+1]
             if phase is not None:
-                end = self.route['points'][self.route['crossover']['after']+2]
-                expected = crossing_goal(start, end, phase, self.goal[2])
+                end = self.route['points'][index+(2 if phase == 0 else 1)]
+                expected = crossing_goal(start, end, phase, self.goal[2],
+                                         imported=self.route.get('imported', False))
         else:
             actual = require_stationary(self)
             expected = approach(self.route, start, self.pnc)
@@ -222,35 +233,39 @@ class FourCorridor(Corridor):
             raise ValueError(f"{self.track['stations'][index]['name']}未对准，偏差 {xy:.4f} m / {yaw:.3f}°")
 
     def check_leg(self, index, start, offset, odom_from_map):
-        if index == self.track.get('crossover', {}).get('after'):
+        if needs_turns(self.track, index):
             raise ValueError('换面须逐段核实转向、直行和转正')
         points = self.track['points']
         self.check_snapshot(index, start)
         end = points[index+2]
+        if self.track['stations'][index].get('pivot'):
+            # 同一站原地转向，保留实测 XY，站位门禁仍相对固定名义站位。
+            end = [*start[:2], end[2]]
+        elif end[2] != points[index+1][2]:
+            check_start_heading(start, end[2], self.pnc)
         path = [start, end]
         require_clear(self.track, path, self.pnc)
-        if end[2] != points[index+1][2]:
-            check_start_heading(start, end[2], self.pnc)
         height = self.track['stations'][index]['targets'][-1]['xyz'][2]
         self._check_segment(index, '换列至 '+self.track['labels'][index+2],
-                            path, height, offset, odom_from_map)
+                            path, height, offset, odom_from_map, turning=self.track.get('imported', False))
         return path
 
     def check_crossing(self, index, phase, start, offset, odom_from_map, bearing=None):
-        if index != self.track.get('crossover', {}).get('after'):
+        if not needs_turns(self.track, index):
             raise ValueError('当前车段不允许换面')
         if phase == 0:
             self.check_snapshot(index, start)
         else:
             check_start_heading(start, bearing, self.pnc)
         end = self.track['points'][index+2]
-        path = [start, crossing_goal(start, end, phase, bearing)]
+        imported = self.track.get('imported', False)
+        path = [start, crossing_goal(start, end, phase, bearing, imported=imported)]
         require_clear(self.track, path, self.pnc)
         stations = self.track['stations']
         z = stations[index]['targets'][-1]['xyz'][2]
         # 先保持右排末点高度完成转向。转正后还需覆盖转入左排首点的高度差。
-        arrival = stations[index+1]['targets'][0]['xyz'][2] if phase == 2 else z
-        self._check_segment(index, CROSSING[phase], path, min(z, arrival), offset,
+        arrival = stations[index+1]['targets'][0]['xyz'][2] if phase == 2 and not imported else z
+        self._check_segment(index, (TURN_STEPS if imported else CROSSING)[phase], path, min(z, arrival), offset,
                             odom_from_map, top=max(z, arrival), turning=True)
         return path
 
@@ -268,6 +283,9 @@ class FourCorridor(Corridor):
         nominal = self.track['points'][index+1]
         station = self.track['stations'][index]
         self.check_snapshot(index, actual)
+        if self.track.get('imported'):
+            self._check_imported(index, actual, offset, odom_from_map)
+            return
         z = [target['xyz'][2] for target in station['targets']]
         # 既核验固定航点，也核验从实际车顶偏置移至航点及返顶的范围。
         self._check_segment(index, '升降段', [actual, nominal], min(z), offset, odom_from_map, top=max(z))
@@ -276,6 +294,85 @@ class FourCorridor(Corridor):
                 and index in (0, len(self.track['stations'])-1)):
             self._check_segment(index, '起飞段' if index == 0 else '返顶段',
                                 [actual, nominal], min(z), offset, odom_from_map, include_roof=True)
+
+    def _check_imported(self, index, actual, offset, odom):
+        """转场保持上一站末点高度。站内逐段核实进点、任意 XYZ 连线和回顶。"""
+        stations = self.track['stations']
+        targets = stations[index]['targets']
+        start_z = (stations[index-1]['targets'][-1] if index else targets[0])['xyz'][2]
+        end_z = targets[-1]['xyz'][2]
+        poses = [actual, self.track['points'][index+1]]
+        if odom is not None:
+            if not index:
+                self._check_segment(index, '起飞段', poses, start_z, offset, odom, include_roof=True)
+            if index == len(stations)-1:
+                self._check_segment(index, '返顶段', poses, end_z, offset, odom, include_roof=True)
+        anchor, start = self.project_roof(actual, offset, odom, start_z)
+        _, end = self.project_roof(actual, offset, odom, end_z)
+        path = [('进站车顶', start)] + [(p['name'], p['xyz']) for p in targets] + [('回到车顶', end)]
+        for (a, p), (b, q) in zip(path, path[1:]):
+            self.check_link(index, a+' 至 '+b, anchor, p, q, odom)
+
+    def project_roof(self, actual, offset, odom, height):
+        """与 roof_goal 一致，以车顶实测偏置沿 uav_odom 竖向投影到联合 map 高度。"""
+        x, y, yaw = actual
+        anchor = (self.map_from_car @ [x, y, 0., 1.])[:3]
+        anchor[2] = self.anchor_z
+        c, s = math.cos(yaw), math.sin(yaw)
+        xy = self.map_from_car[:2,:2] @ (np.array([[c,-s],[s,c]]) @ offset[:2])
+        roof = np.array([*(anchor[:2]+xy), self.base_z+offset[2]])
+        up = odom_vertical(odom[0]) if odom is not None else np.array([0.,0.,1.])
+        return anchor, roof+(height-roof[2])*up
+
+    def check_link(self, index, stage, anchor, start, end, odom):
+        """按先验分辨率分段，用端点包络覆盖整段机体和系留线，不只检查采样点。"""
+        label = self.track['stations'][index]['name']+' '+stage
+        cfg = self.cfg
+        body = cfg['body_half_extent']
+        pad = np.array([np.linalg.norm(body[:2])]*2+[body[2]])
+        xyz = np.array([start, end], dtype=float)
+        check_bounds(xyz, cfg['warehouse_min_m'], cfg['warehouse_max_m'], label+' 机体 map', pad)
+        if odom is not None:
+            r, t = odom
+            check_bounds(xyz @ r.T + t, cfg['bounds_min'], cfg['bounds_max'], label+' 局部 uav_odom',
+                         0. if self.track.get('control_point_bounds') else np.abs(r) @ pad)
+        tf = self.air_from_map
+        p, q = xyz @ tf[:3,:3].T + tf[:3,3]
+        a = tf[:3,:3] @ anchor + tf[:3,3]
+        samples = np.linspace(p, q, max(1, math.ceil(np.linalg.norm(q-p)/self.ds))+1)
+        base = np.floor((a-self.origin)/self.ds).astype(int)
+        for u, v in zip(samples, samples[1:]):
+            lo = np.floor((np.minimum(u,v)-pad-self.origin)/self.ds).astype(int)
+            hi = np.floor((np.maximum(u,v)+pad-self.origin)/self.ds).astype(int)+1
+            if (np.any(lo < 0) or np.any(hi > self.cells.shape) or np.any(base < 0)
+                    or np.any(base >= self.cells.shape) or base[2] >= lo[2]):
+                raise SegmentError(label+' 机体或系留通道超出先验栅格或低于锚点')
+            block = self.cells[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]
+            if np.any(block == 2):
+                raise SegmentError(label+' 机体通道存在占用栅格')
+            if np.any(block != 1):
+                raise SegmentError(label+' 机体范围存在未观测体素')
+            # 按体素高度层包络锚点至机体小段扫出的扇面。左右端点不同高时，
+            # 各层上下边界与最高/最低机点的交比给出保守的投影范围。
+            layers = np.arange(base[2], hi[2])
+            bottom = self.origin[2]+self.ds*layers-a[2]
+            ratio = np.clip(np.stack((bottom/(max(u[2],v[2])-a[2]),
+                                     (bottom+self.ds)/(min(u[2],v[2])-a[2]))), 0., 1.)
+            delta = np.array([u[:2]-a[:2], v[:2]-a[:2]])
+            edges = a[:2] + ratio[:,:,None,None]*delta
+            left = np.floor((edges.min(axis=(0,2))-pad[:2]-self.origin[:2])/self.ds).astype(int)
+            right = np.floor((edges.max(axis=(0,2))+pad[:2]-self.origin[:2])/self.ds).astype(int)+1
+            x, y = left.min(axis=0)
+            x1, y1 = right.max(axis=0)
+            if x < 0 or y < 0 or x1 > self.cells.shape[0] or y1 > self.cells.shape[1]:
+                raise SegmentError(label+' 系留通道超出先验栅格')
+            xs, ys = np.arange(x,x1)[:,None,None], np.arange(y,y1)[None,:,None]
+            mask = (xs >= left[:,0]) & (xs < right[:,0]) & (ys >= left[:,1]) & (ys < right[:,1])
+            tube = self.cells[x:x1, y:y1, base[2]:hi[2]]
+            if np.any(mask & (tube == 2)):
+                raise SegmentError(label+' 系留通道存在占用栅格')
+            if not np.all(np.any(mask & (tube == 1), axis=(0,1))):
+                raise SegmentError(label+' 系留通道存在未观测高度层')
 
     def check_all(self, offset=(0.,0.,0.), odom_from_map=None):
         problems = []
@@ -287,7 +384,7 @@ class FourCorridor(Corridor):
                 problems.append(str(exc) if isinstance(exc, SegmentError) else f'{label} 升降段：{exc}')
             if i < len(self.track['stations'])-1:
                 try:
-                    if i == self.track.get('crossover', {}).get('after'):
+                    if needs_turns(self.track, i):
                         start, bearing = pos, None
                         for phase in range(len(CROSSING)):
                             _, start = self.check_crossing(i, phase, start, offset, odom_from_map, bearing)
@@ -315,8 +412,9 @@ def check_grid_coverage(cfg, grid, label):
     res = grid['resolution']
     padding = np.ceil(np.array([radius, radius, half])/res)*res
     x, y = grid['map_size_x']/2, grid['map_size_y']/2
+    center = grid.get('map_center_x_active', 0.)
     check_bounds(np.array([cfg['bounds_min'], cfg['bounds_max']]),
-                 [-x, -y, grid['ground_height']], [x, y, grid['virtual_ceil_height']],
+                 [center-x, -y, grid['ground_height']], [center+x, y, grid['virtual_ceil_height']],
                  label+' EGO 膨胀范围 uav_odom', padding)
 
 
@@ -326,6 +424,7 @@ def check_long_flight(site, track, folder, get_param):
     label = str(sum(len(s['targets']) for s in track['stations'])) + ' 点'
     ceiling = plan.get('ego_ceil_z_m', 5.)
     size_x = plan.get('ego_size_x_m', 20.)
+    shifted = 'ego_center_x_m' in plan
     columns = 'ego_size_x_m' in plan
     loaded = get_param('/uav/loaded_config', {})
     cfg = get_param('/uav/_ego/config', {})
@@ -342,6 +441,14 @@ def check_long_flight(site, track, folder, get_param):
         geometry.update(nav_radius=plan['nav_radius_m'], nav_half_height=plan['nav_half_height_m'])
     if not isinstance(grid, dict):
         raise ValueError(label + ' EGO 栅格回读无效，禁止派发')
+    if shifted:
+        # map_center_x 是 launch 入参，active 由 GridMap 实际分配后回读。旧二进制缺少后者。
+        geometry.update(map_center_x=plan['ego_center_x_m'], map_center_x_active=plan['ego_center_x_m'])
+        if (cfg.get('warehouse_min_m') != site.uav['warehouse_min_m']
+                or cfg.get('warehouse_max_m') != site.uav['warehouse_max_m']):
+            raise ValueError(label + ' 本趟仓库边界不一致，禁止派发')
+    elif grid.get('map_center_x', 0.) != 0. or grid.get('map_center_x_active', 0.) != 0.:
+        raise ValueError(label + ' EGO 栅格中心偏离本趟原点，禁止派发')
     for key, expected in geometry.items():
         if grid.get(key) != expected:
             value = grid.get(key)
@@ -356,11 +463,17 @@ def check_long_flight(site, track, folder, get_param):
                 grid.get('column_inflation') is not False or grid.get('column_inflation_active', False)
                 or not finite(grid.get('nav_half_height'))
                 or site.uav['local_max_m'][2]+grid['nav_half_height'] > ceiling))
-            or (not track.get('control_point_bounds') and site.uav['local_max_m'][0]+grid['nav_radius'] > size_x/2)):
+            or (not shifted and not track.get('control_point_bounds')
+                and site.uav['local_max_m'][0]+grid['nav_radius'] > size_x/2)):
         raise ValueError(label + ' EGO 栅格、先验或规划范围不一致，禁止派发')
-    if track.get('control_point_bounds'):
+    if shifted or track.get('control_point_bounds'):
         if grid.get('column_inflation') is not True:
             raise ValueError(label + ' EGO 未启用柱状膨胀，禁止派发')
+        if shifted:
+            # 从分配后的 GridMap 回读层数，防止旧版规划器只处理低 64 层。
+            layers = math.ceil(geometry['map_size_z']/geometry['resolution'])
+            if grid.get('column_inflation_layers') != layers:
+                raise ValueError(f"{label} EGO 柱状膨胀层数回读不符，要求 {layers} 层，禁止派发")
         check_grid_coverage(cfg, grid, f"{label} {track['labels'][1]} 至 {track['labels'][-1]}")
 
 

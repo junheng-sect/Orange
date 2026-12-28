@@ -2,7 +2,7 @@ import { ArrowHelper, Group, Mesh, MeshBasicMaterial, SphereGeometry, BufferGeom
 import { CSS2DObject } from "three/addons/renderers/CSS2DRenderer.js";
 import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import { createMapScene } from "../warehouse_common/map_scene.js";
-import { decodeMap, asFloats, indoorMap, previousIndoorMap, mapNames } from "../warehouse_common/map_layers.js";
+import { decodeMap, asFloats, indoorMap, previousIndoorMap, singleAisleMap, mapNames } from "../warehouse_common/map_layers.js";
 import { createLayers } from "../warehouse_common/map_viewer.js";
 import { warehouseAisle } from "./warehouse_aisle.js";
 import { createInspection } from "./inspection.js";
@@ -396,8 +396,10 @@ export function createScene({onCamera, onTelemetry, onMap}) {
         mapSelector.add(option);
       }
       mapSelector.disabled = !catalog.length;
-      if (catalog.length) selectMap(requestedMap || (seen.has(indoorMap) ? indoorMap : catalog[0].key));
-      else mapSelector.add(new Option("暂无本机地图", ""));
+      if (catalog.length) {
+        const fallback = [singleAisleMap, indoorMap].find(id => seen.has(id));
+        selectMap(requestedMap || fallback || catalog[0].key);
+      } else mapSelector.add(new Option("暂无本机地图", ""));
     } catch (error) {
       mapError = error.message;
       setTimeout(loadCatalog, 2500);

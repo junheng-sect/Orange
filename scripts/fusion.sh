@@ -128,8 +128,10 @@ case "$EV_MODE" in pose|odom) ;; *) echo "--ev-mode 只能是 pose 或 odom（�
 BRIDGE_EV_MODE="$EV_MODE"
 LEVEL_ARGS=()
 if [[ -n "$LEVEL_SESSION" ]]; then
-  [[ "$EV_MODE" == pose && "$SEND_TO_MAVROS" == true && "${ORANGE_SITE:-}" == mn_four_level ]] ||
-    { echo "调平实验需要 mn_four_level 底座和 pose 模式" >&2; exit 2; }
+  [[ "$EV_MODE" == pose && "$SEND_TO_MAVROS" == true &&
+     ( "${ORANGE_SITE:-}" == mn_four_level ||
+       ( "${ORANGE_SITE:-}" == mnpq_bclear_level && "${ORANGE_IMPORT_DIGEST:-}" =~ ^[0-9a-f]{64}$ ) ) ]] ||
+    { echo "调平实验需要匹配的调平底座和 pose 模式" >&2; exit 2; }
   BRIDGE_EV_MODE=level_pose
   LEVEL_ARGS=("level_session:=$LEVEL_SESSION")
   export ORANGE_LEVEL_EV=1

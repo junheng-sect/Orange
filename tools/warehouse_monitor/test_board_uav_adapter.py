@@ -319,6 +319,21 @@ class BoardAdapter(unittest.TestCase):
                     self.assertNotIn('column_inflation:=true', args)
                     self.assertEqual(cfg['bounds_min'], [-9.6,-9.6,-.5])
                     self.assertEqual(cfg['bounds_max'], [9.6,9.6,5.7])
+            hw.aux.clear()
+            hw.out.close()
+            with patch.dict(low['ugvTrack']['planning'], ego_center_x_m=10., ego_size_x_m=40.,
+                            ego_size_y_m=17., local_half_y_m=8.1, ego_ceil_z_m=7.5, local_max_z_m=7.2,
+                            press_policy='standard'):
+                hw.prepare(low, root)
+                ctx.callback(hw.out.close)
+                args = proc.call_args.args[0]
+                for arg in ('ego_size_x:=40.0', 'ego_size_y:=17.0', 'ego_ceil_z:=7.5',
+                            'ego_center_x:=10.0', 'column_inflation:=true'):
+                    self.assertIn(arg, args)
+                self.assertNotIn('column_inflation:=false', args)
+                cfg = h.yaml.safe_load((root/'uav.yaml').read_text())
+                self.assertEqual(cfg['bounds_min'], [-9.6,-8.1,-.5])
+                self.assertEqual(cfg['bounds_max'], [29.6,8.1,7.2])
 
     def test_pace_child_environment_is_bound_to_selected_trip(self):
         import os

@@ -104,6 +104,10 @@ class Hardware:
                 raise ValueError('场地地图指纹不一致')
             report('ok', '场地地图指纹一致')
         selected = next((t for t in data.get('tasks', ()) if t['id'] == data.get('levelTask')), {})
+        if 'importDigest' in selected:
+            # 只供任务界面回读，不作为动作许可。
+            self.inputs.ttl['/uav/pose'] = FRESH
+            self.inputs.subs.append(rospy.Subscriber('/uav/pose', PoseStamped, self.receive, '/uav/pose', queue_size=1))
         profile = mn_pace.for_task(selected).car_profile
         self.mode = base.start(self.fixed, report, observed=observed, auto_set_map=switch, level_ev=level_ev,
                                level_flight=bool(data.get('levelTask')), **({'car_profile': profile} if profile else {}))
@@ -408,8 +412,9 @@ class Hardware:
             if 'ego_ceil_z_m' in plan:
                 extra.append('ego_ceil_z:='+str(plan['ego_ceil_z_m']))
             if 'ego_size_x_m' in plan:
-                extra.append('ego_size_x:='+str(plan['ego_size_x_m']))
-                extra.append('column_inflation:=true')
+                extra.extend(['ego_size_x:='+str(plan['ego_size_x_m']), 'column_inflation:=true'])
+                if 'ego_center_x_m' in plan:
+                    extra.append('ego_center_x:='+str(plan['ego_center_x_m']))
             if 'ego_size_y_m' in plan:
                 extra.append('ego_size_y:='+str(plan['ego_size_y_m']))
             self.prior_ready = False
@@ -437,6 +442,7 @@ class Hardware:
             return subprocess.Popen([sys.executable, '-uB', str(ROOT/'tools/warehouse_monitor/trip_entry.py'), task['id']],
                 env=dict(trip_environment(task), ORANGE_TRIP_FOLDER=str(folder), ORANGE_BASE_SESSION=base.owner,
                          ORANGE_TRIP_ID=request_id or '', ORANGE_TASK_REVISION=task['revision'],
+                         ORANGE_IMPORT_DIGEST=task.get('importDigest', ''),
                          ORANGE_LEVEL_EV='1' if task.get('levelEv') else '0',
                          ORANGE_STATION_POLICY=json.dumps(task.get('stationPolicy')),
                          ORANGE_CAPTURE_PHOTOS='1' if captures_photos(task) else '0',

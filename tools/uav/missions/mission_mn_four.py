@@ -41,18 +41,19 @@ def run(ctx, route, corridor, inputs, *, task=TASK, capture_photos=True):
             return False
         ctx.permit()
         last = plan.stations[-1]
-        if task in LEVEL_ONLY_TASKS or plan.track.get('control_point_bounds'):
+        if task in LEVEL_ONLY_TASKS or plan.track.get('control_point_bounds') or plan.track.get('imported'):
             # 末点悬停期间车姿可能变化。用本趟绑定及最新停稳回执复查下降通道。
             corridor.check_station(len(plan.stations)-1, ctx.ugv.confirmed(), roof.offset, plan.odom())
+        plan.check_entry(len(plan.stations)-1, roof)
         ctx.feedback('ROOF_ALIGN', f"{last['name']} 已停稳，恢复起飞相对航向并精准返顶")
         land_on_roof(ctx, roof, last['targets'][-1]['xyz'][2], height_frame='map',
                      precision=True, land_vel=LIMITS['landing']['default_velocity_mps'])
     return True
 
 
-def main(task=TASK):
+def main(task=TASK, *, route_loader=None):
     try:
-        execute(task, partial(load_four, task=task), FourCorridor, partial(StationCar, mn_obstacles=True),
+        execute(task, route_loader or partial(load_four, task=task), FourCorridor, partial(StationCar, mn_obstacles=True),
                 partial(run, task=task, capture_photos=os.environ.get('ORANGE_CAPTURE_PHOTOS', '1') == '1'))
     except StationFault as exc:
         from trip_progress import report

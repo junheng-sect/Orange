@@ -6,7 +6,7 @@ from pathlib import Path
 
 from map_manager.roof import load_roof
 from map_manager.four_stations import FOUR_TASKS, flight_site
-from map_manager.site import load_site
+from map_manager.site import BCLEAR, load_site
 from orange_gates import LIMITS
 from ugv_bridge.ros_client import RoofObstacle
 from roof_route import Corridor, climb, confirmed_endpoint, require_stationary
@@ -108,8 +108,11 @@ def execute(task, loader, corridor_type, car_type, mission):
     from uav_mapping.prior_grid import verify
     from winch_client import WinchClient
 
-    site = load_site(os.environ['ORANGE_SITE'])
-    if ('four_stations' in site.paths) != (task in FOUR_TASKS):
+    imported = bool(os.getenv('ORANGE_IMPORT_DIGEST'))
+    site = load_site(os.environ['ORANGE_SITE'], validate_routes=not imported)
+    if site.site_id == BCLEAR and not (imported and task in FOUR_TASKS):
+        raise RuntimeError('B-clear 仅可执行本趟签名巡检')
+    if site.site_id != BCLEAR and ('four_stations' in site.paths) != (task in FOUR_TASKS):
         raise RuntimeError('当前场地与车顶任务不匹配')
     route, track, revision = loader(site)
     if (not os.environ.get('ORANGE_BASE_SESSION') or not os.environ.get('ORANGE_TRIP_FOLDER')

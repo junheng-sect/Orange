@@ -48,8 +48,13 @@ def main(entry=None):
         import re
         if args.bag or not re.fullmatch('[0-9a-f]{32}', args.level_session):
             p.error('调平模式需使用受管底座的实时会话')
-        from map_manager.site import load_site
-        site = load_site('mn_four_level')
+        from map_manager.site import BCLEAR, MONITOR_SITES, load_site
+        name = os.environ.get('ORANGE_SITE', 'mn_four_level')
+        if name not in MONITOR_SITES or (name == BCLEAR and not os.getenv('ORANGE_IMPORT_DIGEST')):
+            p.error('调平会话场地与签名任务不符')
+        site = load_site(name, validate_routes=not os.getenv('ORANGE_IMPORT_DIGEST'))
+        if os.environ.get('ORANGE_SITE_SIGNATURE', site.signature) != site.signature:
+            p.error('调平会话标定已变更')
         if Path(args.map).expanduser().resolve() != site.mapping.resolve():
             p.error('调平会话机图不符')
     if args.at<0 or args.step<=0 or args.eval and args.startup_eval:p.error('invalid time/evaluation arguments')

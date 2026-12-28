@@ -43,8 +43,20 @@ class Session:
         self.pace = binding_pace(level_flight, simulated=simulated)
         self.level_task = level_flight['taskId'] if level_flight else ROUNDTRIP
         self.hw, self.profile, self.session = hw, profile, session
-        self.data = catalog(fixed_only=profile=='fixed', site_id=None if profile=='fixed' else os.getenv('ORANGE_SITE'),
-                            include_terminal=True, level_ev=level_ev, level_task=self.level_task, pace=self.pace)
+        self.import_task = None
+        self.import_transform = None
+        if level_flight and 'importDigest' in level_flight:
+            from import_route import frozen
+            from tools.orange_task.plan import task_site
+            self.data, self.import_task = frozen(STATE, level_flight)
+            site = task_site(self.import_task)
+            if (not level_ev or profile != 'ugv' or os.getenv('ORANGE_SITE') != site.site_id
+                    or site.signature != self.data['siteSignature']):
+                raise ValueError('导入巡检须使用与本趟场地一致的调平车载底座')
+            self.import_transform = site.uav['map_from_uav_map']
+        else:
+            self.data = catalog(fixed_only=profile=='fixed', site_id=None if profile=='fixed' else os.getenv('ORANGE_SITE'),
+                                include_terminal=True, level_ev=level_ev, level_task=self.level_task, pace=self.pace)
         self.state = 'ready'
         self.message = '等待底座反馈'
         self.active = self.child = self.manual = None
@@ -65,10 +77,18 @@ class Session:
                    and self.child and self.child.poll() is None and self.hw.arm_ready()
                    and (not self.custody or self.custody.phase == 'auto'
                         and self.hw.confirmed('AUTO', self.window)))
-        return dict(**binding(self.data), levelEv=self.level_ev, protocol=PROTOCOL, state=self.state, session=self.session, profile=self.profile,
+        extra = {}
+        active = self.active
+        if self.import_task is not None:
+            from tools.orange_task.telemetry import sample
+            extra['monitor'] = sample(self.hw, self.import_transform)
+            extra['monitor']['ground'] = self.hw.ground()
+            if active and not extra['monitor']['ground']:
+                active = dict(active, canCancel=False)
+        return dict(**extra, **binding(self.data), levelEv=self.level_ev, protocol=PROTOCOL, state=self.state, session=self.session, profile=self.profile,
                     levelFlight=self.level_flight, available=self.available and not self.manual, armPrompt=arm,
                     armFreshMs=int(LIMITS['readiness']['track_age_s']*1000) if arm else 0,
-                    message=self.message, recent=self.recent, active=self.active,
+                    message=self.message, recent=self.recent, active=active,
                     logs=terminal(STATE, self.session).get('logs', []),
                     manualAllowed=self.safe and not self.active and self.state == 'ready',
                     driveAllowed=(not (self.data.get('site') or {}).get('parkedOnly')
@@ -102,6 +122,8 @@ class Session:
         self.seen.add(key)
         self.folder = TRIPS/(time.strftime('%Y%m%d_%H%M%S_')+task['id']+'_'+key[:8])
         self.folder.mkdir(parents=True)
+        if self.import_task is not None:
+            write(self.folder/'import_task.json', self.import_task)
         self.task = task
         self.progress = 0
         self.active = dict(id=key, taskId=task['id'], siteId=task.get('siteId'),
@@ -115,6 +137,10 @@ class Session:
                            parameters={k: task[k] for k in ('height','hover','landVel','delay','rows','rowsByFace','dwell','heightFrame') if k in task})
         if self.level_ev:
             self.active['levelEv'] = self.flight['level_ev'] = True
+        if self.import_task is not None:
+            self.active['importDigest'] = self.flight['import_digest'] = task['importDigest']
+            self.flight['import_task'] = {k: self.import_task[k] for k in ('id', 'version', 'name', 'profile')}
+            self.flight['import_preset'] = task['importPreset']
         if 'pace' in task:
             self.active['pace'] = self.flight['pace'] = self.pace.as_dict()
         if task['id'] in FOUR_TASKS:
@@ -157,8 +183,15 @@ class Session:
             raise ValueError('外部定位模式与本次底座不符')
         task = validate(self.data, verb, body)
         if task and task.get('siteId'):
-            current = catalog(site_id=self.data['siteId'], include_terminal=True,
-                              level_ev=self.level_ev, level_task=self.level_task, pace=self.pace)
+            if self.import_task is not None:
+                from import_route import frozen
+                current, snapshot = frozen(STATE, self.level_flight)
+                if snapshot != self.import_task or (verb == 'submit' and (
+                        not self.active or read(self.folder/'import_task.json') != self.import_task)):
+                    raise ValueError('导入任务快照不符，拒绝派发')
+            else:
+                current = catalog(site_id=self.data['siteId'], include_terminal=True,
+                                  level_ev=self.level_ev, level_task=self.level_task, pace=self.pace)
             if current['site']['revision'] != self.data['site']['revision'] or validate(current,verb,body) != task:
                 raise ValueError('任务或场地已变化，需重新准备')
         key = body['id']
@@ -184,9 +217,12 @@ class Session:
             self.window = self.hw.switch('OFF' if task['id'] in PREWIND or task['id'] == ROUNDTRIP else 'AUTO')
             self.deadline = self.window + LIMITS['readiness']['connect_s']
         elif verb in ('cancel','cancel_ground','stop'):
-            # 终端 Ctrl+C 仅在处理请求的这一刻允许地面取消。禁止排队等落地后执行。
-            if verb == 'cancel_ground' and (self.task['id'] not in FOUR_TASKS or not self.hw.ground()):
-                return dict(self.status(), cancelDenied=True)
+            # 导入任务的旧网页取消入口也只能在请求当下确认着地上锁后执行，不排队。
+            if (verb == 'cancel_ground' or self.import_task is not None) and (
+                    self.task['id'] not in FOUR_TASKS or not self.hw.ground()):
+                if verb == 'cancel_ground':
+                    return dict(self.status(), cancelDenied=True)
+                raise ValueError('未确认着地上锁，导入巡检未取消，请现场核实飞手接管')
             if verb == 'stop' and not self.active['canStop']:
                 raise ValueError('当前无法结束本趟')
             if self.finishing is None:
@@ -271,6 +307,8 @@ class Session:
                         break
                     self.progress += len(raw)
                     event = json.loads(raw)
+                    if self.import_task is not None and event['phase'] == 'POINT_DONE':
+                        self.active['completed'] = event.get('index', self.active.get('completed', 0)+1)
                     if self.photos:
                         self.photos.observe(event)
                     if event['phase'] == 'ROUTE' and self.task['id'] == ROUNDTRIP:

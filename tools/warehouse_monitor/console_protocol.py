@@ -8,7 +8,7 @@ import sys
 
 import yaml
 from tether_tracks import load_site
-from map_manager.site import site_file
+from map_manager.site import BCLEAR, MONITOR_SITES, site_file
 from map_manager.four_stations import (FOUR, FOUR_15, FOUR_20, FOUR_28, FOUR_40, FOUR_42, FOUR_56, FOUR_70,
                                        FOUR_TASKS, LEVEL_ONLY_TASKS, ROUTE_TASKS, DEDICATED_GRIDS,
                                        OPTIONAL_ROUTES, load_four)
@@ -120,14 +120,22 @@ def binding_pace(binding, *, simulated=False):
     return pace
 
 
-def start_catalog(body, *, simulated=False):
+def start_catalog(body, *, simulated=False, import_task=None, state=None):
     """旧的 levelEv 启动请求始终绑定地面往返。巡检还须显式绑定趟次和版本。"""
     flight = body.get('levelFlight')
     if 'levelFlight' in body and (body.get('levelEv') is not True or not isinstance(flight, dict)
-            or set(flight) - {'pace'} != {'taskId', 'id', 'revision'} or not isinstance(flight['taskId'], str)
+            or set(flight) - {'pace', 'importDigest'} != {'taskId', 'id', 'revision'} or not isinstance(flight['taskId'], str)
             or flight['taskId'] not in FOUR_TASKS or not isinstance(flight['id'], str)
             or not ID.fullmatch(flight['id'])):
         raise ValueError('调平巡检启动绑定无效')
+    if import_task is not None or (flight and 'importDigest' in flight):
+        # 只有验签入口能传进程内任务对象。旧的 JSON RPC 不能直接指定内容或路径。
+        if (import_task is None or state is None or not flight or 'importDigest' not in flight
+                or body.get('profile') != 'ugv' or body.get('siteId') not in MONITOR_SITES
+                or body.get('siteId') != import_task.get('site')):
+            raise ValueError('导入任务仅能通过已验签入口启动')
+        from import_route import freeze
+        return freeze(state, flight, import_task)
     return catalog(site_id=body.get('siteId'), fixed_only=body.get('profile') == 'fixed',
                    include_terminal=bool(flight), level_ev=bool(flight),
                    level_task=flight['taskId'] if flight else ROUNDTRIP,
@@ -136,6 +144,8 @@ def start_catalog(body, *, simulated=False):
 
 def flight_binding(trip):
     result = {k: trip[k] for k in ('taskId', 'id', 'revision')}
+    if 'importDigest' in trip:
+        result['importDigest'] = trip['importDigest']
     if 'pace' in trip:
         result['pace'] = Pace.parse(trip['pace']).as_dict()
     return result
@@ -143,6 +153,8 @@ def flight_binding(trip):
 
 def expected_flight(task, key):
     trip = dict(taskId=task['id'], id=key, revision=task['revision'])
+    if 'importDigest' in task:
+        trip['importDigest'] = task['importDigest']
     if 'pace' in task:
         trip['pace'] = task['pace']
     return flight_binding(trip)
@@ -157,23 +169,26 @@ def map_version(root, site):
     return version
 
 
+def site_info(root, cache, site, version):
+    name = site.uav['map_id']
+    title = read(site_file(root, site.site_id)).get("title") or site.site_id
+    info = dict(siteId=site.site_id, title=str(title), siteSignature=site.signature,
+                mapId=name, mapKey=version["key"], mapSha256=version["sha256"],
+                ugvMapId=site.ugv["map_id"] if site.ugv else None,
+                floorId=site.ugv["floor_id"] if site.ugv else None,
+                calibration=site.calibration_sha256 if site.ugv else None,
+                cacheOk=None if cache is None else cache_matches(cache, version))
+    if site.ugv and site.ugv.get('parked_only'):
+        info['parkedOnly'] = True
+    if site.ugv and site.ugv.get('roof_only'):
+        info.update(roofOnly=True, warehouseBounds=[site.uav['warehouse_min_m'],site.uav['warehouse_max_m']])
+    return info
+
+
 def _catalog(root, cache, site, *, include_terminal=False, level_ev=False, level_flight=None):
     name = site.uav['map_id'] if site else None
-    version = None
-    info = None
-    if site:
-        version = map_version(root, site)
-        title = read(site_file(root, site.site_id)).get("title") or site.site_id
-        info = dict(siteId=site.site_id, title=str(title), siteSignature=site.signature,
-                    mapId=name, mapKey=version["key"], mapSha256=version["sha256"],
-                    ugvMapId=site.ugv["map_id"] if site.ugv else None,
-                    floorId=site.ugv["floor_id"] if site.ugv else None,
-                    calibration=site.calibration_sha256 if site.ugv else None,
-                    cacheOk=None if cache is None else cache_matches(cache, version))
-        if site.ugv and site.ugv.get('parked_only'):
-            info['parkedOnly'] = True
-        if site.ugv and site.ugv.get('roof_only'):
-            info.update(roofOnly=True, warehouseBounds=[site.uav['warehouse_min_m'],site.uav['warehouse_max_m']])
+    version = map_version(root, site) if site else None
+    info = site_info(root, cache, site, version) if site else None
     tasks = []
     for key, (label, title, text, script) in TASKS.items():
         if key in TERMINAL_ONLY and not include_terminal:
@@ -329,13 +344,15 @@ def validate(data, verb, body):
                 raise ValueError("场地版本已变化")
             validate_map_confirmation(data["site"], body)
             if "levelEv" in body:
-                if body["levelEv"] is not True or body["siteId"] != "mn_four_level" or body["switchMap"]:
+                if (body["levelEv"] is not True or body["siteId"] not in MONITOR_SITES or body["switchMap"]
+                        or (body["siteId"] == BCLEAR and not data.get("levelTask"))):
                     raise ValueError("调平外部定位只允许 MN 调平场地，不能切图")
                 common.add("levelEv")
                 if data.get('levelTask'):
                     task = next(t for t in data['tasks'] if t['id'] == data['levelTask'])
                     flight = body.get('levelFlight')
-                    if (not isinstance(flight, dict) or not isinstance(flight.get('id'), str)
+                    if ((body["siteId"] == BCLEAR and not task.get('importDigest'))
+                            or not isinstance(flight, dict) or not isinstance(flight.get('id'), str)
                             or not ID.fullmatch(flight['id']) or task.get('blocked')
                             or flight != expected_flight(task, flight['id'])):
                         raise ValueError('本次调平巡检任务或版本不符')
@@ -345,8 +362,9 @@ def validate(data, verb, body):
     elif verb in ("prepare", "submit"):
         task = next((t for t in data["tasks"] if body.get("taskId") == t["id"]), None)
         if "levelEv" in body:
-            if (body["levelEv"] is not True or data["siteId"] != "mn_four_level"
-                    or not task or not task.get('levelEv')):
+            if (body["levelEv"] is not True or data["siteId"] not in MONITOR_SITES
+                    or not task or not task.get('levelEv')
+                    or (data["siteId"] == BCLEAR and not task.get('importDigest'))):
                 raise ValueError("调平外部定位与本次任务不符")
             common.add("levelEv")
         if task and body.get("levelEv", False) is not task.get("levelEv", False):

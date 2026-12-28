@@ -1,0 +1,51 @@
+# Orange Monitor 专用。原 ID 替换后只允许预览，旧 mnpq_level 已归档。
+# 车图 ID 在板端单独绑定。未绑定时仅可离线制作和校验。
+site_id: mnpq_bclear_level
+title: 双走廊 · B-clear
+mode: ugv_and_uav
+uav:
+  map_id: 20261220_170822_mnpq_clean_level
+  map_sha256: f8e4e941a285a51431f0e9cd8e03abdd43b5f806a3d0973d67ab680a18e67e74
+  prior_grid: prior_grid.bin
+  prior_sha256: e2dafb2118c5f3dec2d025a5dfc3265975d9c4bd5ee98151672a13156d42560e
+  warehouse_min_m:
+  - -12.0
+  - -30.0
+  - 0.0
+  warehouse_max_m:
+  - 35.0
+  - 7.0
+  - 7.0
+  local_min_m:
+  - -9.6
+  - -9.6
+  - -0.5
+  local_max_m:
+  - 9.6
+  - 9.6
+  - 4.7
+  reloc_config: src/localization/uav_relocalization/config/outdoor.yaml
+  reloc_center_xy_m:
+  - -4.356304651369163
+  - -0.1690364320189719
+  reloc_center_z_m: 0.5310532409723131
+  reloc_pipeline_workers: 4
+  map_from_uav_map:
+    x: 2.459673238907306
+    y: 0.1458294632369359
+    z: 0.1779690533876419
+    yaw_deg: -91.8533460914772
+ugv:
+  map_id: null
+  floor_id: '1797649731878'
+  ugv_base_height: 0.2
+  roof_only: true
+  map_from_ugv_map:
+    x: 5.712088875871605
+    y: -24.955630261335923
+    z: 0.0
+    yaw_deg: 3.622962718217991
+  pgm_sha256: bf1187b64351fa9726db3680fd3eb9de2763fb32b3901a9dd75cc453dbc345b5
+  pbstream_sha256: 1d9fe94f75000eab5c9b71562bfbddf5de2000ed4f8c64bf463bdc3c7486cc57
+routes: {}
+uav_overrides: {}

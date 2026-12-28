@@ -14,6 +14,7 @@ import console_rpc as board
 from console_protocol import FOUR_20, PROTOCOL, ROOT, ROUNDTRIP, binding_pace, catalog, flight_binding, validate
 from map_manager.four_stations import CROSSING, LEVEL_ONLY_TASKS, POINT_TASKS, ROUTE_COUNTS, ROUTE_TASKS
 from map_manager.roundtrip import check_route
+from map_manager.site import BCLEAR, MONITOR_SITES
 
 sys.path.insert(0, str(ROOT))
 from scripts.flight_profile import LIMITS
@@ -253,10 +254,22 @@ class Display:
             self.prompt(expires)
 
 
-def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev=False, saved=None, pace=Pace()):
-    task_id = task_key(points)
+def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev=False, saved=None, pace=Pace(),
+              import_task=None, request_id=None):
+    if import_task is not None:
+        from tools.orange_task.plan import executor
+        task_id = executor(import_task)
+    elif saved and saved.get('importDigest'):
+        task_id = saved['taskId']
+    else:
+        task_id = task_key(points)
     if view['state'] != 'stopped':
+        if import_task is not None:
+            raise ValueError('已有底座，导入任务不能重复启动或接管')
         trip = board.read(owner, {}) if saved is None else saved
+        if 'importDigest' in trip:
+            if saved is None or view.get('levelFlight') != flight_binding(trip):
+                raise ValueError('仅允许接回原趟导入任务，禁止重新派发')
         if trip.get('session') != view['session'] or trip.get('taskId') != task_id:
             raise ValueError('其他入口或其他任务的底座正在运行，不能接管')
         if trip.get('siteId', SITE) != site_id or view.get('siteId') != site_id:
@@ -265,18 +278,22 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
             raise ValueError('外部定位模式不符，不能接回原趟')
         if pace != binding_pace(trip, simulated=display.simulated):
             raise ValueError('提速模式或档位已变更，不能接回原趟')
-        if pace.mode != 'standard':
+        if pace.mode != 'standard' and 'importDigest' not in trip:
             _, task = selection(points, site_id, level_ev=level_ev, pace=pace)
             if task['revision'] != trip.get('revision'):
                 raise ValueError('提速配置或版本已变更，不能接回原趟')
             display.show(describe_pace(pace, task))
         return trip, view
 
-    data, task = selection(points, site_id, level_ev=level_ev, pace=pace)
+    if import_task is not None:
+        from import_route import build
+        data, task = build(import_task)
+    else:
+        data, task = selection(points, site_id, level_ev=level_ev, pace=pace)
     site = data['site']
     display.show(site['title'], site['mapId'])
     display.show(task['title'], '· 不拍照、不扫码 · 核对车图和楼层')
-    if points in ROUTE_TASKS:
+    if points in ROUTE_TASKS or import_task is not None:
         stations = ' → '.join(s['name'] for s in task['ugvTrack']['stations'])
         display.show('巡检站序', stations, '· 一次起降，末站精准返顶')
     if task_id == ROUNDTRIP:
@@ -289,12 +306,14 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
         display.show(f'载机归位和换列均在激光连续命中 {frames} 帧时停车取消，确认前继续行驶。请全程监护急停。')
     actual = api.observed_map(site) if display.simulated else observed_map()
     if (actual['mapId'], actual['floorId']) != (site['ugvMapId'], site['floorId']):
-        raise ValueError('地图 2 或楼层不匹配，终端不自动切图')
+        raise ValueError('当前车图或楼层与任务不匹配，不自动切图')
     body = dict(protocol=PROTOCOL, session=view['session'], id=uuid.uuid4().hex, profile='ugv',
                 siteId=site_id, siteSignature=site['siteSignature'], siteRevision=site['revision'],
                 observedMap=actual, switchMap=False, confirmed=True)
-    trip = dict(id=uuid.uuid4().hex, siteId=site_id, taskId=task_id, revision=task['revision'], mapKey=task['mapKey'],
+    trip = dict(id=request_id or uuid.uuid4().hex, siteId=site_id, taskId=task_id, revision=task['revision'], mapKey=task['mapKey'],
                 siteRevision=site['revision'], siteSignature=site['siteSignature'])
+    if import_task is not None:
+        trip['importDigest'] = task['importDigest']
     if 'pace' in task:
         display.show(describe_pace(pace, task))
         if pace.ugv_level:
@@ -318,14 +337,31 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
         display.show('保持 CH6 低位。底座启动时绞盘会切入 AUTO，准备往返时切回 OFF 并确认零输出。')
     else:
         display.show('启动底座，检查通过后自动收线。保持着地上锁、CH6 低位，确认转向和绳路净空。')
-    return trip, checked(api.start(body, on_session=remember))
+    options = {'import_task': import_task} if import_task is not None else {}
+    return trip, checked(api.start(body, on_session=remember, **options))
 
 
-def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only=False, pace=Pace()):
+def run_imported(task, stop, api, display, *, request_id):
+    """仅供验签、预检和取得车载终端锁后的网关调用。不会接管现有底座。"""
+    from console_protocol import ID
+    from tools.orange_task.plan import executor, task_site
+    imported_site = task_site(task).site_id
+    if not isinstance(request_id, str) or not ID.fullmatch(request_id):
+        raise ValueError('导入任务趟次编号无效')
+    if executor(task) not in PATROL_TASKS.values():
+        raise ValueError('导入任务配置不受支持')
+    pace = Pace.parse(task['pace']) if 'pace' in task else Pace()
+    return run(None, stop, api, display, imported_site, level_ev=True, pace=pace,
+               import_task=task, request_id=request_id)
+
+
+def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only=False, pace=Pace(),
+        import_task=None, request_id=None):
     if pace.mode != 'standard':
         if attach_only:
             raise ValueError('接回时请保留原趟配置')
-        pace.check_scope(POINT_TASKS.get(points), site_id, level_ev, False)
+        key = import_task['profile'] if import_task is not None else POINT_TASKS.get(points)
+        pace.check_scope(key, site_id, level_ev, False)
     owner = api.STATE/'mn_four.json'
     sent = time.monotonic()
     view = checked(api.rpc('status', {}))
@@ -343,13 +379,21 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
         task = saved.get('taskId')
         site_id = saved.get('siteId')
         level_ev = saved.get('levelEv', False)
-        points = ROUNDTRIP if task == ROUNDTRIP else next((n for n, t in PATROL_TASKS.items() if t == task), None)
-        if points is None or site_id not in SITES or type(level_ev) is not bool:
+        if saved.get('importDigest'):
+            points = None
+            valid = task in PATROL_TASKS.values() and site_id in MONITOR_SITES and level_ev is True
+        else:
+            points = ROUNDTRIP if task == ROUNDTRIP else next((n for n,t in PATROL_TASKS.items() if t == task), None)
+            valid = points is not None and site_id in SITES and type(level_ev) is bool
+        if not valid:
             raise ValueError('没有匹配的 MN 终端记录，拒绝接回')
     check_mode(points, site_id, level_ev)
-    if level_ev and site_id != 'mn_four_level':
-        raise ValueError('调平外部定位仅限 mn_four_level')
-    trip, view = bind_trip(points, stop, api, display, view, owner, site_id, level_ev=level_ev, saved=saved, pace=pace)
+    if level_ev and site_id not in MONITOR_SITES:
+        raise ValueError('调平外部定位仅限调平巡检场地')
+    if site_id == BCLEAR and not (level_ev and (import_task or (saved and saved.get('importDigest')))):
+        raise ValueError('B-clear 只允许签名巡检或接回原趟')
+    trip, view = bind_trip(points, stop, api, display, view, owner, site_id, level_ev=level_ev, saved=saved, pace=pace,
+                           import_task=import_task, request_id=request_id)
     key = trip['id']
     ground = trip['taskId'] == ROUNDTRIP
     common = dict(protocol=PROTOCOL, session=trip['session'])
@@ -380,6 +424,7 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
             raise ValueError('调平巡检底座与本趟绑定不符')
         active = view.get('active')
         if active and (any(active.get(k) != request[k] for k in ('id','taskId','revision','mapKey'))
+                       or active.get('importDigest') != trip.get('importDigest')
                        or binding_pace(active, simulated=display.simulated) != pace
                        or active.get('capturePhotos', False if ground else None) is not False):
             raise ValueError('趟次、配置或拍照方式已变更，拒绝接管')
@@ -400,7 +445,7 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
                     display.show('底座继续运行。请按一次 Ctrl+C 关闭底座。')
         if state == 'stopping':
             display.update(dict(view, message='正在停用底座，等待板端确认关闭。'), sent)
-        elif not result or (trip.get('closing') and not view.get('manualAllowed')):
+        elif 'importDigest' in trip or not result or (trip.get('closing') and not view.get('manualAllowed')):
             display.update(view, sent)
 
         if stop.is_set() and not trip.get('closing') and state != 'stopping':
@@ -435,7 +480,11 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
                 continue
             if any(view.get(k) != trip[k] for k in ('siteRevision','siteSignature')):
                 raise ValueError('底座场地版本变化')
-            data, _ = selection(points, site_id, level_ev=level_ev, pace=pace)
+            if import_task is not None:
+                from import_route import frozen
+                data, _ = frozen(api.STATE, flight_binding(trip))
+            else:
+                data, _ = selection(points, site_id, level_ev=level_ev, pace=pace)
             if data['site']['revision'] != trip['siteRevision']:
                 raise ValueError('场地配置变化')
             validate(data, verb, request)

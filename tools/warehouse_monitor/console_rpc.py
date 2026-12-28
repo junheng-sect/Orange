@@ -10,6 +10,7 @@ import time
 import uuid
 
 from console_protocol import ROOT, PROFILES, PROTOCOL, binding, start_catalog, validate
+from map_manager.site import require_executable
 
 BOOT = Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-", "")
 STATE = Path.home() / ".cache/warehouse-monitor/uav" / BOOT
@@ -73,8 +74,9 @@ def idle():
                 message=message if busy else read(STATE/"last", "底座未启动"))
 
 
-def start(body, *, on_session=None):
-    data = start_catalog(body)
+def start(body, *, on_session=None, import_task=None):
+    require_executable(body.get('siteId'))
+    data = start_catalog(body, state=STATE, import_task=import_task)
     validate(data, "up", body)
     if not any(t["attachProfile"] == body["profile"] for t in data["tasks"]):
         raise ValueError("当前场地不支持所选底座")
@@ -104,6 +106,9 @@ def start(body, *, on_session=None):
         env = ""
         if body["profile"] == "ugv":
             env = "export ORANGE_SITE=" + shlex.quote(body['siteId']) + "\nexport ORANGE_SITE_SIGNATURE=" + shlex.quote(body['siteSignature']) + "\n"
+            imported = (body.get('levelFlight') or {}).get('importDigest')
+            env += ('export ORANGE_IMPORT_DIGEST=' + shlex.quote(imported) + '\n' if imported
+                    else 'unset ORANGE_IMPORT_DIGEST\n')
             env += """ugv=~/.local/share/ugv/env.sh
 [[ -f "$ugv" ]] || ugv=~/.local/share/ugv_pnc/env.sh
 if [[ -f "$ugv" ]]; then source "$ugv"; fi

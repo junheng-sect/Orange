@@ -1,0 +1,52 @@
+# 默认第一走廊。预检起点投影自重定位中心，实际进站使用本趟车姿。
+start: [-1.4122665100090794, 29.60936902016009, -1.607]
+initial_hover_s: 3.0
+grids:
+  rack: [config/monitor/mnpq_bclear_level_rack.json, 702e787ab36daa45b1ea39b92df4f85b72850eecaa16adb7453289cd0fdd45cf]
+  first: [config/monitor/bclear_grid.json, f3116f41fb5fa9fbd8fb375f31f8d226d295cc58927eea042107bdd370e459de]
+priors:
+  # 双廊库位共用的全量射线先验，含 K 通道。原四条任务继续使用 mn。
+  rack: [prior_grid_rack.bin, eeb0ddaef58be81d5ce1f798b185e71e2dcc7740e16826f8b18c0da1d5d5303d]
+  mn: [prior_grid_mn.bin, 77a4a2185ed593ba9df85fe88976a2c888ec75627545370d3d5670a606c28b2a]
+profiles:
+  aisle-short: {grid: first, station_profile: pnc, prior: mn}
+  aisle-long:
+    grid: first
+    station_profile: pnc
+    prior: mn
+    planning: {ego_size_x_m: 40.0, local_max_x_m: 19.6, press_policy: standard}
+  aisle-high:
+    grid: first
+    station_profile: pnc
+    prior: mn
+    planning: {ego_ceil_z_m: 6.0, local_max_z_m: 5.7}
+  aisle-scan:
+    grid: first
+    station_profile: scan
+    prior: mn
+    control_point_bounds: true
+    planning: {ego_size_x_m: 60.0, local_max_x_m: 29.6, ego_ceil_z_m: 3.0, local_max_z_m: 2.7, press_policy: fast_depth}
+  # 仅显式选择库位巡检时使用，原任务窗口和场地指纹不变。
+  aisle-rack:
+    grid: rack
+    station_profile: pnc
+    prior: rack
+    control_point_bounds: true
+    planning: &rack_window
+      ego_size_x_m: 40.0
+      ego_center_x_m: 10.0
+      ego_size_y_m: 17.0
+      ego_ceil_z_m: 7.5
+      local_max_x_m: 29.6
+      local_half_y_m: 8.1
+      local_max_z_m: 7.2
+      warehouse_max_z_m: 8.0
+      press_policy: standard
+  # 第二走廊由 K 通道对侧独立进站，起点为车图 XY 和弧度。
+  aisle-rack-second:
+    grid: rack
+    station_profile: pnc
+    prior: rack
+    control_point_bounds: true
+    start: [2.9070665911221694, -0.34409713521851204, -1.6103713233510542]
+    planning: *rack_window

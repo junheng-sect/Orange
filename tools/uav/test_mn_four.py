@@ -333,6 +333,37 @@ class FourStations(unittest.TestCase):
     def test_56_real_grid_and_runtime_contract(self):
         self.check_column_grid(self.use_fifty_six(), 20., 4., '56 点')
 
+    def test_shifted_rack_grid_requires_active_center_and_checks_both_edges(self):
+        self.use_level_route(FOUR_42)
+        plan = self.track['planning']
+        plan.update(ego_size_x_m=40., ego_size_y_m=17., ego_ceil_z_m=7.5, ego_center_x_m=10.,
+                    local_max_x_m=29.6, local_half_y_m=8.1, local_max_z_m=7.2, press_policy='standard')
+        site = flight_site(self.site, self.track)
+        folder = Path(self.folder.name)
+        cfg = dict(self.c.cfg, bounds_min=site.uav['local_min_m'], bounds_max=site.uav['local_max_m'],
+                   warehouse_max_m=site.uav['warehouse_max_m'], press_policy='standard')
+        loaded = dict(cfg, path=str(folder/'uav.yaml'))
+        grid = dict(map_size_x=40., map_size_y=17., map_size_z=8.5, ground_height=-1.,
+                    virtual_ceil_height=7.5, map_center_x=10., nav_radius=.4, nav_half_height=.3,
+                    resolution=.1, column_inflation=True, column_inflation_active=True, column_inflation_layers=85,
+                    prior_grid_file=str(site.mapping/site.uav['prior_grid']),
+                    prior_map_sha256=site.uav['map_sha256'])
+        params = {'/uav/loaded_config':loaded,'/uav/_ego/config':cfg,'/uav_ego/grid_map':grid}
+        with self.assertRaisesRegex(ValueError, 'map_center_x_active'):
+            check_long_flight(site, self.track, folder, params.get)
+        grid['map_center_x_active'] = 10.
+        check_long_flight(site, self.track, folder, params.get)
+        for key, value in [('map_center_x_active',0.), ('map_center_x',0.), ('column_inflation',False),
+                           ('column_inflation_active',False), ('column_inflation_layers',64),
+                           ('nav_half_height',.4), ('nav_radius',.5)]:
+            with self.subTest(key=key), patch.dict(grid, {key:value}), self.assertRaises(ValueError):
+                check_long_flight(site, self.track, folder, params.get)
+        for center in [9.9,10.1]:
+            with patch.dict(plan, ego_center_x_m=center), \
+                    patch.dict(grid, map_center_x=center, map_center_x_active=center):
+                with self.assertRaisesRegex(ValueError, '膨胀范围 uav_odom X'):
+                    check_long_flight(site, self.track, folder, params.get)
+
     def test_left20_requires_its_own_inflation_and_body_coverage(self):
         site = self.use_level_route(ROUTE_TASKS['left20'])
         self.check_column_grid(site, 20., 4., '20 点', radius=.30, half=.20)
@@ -878,7 +909,7 @@ class FourStations(unittest.TestCase):
             car.pub['mn_transfer_path'].publish.side_effect = arrival
         return car
 
-    def simulate(self, fault=None, *, capture_photos=True):
+    def simulate(self, fault=None, *, capture_photos=True, odom_from_map=None, roof_offset=(0.,0.,.45)):
         self.events, self.crossings = [], []
         car = self.transport(fault)
         self.uav = uav = Mock()
@@ -890,7 +921,9 @@ class FourStations(unittest.TestCase):
             # 走廊沿联合 map 的 -Y，沿本趟里程计的 +X。用场地标定还原两者的转角。
             tf = self.c.air_from_map
             uav.transform.return_value = (tf[:3,:3], tf[:3,3] - np.array([0.,0.,.54]))
-        uav.measure_roof_offset.return_value = ((0.,0.,.45),0.)
+        if odom_from_map is not None:
+            uav.transform.return_value = odom_from_map
+        uav.measure_roof_offset.return_value = (roof_offset,0.)
         uav.roof_goal.return_value = ((0.,0.,1.33,0.),1.13)
         uav.pose.return_value=(0.,0.,.65,0.)
         def takeoff(height):
@@ -899,6 +932,8 @@ class FourStations(unittest.TestCase):
             else:
                 self.assertLess(height,1.)
             uav.pose.return_value=(0.,0.,height+.65,0.)
+            if self.track.get('imported'):
+                uav.pose.return_value=(*self.imported_roof(car, height+.65), 0.)
         uav.takeoff.side_effect=takeoff
         def goto(*point, frame, **kwargs):
             self.assertEqual(frame,'map')
@@ -913,10 +948,15 @@ class FourStations(unittest.TestCase):
         @contextmanager
         def lease(*args,**kwargs):
             mode = 'ugv_relative' if 'crossover' in self.track and 5 <= car.leg <= 7 else 'map_fixed'
+            if self.track.get('imported'):
+                index, phase = car.steps[car.leg-1]
+                mode = 'ugv_relative' if phase is not None or self.track['stations'][index-1].get('pivot') else 'map_fixed'
             self.assertEqual(kwargs['yaw_mode'],mode)
             self.assertEqual(kwargs['height_frame'],'uav_map')
             self.events.append(('follow',args[1]))
             yield NS(lease_id='test', prepare_entry=lambda token, goal: self.assertEqual(token, car.roof_token))
+            if self.track.get('imported'):
+                uav.pose.return_value=(*self.imported_roof(car, args[1]-self.c.air_from_map[2,3]), 0.)
         uav.follow_ugv.side_effect=lease
         inputs, winch = Mock(), Mock()
         inputs.airborne_takeover.return_value=False
@@ -1025,6 +1065,11 @@ class FourStations(unittest.TestCase):
             self.events.append('record')
         with patch.object(task,'wait_recording',side_effect=record):
             return task.run(ctx,self.cfg,self.c,inputs,task=self.task,capture_photos=capture_photos)
+
+    def imported_roof(self, car, z):
+        offset, _ = self.uav.measure_roof_offset.return_value
+        _, top = self.c.project_roof(car.goal, offset, self.uav.transform.return_value, z)
+        return tuple(top)
 
     def test_candidate_is_diagnostic(self):
         from station_inspection import preview_entry

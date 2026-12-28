@@ -22,8 +22,8 @@ class Simulation:
     def observed_map(self, site):
         return dict(mapId=site['ugvMapId'], floorId=site['floorId'], generation=1)
 
-    def start(self, body, *, on_session):
-        validate(start_catalog(body, simulated=True), 'up', body)
+    def start(self, body, *, on_session, import_task=None):
+        validate(start_catalog(body, simulated=True, state=self.STATE, import_task=import_task), 'up', body)
         if body['siteId'] != cs.os.environ['ORANGE_SITE'] or body['session'] != self.session or self.app or body['switchMap']:
             raise ValueError('模拟会话或地图不符')
         self.session = uuid.uuid4().hex
@@ -53,15 +53,25 @@ class Simulation:
             for target in station['targets']:
                 completed += 1
                 yield 'POINT_DONE', f"{completed}/{len(app.task['stops'])} · {target['name']} 完成"
-            if i == track.get('crossover', {}).get('after'):
+            if i == track.get('crossover', {}).get('after') or station.get('turns'):
+                actions = CROSSING
+                if station.get('turns'):
+                    from tools.uav.missions.four_route import TURN_STEPS
+                    actions = TURN_STEPS
                 label = station['name'] + ' → ' + track['stations'][i+1]['name']
-                for n, action in enumerate(CROSSING, 1):
-                    step = f'{label} · {n}/{len(CROSSING)} {action}'
+                for n, action in enumerate(actions, 1):
+                    step = f'{label} · {n}/{len(actions)} {action}'
                     self.hw.still = False
                     yield 'CROSSOVER', step
                     self.hw.still = True
-                    event = 'STATION' if n == len(CROSSING) else 'CROSSOVER_DONE'
+                    event = 'STATION' if n == len(actions) else 'CROSSOVER_DONE'
                     yield event, step + ' 已停稳'
+            elif track.get('imported') and i+1 < len(track['stations']):
+                label = station['name'] + ' → ' + track['stations'][i+1]['name']
+                self.hw.still = False
+                yield 'FOLLOWING', label + (' · 原地转向' if station.get('pivot') else ' · 随车转场')
+                self.hw.still = True
+                yield 'STATION', label+' 已停稳'
         yield 'ROOF_ALIGN', track['stations'][-1]['name'] + ' 末站精准返顶'
         self.hw.landed = True
         app.child.poll.return_value = 0

@@ -19,6 +19,8 @@ const room = payload({
 }, [0,0,0, 1,1,1, 0,1,1, 1,0,1, 2,0,1, 0,1,2, 1,1,2, 2,1,2]);
 
 const mixedId = '20261126_204546_indoor_outdoor_clean_air';
+const singleAisle = '1224_MN_single_aisle_leveled';
+const doubleAisle = '20261220_170822_mnpq_clean_level';
 const mixed = payload({
   bounds: [[0, 0, 30], [8, 1, 31]], counts: {floor: 1, structure: 4},
   wallNames: {shelf: '货架后墙'},
@@ -43,6 +45,8 @@ const maps = [
   {id: warehouseId + '_m65', key: warehouseId + '_m65-1-6', version: '1'},
   {id: warehouseId + '_m65_2', key: warehouseId + '_m65_2-2-6', version: '2'},
   {id: warehouseId + '_m65_2', key: warehouseId + '_m65_2-1-6', version: '1'},
+  {id: doubleAisle, key: doubleAisle + '-6-8', version: '6'},
+  {id: singleAisle, key: singleAisle + '-5-8', version: '5'},
 ];
 function registeredMap(ugvMapId, initialId, gridSha256) {
   return payload({
@@ -66,6 +70,8 @@ const versions = new Map([
   [maps[6].key, registeredMap('1797652541960', '1797652526441',
     '89a183f6180c06e19a42222b67b799c0d67e6ba8347448a01211d2c9c154978f')],
   [maps[7].key, firstRegistration], // 模拟同楼层串用了旧车图
+  [maps[8].key, room],
+  [maps[9].key, room],
 ]);
 
 test('实时态势 · 离线只看图、逐墙和图层联动、完整版本与混合图切换', async t => {
@@ -272,6 +278,19 @@ test('实时态势 · 离线只看图、逐墙和图层联动、完整版本与�
   assert.equal(await page.isHidden('#show-racks'), true);
   assert.equal(await box('左侧货架').count(), 0);
   assert.equal(await page.isVisible('#scene-walls'), true);
+
+  // 未指定地图时，单走廊优先于列表第一项和版本号更大的双走廊。
+  await page.goto('http://localhost/?panel=layers');
+  await box('顶棚').waitFor();
+  const selector = page.locator('#display-map');
+  assert.equal(await selector.inputValue(), maps[9].key);
+  assert.equal(await selector.locator('option:checked').textContent(), '单走廊');
+  await selector.selectOption({label: '双走廊'});
+  assert.equal(new URL(page.url()).searchParams.get('map'), maps[8].key);
+  await page.reload();
+  await box('顶棚').waitFor();
+  assert.equal(await selector.inputValue(), maps[8].key);
+  assert.equal(await selector.locator('option:checked').textContent(), '双走廊');
   assert.deepEqual(unexpected, []);
   assert.deepEqual(errors, []);
 });

@@ -3,7 +3,7 @@ import math
 import time
 
 from orange_gates import LIMITS
-from four_route import CROSSING
+from four_route import CROSSING, TURN_STEPS, needs_turns
 from tools.uav.mn_pace import current
 from tools.uav.math_util import short_line_duration
 from mission_mn_follow import healthy_auto
@@ -181,11 +181,23 @@ class HoverInspection:
         check_ground(self.ctx)
         self.monitor.ground = False  # 解锁及倒计时由 UAVClient 监护
 
+    def check_entry(self, index, roof, goal=None):
+        """实测姿态可能偏离预检端点，动作前核对实际连接段。"""
+        if not self.track.get('imported'):
+            return
+        car, odom = self.ctx.ugv.confirmed(), self.odom()
+        height = self.stations[index]['targets'][-1]['xyz'][2]
+        anchor, top = self.corridor.project_roof(car, roof.offset, odom, height)
+        target = top if goal is None else goal['xyz']
+        label = '转场对正' if goal is None else '进入 '+goal['name']
+        self.corridor.check_link(index, label, anchor, self.ctx.uav.pose('map')[:3], target, odom)
+
     def visit(self, ctx, i, station, roof):
         if i == 0 and not abs(ctx.uav.pose('map')[2]-self.height) <= ctx.uav.c.arrival_m:
             raise RuntimeError(f"{station['name']} 起飞高度偏差超限，取消换列")
         self.corridor.check_station(i, ctx.ugv.confirmed(), roof.offset, self.odom())
         for j, target in enumerate(station['targets']):
+            self.check_entry(i, roof, target)
             inspection, handoff = None, None
             if self.pace.mode != 'standard' and j:
                 inspection = 'row'
@@ -199,18 +211,18 @@ class HoverInspection:
                 if goal == (*target['xyz'], self.yaw):
                     inspection, handoff = 'entry', (lease, token)
             self.index += 1
-            hover_point(ctx, self.index, self.total, target, station.get('yaw_deg', self.yaw),
-                        self.dwell, photo=self.photo, inspection=inspection, handoff=handoff)
+            hover_point(ctx, self.index, self.total, target, target.get('yaw_deg', station.get('yaw_deg', self.yaw)),
+                        target.get('hover_s', self.dwell), photo=self.photo, inspection=inspection, handoff=handoff)
 
     def transfer(self, ctx, i, roof):
         station = self.stations[i]
         label = station['name']+' → '+self.stations[i+1]['name']
         options = dict(height=station['targets'][-1]['uav_map'][2], height_frame='uav_map', yaw_frame='map')
-        cross = self.track.get('crossover')
-        if cross and i == cross['after']:
+        if needs_turns(self.track, i):
+            cross = station if station.get('turns') else self.track['crossover']
             options.update(yaw_mode='ugv_relative', yaw_deg=cross['relative_yaw_deg'])
             bearing = None
-            for phase, action in enumerate(CROSSING):
+            for phase, action in enumerate(TURN_STEPS if station.get('turns') else CROSSING):
                 path = self.corridor.check_crossing(i, phase, ctx.ugv.confirmed(),
                                                     roof.offset, self.odom(), bearing)
                 bearing = path[-1][2]
@@ -219,11 +231,16 @@ class HoverInspection:
                 self._ride(ctx, i, roof, path, step, options, phase=phase)
             return
         path = self.corridor.check_leg(i, ctx.ugv.confirmed(), roof.offset, self.odom())
-        options.update(yaw_mode='map_fixed', yaw_deg=station.get('yaw_deg', self.yaw))
+        if station.get('pivot'):
+            options.update(yaw_mode='ugv_relative', yaw_deg=station['relative_yaw_deg'])
+        else:
+            options.update(yaw_mode='map_fixed',
+                           yaw_deg=station['targets'][-1].get('yaw_deg', station.get('yaw_deg', self.yaw)))
         self._ride(ctx, i, roof, path, label, options)
 
     def _ride(self, ctx, i, roof, path, label, options, *, phase=None):
         car = ctx.ugv
+        self.check_entry(i, roof)
         next_entry = None
         if self.pace.mode != 'standard':
             target = self.stations[i+1]
@@ -256,7 +273,8 @@ class HoverInspection:
                 ctx.feedback('FOLLOWING', label+' · '+text, roof_token=car.roof_token, ugv_state=state)
 
         self.monitor.in_transit = True
-        lease = follow_leg(ctx, roof, path, pause_s=0., check_ride=receipt, align_first=phase == 0,
+        lease = follow_leg(ctx, roof, path, pause_s=0., check_ride=receipt,
+                           align_first=phase == 0 or (phase is None and self.track.get('imported', False)),
                            next_entry=next_entry if self.pace.motion else None, **options)
         actual = self.monitor.arrived()
         details = {}

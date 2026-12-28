@@ -62,16 +62,10 @@ class SiteTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             catalog(self.root, site_id="../indoor_fly")
 
-    def test_mnpq_is_an_independent_parked_site(self):
-        data = catalog(site_id='mnpq_level', include_terminal=True)
-        site = data['site']
-        self.assertEqual(site['mapId'], '20261220_170822_mnpq_clean_level')
-        self.assertEqual((site['ugvMapId'], site['floorId']), ('1797759159851', '1797649731878'))
-        self.assertTrue(site['parkedOnly'])
-        self.assertEqual(site['trackPoints'], 0)
-        self.assertFalse(any(task['automatic'] for task in data['tasks']))
+    def test_mnpq_parked_calibration_retired(self):
+        with self.assertRaisesRegex(ValueError, '停用'):
+            catalog(site_id='mnpq_level', include_terminal=True)
         self.assertNotIn('mnpq_level', [item['siteId'] for item in site_index()['sites']])
-        self.assertNotEqual(site['mapSha256'], catalog(site_id='mn_four_level')['site']['mapSha256'])
 
     def test_mn_point1_parked_manual_only(self):
         data = catalog(site_id='mn_point1')

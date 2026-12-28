@@ -6,6 +6,7 @@ import sys
 
 from console_protocol import ROOT, TASKS, ROOF, FOUR_TASKS, ROUNDTRIP, catalog
 from map_manager.four_stations import LEVEL_ONLY_TASKS
+from map_manager.site import BCLEAR, MONITOR_SITES
 from tools.uav.mn_pace import Pace, current
 
 sys.path[:0] = [str(ROOT/"tools/uav/missions"), str(ROOT/"tools/uav"), str(ROOT)]
@@ -22,17 +23,33 @@ def check_flight(task):
     if pace.mode != 'standard':
         pace.check_scope(task, env['ORANGE_SITE'], flight.get('level_ev'),
                          flight.get('parameters', {}).get('capturePhotos'))
-    if task not in LEVEL_ONLY_TASKS and not flight.get('level_ev') and env.get('ORANGE_LEVEL_EV') == '0':
+    imported = env.get('ORANGE_IMPORT_DIGEST', '')
+    if imported != flight.get('import_digest', ''):
+        raise ValueError('导入巡检与本趟快照不符')
+    if env['ORANGE_SITE'] == BCLEAR and not imported:
+        raise ValueError('双走廊巡检须绑定签名任务')
+    if not imported and task not in LEVEL_ONLY_TASKS and not flight.get('level_ev') and env.get('ORANGE_LEVEL_EV') == '0':
         return
     if (env.get('ORANGE_LEVEL_EV') != '1' or flight.get('level_ev') is not True
             or flight.get('test') != task or flight.get('end') != 'RUNNING'
-            or env['ORANGE_SITE'] != 'mn_four_level' or flight.get('site_id') != env['ORANGE_SITE']
+            or env['ORANGE_SITE'] not in MONITOR_SITES or flight.get('site_id') != env['ORANGE_SITE']
             or not env['ORANGE_BASE_SESSION'] or flight.get('session_id') != env['ORANGE_BASE_SESSION']
             or not env['ORANGE_TRIP_ID'] or flight.get('request_id') != env['ORANGE_TRIP_ID']
             or env['ORANGE_CAPTURE_PHOTOS'] != '0'):
         raise ValueError('调平巡检会话、趟次或定位模式不符')
-    data = catalog(site_id=env['ORANGE_SITE'], include_terminal=True, level_ev=True, level_task=task, pace=pace)
-    selected = next(t for t in data['tasks'] if t['id'] == task)
+    route_loader = None
+    if imported:
+        from import_route import build, loader
+        snapshot = json.loads((path.parent/'import_task.json').read_text(encoding='utf-8'))
+        _, selected = build(snapshot)
+        if (selected['importDigest'] != imported or selected['id'] != task
+                or selected['siteId'] != env['ORANGE_SITE'] or selected['siteSignature'] != flight['site_signature']
+                or selected.get('pace') != flight.get('pace')):
+            raise ValueError('导入任务摘要、控制配置或档位已变化')
+        route_loader = loader(snapshot, selected)
+    else:
+        data = catalog(site_id=env['ORANGE_SITE'], include_terminal=True, level_ev=True, level_task=task, pace=pace)
+        selected = next(t for t in data['tasks'] if t['id'] == task)
     if 'pace' in flight and (flight['pace'] != selected.get('pace')
             or flight['parameters'].get('dwell') != selected['dwell']
             or flight['parameters'].get('hover') != selected['hover']):
@@ -42,11 +59,12 @@ def check_flight(task):
             or flight['route_revision'] != selected['routeRevision']
             or selected['routeRevision'] != env['ORANGE_ROUTE_REVISION']):
         raise ValueError('调平巡检任务或路线版本不符')
+    return route_loader
 
 
 def main(task):
     if task in FOUR_TASKS:
-        check_flight(task)
+        route_loader = check_flight(task)
         from mission_mn_four import main as run
     elif task == ROUNDTRIP:
         from mission_mn_roundtrip import main as run
@@ -58,7 +76,7 @@ def main(task):
         raise ValueError("未知自动任务")
     sys.argv = [TASKS[task][-1]]
     if task in FOUR_TASKS:
-        run(task)
+        run(task, route_loader=route_loader)
     else:
         run()
 
