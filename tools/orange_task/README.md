@@ -34,7 +34,7 @@ python3 -B -m tools.orange_task pack route.yaml route-v1.orangetask --key "$KEYS
 
 ## 独立巡检和离线地图
 
-**新双走廊任务选点**　使用[双走廊 V4 点位库](../rack_inspection/README.md#双走廊-v4)的 `航点坐标.csv`。车站与机位共用 XY，正拍光心架距 1 m，双廊的 K-A、K-B 过渡点从同版 `跨廊参考点.csv` 单独读取。按趟核对升降次序、低位换面和完整通道。单走廊点位仍用 V3 简化版。现有 D01–D06 保留原签名路线。
+**新双走廊任务选点**　使用[双走廊 V4 点位库](../rack_inspection/README.md#双走廊-v4)的 `航点坐标.csv`。车站与机位共用 XY，正拍光心架距 1 m，双廊的 K-A、K-B 过渡点从同版 `跨廊参考点.csv` 单独读取。按趟核对升降次序、低位换面和完整通道。单走廊点位仍用 V3 简化版。D01–D04 保留原签名路线。D05、D06 使用 V4，Monitor 离线预览版 1.2.0 与终端版 1.2.1 共用站位和航点，只有终端版匹配发行摘要。
 
 从 1.1.0 起，签名文件中的 `stations` 完整定义路线和逐点悬停。使用 `aisle-*` 策略时，签发、复验、准备、派发和任务进程只读取对应的场地、静态资源及本次快照，不展开旧路线目录，也不按点数选取航点。旧 `uav_mn_four*` 模板继续支持原有任务。开发端可从 `template` 导出后把 `profile` 换为下表中匹配的策略，再填写目标地图下的坐标、名称、编号和版本。独立策略只用标准速度，不能附带 `pace`。
 
@@ -49,7 +49,7 @@ python3 -B -m tools.orange_task pack route.yaml route-v1.orangetask --key "$KEYS
 
 [单走廊资源](../../config/monitor/mn_four_level.yaml)和[双走廊资源](../../config/monitor/mnpq_bclear_level.yaml)不含巡检站序。双走廊原四种策略只配套第一走廊的任务区，使用 B-clear 与调平机图的全局外参。不可只改 `site` 复制坐标。双走廊专用先验 `prior_grid_mn.bin` 来自该机图原包，使用现有高处射线范围和配套去人索引，边界在 uav_map 下为 (-8.70, -4.00, -1.05) 至 (27.90, 4.00, 6.50) m。默认 `prior_grid.bin` 同时保留。
 
-两个库位策略目前仅作[离线规划与核验](../rack_inspection/README.md)，使用与各自场地配套的 `prior_grid_rack.bin`，需要支持 85 层柱状膨胀的 EGO 和配套启动脚本，并核对实际网格中心、启用状态及层数回读。双廊库位先验包含出口，另两种文件 `prior_grid.bin`、`prior_grid_mn.bin` 不能替代它。任务文件仅绑定资源指纹，导入桌面不会同步板端先验。变更库位先验时，原库位任务需重新预检并签发。普通单廊和双廊短程、换列、高层、换面策略不继承此变更。
+两个库位策略默认用于[离线规划与核验](../rack_inspection/README.md)，使用与各自场地配套的 `prior_grid_rack.bin`，需要支持 85 层柱状膨胀的 EGO 和配套启动脚本，并核对实际网格中心、启用状态及层数回读。双廊库位先验包含出口，另两种文件 `prior_grid.bin`、`prior_grid_mn.bin` 不能替代它。任务文件仅绑定资源指纹，导入桌面不会同步板端先验。变更库位先验时，原库位任务需重新预检并签发。普通单廊和双廊短程、换列、高层、换面策略不继承此变更。
 
 跨廊时按经过的实际折点显式加入过渡站，每站至少一个车顶上方低位目标，计入软件航点总数。转场保持出发站末点高度。不得直接连接货架两侧的站位。需核查完整车轨、机体、系留和局部规划窗口，离线结果不代表板端性能、续航或现场净空。
 
@@ -93,7 +93,7 @@ python3 -B -m tools.orange_task bind-bclear "$BEFORE" "$AFTER" "$NEW_ID" mnpq_bc
 python3 -B -m tools.orange_task bind-bclear --replace-mnpq "$BEFORE" "$AFTER" 1797759159851 mnpq_bclear_level.json
 ```
 
-将生成文件放在板端 `~/.config/orange-task/mnpq_bclear_level.json`。未绑定时仅允许离线签发和模拟。任务签名保留原资产身份，设备计划使用真实车图 ID。原 ID 替换模式下，联网预览每次通过 M65 只读核对 PGM、PBSTREAM 和 YAML。车端离线或内容不符时拒绝预览。网关和底座禁止启动原 ID 双走廊任务。后续须现场静态切图、核对定位与外参、重新标定点位并单独验收执行入口。修改绑定标志无法解锁。
+将生成文件放在板端 `~/.config/orange-task/mnpq_bclear_level.json`。未绑定时仅允许离线签发和模拟。任务签名保留原资产身份，设备计划使用真实车图 ID。原 ID 替换模式下，联网预览每次通过 M65 只读核对 PGM、PBSTREAM 和 YAML。车端离线或内容不符时拒绝预览。Monitor 网关及通用底座入口仍禁止启动原 ID 双走廊任务。修改绑定标志无法解锁。仅[双走廊终端](../warehouse_monitor/README.md#双走廊终端)可在专用签名、实际加载图及定位复核通过后执行指定路线。原导航点、初始点和充电桩不会恢复或参与这两趟进站。
 
 ## 首次现场配置
 

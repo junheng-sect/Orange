@@ -5,10 +5,10 @@ from . import archive, plan
 from map_manager.site import BCLEAR, MNPQ_MAP
 from map_manager.validator import digest
 
-# 对整个规范任务做摘要，含场地、地图、策略、每站航点和版本。旧预览件不能以同名替换。
+# V4 终端版 1.2.1。对整个规范任务做摘要，含场地、地图、策略、每站航点和版本。旧预览件不能以同名替换。
 RELEASES = {
-    'D05': '6834d11d1ae6634dec6dd18b3ea4c54d643a22a2b99a52b7dbc39e179ca65f41',
-    'D06': 'db2a27053c17ca357abd1f459ebc18b022a865e2fc9ccd8c591ae7c9ed7a1767',
+    'D05': 'b0fee13a7e83cc807d050db20d3a18015ab3c2d67f165592132b08e0809008ad',
+    'D06': 'abdf77287fab08feee4c03fcb2a45fa33f6d0d667aa061a6413179d12e581a24',
 }
 
 
