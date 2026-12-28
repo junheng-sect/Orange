@@ -1,6 +1,7 @@
 #include "plan_env/grid_map.h"
 
 #include <boost/property_tree/json_parser.hpp>
+#include <bitset>
 #include <cstdint>
 #include <limits>
 #include <sstream>
@@ -30,11 +31,12 @@ void GridMap::initMap(ros::NodeHandle &nh, const ros::NodeHandle& params, bool t
   check_service_=node_.advertiseService("check_trajectory", &GridMap::checkPath,this);
 
   /* get parameter */
-  double x_size, y_size, z_size;
+  double x_size, y_size, z_size, center_x;
   params.param("grid_map/resolution", mp_.resolution_, -1.0);
   params.param("grid_map/map_size_x", x_size, -1.0);
   params.param("grid_map/map_size_y", y_size, -1.0);
   params.param("grid_map/map_size_z", z_size, -1.0);
+  params.param("grid_map/map_center_x", center_x, 0.0);
   params.param("grid_map/local_update_range_x", mp_.local_update_range_(0), -1.0);
   params.param("grid_map/local_update_range_y", mp_.local_update_range_(1), -1.0);
   params.param("grid_map/local_update_range_z", mp_.local_update_range_(2), -1.0);
@@ -88,7 +90,12 @@ void GridMap::initMap(ros::NodeHandle &nh, const ros::NodeHandle& params, bool t
 
   if(mp_.resolution_<=0 || x_size<=0 || y_size<=0 || z_size<=0 || mp_.skip_pixel_<1 || (x_size*y_size*z_size/std::pow(mp_.resolution_,3))>6000000) throw std::runtime_error("invalid map geometry or memory budget");
   mp_.resolution_inv_ = 1 / mp_.resolution_;
-  mp_.map_origin_ = Eigen::Vector3d(-x_size / 2.0, -y_size / 2.0, mp_.ground_height_);
+  // Shift the allocation in uav_odom, preserving the raycaster's voxel lattice and the start origin.
+  const double aligned_x = std::round(center_x / mp_.resolution_) * mp_.resolution_;
+  if (!std::isfinite(center_x) || std::abs(center_x) >= x_size / 2.0 ||
+      std::abs(aligned_x - center_x) > std::numeric_limits<double>::epsilon() * std::abs(center_x))
+    throw std::runtime_error("map_center_x must be voxel aligned and keep the origin in the grid");
+  mp_.map_origin_ = Eigen::Vector3d(center_x - x_size / 2.0, -y_size / 2.0, mp_.ground_height_);
   mp_.map_size_ = Eigen::Vector3d(x_size, y_size, z_size);
 
   mp_.prob_hit_log_ = logit(mp_.p_hit_);
@@ -108,11 +115,8 @@ void GridMap::initMap(ros::NodeHandle &nh, const ros::NodeHandle& params, bool t
     mp_.map_voxel_num_(i) = ceil(mp_.map_size_(i) / mp_.resolution_);
 
   params.param("grid_map/column_inflation", column_inflation_, false);
-  if (column_inflation_) {
-    if (mp_.map_voxel_num_.z() > 64)
-      throw std::runtime_error("column inflation requires at most 64 vertical voxels");
-    node_.setParam("grid_map/column_inflation_active", true);
-  }
+  if (column_inflation_ && mp_.map_voxel_num_.z() > 128)
+    throw std::runtime_error("column inflation requires at most 128 vertical voxels");
 
   mp_.map_min_boundary_ = mp_.map_origin_;
   mp_.map_max_boundary_ = mp_.map_origin_ + mp_.map_size_;
@@ -198,6 +202,13 @@ void GridMap::initMap(ros::NodeHandle &nh, const ros::NodeHandle& params, bool t
     entry_service_ = node_.advertiseService("check_entry", &GridMap::checkEntry, this);
   }
   initPrior(params);
+  if (column_inflation_) {
+    node_.setParam("grid_map/column_inflation_layers", mp_.map_voxel_num_.z());
+    node_.setParam("grid_map/column_inflation_active", true);
+  }
+  // The launch argument alone does not prove that the loaded planner supports the offset.
+  if (center_x != 0.0)
+    node_.setParam("grid_map/map_center_x_active", mp_.map_origin_.x() + mp_.map_size_.x() / 2.0);
 
   // rand_noise_ = uniform_real_distribution<double>(-0.2, 0.2);
   // rand_noise2_ = normal_distribution<double>(0, 0.2);
@@ -981,6 +992,39 @@ void GridMap::cloudCallback(const sensor_msgs::PointCloud2ConstPtr &img)
     ROS_INFO_STREAM("[grid_map] cloud_update_ms=" << (last_cloud_wall_ - start).toSec() * 1000);
 }
 
+namespace {
+// 每一位代表同一 XY 柱的一层。bitset 的移位会跨越第 63/64 位，
+// 只回写实际高度范围内的位。未知格仍由原查询逻辑判定。
+template <std::size_t Bits>
+void inflateColumns(const Eigen::Vector3i& size, int radius, int half_height, double threshold,
+                    const std::vector<double>& cells, std::vector<char>& inflated)
+{
+  using Column = std::bitset<Bits>;
+  const int nx = size.x(), ny = size.y(), nz = size.z();
+  std::vector<Column> columns(nx * ny);
+  for (int x = 0; x < nx; ++x) {
+    for (int y = 0; y < ny; ++y) {
+      const int base = (x * ny + y) * nz;
+      Column occupied;
+      for (int z = 0; z < nz; ++z) {
+        if (cells[base + z] <= threshold) continue;
+        occupied[z] = true;
+      }
+      if (occupied.none()) continue;
+      Column expanded = occupied;
+      for (int dz = 1; dz <= half_height && dz < nz; ++dz)
+        expanded |= (occupied << dz) | (occupied >> dz);
+      for (int i = std::max(0, x - radius); i <= std::min(nx - 1, x + radius); ++i)
+        for (int j = std::max(0, y - radius); j <= std::min(ny - 1, y + radius); ++j)
+          columns[i * ny + j] |= expanded;
+    }
+  }
+  for (int i = 0; i < nx * ny; ++i)
+    for (int z = 0; z < nz; ++z)
+      inflated[i * nz + z] = columns[i][z];
+}
+}  // namespace
+
 void GridMap::inflateNavigationMap()
 {
   auto& inflated = md_.occupancy_buffer_inflate_;
@@ -988,30 +1032,8 @@ void GridMap::inflateNavigationMap()
   const int half_height = std::ceil(nav_half_height_ / mp_.resolution_);
   const auto& size = mp_.map_voxel_num_;
   if (column_inflation_) {
-    // 一个 XY 柱的 Z 占用放在一个 64 位整数内。先按原半高扩展，
-    // 再按原 XY 方形邻域取并集。边界外的位不回写，未知格策略仍由查询侧处理。
-    const int nx = size.x(), ny = size.y(), nz = size.z();
-    std::vector<uint64_t> columns(nx * ny, 0);
-    for (int x = 0; x < nx; ++x) {
-      for (int y = 0; y < ny; ++y) {
-        const int base = (x * ny + y) * nz;
-        uint64_t occupied = 0;
-        for (int z = 0; z < nz; ++z) {
-          if (md_.occupancy_buffer_[base + z] <= mp_.min_occupancy_log_) continue;
-          occupied |= uint64_t{1} << z;
-        }
-        if (!occupied) continue;
-        uint64_t expanded = occupied;
-        for (int dz = 1; dz <= half_height && dz < nz; ++dz)
-          expanded |= (occupied << dz) | (occupied >> dz);
-        for (int i = std::max(0, x - radius); i <= std::min(nx - 1, x + radius); ++i)
-          for (int j = std::max(0, y - radius); j <= std::min(ny - 1, y + radius); ++j)
-            columns[i * ny + j] |= expanded;
-      }
-    }
-    for (int i = 0; i < nx * ny; ++i)
-      for (int z = 0; z < nz; ++z)
-        inflated[i * nz + z] = (columns[i] >> z) & 1;
+    const auto inflate = size.z() <= 64 ? inflateColumns<64> : inflateColumns<128>;
+    inflate(size, radius, half_height, mp_.min_occupancy_log_, md_.occupancy_buffer_, inflated);
     return;
   }
   std::fill(inflated.begin(), inflated.end(), 0);

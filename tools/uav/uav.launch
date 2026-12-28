@@ -8,6 +8,7 @@
   <arg name="half_height" default="0.3"/>
   <arg name="ego_ceil_z" default="5.0"/>
   <arg name="ego_size_x" default="20.0"/>
+  <arg name="ego_center_x" default="0.0"/>
   <arg name="ego_size_y" default="20.0"/>
   <arg name="column_inflation" default="false"/>
   <arg name="mn_pace" default="standard"/>
@@ -70,6 +71,7 @@
     </rosparam>
     <!-- 地面原点 -1 m，局部栅格和虚拟顶按同一趟任务选择。 -->
     <param name="grid_map/map_size_x" type="double" value="$(arg ego_size_x)"/>
+    <param name="grid_map/map_center_x" type="double" value="$(arg ego_center_x)"/>
     <param name="grid_map/map_size_y" type="double" value="$(arg ego_size_y)"/>
     <param name="grid_map/column_inflation" type="bool" value="$(arg column_inflation)"/>
     <param name="grid_map/map_size_z" type="double" value="$(eval arg('ego_ceil_z') + 1.0)"/>

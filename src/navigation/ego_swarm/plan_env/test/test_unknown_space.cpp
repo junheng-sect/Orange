@@ -60,20 +60,24 @@ protected:
     return res;
   }
   void strict() { map.nav_unknown_above_free_ = false; }
-  void compareColumnInflation(int x, int y, int z) {
+  void compareColumnInflation(int x, int y, int z, int single_layer = -1) {
     map.mp_.map_voxel_num_ = Eigen::Vector3i(x,y,z);
     auto& cells = map.md_.occupancy_buffer_;
     auto& inflated = map.md_.occupancy_buffer_inflate_;
     cells.assign(x*y*z, -2.01);
     inflated.assign(cells.size(), 0);
-    std::mt19937 generator(40);
-    for (auto& v : cells) {
-      const auto n = generator() % 1000;
-      if (n < 2) v = 2.;
-      else if (n < 100) v = map.mp_.min_occupancy_log_;
+    if (single_layer >= 0) {
+      cells[((x/2)*y+y/2)*z+single_layer] = 2.;
+    } else {
+      std::mt19937 generator(40);
+      for (auto& v : cells) {
+        const auto n = generator() % 1000;
+        if (n < 2) v = 2.;
+        else if (n < 100) v = map.mp_.min_occupancy_log_;
+      }
+      for (int i : {0,x-1}) for (int j : {0,y-1}) for (int k : {0,z-1})
+        cells[(i*y+j)*z+k] = 2.;
     }
-    for (int i : {0,x-1}) for (int j : {0,y-1}) for (int k : {0,z-1})
-      cells[(i*y+j)*z+k] = 2.;
     map.column_inflation_ = false;
     map.inflateNavigationMap();
     const auto reference = inflated;
@@ -95,6 +99,64 @@ TEST_F(GridMapUnknownSpaceTest, ColumnInflationMatchesOriginalAtEdgesAndAfterCle
   compareColumnInflation(400,200,60);
   compareColumnInflation(13,17,64);
   compareColumnInflation(3,5,1);
+}
+
+TEST_F(GridMapUnknownSpaceTest, TallColumnsMatchOriginalAcrossWordBoundary) {
+  for (int layer : {0, 60, 61, 62, 63, 64, 65, 66, 67, 127}) {
+    SCOPED_TRACE(layer);
+    compareColumnInflation(13, 17, 128, layer);
+  }
+  compareColumnInflation(13, 17, 65);
+  compareColumnInflation(400, 170, 70);
+  compareColumnInflation(400, 170, 85);
+}
+
+TEST(GridMapGeometry, ShiftedRackGridUsesFullHeightAndReportsActualCenter) {
+  ros::NodeHandle nh("~rack");
+  nh.setParam("/uav_nav/config/bounds_min", std::vector<double>{-9.6, -8.1, -.5});
+  nh.setParam("/uav_nav/config/bounds_max", std::vector<double>{29.6, 8.1, 7.2});
+  nh.setParam("/uav_nav/config/body_half_extent", std::vector<double>{.27, .27, .15});
+  nh.setParam("grid_map/skip_pixel", 2);
+  nh.setParam("grid_map/resolution", .1);
+  nh.setParam("grid_map/ground_height", -1.);
+  nh.setParam("grid_map/virtual_ceil_height", 7.5);
+  nh.setParam("grid_map/map_size_x", 40.);
+  nh.setParam("grid_map/map_size_y", 17.);
+  nh.setParam("grid_map/map_size_z", 8.5);
+  nh.setParam("grid_map/map_center_x", 10.);
+  nh.setParam("grid_map/column_inflation", true);
+  GridMap grid;
+  grid.initMap(nh);
+  double active;
+  ASSERT_TRUE(nh.getParam("grid_map/map_center_x_active", active));
+  EXPECT_TRUE(nh.param("grid_map/column_inflation_active", false));
+  EXPECT_EQ(nh.param("grid_map/column_inflation_layers", 0), 85);
+  EXPECT_DOUBLE_EQ(active, 10.);
+  EXPECT_EQ(grid.getOrigin(), Eigen::Vector3d(-10., -8.5, -1.));
+  Eigen::Vector3i index;
+  grid.posToIndex(Eigen::Vector3d(29.95, 8.45, 7.45), index);
+  EXPECT_EQ(index, Eigen::Vector3i(399, 169, 84));
+  EXPECT_EQ(grid.toAddress(index), 5780000 - 1);
+  EXPECT_TRUE(grid.isInMap(index));
+  EXPECT_TRUE(grid.isUnknown(index));
+  EXPECT_FALSE(grid.isInMap(Eigen::Vector3d(30.01, 0., 0.)));
+  EXPECT_FALSE(grid.isInMap(Eigen::Vector3d(-10.01, 0., 0.)));
+}
+
+TEST(GridMapGeometry, TooTallColumnsAreRejectedBeforeActivation) {
+  ros::NodeHandle nh("~too_tall");
+  nh.setParam("/uav_nav/config/bounds_min", std::vector<double>{-1., -1., 0.});
+  nh.setParam("/uav_nav/config/bounds_max", std::vector<double>{1., 1., 10.});
+  nh.setParam("/uav_nav/config/body_half_extent", std::vector<double>{.27, .27, .15});
+  nh.setParam("grid_map/skip_pixel", 2);
+  nh.setParam("grid_map/resolution", .1);
+  nh.setParam("grid_map/map_size_x", 4.);
+  nh.setParam("grid_map/map_size_y", 4.);
+  nh.setParam("grid_map/map_size_z", 12.9);
+  nh.setParam("grid_map/column_inflation", true);
+  GridMap grid;
+  EXPECT_THROW(grid.initMap(nh), std::runtime_error);
+  EXPECT_FALSE(nh.hasParam("grid_map/column_inflation_active"));
 }
 
 TEST_F(GridMapUnknownSpaceTest, FreeRayInGroundInflationDoesNotBlockSky) {
