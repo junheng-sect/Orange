@@ -158,7 +158,7 @@ class Session:
             if 'stations' in track:
                 self.flight['track'].update(stations=track['stations'], points=track['points'],
                                             labels=track['labels'], yaw_deg=track['yaw_deg'])
-                for field in ('planning', 'crossover', 'return_via'):
+                for field in ('planning', 'crossover', 'return_via', 'terminal_aisle', 'home_profile'):
                     if field in track:
                         self.flight['track'][field] = track[field]
         self.phase('PREPARE', '准备本趟资源，保持上锁')

@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from . import archive, gateway, plan, registration
+from . import aisle, archive, gateway, live_map, plan, registration
 from .simulate import simulate
 import import_route
 from map_manager import site as sites
@@ -31,6 +31,38 @@ class IndependentTasks(unittest.TestCase):
 
     def double(self):
         return plan.prepare(dict(self.source, site=sites.BCLEAR))
+
+    def test_terminal_release_is_not_selected_by_name_or_point_count(self):
+        self.reg.write_bytes(archive.encode(sites.replacement_binding()))
+        task = dict(self.double(), id='1228-D06', version='1.1.1')
+        self.assertIsNone(aisle.code_for(task))
+        self.assertNotIn('home_profile', import_route.build(task)[1]['ugvTrack'])
+        with patch.dict(aisle.RELEASES, D06=sites.digest(task)):
+            data, selected = import_route.build(task)
+            self.assertEqual(selected['ugvTrack']['home_profile'], 'd06')
+            self.assertNotIn('pace', selected)
+            self.assertIsNone(aisle.code_for(dict(task, name='D06')))
+            body = dict(profile='ugv', levelEv=True, switchMap=False, siteId=data['siteId'],
+                        levelFlight=dict(importDigest=selected['importDigest']))
+            with patch.object(aisle, 'read_release', return_value=task), patch.object(live_map, 'verify_active') as check:
+                for changed in [dict(switchMap=True), dict(levelEv=False), dict(levelFlight={})]:
+                    with self.assertRaises(ValueError):
+                        aisle.check_start('D06', {**body, **changed}, task)
+                check.assert_not_called()
+                aisle.check_start('D06', body, task)
+                check.assert_called_once()
+                with self.assertRaisesRegex(ValueError, '仅可预览'):
+                    gateway.board.start(body, import_task=task)
+
+    def test_localizer_and_full_grid_are_both_required(self):
+        cmd = 'cartographer_node -configuration_basename spirit_localization.lua -load_state_filename '
+        live_map.check_localizer(cmd+registration.PREFIX+'.pbstream')
+        for wrong in ('', cmd+'single.pbstream', (cmd+registration.PREFIX+'.pbstream\n')*2):
+            with self.assertRaises(ValueError):
+                live_map.check_localizer(wrong)
+        with self.assertRaisesRegex(ValueError, '栅格'):
+            live_map.check_grid(dict(header=dict(frame_id='map'), info=dict(origin={},width=759,height=964),
+                                     data=[]))
 
     def register(self, **kw):
         config = read(sites.site_file(sites.ROOT, sites.BCLEAR))['ugv']

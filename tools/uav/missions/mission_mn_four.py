@@ -22,8 +22,17 @@ def run(ctx, route, corridor, inputs, *, task=TASK, capture_photos=True):
     ctx.base_winch = True
     with monitor, mission_guard(ctx):
         start = require_stationary(ctx.ugv)
-        corridor.check(start)
-        if plan.pace.motion:
+        if ctx.ugv.route.get('terminal_aisle'):
+            # 发车前先按当前车机实测关系核对起降、系留与规划窗口，首站仍重新绑定。
+            ctx.uav.wait_follow_ready()
+            offset, angle = ctx.uav.measure_roof_offset()
+            corridor.check(start, offset, plan.odom())
+            plan.climb()
+            ctx.feedback('HOME_CHECK', '实测车顶偏置 (%.3f, %.3f, %.3f) m，机车相对航向 %.1f°，全程复核通过'
+                         % (*offset, angle))
+        else:
+            corridor.check(start)
+        if plan.pace.motion or ctx.ugv.route.get('home_profile'):
             check_continuous_home(ctx.ugv.route, start, ctx.ugv.pnc)
         prewind(ctx)
         wait_recording(ctx.ugv, feedback=ctx.feedback, check_cancel=ctx.check_cancel, task=task)

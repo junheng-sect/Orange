@@ -139,7 +139,7 @@ def check_map(folder, site, selected):
         raise ValueError('重定位缓存缺失或与地图不符')
     corridor = FourCorridor(chosen, track, prior)
     corridor.check(track['points'][0])
-    if 'pace' in selected and Pace.parse(selected['pace']).motion:
+    if track.get('home_profile') or ('pace' in selected and Pace.parse(selected['pace']).motion):
         check_continuous_home(track, track['points'][0], corridor.pnc)
 
 

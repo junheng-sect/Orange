@@ -158,7 +158,7 @@ class UGVRosClient:
         if self.roof:
             self.pub[self.roof_path] = rospy.Publisher('/ugv/'+self.roof_path, Path, queue_size=None, tcp_nodelay=True)
             self.subs.append(rospy.Subscriber('/ugv/'+self.receipt, String, self.receive, 'roof_state', queue_size=1))
-            if self.pace and self.pace.mode != 'standard':
+            if self.pace and (self.pace.mode != 'standard' or route.get('home_profile')):
                 self.subs.append(rospy.Subscriber('/ugv/mn_pace_state', String, self.receive, 'pace_receipt',
                                                  queue_size=10))
                 if self.pace.motion:
@@ -181,7 +181,7 @@ class UGVRosClient:
                     break
                 if (self.status and self.status.pose_fresh and self.status.odom_fresh
                         and self.state and self.pose and self.odom and (not self.roof or self.roof_state)
-                        and (not getattr(self, 'pace', None) or not self.pace.motion
+                        and (not getattr(self, 'pace', None) or not (self.pace.motion or self.route.get('home_profile'))
                              or self.fresh('pace_receipt', time.monotonic()))
                         and self.connected(recorder=True)):
                     self.check_ready()
@@ -226,7 +226,7 @@ class UGVRosClient:
             elif key == 'roof_state':
                 self.roof_state = msg.data
             elif key == 'pace_receipt':
-                self.pace_receipt = decode_pace(msg.data, DIGEST, self.pace.car_profile)
+                self.pace_receipt = decode_pace(msg.data, DIGEST, self.route.get('home_profile') or self.pace.car_profile)
                 if self.arrival.window:
                     if self.pace_receipt and not self.dead:
                         self.arrival.window.feed(now, *self.pace_receipt)
@@ -281,6 +281,10 @@ class UGVRosClient:
                     topic = self.receipt if key == 'roof_state' else key
                     raise RuntimeError(f'/ugv/{topic} {detail}，请核实停车并接管')
             result = roof_result(self.fresh('roof_state', now), self.roof_token, mn_obstacles=self.mn_obstacles)
+            if self.route.get('home_profile') and self.leg == 2:
+                receipt = self.fresh('pace_receipt', now)
+                if not receipt or (receipt[0] != self.roof_token and now-self.sent_at > FRESH):
+                    raise RuntimeError('D06 进站速度档回执过期或车令号不符')
             if result is None and now-self.sent_at > FRESH:
                 raise RuntimeError('本趟行车回执缺失或已被替换')
             return result
@@ -310,9 +314,10 @@ class UGVRosClient:
                 raise ValueError('空路径')
             if self.roof:
                 motion = self.pace and self.pace.motion
-                if motion and not self.roof_token and not self.fresh('pace_receipt', time.monotonic()):
+                continuous = not self.roof_token and (motion or self.route.get('home_profile'))
+                if continuous and not self.fresh('pace_receipt', time.monotonic()):
                     raise RuntimeError('连续进站和换列需要同版本的 MN 车端与车桥')
-                if home is not None or len(points) != (3 if motion and not self.roof_token else 2):
+                if home is not None or len(points) != (3 if continuous else 2):
                     raise RuntimeError('车顶任务车轨格式或阶段不符')
                 stamp = msg.header.stamp.to_nsec()
                 observe = self._check_roof_leg(points, stamp)

@@ -26,7 +26,7 @@ def node_script(operation, owner=None):
     if owner is not None and not re.fullmatch('[a-f0-9]{32}', owner):
         raise ValueError('底座会话标识无效')
     # 只接受受管会话的离散车速档，禁止拼接任意 ROS 或 shell 参数。
-    fast = re.fullmatch(r'start_mn_([cv][1-4])', operation)
+    fast = re.fullmatch(r'start_mn_([cv][1-4]|d06)', operation)
     if fast and not owner:
         raise ValueError('车速档必须绑定本趟底座')
     if operation == 'start' or fast:

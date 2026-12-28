@@ -108,7 +108,8 @@ class Hardware:
             # 只供任务界面回读，不作为动作许可。
             self.inputs.ttl['/uav/pose'] = FRESH
             self.inputs.subs.append(rospy.Subscriber('/uav/pose', PoseStamped, self.receive, '/uav/pose', queue_size=1))
-        profile = mn_pace.for_task(selected).car_profile
+        track = selected.get('ugvTrack', {})
+        profile = track.get('home_profile') or mn_pace.for_task(selected).car_profile
         self.mode = base.start(self.fixed, report, observed=observed, auto_set_map=switch, level_ev=level_ev,
                                level_flight=bool(data.get('levelTask')), **({'car_profile': profile} if profile else {}))
 
@@ -378,7 +379,7 @@ class Hardware:
         if busy or dict(rosgraph.Master('/warehouse_base').getSystemState()[0]).get('/mavros/setpoint_raw/local'):
             raise ValueError('外部节点占用，请先结束外部会话')
         pace = mn_pace.for_task(task)
-        self.continuous_home = pace.motion
+        self.continuous_home = pace.motion or bool(task.get('ugvTrack', {}).get('home_profile'))
         self.recorder(folder, task['id'])
         self.trip_directory = folder
         if not task['automatic'] or task['id'] == ROUNDTRIP:

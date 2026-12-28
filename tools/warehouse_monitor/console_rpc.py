@@ -74,8 +74,12 @@ def idle():
                 message=message if busy else read(STATE/"last", "底座未启动"))
 
 
-def start(body, *, on_session=None, import_task=None):
-    require_executable(body.get('siteId'))
+def start(body, *, on_session=None, import_task=None, terminal_code=None):
+    if terminal_code is None:
+        require_executable(body.get('siteId'))
+    else:
+        from tools.orange_task.aisle import check_start
+        check_start(terminal_code, body, import_task)
     data = start_catalog(body, state=STATE, import_task=import_task)
     validate(data, "up", body)
     if not any(t["attachProfile"] == body["profile"] for t in data["tasks"]):

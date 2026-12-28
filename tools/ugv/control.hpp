@@ -12,10 +12,19 @@ struct Params {
     double goal_xy_tol=.05, goal_yaw_tol_deg=3.;
     double body_radius=.436, obstacle_margin=.10, lookahead_obs_m=1.50, obstacle_hold_s=2.;
     double rest_speed=.01, rest_yaw_rate=.05, rest_hold_s=1., zero_hold_s=.6;
+    double steering_preview_s=.30;
 };
 // 高车速只属于这一趟的连续进站和专用换列。普通指令沿用安装时的 PNC 参数。
 inline Params mnProfile(Params base, const std::string& profile) {
     if (profile.empty()) return base;
+    if (profile=="d06") {
+        // 只给首站三姿态车令选用。普通段及避障前视仍从安装配置读取。
+        if (base.max_v!=Params{}.max_v || base.accel_v!=Params{}.accel_v)
+            throw std::invalid_argument("D06 requires standard PNC limits");
+        base.max_v=.60;
+        base.steering_preview_s=.50;
+        return base;
+    }
     const double speeds[]={.35,.40,.45,.60};
     if (profile.size()!=2 || (profile[0]!='c' && profile[0]!='v') ||
         profile[1]<'1' || profile[1]>'4') throw std::invalid_argument("invalid MN profile");
@@ -220,7 +229,7 @@ struct Controller {
                 return {};
             }
         }
-        const double lookahead=.15+.30*previous;
+        const double lookahead=.15+cfg.steering_preview_s*previous;
         Pose target=at(s+lookahead);
         // 只延伸转向前视点。末段切向来自倒数第二点，避障、刹车和转正仍用真实路径。
         if (lookahead>left && path.size()>=2) {

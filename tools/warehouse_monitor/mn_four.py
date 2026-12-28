@@ -314,6 +314,8 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
         display.show(f'载机归位和换列均在激光连续命中 {frames} 帧时停车取消，确认前继续行驶。请全程监护急停。')
     actual = api.observed_map(site) if display.simulated else observed_map()
     if (actual['mapId'], actual['floorId']) != (site['ugvMapId'], site['floorId']):
+        if site_id == BCLEAR:
+            raise ValueError('当前车图或楼层与双走廊不匹配，请在 M65 手动切图并确认定位')
         raise ValueError('当前车图或楼层与任务不匹配，不自动切图')
     body = dict(protocol=PROTOCOL, session=view['session'], id=uuid.uuid4().hex, profile='ugv',
                 siteId=site_id, siteSignature=site['siteSignature'], siteRevision=site['revision'],
@@ -346,11 +348,13 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
     else:
         display.show('启动底座，检查通过后自动收线。保持着地上锁、CH6 低位，确认转向和绳路净空。')
     options = {'import_task': import_task} if import_task is not None else {}
+    if api is board and import_task is not None and task['ugvTrack'].get('terminal_aisle'):
+        options['terminal_code'] = task['ugvTrack']['terminal_aisle']
     return trip, checked(api.start(body, on_session=remember, **options))
 
 
 def run_imported(task, stop, api, display, *, request_id):
-    """仅供验签、预检和取得车载终端锁后的网关调用。不会接管现有底座。"""
+    """仅供验签、预检和取得车载终端锁后的网关及双廊终端调用。不会接管现有底座。"""
     from console_protocol import ID
     from tools.orange_task.plan import executor, task_site
     imported_site = task_site(task).site_id
@@ -514,6 +518,24 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
         view = checked(api.rpc('status', {}))
 
 
+def terminal_plan(code, folder=None):
+    from tools.orange_task import aisle, plan
+    from import_route import build
+    task = aisle.read_release(code)
+    site = plan.task_site(task, allow_unbound=True)
+    result = plan.compile_plan(task, folder or site.mapping)
+    _, selected = build(task)
+    track = selected['ugvTrack']
+    print(task['name'], task['version'], '·', len(track['stations']), '站', len(selected['points']), '点')
+    print('机图', result['mapId'], '·', track['planning']['prior_grid'], '· 计划', result['planId'][:12])
+    print('任务', selected['revision'][:12], '航线', selected['routeRevision'][:12], '· 已通过完整地图静态预检')
+    print(selected['route'])
+    speed = .60 if track.get('home_profile') else .30
+    print(f"开包确认后载机进站约 {track['approach_m']:.2f} m，直线最高 {speed:.2f} m/s，实际按停车位复核。"
+          "起飞后车速上限 0.30 m/s，逐点悬停 1 秒。")
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--site', choices=SITES, help='默认保留原图，mn_four_level 使用 1224MN 调平图')
@@ -524,6 +546,7 @@ def main():
     parser.add_argument('--velocity-only', action='store_true', help='fast 只提升速度，不提升加速度')
     parser.add_argument('--map-dir', type=Path, help='仅供 --preview 校验离线地图目录')
     target = parser.add_mutually_exclusive_group()
+    target.add_argument('--aisle', choices=('D05', 'D06'), help='双廊终端签名巡检，D06 仅首站进站提速')
     target.add_argument('--points', type=int, choices=sorted(POINT_TASKS),
                         help='右排点数，56 点仅限调平图，15、42、203 点须用 --site mn_four_level --level-ev')
     target.add_argument('--route', dest='points', choices=tuple(ROUTE_TASKS),
@@ -536,6 +559,9 @@ def main():
     mode.add_argument('--simulate', action='store_true', help='临时目录隔离模拟，不连接 ROS 或真实控制接口')
     mode.add_argument('--preview', action='store_true', help='预览路线和指纹，不访问设备')
     args = parser.parse_args()
+    if args.aisle and (args.site or args.level_ev or args.status or args.attach or args.pace
+                       or args.uav_speed_level is not None or args.ugv_speed_level is not None or args.velocity_only):
+        parser.error('--aisle 独立绑定场地、调平与车速，仅可配合预览或隔离模拟')
     if (args.attach or args.status) and (args.pace or args.uav_speed_level is not None
                                          or args.ugv_speed_level is not None or args.velocity_only):
         parser.error('查询与接回沿用原趟配置，请勿指定提速参数')
@@ -568,8 +594,15 @@ def main():
             elif active.get('taskId') == ROUNDTRIP:
                 display.show('地面往返，全程上锁。本趟目录', active['outDir'])
             return 0
-        if not args.points and not args.attach:
-            parser.error('须指定 --attach、--roundtrip、--route 或 --points，点数支持 ' + '、'.join(map(str, sorted(POINT_TASKS))))
+        if args.aisle and (args.preview or args.simulate):
+            execution = terminal_plan(args.aisle, args.map_dir)
+            if args.simulate:
+                from tools.orange_task.simulate import simulate
+                result = simulate(execution)
+                print(f"隔离模拟完成 {result['progress']}/{result['total']}，未连接设备")
+            return 0
+        if not args.points and not args.attach and not args.aisle:
+            parser.error('须指定 --attach、--aisle、--roundtrip、--route 或 --points，点数支持 ' + '、'.join(map(str, sorted(POINT_TASKS))))
         if args.level_ev:
             label = f'{args.points} ' if args.points in ROUTE_TASKS else f'{args.points} 点'
             kind = '仅限全程上锁地面往返' if args.points == ROUNDTRIP else f'{label}巡检 · 初始化期间保持着地上锁'
@@ -592,6 +625,9 @@ def main():
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise ValueError('车载终端已打开，请勿重复启动') from None
+            if args.aisle:
+                task = terminal_plan(args.aisle)['task']
+                return run_imported(task, stop, board, display, request_id=uuid.uuid4().hex)
             return run(args.points, stop, board, display, args.site, level_ev=args.level_ev, attach_only=args.attach, pace=pace)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:
         display.show('操作未确认，未重发。', exc)

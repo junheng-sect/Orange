@@ -77,6 +77,7 @@ class Node {
         mn_pub.publish(msg);
     }
     void publishState() {
+        if (profile=="d06" && !roof.active()) control.cfg=ordinary;
         std_msgs::String msg;
         msg.data=control.state;
         state_pub.publish(msg);
@@ -154,7 +155,7 @@ class Node {
         have_score=true;
     }
     void accept(Path points) {
-        if (roof.active()) return;
+        if (roof.active() || profile=="d06") return;
         acceptPath(std::move(points));
     }
     void acceptPath(Path points) {
@@ -180,6 +181,8 @@ class Node {
     void beginRoof(const nav_msgs::Path& msg, int frames, bool improved=false) {
         const bool home=frames && !improved && msg.poses.size()==3;
         if ((!home && msg.poses.size()!=2) || msg.header.frame_id!="map") return;
+        // D06 的第一条 MN 车令必须为一次连续进站。之后仅允许标准两姿态车令。
+        if (profile=="d06" && (!frames || improved || home!=(roof.id==0))) return;
         const Pose start=planar(msg.poses.front()), end=planar(msg.poses.back());
         const bool ready=(!home || (finite(planar(msg.poses[1])) &&
                 control.validApproach(start,planar(msg.poses[1]),end)))
@@ -234,7 +237,8 @@ public:
         ordinary=c;
         selected=mnProfile(c,profile);
         if (!profile.empty()) ROS_INFO_STREAM("MN 车速档 " << profile << "，直线速度上限 "
-            << selected.max_v << " m/s，加速度上限 " << selected.accel_v << " m/s²");
+            << selected.max_v << " m/s，加速度上限 " << selected.accel_v << " m/s²，转向前视 "
+            << selected.steering_preview_s << " s");
     }
     void run() {
         ros::WallRate rate(50);

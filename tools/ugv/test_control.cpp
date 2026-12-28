@@ -161,6 +161,22 @@ static void continuousEntry() {
 int main() {
     const Params old;
     assert(mnProfile(old,"").max_v==old.max_v);
+    Controller home;
+    home.cfg=mnProfile(old,"d06");
+    assert(home.cfg.max_v==.60 && home.cfg.accel_v==.30 && home.cfg.steering_preview_s==.50);
+    assert(home.cfg.lookahead_obs_m==old.lookahead_obs_m && old.steering_preview_s==.30);
+    assert(mnProfile(old,"v4").steering_preview_s==.30);
+    home.start({},{{25,0}},true);
+    assert(zero(home.track({}, {},0)) && home.line_pending_scan);
+    home.previous=.60;
+    auto cruise=home.track({0,.01,0},{.60,0},.02);
+    assert(cruise.v==.60 && std::abs(cruise.w+.60*.02/(.45*.45+.01*.01))<1e-8);
+    assert(home.obstacle({},{{1.5,0}}));
+    assert(!home.obstacle({},{{2.1,0}}));
+    home.cfg=old;
+    home.start({},{{},{2,0}});
+    home.previous=.30;
+    assert(home.track({}, {},.04).v==.30 && home.cfg.steering_preview_s==.30);
     assert(mnProfile(old,"v4").max_v==.60 && mnProfile(old,"v4").accel_v==old.accel_v);
     assert(mnProfile(old,"c4").max_v==.60 && mnProfile(old,"c4").accel_v==.60);
     assert(mnProfile(old,"c2").max_v==.40 && mnProfile(old,"c3").max_w==old.max_w);

@@ -258,6 +258,24 @@ class ImportedFlight(unittest.TestCase):
         self.sim.uav.return_to_roof.assert_called_once()
         self.sim.uav.land.assert_called_once_with(.10, precision=True)
 
+    def test_approach_only_profile_never_accelerates_transfers(self):
+        track = self.imported()
+        track.update(home_profile='d06', terminal_aisle='D06')
+        self.assertTrue(self.sim.simulate(capture_photos=False))
+        car = self.sim.car
+        self.assertEqual([len(c.args[0].poses) for c in car.pub['mn_roof_path'].publish.call_args_list],
+                         [3, 2, 2, 2, 2])
+        self.assertNotIn('mn_transfer_path', car.pub)
+        self.assertEqual(car.pace, Pace())
+        self.assertEqual(self.sim.uav.hover.call_args_list[1].args[0], 1.)
+
+    def test_approach_rejects_wrong_speed_receipt(self):
+        self.imported().update(home_profile='d06', terminal_aisle='D06')
+        with self.assertRaisesRegex(RuntimeError, '同版本'):
+            self.sim.simulate('wrong_home_profile', capture_photos=False)
+        self.sim.car.pub['mn_roof_path'].publish.assert_not_called()
+        self.sim.uav.takeoff.assert_not_called()
+
     def test_imported_obstacle_during_turn_cancels_trip(self):
         self.imported()
         for leg in (3,4,5,6):

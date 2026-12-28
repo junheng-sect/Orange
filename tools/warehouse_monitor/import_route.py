@@ -72,6 +72,17 @@ def _custom(site, original, stations):
     return track
 
 
+def _imported_track(site, original, task):
+    from tools.orange_task.aisle import code_for
+    track = _custom(site, original, task['stations'])
+    code = code_for(task)
+    if code:
+        track['terminal_aisle'] = code
+        if code == 'D06':
+            track['home_profile'] = 'd06'
+    return track
+
+
 def _standalone(site, task):
     """只编译签名包中的一条路线。下层复用原车顶巡检动作和许可流程。"""
     route, track, revision = resources(site, task['profile'])
@@ -116,7 +127,7 @@ def build(task):
     if not exact:
         if pace != Pace():
             raise ValueError('提速仅限与板端原版位置、站序、朝向和悬停时长完全一致的预设')
-        track = _custom(site, selected['ugvTrack'], task['stations'])
+        track = _imported_track(site, selected['ugvTrack'], task)
         targets = [p for s in track['stations'] for p in s['targets']]
         selected.pop('rowsByFace', None)
         selected.update(ugvTrack=track, points=[p['uav_map'] for p in targets],
@@ -178,6 +189,6 @@ def loader(task, selected):
             raise ValueError('巡检策略已变更，请重新签发任务')
         if selected['importPreset']:
             return cfg, original, revision
-        track = _custom(site, original, task['stations'])
+        track = _imported_track(site, original, task)
         return cfg, track, digest([revision, track])
     return load

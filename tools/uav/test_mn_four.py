@@ -917,9 +917,12 @@ class FourStations(unittest.TestCase):
                            floor_id=self.track['floor_id']), 'status')
             car.receive(NS(data=state),'state')
             car.receive(NS(data=roof),'roof_state')
-            if car.pace and car.pace.mode != 'standard':
+            if car.pace and (car.pace.mode != 'standard' or self.track.get('home_profile')):
                 stage = phase or ('ARRIVED' if state == 'ARRIVED' else 'MOVING')
-                tag = 'pace2-'+car.pace.car_profile if car.pace.car_profile else 'pace1'
+                profile = self.track.get('home_profile') or car.pace.car_profile
+                tag = 'pace2-'+profile if profile else 'pace1'
+                if fault == 'wrong_home_profile':
+                    tag = 'pace2-v4'
                 car.receive(NS(data=f'{tag} {DIGEST} {car.roof_token or 0} {round(clock.now*1e9)} '
                                     f'{next(sequence)} {stage}'), 'pace_receipt')
             car.receive(NS(header=NS(stamp=NS(to_nsec=lambda: round(clock.now*1e9))),pose=NS(position=NS(x=x,y=y,z=0.),
@@ -933,7 +936,8 @@ class FourStations(unittest.TestCase):
         self.assertNotIn('roof_path', car.pub)
         self.assertEqual(car.receipt, 'mn_roof_state')
         def arrival(msg):
-            self.assertEqual(len(msg.poses),3 if car.pace.motion and car.leg == 2 else 2)
+            continuous = car.pace.motion or self.track.get('home_profile')
+            self.assertEqual(len(msg.poses),3 if continuous and car.leg == 2 else 2)
             self.assertEqual(msg.header.frame_id,'ugv_map')
             token = car.roof_token
             self.assertIsNone(car.check_ride())

@@ -85,6 +85,10 @@ class StationCar(UGVRosClient):
         self.gate = self.policy = None
         self.pose_ns = 0
         pace = current()
+        if route.get('home_profile') and not (
+                route['home_profile'] == 'd06' and route.get('terminal_aisle') == 'D06'
+                and route.get('imported') and mn_obstacles and pace.mode == 'standard'):
+            raise ValueError('专用进站档只允许 D06 签名终端任务')
         if pace.mode != 'standard':
             count = sum(len(s['targets']) for s in route['stations'])
             prefix, _, task = route.get('track_id', '').rpartition('_')
@@ -153,7 +157,7 @@ class StationCar(UGVRosClient):
     def _check_roof_leg(self, points, stamp):
         if not self.roof or self.leg > len(self.steps):
             raise RuntimeError('MN 任务发车序列已结束')
-        continuous = self.pace and self.pace.motion and self.leg == 0
+        continuous = (self.route.get('home_profile') or self.pace and self.pace.motion) and self.leg == 0
         start, goal = points[0], points[-1]
         if continuous:
             if not self.policy or len(points) != 3 or tuple(points[1]) != tuple(approach(self.route, start, self.pnc)):
@@ -198,9 +202,9 @@ def arrive_s29(car, guard, feedback):
     turn = approach(car.route, start, car.pnc)
     first = car.route['labels'][1]
     steps = (('实测起点原地转向', turn), (f'驶向 {first} 并对正', car.route['points'][1]))
-    continuous = car.pace and car.pace.motion
+    continuous = car.route.get('home_profile') or car.pace and car.pace.motion
     if continuous:
-        steps = (('原地转向接直行，停车后对正 S29', car.route['points'][1]),)
+        steps = ((f'原地转向接直行，停车后对正 {first}', car.route['points'][1]),)
     for label, goal in steps:
         guard()
         feedback('HOME', label + '，保持着地上锁', start=start, goal=goal)
