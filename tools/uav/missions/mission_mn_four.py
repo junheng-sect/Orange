@@ -6,7 +6,7 @@ from map_manager.four_stations import FOUR as TASK, FOUR_20, LEVEL_ONLY_TASKS, l
 from orange_gates import LIMITS
 from base_inputs import PILOT_TAKEOVER_EXIT
 from ugv_bridge.ros_client import RoofObstacle
-from four_route import FourCorridor, StationCar, arrive_s29, check_continuous_home
+from four_route import FourCorridor, StationCar, arrive_s29, check_continuous_home, station_exit
 from mission_mn_follow import execute
 from roof_route import require_stationary
 from skills import (PilotTakeover, home_ugv, land_on_roof, mission_guard, prewind, takeoff_from_ugv)
@@ -50,7 +50,7 @@ def run(ctx, route, corridor, inputs, *, task=TASK, capture_photos=True):
             return False
         ctx.permit()
         last = plan.stations[-1]
-        return_z = last['targets'][-1]['xyz'][2]
+        return_z = station_exit(last)['xyz'][2]
         # 最高行结束的整面任务先逐行回到低位。保持站位监护，回收不产生巡检或采集事件。
         for target in plan.track.get('return_via', ()):
             corridor.check_station(len(plan.stations)-1, ctx.ugv.confirmed(), roof.offset, plan.odom())

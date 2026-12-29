@@ -113,6 +113,14 @@ class Hardware:
         profile = track.get('home_profile') or mn_pace.for_task(selected).car_profile
         walls = track.get('planning', {}).get('virtual_walls')
         args = {'walls_sha': walls['sha256']} if walls else {}
+        if 'reloc_center_m' in track.get('planning', {}):
+            if (not level_ev or track.get('terminal_aisle') != 'D07'
+                    or not selected.get('importDigest')
+                    or selected['importDigest'] != os.getenv('ORANGE_IMPORT_DIGEST')):
+                raise ValueError('入口 K 重定位须绑定本趟 D07 终端签名任务')
+            args['reloc_site'] = flight_site(base.site, track)
+            args['reloc_site'].verify_localization(base.mapping, check_cache=True)
+            report('ok', '已核验入口 K 独立重定位缓存，车头应朝第一廊端墙')
         self.mode = base.start(self.fixed, report, observed=observed, auto_set_map=switch, level_ev=level_ev,
                                level_flight=bool(data.get('levelTask')), **args, **({'car_profile': profile} if profile else {}))
 

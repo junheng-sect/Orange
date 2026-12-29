@@ -51,6 +51,9 @@ def _custom(site, original, stations):
                                 yaw_deg=angle(p['yaw_deg']), hover_s=p['hover_s']))
         rows.append(dict(name=s['id'], targets=targets, yaw_deg=targets[0]['yaw_deg'],
                          car_yaw_deg=car_yaw))
+        if 'exit_via' in s:
+            by_name = {p['name']: p for p in targets}
+            rows[-1]['exit_via'] = [by_name[key] for key in s['exit_via']]
     # 仅在原 PNC 航向容差内直行。入段或出段需要转向时分别等车端停稳回执。
     tolerance = station_policy(track)['yaw_deg']
     for row, start, end in zip(rows, points[1:], points[2:]):

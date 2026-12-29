@@ -32,6 +32,36 @@ class IndependentTasks(unittest.TestCase):
     def double(self):
         return plan.prepare(dict(self.source, site=sites.BCLEAR))
 
+    def test_k_profile_preserves_base_and_binds_descents(self):
+        src = dict(self.source, site=sites.BCLEAR, profile='aisle-rack-k')
+        a, b = src['stations']
+        for point in a['targets']:
+            point.update(xyz=[a['x'], a['y'], point['xyz'][2]], yaw_deg=1.)
+        a['exit_via'] = ['A2', 'A1']
+        task = plan.prepare(src)
+        result, selected, site = plan.compile_details(task)
+        tr = selected['ugvTrack']
+        chosen = plan.flight_site(site, tr)
+        self.assertEqual(chosen.uav['local_min_m'][0], -6.6)
+        self.assertEqual(chosen.uav['local_max_m'][0], 32.6)
+        self.assertEqual(tr['planning']['ego_center_x_m'], 13.)
+        self.assertNotIn('--zone-cache', site.reloc_args())
+        self.assertIn('--zone-cache', chosen.reloc_args())
+        self.assertNotEqual(chosen.uav['reloc_center_xy_m'], site.uav['reloc_center_xy_m'])
+        self.assertEqual(chosen.signature, site.signature)
+        self.assertEqual(len(selected['stops']), 5)
+        self.assertEqual([p['name'] for p in tr['stations'][0]['exit_via']], ['A2','A1'])
+        self.assertEqual([p[2] for p in result['transfers'][0]['points']],
+                         [1.85, 1.47, 1.09, 1.09, 1.09, b['targets'][0]['xyz'][2]])
+        with self.assertRaisesRegex(ValueError, '车站'):
+            plan.prepare(dict(src, profile='aisle-rack'))
+        for via in ([], ['A1'], ['A1','A2'], ['A2','B1']):
+            with self.subTest(via=via), self.assertRaisesRegex(ValueError, '原列'):
+                plan.prepare(dict(src, stations=[dict(a, exit_via=via), b]))
+        with self.assertRaisesRegex(ValueError, '重新发布'):
+            plan.prepare(dict(task, stations=[{k:v for k,v in a.items() if k!='exit_via'}, b],
+                              profile='aisle-rack'), signed=True)
+
     def test_terminal_release_is_not_selected_by_name_or_point_count(self):
         self.reg.write_bytes(archive.encode(sites.replacement_binding()))
         task = dict(self.double(), id='1228-D06', version='1.1.1')

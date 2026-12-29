@@ -18,6 +18,11 @@ from tools.uav.mn_pace import current, TASKS as PACE_TASKS
 TURN_STEPS = ('原地对准下一站', '直行至下一站', '原地对准目标航向')
 
 
+def station_exit(station):
+    """最后一个动作决定离站、下站进场或返顶高度，回收行不计入巡检点。"""
+    return (station.get('exit_via') or station['targets'])[-1]
+
+
 def needs_turns(track, index):
     return (index == track.get('crossover', {}).get('after')
             or bool(track['stations'][index].get('turns')))
@@ -253,7 +258,7 @@ class FourCorridor(Corridor):
             check_start_heading(start, end[2], self.pnc)
         path = [start, end]
         require_clear(self.track, path, self.pnc)
-        height = self.track['stations'][index]['targets'][-1]['xyz'][2]
+        height = station_exit(self.track['stations'][index])['xyz'][2]
         self._check_segment(index, '换列至 '+self.track['labels'][index+2],
                             path, height, offset, odom_from_map, turning=self.track.get('imported', False))
         return path
@@ -270,8 +275,8 @@ class FourCorridor(Corridor):
         path = [start, crossing_goal(start, end, phase, bearing, imported=imported)]
         require_clear(self.track, path, self.pnc)
         stations = self.track['stations']
-        z = stations[index]['targets'][-1]['xyz'][2]
-        # 先保持右排末点高度完成转向。转正后还需覆盖转入左排首点的高度差。
+        z = station_exit(stations[index])['xyz'][2]
+        # 转向期间保持离站高度。导入任务在下一站单独核验进入首点的高度差。
         arrival = stations[index+1]['targets'][0]['xyz'][2] if phase == 2 and not imported else z
         self._check_segment(index, (TURN_STEPS if imported else CROSSING)[phase], path, min(z, arrival), offset,
                             odom_from_map, top=max(z, arrival), turning=True)
@@ -304,11 +309,12 @@ class FourCorridor(Corridor):
                                 [actual, nominal], min(z), offset, odom_from_map, include_roof=True)
 
     def _check_imported(self, index, actual, offset, odom):
-        """转场保持上一站末点高度。站内逐段核实进点、任意 XYZ 连线和回顶。"""
+        """转场保持上一站离站高度。站内逐段核实进点、回收行和回顶。"""
         stations = self.track['stations']
-        targets = stations[index]['targets']
-        start_z = (stations[index-1]['targets'][-1] if index else targets[0])['xyz'][2]
-        end_z = targets[-1]['xyz'][2]
+        station = stations[index]
+        targets = station['targets']
+        start_z = (station_exit(stations[index-1]) if index else targets[0])['xyz'][2]
+        end_z = station_exit(station)['xyz'][2]
         poses = [actual, self.track['points'][index+1]]
         if self.virtual and not index:
             vertical = odom[0][2,2] if odom is not None else 1.
@@ -326,7 +332,9 @@ class FourCorridor(Corridor):
                 self._check_segment(index, '返顶段', poses, end_z, offset, odom, include_roof=True)
         anchor, start = self.project_roof(actual, offset, odom, start_z)
         _, end = self.project_roof(actual, offset, odom, end_z)
-        path = [('进站车顶', start)] + [(p['name'], p['xyz']) for p in targets] + [('回到车顶', end)]
+        path = [('进站车顶', start)] + [(p['name'], p['xyz']) for p in targets]
+        path.extend(('回收 '+p['name'], p['xyz']) for p in station.get('exit_via', ()))
+        path.append(('回到车顶', end))
         for (a, p), (b, q) in zip(path, path[1:]):
             self.check_link(index, a+' 至 '+b, anchor, p, q, odom)
 

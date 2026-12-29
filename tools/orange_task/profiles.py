@@ -7,19 +7,26 @@ from map_manager.site import ROOT, BCLEAR, MONITOR_SITES
 from map_manager.validator import bounded, digest, finite, read
 
 VIRTUAL_PROFILES = ('aisle-virtual', 'aisle-virtual-second')
-RACK_PROFILES = ('aisle-rack', 'aisle-rack-second') + VIRTUAL_PROFILES
+K_PROFILE = 'aisle-rack-k'
+RACK_PROFILES = ('aisle-rack', 'aisle-rack-second', K_PROFILE) + VIRTUAL_PROFILES
 
 
-def _rack_window(site, window, rolling=False):
+def _rack_window(site, window, rolling=False, *, shifted=False):
     """库位策略与原场地隔离。校验平移后的实际栅格及原始体素预算。"""
     keys = {'ego_size_x_m', 'ego_center_x_m', 'ego_size_y_m', 'ego_ceil_z_m',
             'local_max_x_m', 'local_half_y_m', 'local_max_z_m', 'warehouse_max_z_m'}
-    if (not isinstance(window, dict) or set(window) != keys | {'press_policy'}
+    fields = keys | {'press_policy'}
+    if shifted:
+        fields.add('local_min_x_m')
+    if (not isinstance(window, dict) or set(window) != fields
             or window['press_policy'] != 'standard'
             or any(not finite(window[k]) or window[k] <= 0 for k in keys)):
         raise ValueError('库位巡检规划参数不完整')
     x, y, z = window['ego_size_x_m'], window['ego_size_y_m'], window['ego_ceil_z_m']
     center = window['ego_center_x_m']
+    lower = window.get('local_min_x_m', site.uav['local_min_m'][0])
+    if not finite(lower) or lower >= 0:
+        raise ValueError('库位巡检窗口须覆盖启动原点')
     # uav.launch 的固定 0.1 m 网格、地面 -1 m 和默认 0.4 / 0.3 m 膨胀。
     if rolling:
         if (math.ceil((z+1.)/.1)*160*160 > 6000000
@@ -28,7 +35,7 @@ def _rack_window(site, window, rolling=False):
             raise ValueError("滚动窗口垂直范围或内存超限")
         return
     if (center*10 != round(center*10) or math.prod(math.ceil(n/.1) for n in (x, y, z+1.)) > 6000000
-            or not center-x/2+.4 <= site.uav['local_min_m'][0] < window['local_max_x_m'] <= center+x/2-.4
+            or not center-x/2+.4 <= lower < window['local_max_x_m'] <= center+x/2-.4
             or window['local_half_y_m'] > y/2-.4 or window['local_max_z_m'] > z-.3
             or window['warehouse_max_z_m'] <= site.uav['warehouse_min_m'][2]):
         raise ValueError('库位巡检窗口超出 EGO 栅格、膨胀余量或内存范围')
@@ -43,9 +50,11 @@ def resources(site, name):
     fields = {'grid', 'station_profile', 'prior', 'planning', 'control_point_bounds', 'start'}
     if name in RACK_PROFILES:
         fields.add('map_backend')
+    if name == K_PROFILE:
+        fields.add('reloc_center_m')
     if (not isinstance(p, dict) or set(p) - fields
             or (second and ('start' not in p or site.site_id != BCLEAR))
-            or ('start' in p and not second and name != 'aisle-virtual')
+            or ('start' in p and not second and name not in ('aisle-virtual', K_PROFILE))
             or p.get('station_profile') not in ('pnc', 'scan')
             or type(p.get('control_point_bounds', False)) is not bool):
         raise ValueError('当前场地未配置该巡检策略')
@@ -97,7 +106,7 @@ def resources(site, name):
             raise ValueError('库位巡检缺少控制点窗口或先验')
         if p.get('map_backend', 'column') not in ('column', 'incremental'):
             raise ValueError('滚动窗口必须使用虚拟墙')
-        _rack_window(site, window)
+        _rack_window(site, window, shifted=name == K_PROFILE)
     elif (not isinstance(window, dict)
             or set(window) - {'ego_size_x_m', 'local_max_x_m', 'ego_ceil_z_m', 'local_max_z_m', 'press_policy'}
             or any(not finite(v) or v <= 0 for k, v in window.items() if k != 'press_policy')
@@ -115,6 +124,12 @@ def resources(site, name):
         if not re.fullmatch(r'[a-zA-Z0-9_-]+\.bin', filename) or not re.fullmatch('[a-f0-9]{64}', sha):
             raise ValueError('巡检先验文件名或指纹无效')
         track['planning'] = dict(window, prior_grid=filename, prior_sha256=sha)
+        if name == K_PROFILE:
+            center = p.get('reloc_center_m')
+            if (site.site_id != BCLEAR or 'start' not in p or not isinstance(center, list)
+                    or len(center) != 3 or not all(map(finite, center))):
+                raise ValueError('K 点须绑定双走廊车位和机图重定位中心')
+            track['planning']['reloc_center_m'] = center
         if p.get('map_backend') == 'incremental':
             track['planning']['map_backend'] = 'incremental'
     # 不包含其他策略、其他航线或厂商后分配的车图 ID。执行计划另绑定完整设备身份。

@@ -67,7 +67,10 @@ def flight_site(site, track):
     x, y, z = site.uav['local_max_m']
     if 'local_half_y_m' in plan:
         y = plan['local_half_y_m']
-        uav['local_min_m'] = [site.uav['local_min_m'][0], -y, site.uav['local_min_m'][2]]
+        uav['local_min_m'] = [plan.get('local_min_x_m', site.uav['local_min_m'][0]), -y, site.uav['local_min_m'][2]]
+    if 'reloc_center_m' in plan:
+        center = plan['reloc_center_m']
+        uav.update(reloc_center_xy_m=center[:2], reloc_center_z_m=center[2], reloc_zone_cache=True)
     uav['local_max_m'] = [plan.get('local_max_x_m', x), y, plan.get('local_max_z_m', z)]
     return replace(site, uav=uav)
 

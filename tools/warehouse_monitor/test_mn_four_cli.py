@@ -83,6 +83,23 @@ class TerminalTests(unittest.TestCase):
     def test_28(self):
         self.assert_one_trip(28)
 
+    def test_signed_aisle_preview_and_fixed_options(self):
+        from tools.orange_task.aisle import RELEASES
+        self.assertIn('D07', RELEASES)
+        with patch.object(cli, 'terminal_plan') as preview:
+            for code in RELEASES:
+                with self.subTest(code=code), patch('sys.argv', ['mn_four.py', '--aisle', code, '--preview']):
+                    self.assertEqual(cli.main(), 0)
+                    preview.assert_called_once_with(code, None)
+                    preview.reset_mock()
+            for extra in (['--pace', 'standard'], ['--site', 'mn_four_level'], ['--points', '203']):
+                with self.subTest(extra=extra), patch('sys.argv', ['mn_four.py', '--aisle', 'D07',
+                                                                  '--preview', *extra]), redirect_stderr(self.text):
+                    with self.assertRaises(SystemExit) as error:
+                        cli.main()
+                    self.assertEqual(error.exception.code, 2)
+            preview.assert_not_called()
+
     def test_40(self):
         self.assert_one_trip(40)
         self.assertIn('40/40 · R10-02', self.text.getvalue())

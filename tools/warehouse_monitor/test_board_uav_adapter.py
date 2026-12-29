@@ -17,6 +17,33 @@ except ImportError:
 
 @unittest.skipIf(rospy is None, '仅隔离 Noetic')
 class BoardAdapter(unittest.TestCase):
+    def test_entry_zone_only_reaches_bound_terminal_session(self):
+        import console_session  # 加载板端模块搜索路径
+        import console_hardware as h
+        from map_manager.site import BCLEAR, load_site
+        from tools.orange_task.profiles import K_PROFILE, resources
+        site = load_site(BCLEAR, validate_routes=False, allow_unbound=True)
+        _, track, _ = resources(site, K_PROFILE)
+        task = dict(id='uav_mn_four', importDigest='b'*64, ugvTrack=track)
+        data = dict(levelTask=task['id'], tasks=[task],
+                    maps={site.mapping.name: dict(sha256=site.uav['map_sha256'])})
+        hw = h.Hardware.__new__(h.Hardware)
+        hw.fixed, hw.inputs = False, NS(ttl={}, subs=[])
+        with patch.multiple(h.base, site=site, mapping=site.mapping), patch.object(rospy, 'Subscriber'), \
+                patch.object(h, 'fingerprint', return_value=site.uav['map_sha256']), \
+                patch.object(h.base, 'start') as start, patch.object(type(site), 'verify_localization') as verify, \
+                patch.dict(h.os.environ, ORANGE_IMPORT_DIGEST=task['importDigest']):
+            with self.assertRaisesRegex(ValueError, '终端签名'):
+                hw.start(data, Mock(), level_ev=True)
+            start.assert_not_called()
+            track['terminal_aisle'] = 'D07'
+            hw.start(data, Mock(), level_ev=True)
+            verify.assert_called_once_with(site.mapping, check_cache=True)
+            chosen = start.call_args.kwargs['reloc_site']
+            self.assertIn('--zone-cache', chosen.reloc_args())
+            self.assertNotIn('--zone-cache', h.base.site.reloc_args())
+            self.assertEqual(chosen.uav['reloc_center_xy_m'], track['planning']['reloc_center_m'][:2])
+
     def test_mn_terminal_reads_only_fresh_connected_map(self):
         from contextlib import redirect_stdout
         from io import StringIO

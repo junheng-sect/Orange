@@ -522,6 +522,9 @@ def terminal_plan(code, folder=None, *, executing=False):
     prior = window['virtual_walls']['file'] if 'virtual_walls' in window else window['prior_grid']
     print('机图', result['mapId'], '·', prior, '· 计划', result['planId'][:12])
     print('任务', selected['revision'][:12], '航线', selected['routeRevision'][:12], '· 已通过完整地图静态预检')
+    if 'reloc_center_m' in window:
+        print('从第一廊入口 K 点启动，车头朝里。请先结束原厂导航并确认停车。')
+        print('左进右出，端墙低位换面。第 175、406 点后沿原列降至 02 行，不计点。')
     print(selected['route'])
     speed = .60 if track.get('home_profile') else .30
     print(f"开包确认后载机进站约 {track['approach_m']:.2f} m，直线最高 {speed:.2f} m/s，实际按停车位复核。"
@@ -539,7 +542,8 @@ def main():
     parser.add_argument('--velocity-only', action='store_true', help='fast 只提升速度，不提升加速度')
     parser.add_argument('--map-dir', type=Path, help='仅供 --preview 校验离线地图目录')
     target = parser.add_mutually_exclusive_group()
-    target.add_argument('--aisle', choices=('D05', 'D06'), help='双廊终端签名巡检，D06 仅首站进站提速')
+    target.add_argument('--aisle', choices=('D05', 'D06', 'D07'),
+                        help='双廊签名巡检，D07 同廊双面 406 点，仅 D06 首站进站提速')
     target.add_argument('--points', type=int, choices=sorted(POINT_TASKS),
                         help='右排点数，56 点仅限调平图，15、42、203 点须用 --site mn_four_level --level-ev')
     target.add_argument('--route', dest='points', choices=tuple(ROUTE_TASKS),

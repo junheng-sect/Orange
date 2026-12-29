@@ -40,6 +40,10 @@ def main():
     check.add_argument('source', type=Path)
     check.add_argument('--public-key', required=True, type=Path)
     check.add_argument('--simulate', action='store_true', help='使用模拟硬件验证单趟派发与收尾')
+    zone = sub.add_parser('zone-cache', help='离线构建签名任务的独立起飞区索引，保留原场地缓存')
+    zone.add_argument('source', type=Path)
+    zone.add_argument('--public-key', required=True, type=Path)
+    zone.add_argument('--map-dir', required=True, type=Path)
     for cmd in (pack, check):
         cmd.add_argument('--map-dir', type=Path, help='本地完整场地地图目录，用于静态净空预检')
     args = parser.parse_args()
@@ -74,6 +78,21 @@ def main():
         else:
             with args.source.open('rb') as stream:
                 raw = archive.verify(stream.read(archive.MAX_ARCHIVE+1), args.public_key)
+        if args.command == 'zone-cache':
+            from .aisle import code_for
+            from uav_relocalization import cache, settings
+            from uav_relocalization.matching import MapModel
+            _, selected, site = plan.compile_details(raw)
+            chosen = plan.flight_site(site, selected['ugvTrack'])
+            if not code_for(raw) or not chosen.uav.get('reloc_zone_cache'):
+                raise ValueError('仅支持已登记独立起飞区的终端任务')
+            chosen.verify_localization(args.map_dir)
+            cfg = settings.load(chosen.reloc_config, zone_center_xy_m=chosen.uav['reloc_center_xy_m'],
+                                zone_center_z_m=chosen.uav['reloc_center_z_m'])
+            model = MapModel(args.map_dir, cfg, zone_cache=True)
+            chosen.verify_localization(args.map_dir, check_cache=True)
+            print('独立重定位缓存已核验', cache.cache_path(args.map_dir, zone_cache=True), model.key)
+            return
         result, _, site = plan.compile_details(raw, args.map_dir, signed=args.command == 'verify')
         task = result['task']
         if args.command == 'pack':
