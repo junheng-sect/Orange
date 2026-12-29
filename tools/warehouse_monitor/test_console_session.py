@@ -265,6 +265,52 @@ class SessionTests(unittest.TestCase):
             self.assertIsNone(app.active)
             self.assertEqual(app.flight['end'],'ABORTED')
 
+    def test_dead_photo_worker_aborts_preparation_without_waiting_for_deadline(self):
+        from tools.uav.mn_pace import TIMED
+        with patch.dict(cs.os.environ, ORANGE_SITE='mn_four'):
+            self.app = app = cs.Session(self.sim, 'ugv', 'f'*32)
+            app.tick()
+            app.command('prepare', self.body('uav_mn_four'))
+            app.pace = TIMED
+            app.active['capturePhotos'] = True
+            app.photos = photos = Mock()
+            photos.progress.return_value = dict(error='照片写盘进程退出')
+            photos.finish.return_value = dict(error='照片写盘进程退出')
+            self.assertLess(time.monotonic(), app.deadline)
+            app.tick()
+            self.assertEqual(app.active['state'], 'finishing')
+            self.assertIn('禁止发车', app.finishing[1])
+            self.assertFalse(self.sim.executions)
+            photos.stop_capture.assert_called_once()
+            self.sim.closed = False
+            app.tick()
+            app.tick()
+            self.assertEqual(self.sim.mode, 'OFF')
+            photos.finish.assert_not_called()
+            self.sim.closed = True
+            app.tick()
+            self.assertEqual(app.flight['end'], 'ABORTED')
+            self.assertFalse(self.sim.executions)
+
+    def test_dead_photo_worker_in_flight_only_updates_progress(self):
+        from tools.uav.mn_pace import TIMED
+        with patch.dict(cs.os.environ, ORANGE_SITE='mn_four'):
+            self.app = app = cs.Session(self.sim, 'ugv', 'f'*32)
+            app.tick()
+            self.dispatch('uav_mn_four')
+            app.pace = TIMED
+            app.active['capturePhotos'] = True
+            app.photos = photos = Mock()
+            photos.progress.return_value = dict(error='照片写盘进程退出')
+            self.sim.landed = False
+            self.sim.mode = 'AUTO'
+            app.tick()
+            self.assertEqual(app.active['state'], 'running')
+            self.assertEqual(app.active['photoProgress']['error'], '照片写盘进程退出')
+            self.assertIsNone(app.finishing)
+            self.assertEqual(self.sim.mode, 'AUTO')
+            photos.stop_capture.assert_not_called()
+
     def test_photos_wait_for_ground_winch_and_recorder_after_takeover(self):
         with patch.dict(cs.os.environ, ORANGE_SITE='mn_four'):
             self.sim.photos = photos = Mock()

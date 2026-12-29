@@ -11,6 +11,7 @@ from orange_gates import SOURCE, DIGEST, LIMITS, load, snapshot, verify_digest
 class LimitsTest(unittest.TestCase):
     def test_snapshot_and_mismatch(self):
         verify_digest(DIGEST)
+        self.assertEqual(snapshot()['values']['photos']['min_free_bytes'], 2 * 1024**3)
         with self.assertRaises(ValueError):
             verify_digest('old')
         previous = LIMITS['landing']['feedback_age_s']
@@ -63,6 +64,11 @@ class LimitsTest(unittest.TestCase):
                                         ('ugv', 'mn_obstacle_frames', 2.5),
                                         ('ugv', 'mn_obstacle_frames', 2**31),
                                         ('ugv', 'station_xy_m', .05),
+                                        ('photos', 'min_free_bytes', None),
+                                        ('photos', 'min_free_bytes', True),
+                                        ('photos', 'min_free_bytes', 1.5),
+                                        ('photos', 'min_free_bytes', 0),
+                                        ('photos', 'min_free_bytes', -1),
                                         ('localization', 'odom_timeout_s', None)):
                 data = snapshot()['values']
                 if value is None:

@@ -1,6 +1,7 @@
 """从配对车图重建巡检裁片，检查旧裁片以及第二走廊入口的静态车体净空。"""
 import argparse
 import hashlib
+from io import BytesIO
 from itertools import product
 import json
 import math
@@ -16,6 +17,11 @@ from map_manager.site import BCLEAR, MN_LEVEL
 from map_manager.validator import read, digest
 
 
+# maps/double_aisle 保存测量时的 B-clear 原件。车端发布图另由场地和任务绑定。
+SURVEY_PGM_SHA = 'bf1187b64351fa9726db3680fd3eb9de2763fb32b3901a9dd75cc453dbc345b5'
+SURVEY_YAML_SHA = 'a1424c8e9856c7f014637dd99f3c6456ba0548ae2cf7a4955d94cefd804de103'
+
+
 def _cells(pixels, cfg):
     """按配对 map.yaml 的三态占据规则转换，PGM 上方对应车图较大的 Y。"""
     if (cfg['image'] != 'map.pgm' or cfg['origin'][2] != 0 or cfg['negate'] != 0
@@ -25,6 +31,20 @@ def _cells(pixels, cfg):
     p = pixels[::-1]
     return np.where(p > (1-cfg['free_thresh'])*255, 0,
                     np.where(p < (1-cfg['occupied_thresh'])*255, 100, -1)).astype('i1')
+
+
+def gap_pgm(survey):
+    """沿中排货架末端封住横穿两廊的缺口，保留测量图 P5 头及其他像素的原始灰度。"""
+    if hashlib.sha256(survey).hexdigest() != SURVEY_PGM_SHA:
+        raise ValueError('双廊封口仅适用于原始 B-clear 测量车图')
+    # 测量图固定为 966 × 762，ROS 从左下角起算，PGM 从左上角起算。
+    result = bytearray(survey)
+    pixels = np.frombuffer(result, dtype=np.uint8, offset=len(result)-966*762).reshape(762, 966)
+    gap = pixels[::-1][731:744, 383:386]
+    if not np.all(gap > 205):
+        raise ValueError('双廊深端封口范围须为 39 个原始空闲格')
+    gap[:] = 0
+    return bytes(result)
 
 
 def _entrance(regions):
@@ -74,10 +94,16 @@ def generate(base, site_id):
             or metrics['pcd_sha256'] != site.uav['map_sha256']
             or (site_id == MN_LEVEL and (info['ugv_map_id'] != site.ugv['map_id']
                                          or info['floor_id'] != site.ugv['floor_id']))
-            or (site_id == BCLEAR and metrics['pgm_sha256'] != site.ugv['pgm_sha256'])):
+            or (site_id == BCLEAR and (metrics['pgm_sha256'] != SURVEY_PGM_SHA
+                                       or metrics['yaml_sha256'] != SURVEY_YAML_SHA
+                                       or metrics['pbstream_sha256'] != site.ugv['pbstream_sha256']))):
         raise ValueError('车图、机图及场地配对不符')
     refs = {entry['path']: entry['sha256'] for entry in info['files']}
-    for name in ['map.pgm', 'map.yaml'] + (['regions.json'] if site_id == BCLEAR else []):
+    if (metrics['pgm_sha256'] != refs['ugv/map.pgm']
+            or (site_id == BCLEAR and (refs['ugv/map.yaml'] != SURVEY_YAML_SHA
+                                       or refs['ugv/map.pbstream'] != site.ugv['pbstream_sha256']))):
+        raise ValueError('车图清单与测量原件指纹不符')
+    for name in ['map.pgm', 'map.yaml'] + (['regions.json', 'map.pbstream'] if site_id == BCLEAR else []):
         sha = hashlib.sha256((base/'ugv'/name).read_bytes()).hexdigest()
         if sha != refs['ugv/'+name]:
             raise ValueError(name + ' 与车图清单不符')
@@ -85,25 +111,32 @@ def generate(base, site_id):
     ds = old['resolution']  # MN 原图按 ROS float32 保存分辨率，B-clear 按原 YAML 保存。
     if np.float32(ds) != np.float32(cfg['resolution']):
         raise ValueError('车图分辨率不符')
-    with Image.open(base/'ugv/map.pgm') as image:
-        cells = _cells(np.asarray(image), cfg)
-    cells_sha = hashlib.sha256(cells.tobytes()).hexdigest()
+    pgm = base/'ugv/map.pgm'
     pgm_sha = refs['ugv/map.pgm']
-    source = dict(floor_id=site.ugv['floor_id'])
     corners, extra = [], []
     if site_id == BCLEAR:
+        patched = gap_pgm(pgm.read_bytes())
+        pgm_sha = hashlib.sha256(patched).hexdigest()
+        if pgm_sha != site.ugv['pgm_sha256']:
+            raise ValueError('双廊深端封口版与场地 PGM 指纹不符')
+        pgm = BytesIO(patched)
         corners, extra = _entrance(read(base/'ugv/regions.json'))
+    with Image.open(pgm) as image:
+        cells = _cells(np.asarray(image), cfg)
+    original = read(plan.ROOT/'config/monitor'/(site_id+'.yaml'))
+    origin = np.array(cfg['origin'][:2])
+    cells_sha = hashlib.sha256(cells.tobytes()).hexdigest()
+    source = dict(floor_id=site.ugv['floor_id'])
+    if site_id == BCLEAR:
         source['source_sha256'] = pgm_sha
     else:
         source.update(map_id=site.ugv['map_id'], source_sha256=cells_sha)
-    original = read(plan.ROOT/'config/monitor'/(site_id+'.yaml'))
     ref = original['grids'][original['profiles']['aisle-scan']['grid']][0]
-    if (read(plan.ROOT/ref)['source_sha256'] != source['source_sha256']
-            or metrics['pgm_sha256'] != pgm_sha):
+    if read(plan.ROOT/ref)['source_sha256'] != source['source_sha256']:
         raise ValueError('完整车图与原巡检策略的源图指纹不符')
     pnc = read(plan.ROOT/'tools/ugv/pnc.yaml')
     radius = pnc['body_radius'] + pnc['obstacle_margin'] + ds/math.sqrt(2)
-    grid = _crop(cells, np.array(cfg['origin'][:2]), old, corners, radius)
+    grid = _crop(cells, origin, old, corners, radius)
     source['grid'] = grid
     route = [track['points'][0], *extra]
     require_clear(source, [route[0], route[0]], pnc)

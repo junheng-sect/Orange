@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 
 def main(output, port, mode, level, velocity_only):
@@ -15,10 +16,10 @@ def main(output, port, mode, level, velocity_only):
     from traj_utils.msg import Bspline
     from test_uav import Loopback, C
     from inspection_pace import verify_profiles
-    from mn_pace import Pace
+    from mn_pace import Pace, current
     from math_util import xyz, Spline
     import numpy as np
-    pace = Pace(mode, int(level), 0, velocity_only == 'true')
+    pace = Pace(mode, int(level), current().ugv_level, velocity_only == 'true')
     rows = []
 
     def synthetic(pub, goal, state, until, trace):
@@ -28,9 +29,19 @@ def main(output, port, mode, level, velocity_only):
         regular = pub['/uav/goal']
         row = (rospy.Publisher('/uav/row_goal', PoseStamped, queue_size=1)
                if pace.mode != 'standard' else regular)
+        timed = None
         until(lambda: row.get_num_connections() and rospy.has_param('/uav_ego/row_profile'))
-        verify_profiles(C, pace, rospy.get_param)
-        for dz, channel in ((.76, row), (-.76, row), (1.52, row), (-1.52, row), (.76, regular)):
+        verify_profiles(SimpleNamespace(**pace.follow_config(vars(C))), pace, rospy.get_param)
+        # D05 左、右排各一次升降。另用长段触发重规划，最后同高度差的普通段须回到原档。
+        legs = [(.76, row), (-.76, row), (1.52, row), (-1.52, row), (.76, regular)]
+        if pace.d05s2c3:
+            legs[:0] = [(.73, row), (-.73, row)]
+        if pace.d05s2c3t:
+            timed = rospy.Publisher('/uav/row_timed_goal', PoseStamped, queue_size=1)
+            until(timed.get_num_connections)
+            # 同样距离的中间点与末点分路，长段检查换轨后重建连续证据。
+            legs[:-1] = [(dz, timed) for dz, _ in legs[:-1]] + [(.76, row), (-.76, row)]
+        for dz, channel in legs:
             z = round(trace[-1][2], 3)
             goal.pose.position = Point(0., 0., z+dz)
             history.clear()
@@ -52,12 +63,24 @@ def main(output, port, mode, level, velocity_only):
             if channel is not regular:
                 until(lambda: any(e['event']=='row_arrived' for e in events), 2.)
                 assert events[-1]['event']=='row_arrived'
-                if pace.shadow:
+                if channel is timed:
+                    arrived = events[-1]
+                    assert arrived['goal_stamp'] == [now.secs, now.nsecs]
+                    assert arrived['observed_s'] >= C.settle_s and arrived['after_s'] > 0.
+                    if abs(dz) < 1.:
+                        assert arrived['after_s'] < C.settle_s, arrived
+                elif pace.shadow or pace.d05s2c3:
                     assert events[-1]['after_s'] >= C.settle_s
+                if pace.d05s2c3:
+                    if abs(dz) == 1.52:
+                        assert len(curves) >= 2 and duration < 7., (dz, duration, len(curves))
+                    else:
+                        assert duration < 4., (dz, duration)
             else:
                 assert not events and duration > 4.
             print('ROW', dz, 'spline', duration, 'elapsed', elapsed, 'events', events, flush=True)
-            rows.append(dict(dz=dz, duration=duration, elapsed=elapsed, curves=curves, events=list(events)))
+            rows.append(dict(dz=dz, duration=duration, elapsed=elapsed, curves=curves, events=list(events),
+                             timed=channel is timed))
         assert '/mavros/setpoint_raw/local' not in dict(rospy.get_published_topics())
         assert np.isclose(rows[-1]['duration'], 4.82085, atol=.01)
     Loopback('test_preview').preview(synthetic, master_port=int(port))

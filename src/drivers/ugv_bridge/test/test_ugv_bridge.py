@@ -17,7 +17,7 @@ sys.path.extend(str(ROOT/k) for k in ['src/drivers/ugv_bridge/src', 'src/navigat
                                       'tools/uav', 'tools/uav/missions'])
 from ugv_bridge.protocol import Protocol, TOPICS, COMMANDS, endpoint, numeric_id
 from ugv_bridge.management import Manager, SETUP, node_script
-from ugv_bridge.ros_client import Arrival, UGVRosClient, check_status, STALE, RoofObstacle, roof_result
+from ugv_bridge.ros_client import Arrival, UGVRosClient, check_status, STALE, FRESH, RoofObstacle, roof_result
 from orange_gates import DIGEST, LIMITS
 from test7_recording import recording_open
 
@@ -189,18 +189,20 @@ class Link(unittest.TestCase):
 
     def test_mn_managed_profiles(self):
         from ugv_bridge.pace import decode_pace
-        for code in ('c1','c2','c3','c4','v4'):
+        for code in ('c1','c2','c3','c4','v4','d05c3','d05c3t','d06'):
             script = node_script('start_mn_'+code,'a'*32)
             self.assertIn('--mn-'+code+' ', script)
             receipt = f'pace2-{code} {DIGEST} 0 42 7 MOVING'
             self.assertIsNotNone(decode_pace(receipt, DIGEST, code))
             self.assertIsNone(decode_pace(receipt, DIGEST))
             self.assertIsNone(decode_pace('pace1 '+DIGEST+' 0 42 7 MOVING', DIGEST, code))
-        for op in ('start_mn_c5', 'start_mn_c4 other', 'start_mn_C4', 'start_mn_v0'):
+        for op in ('start_mn_c5', 'start_mn_c4 other', 'start_mn_C4', 'start_mn_v0',
+                   'start_mn_d05', 'start_mn_d05c4', 'start_mn_d05c3 --other'):
             with self.assertRaises(ValueError):
                 node_script(op, 'a'*32)
-        with self.assertRaises(ValueError):
-            node_script('start_mn_c4')
+        for op in ('start_mn_c4','start_mn_d05c3','start_mn_d05c3t'):
+            with self.assertRaises(ValueError):
+                node_script(op)
 
     def test_management(self):
         script = node_script('start')
@@ -220,8 +222,9 @@ class Link(unittest.TestCase):
             subprocess.run(['bash','-n'], input=node_script(op,'a'*32), text=True, check=True)
         self.assertIn('cat owner', link.call.call_args.args[1]['instruction'])
         link.snapshot.return_value = ({'ugv_alive':True}, 0)
-        with self.assertRaises(RuntimeError):
-            m.manage('start', 'b'*32)
+        for op in ('start','start_mn_d05c3','start_mn_d05c3t'):
+            with self.assertRaises(RuntimeError):
+                m.manage(op, 'b'*32)
 
     def test_start_failure_releases_lock_and_reports_log(self):
         with tempfile.TemporaryDirectory() as home:
@@ -334,6 +337,166 @@ class MultiAddress(unittest.TestCase):
             self.assertTrue(closed[url].wait(1))
             ws.send.assert_not_called()
             ws.shutdown.assert_called_once_with()
+
+
+class D05C3(unittest.TestCase):
+    def setUp(self):
+        self.now = 10.
+        self.route = dict(map_id='1', floor_id='2', imported=True, terminal_aisle='D05S2C3', stations=[])
+        self.pace = NS(mode='d05s2c3', car_profile='d05c3', motion=False, timing=False)
+        modules = {name:Mock() for name in ('rospy','geometry_msgs.msg','nav_msgs.msg','std_msgs.msg','ugv_bridge.msg')}
+        modules['rospy'].Publisher.side_effect = lambda *a, **k: Mock()
+        modules['rospy'].Time.now.return_value = NS(to_nsec=lambda: 11)
+        modules['nav_msgs.msg'].Path.side_effect = lambda: NS(header=NS(), poses=[])
+        for p in (patch.dict(sys.modules, modules), patch('ugv_bridge.ros_client.time.monotonic', lambda: self.now)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.c = UGVRosClient(self.route, {}, mn_obstacles=True, pace=self.pace)
+        self.c.connected = Mock(return_value=True)
+        self.sample(0, 'READY')
+
+    def sample(self, token, stage):
+        self.c.receive(NS(ws_connected=True, ugv_alive=True, connection_gen=4, location_ok=True,
+                          pose_fresh=True, odom_fresh=True, map_id='1', floor_id='2'), 'status')
+        self.c.receive(NS(data='IDLE' if stage=='READY' else stage), 'state')
+        self.c.receive(NS(data=f'mn1 {token} {stage} 3 {DIGEST} 0 0 100'), 'roof_state')
+        self.c.receive(NS(), 'pose')
+        self.c.receive(NS(twist=NS(twist=NS(linear=NS(x=0.), angular=NS(z=0.)))), 'odom')
+
+    def pace_sample(self, token, seq=1, profile='d05c3', stamp=None):
+        data = f'pace2-{profile} {DIGEST} {token} {stamp or seq} {seq} MOVING'
+        self.c.receive(NS(data=data), 'pace_receipt')
+
+    def test_only_signed_d05_with_ordinary_two_pose_path(self):
+        for key, value in (('terminal_aisle','D05'), ('imported',False), ('home_profile','d06')):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                UGVRosClient(dict(self.route, **{key:value}), {}, mn_obstacles=True, pace=self.pace)
+        for key, value in (('car_profile','c3'), ('motion',True), ('timing',True)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                UGVRosClient(self.route, {}, mn_obstacles=True, pace=NS(**dict(vars(self.pace), **{key:value})))
+        self.assertNotIn('mn_transfer_path', self.c.pub)
+        with self.assertRaisesRegex(RuntimeError, '回执缺失'):
+            self.c.check_ready()
+        self.pace_sample(0)
+        self.c.check_ready()
+        with self.assertRaisesRegex(RuntimeError, '车轨格式'):
+            self.c.send_path([(0,0,0)]*3)
+        self.c.send_path([(0,0,0),(1,0,0)])
+        self.c.pub['mn_roof_path'].publish.assert_called_once()
+        self.assertIsNone(self.c.arrival.window)
+        self.sample(11,'MOVING')
+        self.assertIsNone(self.c.check_ride())
+        self.pace_sample(11,2)
+        self.assertEqual(self.c.check_ride(),'MOVING')
+        self.sample(11,'ARRIVED')
+        self.assertFalse(self.c.wait_arrived(0))
+        self.pace_sample(0,3)
+        with self.assertRaisesRegex(RuntimeError, '车令号'):
+            self.c.check_ride()
+
+    def test_wrong_process_or_wrong_token_blocks_departure(self):
+        self.pace_sample(8)
+        with self.assertRaisesRegex(RuntimeError, '车令号'):
+            self.c.check_ready()
+        self.pace_sample(0,2,'c3')
+        self.pace_sample(0,3)
+        with self.assertRaisesRegex(RuntimeError,'档位'):
+            self.c.send_path([(0,0,0),(1,0,0)])
+        self.c.pub['mn_roof_path'].publish.assert_not_called()
+
+    def test_prior_token_does_not_release_or_cover_next_leg(self):
+        self.c.previous_token, self.c.roof_token, self.c.sent_at = 10, 11, self.now
+        self.pace_sample(11)
+        self.c.previous_token, self.c.roof_token = 11, 12
+        self.sample(12,'ARRIVED')
+        self.assertIsNone(self.c.check_ride())
+        self.now += FRESH+.01
+        self.sample(12,'ARRIVED')
+        self.pace_sample(11,2)
+        with self.assertRaisesRegex(RuntimeError,'车令号'):
+            self.c.check_ride()
+
+    def test_stamp_reuse_does_not_refresh_or_allow_restarts(self):
+        self.pace_sample(0,2)
+        self.now += FRESH+.01
+        self.sample(0,'READY')
+        self.pace_sample(0,3,stamp=2)
+        with self.assertRaisesRegex(RuntimeError, '过期'):
+            self.c.check_ready()
+        self.pace_sample(0,1)
+        with self.assertRaisesRegex(RuntimeError, '倒退'):
+            self.c.check_ready()
+
+    def timed(self):
+        import rospy
+        rospy.get_time.side_effect = lambda: self.now
+        pace = NS(mode='d05s2c3t', car_profile='d05c3t', motion=False, timing=False, shadow=False)
+        track = dict(self.route, terminal_aisle='D05S2C3T')
+        with self.assertRaises(ValueError):
+            UGVRosClient(track, {}, mn_obstacles=True, pace=self.pace)
+        self.c = UGVRosClient(track, {}, mn_obstacles=True, pace=pace)
+        self.c.connected = Mock(return_value=True)
+        self.sample(0, 'READY')
+        self.pace_sample(0, profile='d05c3t')
+        # 车辆首两条地面车令的路径由任务层测试，这里模拟第一个空中车段。
+        self.c._check_roof_leg = Mock(return_value=True)
+        self.c.send_path([(0.,0.,0.),(1.,0.,0.)])
+        self.assertEqual(self.c.arrival.car_token, 11)
+        self.pace_sample(11, 2, profile='d05c3t')
+        return self.c
+
+    def wheel(self, speed=0., yaw=0., delay=0.):
+        msg = NS(header=NS(stamp=NS(to_nsec=lambda: round((self.now-delay)*1e9))),
+                 twist=NS(twist=NS(linear=NS(x=speed),angular=NS(z=yaw))))
+        self.c.receive(msg, 'odom')
+
+    def arrived(self, c):
+        self.sample(11, 'MOVING')
+        self.now += .1
+        c.receive(NS(data=f'mn1 11 ARRIVED 3 {DIGEST} 0 0 102'), 'roof_state')
+        c.receive(NS(data='ARRIVED'), 'state')
+        c.receive(NS(data=f'pace2-d05c3t {DIGEST} 11 3 3 ARRIVED'), 'pace_receipt')
+
+    def test_timed_receipt_requires_new_wheel_pose_and_station(self):
+        c = self.timed()
+        self.arrived(c)
+        self.assertFalse(c.wait_arrived(0))
+        self.wheel(delay=.1)
+        self.assertIsNone(c.arrival.odom_ns)
+        self.wheel()
+        self.assertFalse(c.wait_arrived(0))
+        c.arrival.station_ok = True  # StationCar 独立核验第一帧新鲜站位
+        c.receive(NS(), 'pose')
+        self.assertTrue(c.wait_arrived(0))
+        self.now += .1
+        self.wheel(speed=.011)
+        self.wheel()
+        with self.assertRaisesRegex(RuntimeError, '重新移动'):
+            c.check_ride()
+
+    def test_timed_ignores_wrong_or_absent_movement(self):
+        c = self.timed()
+        self.sample(9, 'MOVING')
+        c.receive(NS(data=f'mn1 11 ARRIVED 3 {DIGEST} 0 0 100'), 'roof_state')
+        with self.assertRaisesRegex(RuntimeError, '同号行进'):
+            c.check_ride()
+
+    def test_timed_waits_for_matching_actual_profile_phase(self):
+        c = self.timed()
+        self.sample(11, 'MOVING')
+        self.now += .1
+        c.receive(NS(data='ARRIVED'), 'state')
+        c.receive(NS(data=f'mn1 11 ARRIVED 3 {DIGEST} 0 0 103'), 'roof_state')
+        self.wheel()
+        c.arrival.station_ok = True
+        c.receive(NS(), 'pose')
+        self.assertFalse(c.wait_arrived(0))
+        c.receive(NS(data=f'pace2-d05c3t {DIGEST} 11 3 3 ARRIVED'), 'pace_receipt')
+        self.assertTrue(c.wait_arrived(0))
+        self.now += FRESH+.01
+        c.receive(NS(data=f'pace2-d05c3t {DIGEST} 11 4 4 ARRIVED'), 'pace_receipt')
+        with self.assertRaisesRegex(RuntimeError, '过期'):
+            c._check_c3(self.now)
 
 
 class Feedback(unittest.TestCase):

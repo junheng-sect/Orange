@@ -109,6 +109,65 @@ def exercise():
 
     scan(1,math.inf)
     expect(0,'READY',0)
+    profile = os.getenv('TEST_MN_PROFILE')
+    if profile in ('d05c3', 'd05c3t'):
+        def receipt(token, phase=None):
+            msg = Odometry()
+            msg.header.stamp = rospy.Time.now()
+            pubs['/raw_odom'].publish(msg)
+            def matched():
+                data = decode_pace(replies.get('mn_pace_state'), DIGEST, profile)
+                return (data and data[:2] == (token, msg.header.stamp.to_nsec())
+                        and (not phase or data[-1] == phase))
+            wait(matched, 'D05 C3 车端档位与车令不符')
+        receipt(0)
+        send(9, legacy=True)
+        time.sleep(.08)
+        expect(0,'READY',0)
+        send(10)
+        expect(10,'MOVING',0)
+        receipt(10)
+        scan(2,math.inf)
+        # 合成车姿固定在起点，验证原双姿态通道的直行上限及加速斜率。
+        wait(lambda: commands and commands[-1][0] >= .449, '双姿态直行未使用 C3')
+        ramp = [v for v, w in commands if v > 0]
+        assert max(ramp) == .45 and abs(ramp[0]-.45*.02) < 1e-9, ramp
+        for n in (3,4,5):
+            scan(n,.4)
+            expect(10,'OBSTACLE' if n==5 else 'MOVING',n-2,3,n)
+            velocity(n<5)
+        scan(6,math.inf)
+        expect(10,'OBSTACLE',3,3,5)
+        velocity()
+        send(11,turn=True)
+        expect(11,'MOVING',0)
+        receipt(11)
+        scan(7,math.inf)
+        velocity(True,turn=True)
+        assert commands[-1] == (0.,.60)
+        pubs['/ugv/stop'].publish(Empty())
+        expect(11,'CANCELLED',0,0,7)
+        velocity()
+        print('D05 C3 双姿态加速度、直行上限、三帧停车锁定、原地转向、回执和取消通过')
+        if profile == 'd05c3t':
+            send(12)
+            expect(12,'MOVING',0)
+            scan(8,math.inf)
+            velocity(True)
+            goal = PoseStamped()
+            goal.pose.orientation.w = 1.
+            goal.pose.position.x = 1.02
+            pubs['/tracked_pose'].publish(goal)
+            wait(lambda: commands[-1] == (0.,0.), '等待车端制动')
+            receipt(12,'REST')
+            until = time.monotonic()+1.3
+            while time.monotonic()<until:
+                receipt(12)
+                time.sleep(.04)
+            expect(12,'ARRIVED',0,0,8)
+            receipt(12,'ARRIVED')
+            print('D05 C3T 停稳、同号正式到站与原始轮速回执通过')
+        return
     send(10)
     expect(10,'MOVING',0)
     velocity()

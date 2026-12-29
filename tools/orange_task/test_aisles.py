@@ -4,7 +4,9 @@ from contextlib import ExitStack
 from dataclasses import replace
 import hashlib
 import io
+from importlib.util import find_spec
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -31,6 +33,99 @@ class IndependentTasks(unittest.TestCase):
 
     def double(self):
         return plan.prepare(dict(self.source, site=sites.BCLEAR))
+
+    @unittest.skipUnless(hasattr(os, 'memfd_create') and find_spec('cv2'), '需要 Linux 共享内存及 OpenCV')
+    def test_virtual_point_photos(self):
+        from tools.uav import mn_pace
+        from tools.uav.photo_trigger import PhotoTrigger
+        from mn_four_sim import PhotoSimulator
+        self.reg.write_bytes(archive.encode(sites.replacement_binding()))
+        # 临时 8 × 7 路线，逐点时长与正式件一致，不依赖现场地图文件或私钥。
+        source = dict(self.source, site=sites.BCLEAR, id='demo-D05S2C3T', profile='aisle-rack',
+                      pace=mn_pace.TIMED.as_dict(), stations=[])
+        template = self.source['stations'][0]
+        for i in range(8):
+            y = template['y'] - i * .5
+            targets = [dict(id=f'P{i}-{j}', xyz=[template['x'], y, 1.09+j*.35], yaw_deg=1.,
+                            hover_s=.5 if 0 < j < 6 else 1.) for j in range(7)]
+            source['stations'].append(dict(template, id=f'S{i}', y=y, targets=targets))
+        with patch.object(mn_pace.Pace, 'check_scope'):
+            task = plan.prepare(source)
+        digest = sites.digest(task)
+        with patch.object(mn_pace, 'D05S2C3T_DIGEST', digest), patch.dict(aisle.RELEASES, D05S2C3T=digest):
+            execution = plan.compile_plan(task)
+            with patch.object(PhotoSimulator, 'prepare', side_effect=AssertionError('原任务不能启用相机')):
+                self.assertNotIn('photos', simulate(execution))
+            with patch.object(PhotoTrigger, 'probe', side_effect=RuntimeError('模拟相机断流')), \
+                    patch.object(PhotoSimulator, 'visit', side_effect=AssertionError('禁止继续巡检')):
+                with self.assertRaisesRegex(ValueError, '未发车.*模拟相机断流'):
+                    simulate(execution, photos=True)
+            with patch.object(PhotoTrigger, 'point', return_value='模拟通道堵塞') as dropped:
+                with self.assertRaisesRegex(ValueError, '模拟拍照清单不符'):
+                    simulate(execution, photos=True)
+                self.assertEqual([call.args[0] for call in dropped.call_args_list], list(range(1, 57)))
+            result = simulate(execution, photos=True)
+            self.assertEqual(result['progress'], 56)
+            self.assertEqual(result['photos'], dict(total=56, saved=56, missed=[], not_reached=[],
+                                                    write_failed=[]))
+
+    def test_d05s2c3_binds_the_entire_signed_route_without_using_a_preset(self):
+        from tools.uav import mn_pace
+        from console_protocol import expected_flight
+        self.reg.write_bytes(archive.encode(sites.replacement_binding()))
+        # 使用临时样例摘要，真实场地任务文件和发布密钥均不进入测试仓库。
+        base = plan.prepare(dict(self.source, id='demo-D05', site=sites.BCLEAR, profile='aisle-rack'))
+        with self.assertRaises(ValueError):
+            aisle.d05_experiment(base)
+        with patch.dict(aisle.RELEASES, D05=sites.digest(base)), \
+                patch.object(mn_pace, 'D05S2C3_DIGEST', new='unbound'):
+            with self.assertRaisesRegex(ValueError, '签名任务'):
+                aisle.d05_experiment(base)
+            # 用当前封装器生成测试版身份，再启用正常的整包校验。
+            with patch.object(mn_pace.Pace, 'check_scope'):
+                trial = aisle.d05_experiment(base)
+            mn_pace.D05S2C3_DIGEST = aisle.RELEASES['D05S2C3'] = sites.digest(trial)
+            self.assertEqual(aisle.d05_experiment(base), trial)
+            self.assertEqual(trial['stations'], base['stations'])
+            with self.assertRaisesRegex(ValueError, 'D05S2C3'):
+                aisle.d05_timed(base)
+            with patch.object(mn_pace.Pace, 'check_scope'):
+                timed = aisle.d05_timed(trial)
+            with patch.object(mn_pace, 'D05S2C3T_DIGEST', sites.digest(timed)), \
+                    patch.dict(aisle.RELEASES, D05S2C3T=sites.digest(timed)):
+                self.assertEqual(aisle.d05_timed(trial), timed)
+                self.assertEqual(trial['stations'], base['stations'])
+                _, t = import_route.build(timed)
+                self.assertEqual(mn_pace.for_task(t), mn_pace.TIMED)
+                self.assertEqual(mn_pace.TIMED.car_profile, 'd05c3t')
+                self.assertFalse(mn_pace.TIMED.timing or mn_pace.TIMED.motion)
+                self.assertEqual(t['ugvTrack']['terminal_aisle'], 'D05S2C3T')
+                with self.assertRaises(ValueError):
+                    import_route.build(dict(timed, pace=trial['pace']))
+                with self.assertRaises(ValueError):
+                    mn_pace.for_task(dict(t, importDigest=sites.digest(trial)))
+                with self.assertRaises(ValueError):
+                    import_route.build(dict(timed, stations=timed['stations'][::-1]))
+            self.assertNotIn('pace', import_route.build(base)[1])
+            with patch.object(import_route, 'preset_stations', side_effect=AssertionError):
+                _, selected = import_route.build(trial)
+            self.assertFalse(selected['importPreset'])
+            self.assertEqual(selected['ugvTrack']['terminal_aisle'], 'D05S2C3')
+            self.assertEqual(mn_pace.for_task(selected), mn_pace.EXPERIMENT)
+            self.assertEqual(selected['stops'][0]['seconds'], base['stations'][0]['targets'][0]['hover_s'])
+            flight = expected_flight(selected, 'e'*32)
+            import_route.freeze(self.tmp, flight, trial)
+            self.assertEqual(import_route.frozen(self.tmp, flight)[1], trial)
+            with self.assertRaises(ValueError):
+                import_route.frozen(self.tmp, dict(flight, pace=plan.Pace('fast', 2, 3).as_dict()))
+            with self.assertRaises(ValueError):
+                mn_pace.for_task(dict(selected, capturePhotos=True))
+            for bad in (dict(trial, version='9'), dict(trial, stations=trial['stations'][::-1]),
+                        dict(trial, pace=dict(trial['pace'], ugv_level=2)),
+                        dict(trial, pace=dict(trial['pace'], velocity_only=True)),
+                        {k:v for k,v in trial.items() if k != 'pace'}):
+                with self.assertRaises(ValueError):
+                    import_route.build(bad)
 
     def test_terminal_release_is_not_selected_by_name_or_point_count(self):
         self.reg.write_bytes(archive.encode(sites.replacement_binding()))

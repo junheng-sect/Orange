@@ -1,11 +1,15 @@
 """车图裁切、空闲状态保持与跨廊入口的离线复核。"""
+import hashlib
+from io import BytesIO
 import os
 from pathlib import Path
 import unittest
 
 import numpy as np
+from PIL import Image
 
 from tools.rack_inspection import car_grid as cg
+from map_manager.site import REPLACEMENT_SHA
 
 
 class CarGridTest(unittest.TestCase):
@@ -27,6 +31,44 @@ class CarGridTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cg._crop(cells, np.zeros(2), broken, [], .6)
 
+    def test_gap_only_changes_39_free_cells(self):
+        from tools.orange_task.live_map import check_grid
+
+        folder = cg.plan.ROOT/'maps/double_aisle/ugv'
+        if not (folder/'map.pgm').is_file():
+            self.skipTest('未提供双廊测量车图')
+        cfg = cg.read(folder/'map.yaml')
+        survey = (folder/'map.pgm').read_bytes()
+        patched = cg.gap_pgm(survey)
+        self.assertEqual(hashlib.sha256(patched).hexdigest(), REPLACEMENT_SHA['pgm'])
+        # 按独立 PGM 行号逐字节复核，连同头部、未知区和灰度均不重编码。
+        expected = bytearray(survey)
+        for row in range(18, 31):
+            i = 48 + row*966 + 383
+            expected[i:i+3] = bytes(3)
+        self.assertEqual(patched, bytes(expected))
+        with self.assertRaisesRegex(ValueError, '原始'):
+            cg.gap_pgm(patched)
+        with Image.open(BytesIO(survey)) as image:
+            original = cg._cells(np.asarray(image), cfg)
+        with Image.open(BytesIO(patched)) as image:
+            cells = cg._cells(np.asarray(image), cfg)
+        changed = cells != original
+        self.assertEqual(np.count_nonzero(changed), 39)
+        self.assertTrue(changed[731:744, 383:386].all())
+        self.assertTrue(np.all(original[changed] == 0))
+        self.assertTrue(np.all(cells[changed] == 100))
+        x, y, z = cfg['origin']
+        origin = dict(position=dict(x=x, y=y, z=z), orientation=dict(x=0., y=0., z=0., w=1.))
+        info = dict(width=966, height=762, resolution=float(np.float32(.05)), origin=origin)
+        msg = dict(header=dict(frame_id='map'), info=info, data=cells.ravel().tolist())
+        check_grid(msg)
+        with self.assertRaises(ValueError):
+            check_grid(dict(msg, data=original.ravel().tolist()))
+        origin['position']['x'] = round(x, 6)
+        with self.assertRaises(ValueError):
+            check_grid(msg)
+
     def test_rebuild_and_cross_aisle(self):
         root = cg.plan.ROOT
         pnc = cg.read(root/'tools/ugv/pnc.yaml')
@@ -41,6 +83,9 @@ class CarGridTest(unittest.TestCase):
             expected = {'aisle-rack': starts[0]}
             if site == cg.BCLEAR:
                 self.assertEqual(len(starts), 3)
+                self.assertEqual(source['source_sha256'], loaded.ugv['pgm_sha256'])
+                self.assertEqual(info['profile_grid_digest'],
+                                 cg.read(root/'config/monitor/mnpq_bclear_level.yaml')['grids']['rack'][1])
                 expected['aisle-rack-second'] = starts[-1]
                 for a, b in zip(starts, starts[1:]):
                     cg.require_clear(source, [a, b], pnc)

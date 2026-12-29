@@ -927,7 +927,8 @@ class FourStations(unittest.TestCase):
                                     f'{next(sequence)} {stage}'), 'pace_receipt')
             car.receive(NS(header=NS(stamp=NS(to_nsec=lambda: round(clock.now*1e9))),pose=NS(position=NS(x=x,y=y,z=0.),
                                   orientation=NS(x=0.,y=0.,z=math.sin(a/2),w=math.cos(a/2)))),'pose')
-            car.receive(NS(twist=NS(twist=NS(linear=NS(x=0.),angular=NS(z=0.)))),'odom')
+            car.receive(NS(header=NS(stamp=NS(to_nsec=lambda: round(clock.now*1e9))),
+                           twist=NS(twist=NS(linear=NS(x=0.),angular=NS(z=0.)))),'odom')
 
         car.test_clock, car.test_sample = clock, sample
         sample(self.start, 'IDLE', 'v1 0 READY' if empty else receipt(0, 'READY'))
@@ -955,18 +956,23 @@ class FourStations(unittest.TestCase):
                 goal[0] += .04
             if fault == 'cross_drift' and car.leg in (5,6):
                 goal[0] += .05  # 每次偏移均小于 8 cm，第二次相对 R26 已超限
+            if car.pace.d05s2c3:
+                clock.now += .04  # 新车令的首帧轮速须晚于上段尾帧
             sample(goal,'MOVING',receipt(token, 'MOVING'))
-            if car.arrival.window:
+            if car.arrival.window or car.pace.d05s2c3t:
                 for _ in range(10):
                     clock.now += .1
                     sample(goal,'MOVING',receipt(token,'MOVING'), 'REST')
                     self.assertFalse(car.wait_arrived(0))
-            for i in range(26):
+            direct = car.pace.d05s2c3t and car.leg > 2
+            for i in range(1 if direct else 26):
                 clock.now += .1
                 sample(goal,'ARRIVED',receipt(token, 'ARRIVED'))
-                if i < (10 if car.arrival.window and car.pace.timing else 20):
+                if not direct and i < (10 if car.arrival.window and car.pace.timing else 20):
                     self.assertFalse(car.wait_arrived(0))
             self.assertTrue(car.wait_arrived(0))
+            if fault == 'lost_ride' and car.leg == 3:
+                clock.now += ros_client.FRESH+.01
             if (fault in ('old','expired') and car.leg==3) or (fault == 'cross_old' and car.leg == 7):
                 # 旧段回执和轮速断流分别验证，不同时制造两个首发故障。
                 clock.now += .1 if fault in ('old','cross_old') else ros_client.FRESH+.01
@@ -977,7 +983,8 @@ class FourStations(unittest.TestCase):
             car.pub['mn_transfer_path'].publish.side_effect = arrival
         return car
 
-    def simulate(self, fault=None, *, capture_photos=True, odom_from_map=None, roof_offset=(0.,0.,.45)):
+    def simulate(self, fault=None, *, capture_photos=True, odom_from_map=None, roof_offset=(0.,0.,.45),
+                 trigger=None):
         self.events, self.crossings = [], []
         car = self.transport(fault)
         self.uav = uav = Mock()
@@ -1005,6 +1012,14 @@ class FourStations(unittest.TestCase):
         uav.takeoff.side_effect=takeoff
         def goto(*point, frame, **kwargs):
             self.assertEqual(frame,'map')
+            if fault == 'late_cross_drift' and len(self.points) == 28 and kwargs.get('waypoint'):
+                # 8229c19f 端墙最后转正：报到初期合格，进首点时才连续超限。
+                for dx in (.045, .051, .052, .0518):
+                    car.test_clock.now += .065
+                    pose = list(car.gate.reference)
+                    pose[0] += dx
+                    car.test_sample(pose, 'ARRIVED', receipt(car.roof_token, 'ARRIVED'))
+                    uav.check_cancel()
             uav.pose.return_value=point
         uav.goto.side_effect=goto
         def wait(check,*args):
@@ -1045,7 +1060,37 @@ class FourStations(unittest.TestCase):
         winch.prewind.side_effect = lambda **kw: self.events.append('prewind')
         winch.enable_auto.side_effect = lambda token, **kw: mode('AUTO')
         data['/winch/state'] = NS(data='OFF')
-        self.points, self.photos = [], []
+        self.points, self.photos, self.holds, self.alignments = [], [], [], []
+        if car.pace.d05s2c3t:
+            if fault in ('aligned', 'moving_during_hold'):
+                uav.state = 'HOVER'
+                uav.roof_goal.side_effect = lambda *a,**k:(uav.pose.return_value,1.13)
+            def hover(seconds, *, observe=None):
+                if observe and fault in ('aligned', 'moving_during_hold'):
+                    r,t = uav.transform.return_value
+                    x,y,z,angle = uav.pose.return_value
+                    p = r @ [x,y,z]+t
+                    a = math.atan2(r[1,0], r[0,0])+math.radians(angle)
+                    pose = NS(position=NS(x=p[0],y=p[1],z=p[2]),
+                              orientation=NS(x=0.,y=0.,z=math.sin(a/2),w=math.cos(a/2)))
+                    for k in range(12):
+                        car.test_clock.now += .1
+                        car.test_sample(car.goal,'ARRIVED',receipt(car.roof_token,'ARRIVED'))
+                        stamp = NS(to_sec=lambda:car.test_clock.now)
+                        speed = .2 if fault == 'moving_during_hold' and k == 5 else 0.
+                        data['/uav/odom'] = NS(header=NS(stamp=stamp,frame_id='uav_odom'),
+                            child_frame_id='uav_control', pose=NS(pose=pose),
+                            twist=NS(twist=NS(linear=NS(x=speed,y=0.,z=0.))))
+                        observe()
+                elif observe:
+                    observe()
+                if seconds == .5:
+                    retry = fault == 'retract' and len(self.points) == 8
+                    data['/winch/state'].data = 'MID' if retry else 'LOW'
+                    data['/winch/duty'].data = 130 if retry else 0
+                    if fault != 'no_new_winch' or len(self.points) != 8:
+                        inputs.latest = {k:(time.monotonic(),v) for k,v in data.items()}
+            uav.hover.side_effect = hover
         def report(phase, message, **kw):
             if phase == 'RETURN_ROW' and 'R01-05' in message:
                 if fault == 'return_lost':
@@ -1061,12 +1106,16 @@ class FourStations(unittest.TestCase):
                 if fault == 'cross_winch':
                     data['/winch/duty'].data=-1
             if phase == 'POINT':
-                self.assertEqual('photo_start_ns' in kw, self.task == FOUR_20 and capture_photos)
-                self.assertEqual('photo_end_mono' in kw, self.task == FOUR_20 and capture_photos)
+                enabled = trigger is not None or (self.task == FOUR_20 and capture_photos)
+                self.assertEqual('photo_start_ns' in kw, enabled)
+                self.assertEqual('photo_end_mono' in kw, enabled)
+                if trigger:
+                    self.assertEqual(trigger.point.call_count, len(self.points)+1)
                 if 'photo_start_ns' in kw:
                     self.photos.append(kw)
             if phase == 'POINT_DONE':
                 self.points.append(kw['point'])
+                self.holds.append(kw)
                 if fault == 'lost':
                     inputs.localized.return_value=False
                 if fault == 'last_tf' and kw['point']==self.track['stations'][-1]['targets'][-1]['name']:
@@ -1082,6 +1131,8 @@ class FourStations(unittest.TestCase):
             if phase == 'ROOF_ALIGN':
                 self.assertIn(self.track['labels'][-1],message)
             if phase == 'STATION':
+                if 'departure_reused' in kw:
+                    self.alignments.append(kw['departure_reused'])
                 if car.arrival.window:
                     self.assertGreater(kw['ugv_rest_shadow_s'], .9)
                     if car.pace.timing:
@@ -1136,8 +1187,10 @@ class FourStations(unittest.TestCase):
         def record(*args,**kw):
             self.assertEqual(kw['task'],self.task)
             self.events.append('record')
+            if kw.get('before_departure'):
+                kw['before_departure'](kw['check_cancel'])
         with patch.object(task,'wait_recording',side_effect=record):
-            return task.run(ctx,self.cfg,self.c,inputs,task=self.task,capture_photos=capture_photos)
+            return task.run(ctx,self.cfg,self.c,inputs,task=self.task,capture_photos=capture_photos,trigger=trigger)
 
     def imported_roof(self, car, z):
         offset, _ = self.uav.measure_roof_offset.return_value
@@ -1181,6 +1234,208 @@ class FourStations(unittest.TestCase):
                     self.assertEqual(self.car.pub['mn_roof_path'].publish.call_count,
                                      1 if pace.motion else len(stops)+1)
                     self.uav.land.assert_called_once_with(.10, precision=True)
+
+    def use_d05s2c3_fixture(self):
+        # 用测试库双面七层路线模拟已导入车轨，独立测试无需现场签名资源。
+        from map_manager.site import BCLEAR
+        from tools.uav.mn_pace import D05S2C3
+        self.use_level_route(ROUTE_TASKS['rl56'])
+        track = self.track
+        track.update(imported=True, track_id=BCLEAR+'_import', station_profile='pnc', terminal_aisle=D05S2C3)
+        track['stations'][3].update(turns=True, relative_yaw_deg=track.pop('crossover')['relative_yaw_deg'])
+        for station in track['stations']:
+            for target in station['targets']:
+                target.update(yaw_deg=station['yaw_deg'], hover_s=1.)
+
+    def use_timed_fixture(self):
+        from tools.uav.mn_pace import D05S2C3T, ENV, TIMED
+        self.use_d05s2c3_fixture()
+        self.track.update(terminal_aisle=D05S2C3T)
+        for station in self.track['stations']:
+            for target in station['targets'][1:-1]:
+                target['hover_s'] = .5
+        return patch.dict(os.environ, {ENV:json.dumps(TIMED.as_dict())})
+
+    def test_timed_photos_require_fresh_probe_before_first_drive(self):
+        with self.use_timed_fixture():
+            trigger = Mock()
+            trigger.probe.side_effect = RuntimeError('无新帧')
+            with self.assertRaisesRegex(RuntimeError, '无新帧'):
+                self.simulate(trigger=trigger)
+            self.assertEqual(self.events[:2], ['prewind','record'])
+            self.car.pub['mn_roof_path'].publish.assert_not_called()
+            trigger.point.assert_not_called()
+            self.uav.takeoff.assert_not_called()
+
+    def test_photo_probe_rechecks_recording_and_ground_before_departure(self):
+        import test7_recording as recording
+        folder = self.folder.name
+        path = folder+'/main.bag'
+        session = dict(bag_dir=folder, bag_prefix=FOUR)
+        modules = {key:Mock() for key in ('rospy','mavros_msgs.msg','std_msgs.msg')}
+        modules['mavros_msgs.msg'].ExtendedState.LANDED_STATE_ON_GROUND = 1
+        modules['rospy'].is_shutdown.return_value = False
+        for fault in ('armed', 'lifted', 'winch', 'closed', 'changed', None):
+            with self.subTest(fault=fault):
+                received = {}
+                data = {'/mavros/state':NS(connected=True,armed=False),
+                        '/mavros/extended_state':NS(landed_state=1),
+                        '/winch/state':NS(data='OFF'),
+                        '/rc_record/session':NS(data=json.dumps(session)),
+                        '/rc_record/status':NS(data='state=IDLE last=- rc_valid=True healthy=True')}
+                def subscribe(key, kind, callback, *args, **kwargs):
+                    received[key] = callback
+                    callback(data[key],key)
+                    return Mock()
+                modules['rospy'].Subscriber.side_effect = subscribe
+                def start(phase, message):
+                    self.assertEqual(phase, 'WAIT_RECORD')
+                    data['/rc_record/session'].data = json.dumps(dict(session, recording=True, active_bag_path=path))
+                    data['/rc_record/status'].data = f'state=REC last={path} rc_valid=True healthy=True'
+                def probe(check):
+                    check()
+                    if fault == 'armed':
+                        data['/mavros/state'].armed = True
+                    if fault == 'lifted':
+                        data['/mavros/extended_state'].landed_state = 2
+                    if fault == 'winch':
+                        data['/winch/state'].data = 'LOW'
+                    if fault == 'closed':
+                        data['/rc_record/status'].data = 'state=IDLE last=- rc_valid=True healthy=True'
+                    if fault == 'changed':
+                        for key in ('/rc_record/status','/rc_record/session'):
+                            data[key].data = data[key].data.replace('main.bag','next.bag')
+                    for key, callback in received.items():
+                        callback(data[key], key)
+                kwargs = dict(task=FOUR, feedback=start, before_departure=probe)
+                car = Mock(route={'labels':['开始','首站']})
+                with patch.dict(sys.modules, modules), patch.dict(os.environ, ORANGE_TRIP_FOLDER=folder):
+                    if fault:
+                        with self.assertRaises(RuntimeError):
+                            recording.wait_recording(car, **kwargs)
+                    else:
+                        recording.wait_recording(car, **kwargs)
+                        self.assertGreaterEqual(car.check_ready.call_count,4)
+
+    def test_timed_photo_error_and_retraction_do_not_repeat_or_wait(self):
+        with self.use_timed_fixture():
+            trigger = Mock()
+            trigger.probe.side_effect = lambda check, seconds: (check(), self.assertEqual(seconds,.5))
+            trigger.point.return_value = '通道已断开'
+            self.assertTrue(self.simulate('retract', trigger=trigger))
+            trigger.probe.assert_called_once()
+            self.assertEqual([(c.args[0], c.args[1]) for c in trigger.point.call_args_list],
+                             list(enumerate(self.points, 1)))
+            self.assertEqual(len(self.photos),56)
+            self.assertTrue(all(p['photo_error'] == '通道已断开' for p in self.photos))
+            self.assertEqual([h['index'] for h in self.holds if h.get('winch_extended')],[9])
+            self.assertEqual(self.uav.hover.call_count,58)
+            self.uav.land.assert_called_once_with(.10, precision=True)
+
+    def test_timed_rows_ground_waits_and_six_entry_handoffs(self):
+        with self.use_timed_fixture():
+            self.assertTrue(self.simulate(capture_photos=False))
+            paths = self.car.pub['mn_roof_path'].publish.call_args_list
+            self.assertEqual([len(c.args[0].poses) for c in paths], [2]*11)
+            self.assertNotIn('mn_transfer_path', self.car.pub)
+            self.assertEqual(self.events[:6], ['prewind','record',('drive',100),('drive',101),'AUTO','arm'])
+            self.assertEqual([c.args[0] for c in self.uav.hover.call_args_list], [3.]+([1.]+[.5]*5+[1.])*8)
+            descents = [r for r in self.holds if 'winch_extended' in r]
+            self.assertEqual(len(descents), 20)
+            self.assertFalse(any(r['winch_extended'] for r in descents))
+            points = [c for c in self.uav.goto.call_args_list if 'waypoint' in c.kwargs]
+            self.assertEqual(len(points),56)
+            entries = []
+            for i, (station, token) in enumerate(zip(self.track['stations'], (None,102,103,104,None,108,109,110))):
+                first = points[7*i]
+                self.assertEqual([c.kwargs.get('inspection') for c in points[7*i+1:7*i+7]], ['row_timed']*5+['row'])
+                if token is None:
+                    self.assertNotIn('inspection',first.kwargs)
+                else:
+                    self.assertEqual(first.kwargs['inspection'],'entry')
+                    self.assertEqual(first.kwargs['handoff'], ('test',token))
+                    self.assertEqual(first.args[3], station['targets'][0]['yaw_deg'])
+                    entries.append(first.args[3])
+            self.assertNotEqual(entries[0],entries[-1])
+            self.assertEqual([e['roof_token'] for e in self.crossings],[105,106,107])
+            self.uav.land.assert_called_once_with(.10,precision=True)
+
+    def test_timed_winch_fallback_and_departure_evidence(self):
+        with self.use_timed_fixture():
+            for fault in ('retract', 'no_new_winch'):
+                with self.subTest(fault=fault):
+                    self.assertTrue(self.simulate(fault,capture_photos=False))
+                    self.assertEqual([h['index'] for h in self.holds if h.get('winch_extended')],[9])
+                    self.assertEqual(self.uav.hover.call_count,58)
+                    self.assertEqual([c.args[0] for c in self.uav.hover.call_args_list[9:11]], [.5,.5])
+            for fault, reuse in [('aligned', True),('moving_during_hold',False)]:
+                with self.subTest(fault=fault):
+                    self.assertTrue(self.simulate(fault,capture_photos=False))
+                    self.assertEqual(self.alignments, [reuse]*6)
+                    self.assertEqual(self.car.leg,11)
+
+    def test_timed_late_drift_obstacle_and_takeover(self):
+        with self.use_timed_fixture():
+            with self.assertRaisesRegex(RuntimeError,'XY.*3/3'):
+                self.simulate('late_cross_drift',capture_photos=False)
+            self.assertEqual((len(self.points),self.car.leg),(28,8))
+            self.uav.land.assert_not_called()
+            self.uav.stop.assert_called()
+            self.car.pub['stop'].publish.assert_called()
+            self.assertFalse(self.simulate(('obstacle',7),capture_photos=False))
+            self.assertEqual(len(self.points),28)
+            with self.assertRaises(PilotTakeover):
+                self.simulate('cross_pilot',capture_photos=False)
+            self.uav.land.assert_not_called()
+            for fault in ('wrong_home_profile','expired','lost_ride','old','cross_winch'):
+                with self.subTest(fault=fault), self.assertRaises(RuntimeError):
+                    self.simulate(fault,capture_photos=False)
+
+    def test_d05s2c3_only_vertical_rows_and_standard_transfers(self):
+        from tools.uav.mn_pace import ENV, EXPERIMENT
+        self.use_d05s2c3_fixture()
+        with patch.dict(os.environ, {ENV:json.dumps(EXPERIMENT.as_dict())}), \
+                patch('station_inspection.preview_entry', side_effect=AssertionError('不应预交接')):
+            self.assertTrue(self.simulate(capture_photos=False))
+            self.assertEqual(self.events[:6], ['prewind','record',('drive',100),('drive',101),'AUTO','arm'])
+            self.assertEqual([len(c.args[0].poses) for c in self.car.pub['mn_roof_path'].publish.call_args_list],
+                             [2]*11)
+            self.assertNotIn('mn_transfer_path', self.car.pub)
+            self.assertEqual([e['roof_token'] for e in self.crossings], [105,106,107])
+            self.assertEqual([c.args[0] for c in self.uav.hover.call_args_list], [3.]+[1.]*56)
+            calls = self.uav.goto.call_args_list
+            self.assertFalse(any('handoff' in c.kwargs for c in calls))
+            points = [c for c in calls if 'waypoint' in c.kwargs]
+            self.assertEqual([c.kwargs['waypoint'] for c in points], self.points)
+            self.assertEqual([c.kwargs.get('inspection') for c in points], ([None]+['row']*6)*8)
+            dz = [b.args[2]-a.args[2] for a,b in zip(calls,calls[1:]) if b.kwargs.get('inspection') == 'row']
+            self.assertEqual((sum(z > 0 for z in dz), sum(z < 0 for z in dz)), (24,24))
+            self.uav.land.assert_called_once_with(.10, precision=True)
+            self.assertFalse(self.simulate(('obstacle',7), capture_photos=False))
+            self.assertEqual((self.car.leg,len(self.points)), (7,28))
+            self.uav.land.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, '档位'):
+                self.simulate('wrong_home_profile', capture_photos=False)
+            self.car.pub['mn_roof_path'].publish.assert_not_called()
+            self.uav.takeoff.assert_not_called()
+
+    def test_d05s2c3_rejects_other_tracks_modes_and_nonvertical_rows(self):
+        from tools.uav.mn_pace import ENV, EXPERIMENT, Pace
+        self.use_d05s2c3_fixture()
+        for pace in (Pace(), Pace('fast',2,3)):
+            with patch.dict(os.environ, {ENV:json.dumps(pace.as_dict())}), self.assertRaisesRegex(ValueError,'签名'):
+                StationCar(self.track, self.c.pnc, mn_obstacles=True)
+        with patch.dict(os.environ, {ENV:json.dumps(EXPERIMENT.as_dict())}):
+            for changed in (dict(terminal_aisle='D05'), dict(imported=False), dict(stations=self.track['stations'][:-1])):
+                with self.assertRaisesRegex(ValueError,'D05S2C3'):
+                    StationCar(dict(self.track, **changed), self.c.pnc, mn_obstacles=True)
+            with self.assertRaisesRegex(ValueError,'签名'):
+                StationCar(self.track, self.c.pnc, mn_obstacles=False)
+            first, second = self.track['stations'][1]['targets'][:2]
+            x, y, z = second['xyz']
+            for changed in (dict(xyz=[x+.01,y,z]), dict(yaw_deg=second['yaw_deg']+1), dict(xyz=first['xyz'])):
+                with patch.dict(second, changed), self.assertRaisesRegex(ValueError,'同列'):
+                    StationCar(self.track, self.c.pnc, mn_obstacles=True)
 
     def test_one_approach_three_leases_eight_points(self):
         x, y, a = self.start

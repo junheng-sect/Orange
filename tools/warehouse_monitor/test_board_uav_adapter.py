@@ -17,6 +17,66 @@ except ImportError:
 
 @unittest.skipIf(rospy is None, '仅隔离 Noetic')
 class BoardAdapter(unittest.TestCase):
+    def test_timed_photo_socket_only_passed_to_matching_trip(self):
+        import console_session
+        import console_hardware as h
+        from tools.uav.mn_pace import TIMED, D05S2C3T_DIGEST
+        from map_manager.site import BCLEAR
+        hw = h.Hardware.__new__(h.Hardware)
+        hw.photos = Mock()
+        hw.photos.fileno.return_value = 18
+        task = dict(id='uav_mn_four', siteId=BCLEAR, importDigest=D05S2C3T_DIGEST, automatic=True,
+                    revision='task', routeRevision='row', levelEv=True, capturePhotos=True,
+                    pace=TIMED.as_dict(), ugvTrack=dict(terminal_aisle='D05S2C3T', imported=True))
+        with tempfile.TemporaryDirectory() as directory, patch.dict(h.os.environ, ORANGE_PHOTO_FD='22'), \
+                patch.multiple(h.base, site=NS(site_id=BCLEAR), owner='session'), \
+                patch.object(h.subprocess,'Popen') as child:
+            hw.execute(task, Path(directory), request_id='trip')
+            hw.photos.ready.assert_called_once()
+            self.assertEqual(child.call_args.kwargs['pass_fds'], (18,))
+            env = child.call_args.kwargs['env']
+            self.assertEqual((env['ORANGE_CAPTURE_PHOTOS'],env['ORANGE_PHOTO_FD']),('1','18'))
+            hw.execute(dict(task,capturePhotos=False), Path(directory), request_id='trip2')
+            self.assertFalse(child.call_args.kwargs['pass_fds'])
+            self.assertNotIn('ORANGE_PHOTO_FD',child.call_args.kwargs['env'])
+
+    def test_d05s2c3_uses_bound_process_and_cannot_leak_to_standard(self):
+        import console_session
+        import console_hardware as h
+        from tools.uav.mn_pace import D05S2C3_DIGEST, EXPERIMENT, ENV
+        from map_manager.site import BCLEAR, load_site
+        site = load_site(BCLEAR, validate_routes=False, allow_unbound=True)
+        task = dict(id='uav_mn_four', siteId=BCLEAR, importDigest=D05S2C3_DIGEST,
+                    levelEv=True, capturePhotos=False, pace=EXPERIMENT.as_dict(),
+                    ugvTrack=dict(terminal_aisle='D05S2C3', imported=True))
+        data = dict(levelTask=task['id'], tasks=[task],
+                    maps={site.mapping.name: dict(sha256=site.uav['map_sha256'])})
+        hw = h.Hardware.__new__(h.Hardware)
+        hw.fixed, hw.inputs = False, NS(ttl={}, subs=[])
+        with patch.multiple(h.base, site=site, mapping=site.mapping), patch.object(rospy, 'Subscriber'), \
+                patch.object(h, 'fingerprint', return_value=site.uav['map_sha256']), \
+                patch.object(h.base, 'start') as start, patch.dict(h.os.environ, ORANGE_IMPORT_DIGEST=''):
+            with self.assertRaisesRegex(ValueError, 'D05S2C3'):
+                hw.start(data, Mock(), level_ev=True)
+            start.assert_not_called()
+            h.os.environ['ORANGE_IMPORT_DIGEST'] = D05S2C3_DIGEST
+            hw.start(data, Mock(), level_ev=True)
+            self.assertEqual(start.call_args.kwargs['car_profile'], 'd05c3')
+            env = h.trip_environment(task)
+            self.assertEqual(json.loads(env[ENV]), task['pace'])
+            self.assertEqual(env['ORANGE_IMPORT_DIGEST'], task['importDigest'])
+            with patch.dict(h.os.environ, env):
+                self.assertNotIn(ENV, h.trip_environment({}))
+        with patch.object(h.base, 'wait_for') as wait:
+            h.base.check_car_profile('d05c3')
+            accept = wait.call_args.args[2]
+            msg = NS(data=f'pace2-d05c3 {h.base.DIGEST} 0 42 1 MOVING')
+            self.assertTrue(accept(msg))
+            self.assertFalse(accept(NS(data=msg.data.replace(' 0 42', ' 5 42'))))
+            h.base.check_car_profile('')
+            with self.assertRaisesRegex(RuntimeError, '不能复用'):
+                wait.call_args.args[2](msg)
+
     def test_mn_terminal_reads_only_fresh_connected_map(self):
         from contextlib import redirect_stdout
         from io import StringIO

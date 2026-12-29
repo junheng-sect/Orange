@@ -80,6 +80,7 @@ sections:
                         '/uav/align_goal': 'geometry_msgs/PoseStamped',
                         '/uav/align_land': 'std_msgs/Float32'})
         signals.update({'/uav/row_goal': 'geometry_msgs/PoseStamped',
+                        '/uav/row_timed_goal': 'geometry_msgs/PoseStamped',
                         '/uav/first_goal': 'geometry_msgs/PoseStamped',
                         '/uav/entry_goal': 'geometry_msgs/PoseStamped',
                         '/uav/entry_release': 'std_msgs/String',
