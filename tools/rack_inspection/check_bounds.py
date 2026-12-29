@@ -23,7 +23,7 @@ def inspect(out, planning_maps, history, registration):
             profile = 'aisle-rack-second' if face['id'].startswith('D2') else 'aisle-rack'
             _, track, _ = pc.plan.resources(base, profile)
             site = pc.flight_site(base, track)
-            prior = site.verify_map(planning_maps/data['map_id'])
+            prior = site.verify_map(planning_maps/data['map_id'], navigation=True)
             corridor = pc.FourCorridor(site, track, prior)
             result = audit_bounds(corridor, face['points'], samples)
             grid = result['grid']

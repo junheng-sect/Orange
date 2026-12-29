@@ -138,6 +138,18 @@ class LevelTerminal(GroundTerminal):
     """以同一组准备、派发、取消和断线重接用例验证实验会话。"""
     level_ev = True
 
+    def test_level_base_rejects_unavailable_ground_track(self):
+        from console_protocol import start_catalog
+        data, _ = cli.selection(cli.ROUNDTRIP, self.site, level_ev=True)
+        site = data['site']
+        up = dict(confirmed=True, levelEv=True, siteId=self.site, profile='ugv', switchMap=False,
+                  id='a'*32, session='b'*32, protocol=cli.PROTOCOL, siteRevision=site['revision'],
+                  siteSignature=site['siteSignature'], observedMap=self.api.observed_map(site))
+        cli.validate(start_catalog(up), 'up', up)
+        with patch('console_protocol.load_roundtrip', side_effect=ValueError('模拟缺少车图')):
+            with self.assertRaisesRegex(ValueError, '往返任务'):
+                cli.validate(start_catalog(up), 'up', up)
+
     def test_distance_is_bound_to_task_and_session(self):
         normal, original = cli.selection(cli.ROUNDTRIP, self.site)
         level, short = cli.selection(cli.ROUNDTRIP, self.site, level_ev=True)
@@ -158,12 +170,16 @@ class LevelTerminal(GroundTerminal):
             cli.preview(cli.ROUNDTRIP, self.site, level_ev=True)
         self.assertIn('单程 20.00 m，往返 40.00 m', self.out.getvalue())
 
-    def test_level_preview_checks_manager_prior(self):
+    def test_level_preview_only_verifies_localization(self):
         from pathlib import Path
         from map_manager.site import Site
-        with patch.object(Site,'verify_map',side_effect=ValueError('缺少任务先验')), redirect_stdout(self.out):
-            with self.assertRaisesRegex(ValueError,'缺少任务先验'):
-                cli.preview(cli.ROUNDTRIP, self.site, Path('synthetic'), level_ev=True)
+        folder = Path('synthetic')
+        with patch.object(Site, 'verify_map', side_effect=ValueError('缺少任务先验')), \
+                patch.object(Site, 'verify_localization') as verify, redirect_stdout(self.out):
+            cli.preview(cli.ROUNDTRIP, self.site, folder, level_ev=True)
+            verify.assert_called_once_with(folder, check_cache=True)
+            with self.assertRaisesRegex(ValueError, '缺少任务先验'):
+                cli.preview(cli.ROUNDTRIP, self.site, folder)
 
     def test_isolation(self):
         for options in (['--roundtrip'], ['--site','mn_four','--points','8']):

@@ -4,14 +4,12 @@ import math
 
 import numpy as np
 
-from console_protocol import ID, PROTOCOL, ROOT, catalog, expected_flight, map_version, site_info
+from console_protocol import ID, PROTOCOL, ROOT, catalog, expected_flight, map_version, site_info, station_policy
 from map_manager import calib
-from map_manager.four_stations import coordinates, flight_site, load_four
-from map_manager.validator import digest
-from tools.orange_task.plan import SITE, validate, META, independent, resources, executor
+from map_manager.four_stations import coordinates, flight_site
+from map_manager.validator import check_versions, digest, validation_reads
+from tools.orange_task.plan import SITE, _resolve, independent, resources, executor
 from orange_gates import LIMITS
-from tools.uav.mn_pace import Pace
-from tools.uav.station_gate import station_policy
 
 
 def angle(deg):
@@ -89,8 +87,7 @@ def _standalone(site, task):
     version = map_version(ROOT, site)
     info = site_info(ROOT, None, flight_site(site, track), version)
     key = executor(task)
-    info.update(fourStations=True, taskIds=[key], trackPoints=1+len(task['stations']),
-                revision=digest(['aisle-base-v1', site.signature, version, revision]))
+    info.update(fourStations=True, taskIds=[key], trackPoints=1+len(task['stations']))
     selected = dict(id=key, siteId=site.site_id, siteSignature=site.signature,
                     mapId=info['mapId'], mapKey=info['mapKey'], levelEv=True, capturePhotos=False,
                     automatic=True, manual=False, attachProfile='ugv', fixed=True, dllObserver=False,
@@ -98,35 +95,36 @@ def _standalone(site, task):
                     hover=route['initial_hover_s'], landVel=LIMITS['landing']['default_velocity_mps'],
                     delay=LIMITS['takeoff']['delay_s'], heightFrame='uav_map',
                     ugvTrack=track, stationPolicy=station_policy(track), routeRevision=revision)
-    selected['revision'] = digest([info['revision'], selected['stationPolicy']])
+    selected['revision'] = digest([info['revision'], revision, selected['stationPolicy']])
     data = dict(protocol=PROTOCOL, siteId=site.site_id, siteSignature=site.signature,
                 levelTask=key, site=info, maps={info['mapId']:version})
     return data, selected
 
 
-def build(task):
-    """每次用板端当前配置重建可派发目录，任何签名内容变化都会产生不同派发版本。"""
-    if not isinstance(task, dict) or type(task.get('schema')) is not int or task['schema'] != 1:
-        raise ValueError('导入任务版本无效')
-    site = validate({k: v for k,v in task.items() if k not in META})
-    profile = task['profile']
-    pace = Pace.parse(task['pace']) if 'pace' in task else Pace()
+def template(site, task, pace):
     if independent(task):
-        data, selected = _standalone(site, task)
-    else:
-        data = catalog(site_id=SITE, include_terminal=True, level_ev=True, level_task=profile, pace=pace)
-        selected = next(t for t in data['tasks'] if t['id'] == profile)
-    if selected.get('blocked'):
-        raise ValueError(selected['blocked'])
-    if (data['siteSignature'] != site.signature or site.asset_signature != task.get('siteSignature')
-            or site.uav['map_sha256'] != task.get('mapSha256')
-            or task.get('profileRevision') != selected['routeRevision']):
-        raise ValueError('导入任务与板端场地、标定或地图指纹不一致')
+        return _standalone(site, task)
+    profile = task['profile']
+    data = catalog(site_id=SITE, include_terminal=True, level_ev=True, level_task=profile,
+                   only_task=profile, pace=pace)
+    selected, = data['tasks']
+    if data['siteSignature'] != site.signature:
+        raise ValueError('导入任务与板端场地不一致')
+    return data, selected
+
+
+@validation_reads()
+def build(task):
+    """跨进程或跨阶段重新读取当前配置，验证后只保留本趟任务。"""
+    task, site, data, selected = _resolve(task, signed=True, allow_unbound=True)
+    return bind_route(site, task, data, selected)
+
+
+def bind_route(site, task, data, selected):
     original_revision = selected['revision']
-    exact = not independent(task) and task['stations'] == preset_stations(site, selected)
+    # 带 pace 的任务已在 _resolve 内逐点核对过原版配置。
+    exact = 'pace' in task or (not independent(task) and task['stations'] == preset_stations(site, selected))
     if not exact:
-        if pace != Pace():
-            raise ValueError('提速仅限与板端原版位置、站序、朝向和悬停时长完全一致的预设')
         track = _imported_track(site, selected['ugvTrack'], task)
         targets = [p for s in track['stations'] for p in s['targets']]
         selected.pop('rowsByFace', None)
@@ -173,22 +171,22 @@ def frozen(state, flight):
     return data, task
 
 
-def loader(task, selected):
+def loader(task, selected, versions=None):
     """只将已复核的内存快照传给任务进程。原始策略必须仍来自本场地。"""
     def load(site):
         if (site.site_id != task['site'] or site.asset_signature != task['siteSignature']
                 or site.signature != selected['siteSignature']
                 or selected['importDigest'] != digest(task)):
             raise ValueError('任务进程场地或导入内容不一致')
-        if independent(task):
-            cfg, original, revision = resources(site, task['profile'])
-            cfg['point_hover_s'] = task['stations'][0]['targets'][0]['hover_s']
-        else:
-            cfg, original, revision = load_four(site, task['profile'])
-        if revision != task['profileRevision']:
+        if versions is not None:
+            check_versions(versions)
+        track = selected['ugvTrack']
+        revision = task['profileRevision']
+        if not selected['importPreset']:
+            revision = digest([revision, track])
+        if revision != selected['routeRevision']:
             raise ValueError('巡检策略已变更，请重新签发任务')
-        if selected['importPreset']:
-            return cfg, original, revision
-        track = _imported_track(site, original, task)
-        return cfg, track, digest([revision, track])
+        # 子进程已在 check_flight 重新验过本趟模板及站序，只传动作消费的参数。
+        cfg = dict(initial_hover_s=selected['hover'], point_hover_s=selected['dwell'])
+        return cfg, track, revision
     return load

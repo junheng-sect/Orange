@@ -79,10 +79,10 @@ class FollowSession:
                 raise RuntimeError('已有其他随动会话')
             if uav.state == 'FOLLOWING':
                 if status and status.active and status.feed_ready:
-                    uav.guard('FOLLOWING')
+                    uav.require_state('FOLLOWING')
                     return True
             else:
-                uav.guard('HOVER')
+                uav.require_state('HOVER')
                 if status and status.feed_ready:
                     self.authorize()
             return False
@@ -147,9 +147,12 @@ class UAVClient:
         self.rejected_goal = self.active_goal = None
         self.reject_sub = rospy.Subscriber('/uav/_ego/rejected', String, self.rejected, queue_size=8)
         self.pace = current()
-        cfg = rospy.get_param('/uav/_ego/config', yaml.safe_load(Path(__file__).with_name('uav.yaml').read_text()))
-        cfg.pop('map_id', None)  # 仅规划器使用的地图路径，不参与数值配置校验。
-        self.c = validate(SimpleNamespace(**cfg))
+        cfg = rospy.get_param('/uav/_ego/config', None)
+        # 任务启动核验原始回读，不能把本机默认值或 validate 补入的字段当成回读。
+        self.ego_config = cfg if cfg is not None else {}
+        if cfg is None:
+            cfg = yaml.safe_load(Path(__file__).with_name('uav.yaml').read_text())
+        self.c = validate(SimpleNamespace(**{k: v for k, v in cfg.items() if k != 'map_id'}))
         verify_profiles(self.c, self.pace, rospy.get_param)
         self.buf = tf2_ros.Buffer(debug=False)
         self.listener = tf2_ros.TransformListener(self.buf)
@@ -230,12 +233,16 @@ class UAVClient:
             if timeout and time.monotonic()-start > timeout:
                 raise TimeoutError('等待超时，当前状态 '+str(self.state))
             if during:
-                self.guard(during)
+                self.require_state(during)
             time.sleep(.02)
         raise InterruptedError('ROS 结束')
 
     def guard(self, state):
         self.check_cancel()
+        self.require_state(state)
+
+    def require_state(self, state):
+        """本轮已执行任务监护，只核验飞行状态、回执和随动租约。"""
         if state == 'IDLE' and hasattr(self, 'site'):
             self.require_site()
         if (not self.ready or self.state != state or time.monotonic()-self.last > self.c.odom_timeout_s

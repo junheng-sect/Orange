@@ -259,6 +259,22 @@ class ClientGeometryTest(unittest.TestCase):
         self.uav.goto = Mock()
         self.ros = fake['rospy']
 
+    def test_wait_checks_monitor_once_per_sample_and_keeps_state_guard(self):
+        u = self.uav
+        u.check_cancel = Mock()
+        u.ready, u.state, u.fcu = True, 'HOVER', NS(mode='OFFBOARD')
+        u.c = C
+        self.ros.is_shutdown.return_value = False
+        with patch('uav_client.time') as clock:
+            clock.monotonic.return_value = u.last = 10.
+            u.wait(Mock(side_effect=[False, False, True]), during='HOVER')
+            self.assertEqual(u.check_cancel.call_count, 3)
+            self.assertEqual(clock.sleep.call_count, 2)
+            u.fcu.mode = 'POSCTL'
+            with self.assertRaisesRegex(RuntimeError, '控制未就绪'):
+                u.wait(lambda: False, during='HOVER')
+            self.assertEqual(u.check_cancel.call_count, 4)
+
     def test_fixed_yaw_and_height_conversion(self):
         u = self.uav
         r, t = rz(math.pi/2), np.array([.1,.2,.3])

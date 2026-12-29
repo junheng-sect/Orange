@@ -27,13 +27,13 @@ def read_release(code):
         task = archive.verify(stream.read(archive.MAX_ARCHIVE+1))
     if code_for(task) != code:
         raise ValueError(code+' 终端任务版本或内容不符，不可使用离线预览件')
-    return plan.prepare(task, signed=True)
+    return task
 
 
 def check_start(code, body, task):
     """只从进程内终端调用。JSON RPC 和 Monitor 仍执行原预览限制。"""
     from . import live_map
-    signed = read_release(code)
+    signed = plan.prepare(read_release(code), signed=True)
     if (signed != task or body.get('siteId') != BCLEAR or body.get('switchMap') is not False
             or body.get('levelEv') is not True or body.get('profile') != 'ugv'
             or (body.get('levelFlight') or {}).get('importDigest') != RELEASES[code]):

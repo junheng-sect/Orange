@@ -73,8 +73,9 @@ class IndependentTasks(unittest.TestCase):
 
     def test_no_preset_or_catalog_at_runtime(self):
         fail = AssertionError('独立路线不应展开历史任务或调用旧航点模板')
+        self.stack.enter_context(patch('console_protocol.load_four', side_effect=fail))
         for mod in (plan, import_route):
-            self.stack.enter_context(patch.multiple(mod, catalog=unavailable, load_four=unavailable))
+            self.stack.enter_context(patch.object(mod, 'catalog', unavailable))
         with patch.object(plan, 'preset', side_effect=fail):
             for site in sites.MONITOR_SITES:
                 for profile in ('aisle-short','aisle-long','aisle-high','aisle-scan'):
@@ -89,6 +90,68 @@ class IndependentTasks(unittest.TestCase):
                         self.assertEqual(len(sel['ugvTrack']['stations']), 2)
                         self.assertEqual(sel['stationPolicy']['winch'], 'base-v1')
                         self.assertEqual(sel['ugvTrack']['station_profile'], 'scan' if profile=='aisle-scan' else 'pnc')
+
+    def test_one_wall_file_and_one_profile_per_compile(self):
+        source = dict(self.source, profile='aisle-virtual')
+        original = Path.read_bytes
+        reads = []
+        def observe(path):
+            reads.append(path.name)
+            return original(path)
+        with patch.object(Path, 'read_bytes', observe), \
+                patch.object(import_route, 'resources', wraps=import_route.resources) as resources:
+            plan.compile_details(source, signed=False)
+            self.assertEqual(resources.call_count, 1)
+            self.assertEqual(reads.count('mn_four_level_walls.json'), 1)
+            self.assertEqual(reads.count('pnc.yaml'), 1)
+            plan.compile_details(source, signed=False)
+            self.assertEqual(reads.count('mn_four_level_walls.json'), 2)
+
+    def test_single_pass_cloud_cache_and_prior(self):
+        import builtins
+        import numpy as np
+        from uav_relocalization import cache, settings
+        from map_manager.validator import validation_reads
+        site = sites.load_site(sites.MN_LEVEL)
+        folder = self.tmp/site.uav['map_id']
+        folder.mkdir()
+        pcd = folder/'map_world.pcd'
+        pcd.write_bytes(b'point cloud fixture')
+        sha = hashlib.sha256(pcd.read_bytes()).hexdigest()
+        cfg = settings.load(site.reloc_config, zone_center_xy_m=site.uav['reloc_center_xy_m'],
+                            zone_center_z_m=site.uav['reloc_center_z_m'])
+        meta = b'{"floor":{"trusted":true}}'
+        (folder/'meta.json').write_bytes(meta)
+        key = cache.cache_key(meta, pcd, cfg)
+        np.savez(folder/'reloc_cache_v2.npz', key=key, lo=0, dims=0, grid=0, n=0, good=0, res=0)
+        default = folder/'prior_grid.bin'
+        default.write_bytes(b'default')
+        prior = folder/'selected.bin'
+        payload = bytes([1, 0, 2])
+        fields = [sha, hashlib.sha256(payload).hexdigest(), *(['0'*64]*4)]
+        header = ('EGO_PRIOR_1 uav_map 0.05 0 0 0 3 1 1 '+' '.join(fields)+'\n').encode()
+        prior.write_bytes(header+payload)
+        base = replace(site, uav=dict(site.uav, map_sha256=sha,
+                                      prior_sha256=hashlib.sha256(default.read_bytes()).hexdigest()))
+        chosen = replace(site, uav=dict(base.uav, prior_grid=prior.name,
+                                        prior_sha256=hashlib.sha256(prior.read_bytes()).hexdigest()))
+        original, counts = builtins.open, []
+        def count(path, *args, **kwargs):
+            counts.append(Path(path))
+            return original(path, *args, **kwargs)
+        with patch('builtins.open', count), patch('io.open', count), validation_reads():
+            grid = chosen.verify_map(folder, check_cache=True, navigation=True, base=base)
+        self.assertEqual([counts.count(p) for p in (pcd, prior, default)], [1, 1, 1])
+        self.assertEqual(grid.cells.ravel().tolist(), list(payload))
+        self.assertFalse(grid.cells.flags.writeable)
+        prior.write_bytes(header+bytes([1, 0, 1]))
+        with self.assertRaisesRegex(ValueError, '内容校验'):
+            chosen.verify_map(folder, navigation=True)
+        pcd.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, '缓存'):
+            chosen.verify_localization(folder, check_cache=True)
+        with self.assertRaisesRegex(ValueError, '指纹'):
+            chosen.verify_localization(folder)
 
     def test_virtual_no_raster(self):
         from copy import deepcopy

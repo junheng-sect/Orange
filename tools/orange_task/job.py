@@ -196,7 +196,7 @@ def worker(fd, request_id, recover=False):
             if not recover:
                 # 不信任临时副本。重读签名与计划指纹，阻止预览后替换场地或任务。
                 task = archive.verify((board.STATE/'monitor.orangetask').read_bytes())
-                verified = plan.compile_plan(plan.prepare(task, signed=True), plan.task_site(task).mapping)
+                verified, _, _ = plan.compile_details(task, board=True)
                 if verified != execution:
                     raise ValueError('任务或场地已改变，请重新预览')
             else:

@@ -2,6 +2,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
+from pathlib import Path
 from threading import Event
 import unittest
 from unittest.mock import patch
@@ -17,6 +18,35 @@ from map_manager.validator import read
 
 
 class LevelCLI(unittest.TestCase):
+    def test_unrelated_route_is_never_loaded_or_bound(self):
+        site = 'mn_four_level'
+        public = cli.catalog(site_id=site)
+        original = Path.read_bytes
+        for failure in (FileNotFoundError('模拟缺少 28 点路线'), b'planning: ['):
+            reads = []
+            def broken(path):
+                reads.append(path.name)
+                if path.name == 'four_28.yaml':
+                    if isinstance(failure, Exception):
+                        raise failure
+                    return failure
+                return original(path)
+
+            with patch.object(Path, 'read_bytes', broken):
+                for key in (8, cli.ROUNDTRIP):
+                    data, selected = cli.selection(key, site, level_ev=True)
+                    self.assertEqual(data['tasks'], [selected])
+                    self.assertEqual(data['site']['revision'], public['site']['revision'])
+                self.assertNotIn('four_28.yaml', reads)
+                self.assertNotIn('four_56.yaml', reads)
+                degraded = cli.catalog(site_id=site)
+                self.assertEqual(degraded['site'], public['site'])
+                self.assertEqual(degraded['tasks'][0], public['tasks'][0])
+                self.assertTrue(next(t for t in degraded['tasks'] if t['id'] == POINT_TASKS[28])['blocked'])
+                for key in (28, 70, 203):
+                    with self.assertRaisesRegex(ValueError, '禁止启动'):
+                        cli.selection(key, site, level_ev=True)
+
     def test_grid_and_original_stations(self):
         old, new = load_site('mn_four'), load_site('mn_four_level')
         self.assertNotEqual(old.calibration_sha256, new.calibration_sha256)

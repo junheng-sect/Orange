@@ -71,7 +71,7 @@ class StationMonitor:
     def __enter__(self):
         ctx = self.ctx
         ctx.uav.wait(lambda: self.inputs.grounded(0.), LIMITS['readiness']['connect_s'])
-        ctx.cancelled, ctx.before_action = self.monitor, self.permit
+        ctx.cancelled, ctx.check_station = self.monitor, self.check_station
         self.car.before_dispatch = self.authorize
         self.car.monitor_stations(self.pending, self.warn)
         return self
@@ -93,7 +93,7 @@ class StationMonitor:
         if self.cancelled():
             return True
         self.ctx.uav.require_site()
-        inputs, car = self.inputs, self.car
+        inputs = self.inputs
         if self.ground and (not inputs.grounded(0.) or inputs.get('/mavros/state').mode != 'POSCTL'):
             raise RuntimeError('载机或起飞检查期间须保持 POSCTL、着地、上锁')
         if self.auto and not healthy_auto(inputs):
@@ -105,31 +105,32 @@ class StationMonitor:
             if (inputs.get('/winch/state').data != 'OFF' or inputs.get('/winch/duty').data != 0
                     or not inputs.localized()):
                 raise RuntimeError('载机进站时绞盘未关闭、未写零或定位失效')
-        if car.gate and car.gate.fault:
-            with car.cv:
-                car.gate.check(self.warn)
-        if self.parked == car.leg:
-            car.confirmed(wait=False)
-        elif car.leg == 0:
-            require_stationary(car)
         return False
 
-    def permit(self):
-        if self.parked == self.car.leg:
-            self.car.confirmed()
+    def check_station(self, *, wait):
+        """监护只查看本帧，派发动作前再等合格站位。"""
+        car = self.car
+        if self.parked == car.leg:
+            car.confirmed(wait=wait)
+        elif car.gate and car.gate.fault:
+            with car.cv:
+                car.gate.check(self.warn)
+        elif car.leg == 0:
+            require_stationary(car)
 
     def pending(self, *, dispatching):
-        self.ctx.check_cancel()
+        # 已在 confirmed 的站位检查循环中，不再递归进入同一个车段。
+        self.ctx.check_inputs()
         # 已激活随动、但尚未发出下一段车轨时，继续逐次核实租约。
         if dispatching and not self.ground:
-            self.ctx.uav.guard('FOLLOWING')
+            self.ctx.uav.require_state('FOLLOWING')
 
     def authorize(self):
         self.ctx.check_cancel()
         if not self.in_transit or self.ground != (self.car.leg < 2):
             raise RuntimeError('发车阶段与当前任务不一致')
         if not self.ground:
-            self.ctx.uav.guard('FOLLOWING')
+            self.ctx.uav.require_state('FOLLOWING')
 
     def arrived(self):
         self.parked, self.in_transit = self.car.leg, False

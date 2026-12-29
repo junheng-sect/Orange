@@ -6,7 +6,7 @@ from pathlib import Path
 import signal
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import console_session as cs
 import manual_fixed as cli
@@ -145,6 +145,39 @@ class FixedTerminalTests(unittest.TestCase):
                 signal.raise_signal(signal.SIGINT)
         self.terminal(interrupt)
         self.assertEqual(self.sent, ['up', 'prepare', 'cancel', 'down'])
+        self.assertFalse(self.hw.executions)
+
+    def test_reconnect_idle_never_prepares(self):
+        with self.assertRaises(Disconnect):
+            self.terminal(Mock(side_effect=Disconnect))
+        self.assertEqual(self.sent, ['up'])
+        text = self.terminal(lambda: signal.raise_signal(signal.SIGINT))
+        self.assertIn('仅接回', text)
+        self.assertEqual(self.sent, ['up', 'down'])
+        self.assertFalse(self.hw.starts)
+
+    def test_reconnect_prepared_never_submits(self):
+        def disconnect():
+            if self.state() == 'preparing':
+                raise Disconnect
+        with self.assertRaises(Disconnect):
+            self.terminal(disconnect)
+        self.terminal(lambda: signal.raise_signal(signal.SIGINT))
+        self.assertEqual(self.sent, ['up', 'prepare', 'cancel', 'down'])
+        self.assertFalse(self.hw.executions)
+
+    def test_reconnect_uncertain_submit_allows_only_cleanup(self):
+        rpc = self.rpc
+        def lose_submit(verb, body):
+            if verb == 'submit':
+                self.sent.append(verb)
+                raise Disconnect
+            return rpc(verb, body)
+        with patch.object(self, 'rpc', lose_submit), self.assertRaises(Disconnect):
+            self.terminal()
+        self.assertEqual(self.state(), 'prepared')
+        self.terminal(lambda: signal.raise_signal(signal.SIGINT))
+        self.assertEqual(self.sent, ['up', 'prepare', 'submit', 'cancel', 'down'])
         self.assertFalse(self.hw.executions)
 
     def test_reconnect_does_not_repeat_or_stop(self):

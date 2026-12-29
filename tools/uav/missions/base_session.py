@@ -124,11 +124,12 @@ def map_valid(msg, *, combined=True):
             and (msg.ready if combined else msg.ugv_ready))
 
 
-def start_frames(walls_sha=None):
+def start_frames(walls_sha=None, *, level_roundtrip=False):
     from map_manager.msg import SiteConfig, FrameStatus
     launch('场地管理', 'rosrun', 'map_manager', 'map_manager_node', '--site', site.site_id,
            '--session', owner, '--signature', site.signature, '--mapping', str(mapping),
-           *(['--virtual-walls-sha256', walls_sha] if walls_sha else []))
+           *(['--virtual-walls-sha256', walls_sha] if walls_sha else []),
+           *(['--level-roundtrip'] if level_roundtrip else []))
     def bound(msg):
         return (msg.session_id == owner and msg.site_signature == site.signature
                 and msg.thresholds_sha256 == DIGEST)
@@ -303,12 +304,16 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
         raise RuntimeError('固定系留不支持切图')
     if not fixed:
         required.append(mapping/'map_world.pcd')
-        from map_manager.site import BCLEAR, MONITOR_SITES
+        from map_manager.site import BCLEAR, MN_LEVEL, MONITOR_SITES
         if site.site_id == BCLEAR and not (level_ev and level_flight and os.getenv('ORANGE_IMPORT_DIGEST')):
             raise RuntimeError('双走廊 B-clear 底座只允许已绑定的签名巡检')
+    # 只有已绑定地面往返的调平底座不派发飞行，共用底座仍需默认先验。
+    level_roundtrip = level_ev is True and level_flight is False
     if level_ev:
         if fixed or uav_only or auto_set_map or site.site_id not in MONITOR_SITES:
             raise RuntimeError('调平外部定位只支持 MN 调平场地的受管车载任务')
+        if level_roundtrip and (site.site_id != MN_LEVEL or walls_sha is not None or os.getenv('ORANGE_IMPORT_DIGEST')):
+            raise RuntimeError('调平地面往返不能与签名巡检或虚拟墙混用')
         import rosgraph
         pubs = dict(rosgraph.Master(rospy.get_name()).getSystemState()[0])
         if any(pubs.get(topic) for topic in ('/mavros/vision_pose/pose_cov', '/mavros/vision_pose/pose',
@@ -322,7 +327,7 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
     report('ok', '飞控已连接，已着地上锁')
     if not fixed:
         from map_manager.msg import MapStatus
-        start_frames(walls_sha)
+        start_frames(walls_sha, level_roundtrip=level_roundtrip)
         if uav_only:
             launch('手飞定位', 'tools/uav/missions/manual_flight.sh', '--no-winch', '--bag-prefix', 'uav_only')
             wait_for('/fastlio/odom_world', Odometry, timeout=180)

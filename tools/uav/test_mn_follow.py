@@ -184,11 +184,8 @@ class ShortTrip(unittest.TestCase):
         uav.follow_ugv.return_value.__enter__.return_value = NS(lease_id='confirmed')
         car._closed, car.state = False, 'ARRIVED'
         car.roof_token = 12
-        car.odom.twist.twist.linear.x = car.odom.twist.twist.angular.z = 0.
-        car.pose, car.pnc = self.client().pose, self.pnc
-        p, q = car.pose.pose.position, car.pose.pose.orientation
-        p.x, p.y, angle = self.t['points'][-1]
-        q.z, q.w = math.sin(angle/2), math.cos(angle/2)
+        car.pnc = self.pnc
+        car.stationary_pose.return_value = tuple(self.t['points'][-1])
         car.wait_arrived.return_value = True
         car.check_ride.return_value = 'ARRIVED'
         if outcome:

@@ -384,6 +384,56 @@ class FourStations(unittest.TestCase):
             with patch.dict(grid, column_inflation_layers=layers), self.assertRaisesRegex(ValueError, '70 层'):
                 check_long_flight(site, self.track, folder, params.get)
 
+    def test_basic_prior_and_ceiling_are_still_checked(self):
+        for setup in (self.use_ten_stations, self.use_high_route):
+            setup()
+            site = flight_site(self.site, self.track)
+            grid = dict(prior_grid_file=str(site.mapping/site.uav['prior_grid']))
+            if self.task == FOUR_28:
+                grid.update(virtual_ceil_height=6., ground_height=-1., map_size_z=7.)
+            read = Mock(return_value=grid)
+            check_long_flight(site, self.track, None, read)
+            read.assert_called_once_with('/uav_ego/grid_map', {})
+            for key in grid:
+                with self.subTest(task=self.task, key=key), patch.dict(grid), self.assertRaises(ValueError):
+                    del grid[key]
+                    check_long_flight(site, self.track, None, read)
+
+    def test_incremental_and_rolling_readback_per_stage(self):
+        site = self.use_level_route(FOUR_203)
+        folder, cfg = Path(self.folder.name), self.c.cfg
+        plan = self.track['planning']
+        grid = dict(map_size_x=40., map_size_y=17., map_size_z=7., ground_height=-1.,
+                    virtual_ceil_height=6., map_center_x=10., map_center_x_active=10.,
+                    nav_radius=.4, nav_half_height=.3, resolution=.1, column_inflation=False,
+                    incremental=True, incremental_active=True, incremental_layers=70,
+                    rolling=False, rolling_active=False, prior_map_sha256=site.uav['map_sha256'],
+                    prior_grid_file=str(site.mapping/site.uav['prior_grid']))
+        params = {'/uav/loaded_config':dict(cfg, path=str(folder/'uav.yaml')),
+                  '/uav/_ego/config':cfg, '/uav_ego/grid_map':grid}
+        for backend in ('incremental', 'rolling'):
+            plan['map_backend'] = backend
+            if backend == 'rolling':
+                walls = dict(file='config/monitor/mn_four_level_walls.json', sha256='f'*64)
+                plan['virtual_walls'] = walls
+                grid.update(rolling=True, rolling_active=True, map_center_x=0., map_size_x=16., map_size_y=16.,
+                            prior_grid_file='', virtual_walls_file=str(ROOT/walls['file']),
+                            virtual_walls_active_sha256=walls['sha256'])
+            read = Mock(side_effect=params.get)
+            check_long_flight(site, self.track, folder, read)
+            self.assertCountEqual([call.args[0] for call in read.call_args_list], params)
+            read.reset_mock()
+            check_long_flight(site, self.track, folder, read, cfg=cfg)
+            self.assertCountEqual([call.args[0] for call in read.call_args_list],
+                                  ['/uav/loaded_config', '/uav_ego/grid_map'])
+            for key, value in (('incremental_active', False), ('rolling_active', backend!='rolling'),
+                               ('incremental_layers', 64), ('column_inflation_active', True),
+                               ('nav_half_height', .4), ('prior_grid_file', 'wrong')):
+                with self.subTest(backend=backend, key=key), patch.dict(grid, {key:value}), self.assertRaises(ValueError):
+                    check_long_flight(site, self.track, folder, read, cfg=cfg)
+        with patch.dict(grid, virtual_walls_active_sha256='old'), self.assertRaises(ValueError):
+            check_long_flight(site, self.track, folder, read, cfg=cfg)
+
     def test_left20_requires_its_own_inflation_and_body_coverage(self):
         site = self.use_level_route(ROUTE_TASKS['left20'])
         self.check_column_grid(site, 20., 4., '20 点', radius=.30, half=.20)
@@ -424,6 +474,18 @@ class FourStations(unittest.TestCase):
         self.assertFalse(self.simulate('air'))
         self.uav.land.assert_not_called()
         self.assertEqual(self.events[-1], 'OBSTACLE')
+
+    def test_203_checks_each_car_leg_once_per_static_pass(self):
+        import four_route
+        self.use_level_route(FOUR_203)
+        points = self.track['points']
+        with patch.object(four_route, 'require_clear', wraps=four_route.require_clear) as clear:
+            self.c.check(points[0])
+            self.assertEqual([c.args[1] for c in clear.call_args_list],
+                             [[a, b] for a, b in zip(points, points[1:])])
+            # 真正发车时仍用实测起点再查当段。
+            self.c.check_leg(0, points[1], (0., 0., 0.), None)
+            self.assertEqual(clear.call_count, 30)
 
     def test_203_serpentine_and_low_return(self):
         site = self.use_level_route(FOUR_203)
@@ -1207,6 +1269,30 @@ class FourStations(unittest.TestCase):
             self.assertEqual(len(self.points),3)
             self.assertNotIn('OFF',self.events)
             self.uav.stop.assert_called_once()
+
+    def test_station_monitor_samples_once_per_round(self):
+        self.assertTrue(self.simulate())
+        car = self.car
+        ctx = MissionContext(Mock(), car)
+        with task.StationMonitor(ctx, Mock()) as monitor, \
+                patch.object(ros_client, 'roof_result', wraps=ros_client.roof_result) as parse:
+            monitor.parked, monitor.ground = car.leg, False
+            ctx.check_cancel()
+            self.assertEqual(parse.call_count, 1)
+            ctx.permit()
+            self.assertEqual(parse.call_count, 2)
+            # 同车令号下一帧改变，不能沿用上一轮结论。
+            car.receive(NS(data=receipt(car.roof_token, 'OBSTACLE')), 'roof_state')
+            with self.assertRaises(ros_client.RoofObstacle):
+                ctx.permit()
+            car.receive(NS(data=receipt(car.roof_token, 'ARRIVED')), 'roof_state')
+            with patch.object(car.status, 'pose_fresh', False), self.assertRaises(RuntimeError):
+                ctx.check_cancel()
+            with patch.object(car.odom.twist.twist.linear, 'x', math.nan), self.assertRaisesRegex(RuntimeError, '未停稳'):
+                ctx.permit()
+            car.test_clock.now += ros_client.FRESH + .01
+            with self.assertRaisesRegex(RuntimeError, '过期|失联'):
+                ctx.check_cancel()
 
     def test_declared_policy_through_arrival_and_next_launch(self):
         for setup in (lambda:None,self.use_ten_stations,self.use_high_route):

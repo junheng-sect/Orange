@@ -11,15 +11,15 @@ from tether_tracks import load_site
 from map_manager.site import BCLEAR, MONITOR_SITES, site_file
 from map_manager.four_stations import (FOUR, FOUR_15, FOUR_20, FOUR_28, FOUR_40, FOUR_42, FOUR_56, FOUR_70, FOUR_203,
                                        FOUR_TASKS, LEVEL_ONLY_TASKS, ROUTE_TASKS, DEDICATED_GRIDS,
-                                       OPTIONAL_ROUTES, load_four)
-from map_manager.validator import digest, read
+                                       OPTIONAL_ROUTES, load_four, station_columns)
+from map_manager.validator import digest, read, validation_reads
 from map_manager.roundtrip import ROUNDTRIP, load_roundtrip, preview as trip_preview
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT))
 sys.path.append(str(ROOT/'src/navigation/orange_gates/src'))
 from orange_gates import SOURCE, load, snapshot
-from tools.uav.station_gate import station_policy
+from tools.uav.station_gate import station_policy as make_station_policy
 from tools.uav.mn_pace import Pace
 
 REMOTE = "tools/warehouse_monitor/console_rpc.py"
@@ -58,6 +58,10 @@ PREWIND = HOME | ROOF_TASKS
 SITE_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError, yaml.YAMLError)
 
 
+def station_policy(track):
+    return make_station_policy(track, read(ROOT/'tools/ugv/pnc.yaml'))
+
+
 def site_error(exc):
     if isinstance(exc, yaml.YAMLError):
         return "场地 YAML 格式错误"
@@ -78,8 +82,9 @@ def cache_matches(cache, version):
         return False
 
 
+@validation_reads()
 def catalog(root=ROOT, cache=None, *, site_id=None, fixed_only=False, include_terminal=False,
-            level_ev=False, level_task=ROUNDTRIP, pace=Pace()):
+            level_ev=False, level_task=ROUNDTRIP, pace=Pace(), only_task=None):
     """仅板端会话与终端显式加载终端专用任务。网页展示和派发校验均使用默认目录。"""
     try:
         pace.check_scope(level_task, site_id, level_ev, False)
@@ -88,12 +93,14 @@ def catalog(root=ROOT, cache=None, *, site_id=None, fixed_only=False, include_te
         if flight and (not include_terminal or site_id != 'mn_four_level' or level_task not in FOUR_TASKS):
             raise ValueError('调平巡检仅支持 MN 调平场地的指定终端任务')
         data = _catalog(root, cache, site, include_terminal=include_terminal, level_ev=level_ev and not flight,
-                        level_flight=level_task if flight else None)
+                        level_flight=level_task if flight else None, only_task=only_task)
         if flight:
             # 场地和路线指纹与原任务相同。仅为本次选定的巡检生成独立派发版本。
             task = next((t for t in data['tasks'] if t['id'] == level_task), None)
             if not task:
                 raise ValueError('场地缺少指定的调平巡检任务')
+            if task.get('blocked'):
+                raise ValueError(task['blocked'])
             task.update(levelEv=True, capturePhotos=False)
             if task['id'] == FOUR_20:
                 task['route'] = '载机归位 S29 → 人工解锁 → 低空 20 点 → S20 精准返顶 · 不拍照、不扫码'
@@ -124,6 +131,12 @@ def binding_pace(binding, *, simulated=False):
 def start_catalog(body, *, simulated=False, import_task=None, state=None):
     """旧的 levelEv 启动请求始终绑定地面往返。巡检还须显式绑定趟次和版本。"""
     flight = body.get('levelFlight')
+    target = body.get('terminalTask')
+    if 'terminalTask' in body and (
+            body.get('profile') != 'ugv' or 'levelEv' in body or 'levelFlight' in body
+            or not isinstance(target, str) or target not in (FOUR_TASKS - LEVEL_ONLY_TASKS | {ROUNDTRIP})
+            or body.get('siteId') not in ('mn_four', 'mn_four_level')):
+        raise ValueError('终端任务与底座模式不符')
     if 'levelFlight' in body and (body.get('levelEv') is not True or not isinstance(flight, dict)
             or set(flight) - {'pace', 'importDigest'} != {'taskId', 'id', 'revision'} or not isinstance(flight['taskId'], str)
             or flight['taskId'] not in FOUR_TASKS or not isinstance(flight['id'], str)
@@ -138,7 +151,8 @@ def start_catalog(body, *, simulated=False, import_task=None, state=None):
         from import_route import freeze
         return freeze(state, flight, import_task)
     return catalog(site_id=body.get('siteId'), fixed_only=body.get('profile') == 'fixed',
-                   include_terminal=bool(flight), level_ev=bool(flight),
+                   include_terminal=bool(flight or target), level_ev=body.get('levelEv') is True,
+                   only_task=flight['taskId'] if flight else (ROUNDTRIP if body.get('levelEv') else target),
                    level_task=flight['taskId'] if flight else ROUNDTRIP,
                    pace=binding_pace(flight, simulated=simulated))
 
@@ -174,6 +188,7 @@ def site_info(root, cache, site, version):
     name = site.uav['map_id']
     title = read(site_file(root, site.site_id)).get("title") or site.site_id
     info = dict(siteId=site.site_id, title=str(title), siteSignature=site.signature,
+                revision=digest(['base-v2', site.signature, site.calibration_sha256, version]),
                 mapId=name, mapKey=version["key"], mapSha256=version["sha256"],
                 ugvMapId=site.ugv["map_id"] if site.ugv else None,
                 floorId=site.ugv["floor_id"] if site.ugv else None,
@@ -186,11 +201,11 @@ def site_info(root, cache, site, version):
     return info
 
 
-def _catalog(root, cache, site, *, include_terminal=False, level_ev=False, level_flight=None):
+def _catalog(root, cache, site, *, include_terminal=False, level_ev=False, level_flight=None, only_task=None):
     name = site.uav['map_id'] if site else None
     version = map_version(root, site) if site else None
     info = site_info(root, cache, site, version) if site else None
-    tasks = []
+    tasks, public = [], []
     for key, (label, title, text, script) in TASKS.items():
         if key in TERMINAL_ONLY and not include_terminal:
             continue
@@ -202,13 +217,19 @@ def _catalog(root, cache, site, *, include_terminal=False, level_ev=False, level
             continue
         if not fixed:
             if site.ugv.get("roof_only"):
-                allowed = FOUR_TASKS if "four_stations" in site.paths else {ROOF}
+                allowed = FOUR_TASKS if "four_stations" in site.paths else set()
+                if set(site.paths) == {'roof_follow', 'ugv_grid'}:
+                    allowed = {ROOF}
                 if "roundtrip" in site.paths:
                     allowed = allowed | {ROUNDTRIP}
                 if key not in allowed or (key in OPTIONAL_ROUTES and OPTIONAL_ROUTES[key] not in site.paths):
                     continue
             elif key in ROOF_TASKS or key == ROUNDTRIP:
                 continue
+        if key not in TERMINAL_ONLY and not fixed:
+            public.append(key)
+        if only_task is not None and key != only_task:
+            continue
         task = dict(id=key, title=title, label=label, route=text, automatic=bool(script),
                     manual=not script, attachProfile="fixed" if fixed else "ugv",
                     mapId=None if fixed else name, mapKey=None if fixed else version["key"],
@@ -216,81 +237,88 @@ def _catalog(root, cache, site, *, include_terminal=False, level_ev=False, level
         if not fixed:
             task.update(siteId=site.site_id, siteSignature=site.signature)
         task["dllObserver"] = key in {"uav_test7"}
-        if key == ROUNDTRIP:
-            task.update(groundOnly=True, fixed=True)
-            try:
-                track, revision = load_roundtrip(site, level_ev=level_ev)
-                turn = '第 1 列掉头'
-                if level_ev:
-                    turn = f"{track['length_m']/2:g} m 折返点掉头"
-                    task.update(levelEv=True, title='调平定位接入 PX4 · 上锁载机往返',
-                                route=f'实测车位 → {turn} → 返回出发车位并恢复朝向 · 全程上锁')
-                task.update(ugvTrack=track, routeRevision=revision, dwell=track['sample_s'],
-                            points=trip_preview(site, track),
-                            stops=[dict(index=i, name=name, seconds=track['sample_s']) for i,name in
-                                   enumerate(('点 1 出发', turn, '点 1 返回'))])
-            except SITE_ERRORS as exc:
-                task['blocked'] = '地面往返不可用。' + site_error(exc)
-        elif script:
-            task.update(height=.7, hover=3, landVel=.1,
-                        delay=3, prewind=key in HOME, returnBeforeArm=key in HOME)
-        if key in HOME:
-            task["recordBeforeHome"] = True
-        if key in FOUR_TASKS:
-            try:
-                route, track, revision = load_four(site, key)
-            except SITE_ERRORS as exc:
-                if key not in DEDICATED_GRIDS:
-                    raise
-                route, track, revision = load_four(site, key, geometry_only=True)
-                task['blocked'] = title + '仅供预览，禁止启动。' + site_error(exc)
-            targets = [p for s in track['stations'] for p in s['targets']]
-            info['fourStations'] = True
-            level = 'row02_uav_map_z_m' in route
-            rows = ([p['uav_map'][2] for p in track['stations'][0]['targets']]
-                    if level else route['rows_agl_m'])
-            if key in ROUTE_TASKS.values():
-                # rows 仍表示首站。左右架面的机图行高分别取各自第一站。
-                task['rowsByFace'] = {}
-                for station in track['stations']:
-                    face = station['name'][0]
-                    if face not in task['rowsByFace']:
-                        task['rowsByFace'][face] = [p['uav_map'][2] for p in station['targets']]
-            task.update(ugvTrack=track, routeRevision=revision, stationPolicy=station_policy(track),
-                        fixed=True, heightFrame='uav_map' if level else 'agl',
-                        height=rows[0], rows=rows,
-                        hover=route['initial_hover_s'], dwell=route['point_hover_s'],
-                        points=[p['uav_map'] for p in targets],
-                        stops=[dict(index=i, name=p['name'], seconds=route['point_hover_s'])
-                               for i,p in enumerate(targets)])
-        if key == ROOF:
-            from map_manager.roof import flight_preview, load_roof
-            route, track, revision = load_roof(site)
-            task.update(ugvTrack=track, routeRevision=revision, height=route['height_map_m'],
-                        fixed=True, points=flight_preview(site, track),
-                        heightFrame='map', hover=route['hover_s'], prewind=True)
-        if key in SCAN:
-            route, track = site.route()
-            task["ugvTrack"] = track
-            task["routeRevision"] = digest([site.signature, route, track])
-            points = ([p for group in route["stations"] for p in group] if "stations" in route
-                      else [dict(p, xyz=[*p["xyz"][:2], h]) for p,h in
-                            zip(route["points"], (.95,1.35,1.35,.95))])
-            for i, p in enumerate(points):
-                task["points"].append(p["xyz"])
-                task["stops"].append(dict(index=i, name=p["name"], seconds=3))
+        try:
+            _populate(site, task, level_ev, script)
+        except SITE_ERRORS as exc:
+            task['blocked'] = title + '不可用，禁止启动。' + site_error(exc)
         task["revision"] = hashlib.sha256(json.dumps(task, sort_keys=True).encode()).hexdigest()
         tasks.append(task)
     if info:
-        # 共用底座向桌面回报同一份场地信息。终端专用任务通过本趟 revision 单独绑定。
-        public = [t for t in tasks if t["id"] not in TERMINAL_ONLY]
-        info.update(taskIds=[t["id"] for t in public if t.get("siteId") == site.site_id],
-                    trackPoints=max((len(t["ugvTrack"]["points"]) for t in public if t.get("ugvTrack")), default=0),
-                    # 单项专用文件异常不改变共用底座版本。prepare 和 submit 分别核验所选任务完整版本。
-                    revision=digest([site.signature, version, [
-                        t["id"] if t["id"] in (FOUR_20, FOUR_40, ROUNDTRIP) else t["revision"] for t in public]]))
+        if 'four_stations' in site.paths:
+            info['fourStations'] = True
+            count = max((len(station_columns(k))+1 for k in public if k in FOUR_TASKS), default=0)
+        else:
+            count = max((len(t["ugvTrack"]["points"]) for t in tasks if t.get("ugvTrack")), default=0)
+        # 单项内容由请求中的 revision 绑定，公用版本不依赖其他任务的可用性。
+        info.update(taskIds=public, trackPoints=count)
     return dict(protocol=PROTOCOL, tasks=tasks, site=info, maps={name: version} if site else {},
                 siteId=site.site_id if site else None, siteSignature=site.signature if site else None)
+
+
+def _populate(site, task, level_ev, script):
+    key, title = task['id'], task['title']
+    if key == ROUNDTRIP:
+        task.update(groundOnly=True, fixed=True)
+        try:
+            track, revision = load_roundtrip(site, level_ev=level_ev)
+            turn = '第 1 列掉头'
+            if level_ev:
+                turn = f"{track['length_m']/2:g} m 折返点掉头"
+                task.update(levelEv=True, title='调平定位接入 PX4 · 上锁载机往返',
+                            route=f'实测车位 → {turn} → 返回出发车位并恢复朝向 · 全程上锁')
+            task.update(ugvTrack=track, routeRevision=revision, dwell=track['sample_s'],
+                        points=trip_preview(site, track),
+                        stops=[dict(index=i, name=name, seconds=track['sample_s']) for i,name in
+                               enumerate(('点 1 出发', turn, '点 1 返回'))])
+        except SITE_ERRORS as exc:
+            task['blocked'] = '地面往返不可用。' + site_error(exc)
+    elif script:
+        task.update(height=.7, hover=3, landVel=.1,
+                    delay=3, prewind=key in HOME, returnBeforeArm=key in HOME)
+    if key in HOME:
+        task["recordBeforeHome"] = True
+    if key in FOUR_TASKS:
+        try:
+            route, track, revision = load_four(site, key)
+        except SITE_ERRORS as exc:
+            if key not in DEDICATED_GRIDS:
+                raise
+            route, track, revision = load_four(site, key, geometry_only=True)
+            task['blocked'] = title + '仅供预览，禁止启动。' + site_error(exc)
+        targets = [p for s in track['stations'] for p in s['targets']]
+        level = 'row02_uav_map_z_m' in route
+        rows = ([p['uav_map'][2] for p in track['stations'][0]['targets']]
+                if level else route['rows_agl_m'])
+        if key in ROUTE_TASKS.values():
+            # rows 仍表示首站。左右架面的机图行高分别取各自第一站。
+            task['rowsByFace'] = {}
+            for station in track['stations']:
+                face = station['name'][0]
+                if face not in task['rowsByFace']:
+                    task['rowsByFace'][face] = [p['uav_map'][2] for p in station['targets']]
+        task.update(ugvTrack=track, routeRevision=revision, stationPolicy=station_policy(track),
+                    fixed=True, heightFrame='uav_map' if level else 'agl',
+                    height=rows[0], rows=rows,
+                    hover=route['initial_hover_s'], dwell=route['point_hover_s'],
+                    points=[p['uav_map'] for p in targets],
+                    stops=[dict(index=i, name=p['name'], seconds=route['point_hover_s'])
+                           for i,p in enumerate(targets)])
+    if key == ROOF:
+        from map_manager.roof import flight_preview, load_roof
+        route, track, revision = load_roof(site)
+        task.update(ugvTrack=track, routeRevision=revision, height=route['height_map_m'],
+                    fixed=True, points=flight_preview(site, track),
+                    heightFrame='map', hover=route['hover_s'], prewind=True)
+    if key in SCAN:
+        route, track = site.route()
+        task["ugvTrack"] = track
+        task["routeRevision"] = digest([site.signature, route, track])
+        points = ([p for group in route["stations"] for p in group] if "stations" in route
+                  else [dict(p, xyz=[*p["xyz"][:2], h]) for p,h in
+                        zip(route["points"], (.95,1.35,1.35,.95))])
+        for i, p in enumerate(points):
+            task["points"].append(p["xyz"])
+            task["stops"].append(dict(index=i, name=p["name"], seconds=3))
 
 
 def site_index(root=ROOT, cache=None):
@@ -344,6 +372,11 @@ def validate(data, verb, body):
                     or any(body.get(k) != data[k] for k in ("siteId","siteSignature"))):
                 raise ValueError("场地版本已变化")
             validate_map_confirmation(data["site"], body)
+            if 'terminalTask' in body:
+                if ('levelEv' in body or len(data['tasks']) != 1 or data['tasks'][0].get('blocked')
+                        or data['tasks'][0]['id'] != body['terminalTask']):
+                    raise ValueError('终端任务与启动目录不符')
+                common.add('terminalTask')
             if "levelEv" in body:
                 if (body["levelEv"] is not True or body["siteId"] not in MONITOR_SITES or body["switchMap"]
                         or (body["siteId"] == BCLEAR and not data.get("levelTask"))):
@@ -358,6 +391,9 @@ def validate(data, verb, body):
                             or flight != expected_flight(task, flight['id'])):
                         raise ValueError('本次调平巡检任务或版本不符')
                     common.add('levelFlight')
+                elif not any(t['id'] == ROUNDTRIP and t.get('levelEv') is True and t.get('groundOnly')
+                             and not t.get('blocked') for t in data['tasks']):
+                    raise ValueError('调平地面往返任务缺失或不可用')
         if set(body) != common | {"profile", "confirmed"} or body["confirmed"] is not True or not isinstance(body["profile"], str) or body["profile"] not in PROFILES:
             raise ValueError("请确认底座与收线方式")
     elif verb in ("prepare", "submit"):

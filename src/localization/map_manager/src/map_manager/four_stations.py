@@ -41,6 +41,16 @@ DEDICATED_GRIDS = {FOUR_15: 'ugv_grid_20', FOUR_20: 'ugv_grid_20', FOUR_40: 'ugv
 DEDICATED_GRIDS.update({ROUTE_TASKS[k]: DEDICATED_GRIDS[source] for k, (source, _, _) in _ROUTES.items()})
 
 
+def station_columns(task):
+    """按任务定义推算站序，展示场地容量时无需读取其他路线。"""
+    if task in ROUTE_TASKS.values():
+        task, last_col, _ = _ROUTES[task.rsplit('_', 1)[1]]
+    else:
+        last_col = {FOUR_15: 21, FOUR_20: 20, FOUR_40: 10, FOUR_42: 3, FOUR_56: 2,
+                    FOUR_70: 20, FOUR_203: 1}.get(task, 26)
+    return range(29, last_col-1, -2 if task in SPARSE_TASKS else -1)
+
+
 def flight_site(site, track):
     """每趟单独选择先验和窗口，底座的地图、标定和场地签名保持不变。"""
     plan = track.get('planning')
@@ -90,7 +100,7 @@ def load_four(site, task=FOUR, *, geometry_only=False):
         if site.site_id != 'mn_four_level' or 'four_left' not in site.paths:
             raise ValueError('左排及双面巡检仅支持 mn_four_level 调平场地')
         # 直接复用已绑定的车图、先验、规划窗口及降落策略，不再复制一套配置。
-        task, last_col, both = _ROUTES[requested.rsplit('_', 1)[1]]
+        task, _, both = _ROUTES[requested.rsplit('_', 1)[1]]
     sparse = task in SPARSE_TASKS
     if (sparse or task in (FOUR_56, FOUR_203)) and site.site_id != 'mn_four_level':
         raise ValueError(task.rsplit('_', 1)[1] + ' 点仅支持 mn_four_level 调平场地')
@@ -234,10 +244,8 @@ def load_four(site, task=FOUR, *, geometry_only=False):
                 station['yaw_deg'] = camera_yaw
             stations.append(station)
 
-    if not named:
-        last_col = {FOUR_15: 21, FOUR_20: 20, FOUR_40: 10, FOUR_42: 3, FOUR_56: 2,
-                    FOUR_70: 20, FOUR_203: 1}.get(task, 26)
-    outbound = range(29, last_col-1, -2 if sparse else -1)
+    outbound = station_columns(requested)
+    last_col = outbound[-1]
     if not named or both:
         append_face('R', cfg, outbound, heading, yaw)
     length = (29-last_col)*step

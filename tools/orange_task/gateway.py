@@ -154,12 +154,11 @@ class Gateway:
             if board.rpc('status', {}).get('state') != 'stopped':
                 raise ValueError('请先结束当前底座。运行中仅允许接回本趟')
             payload = base64.b64decode(params['archive'], validate=True)
-            task = plan.prepare(archive.verify(payload), signed=True)
-            site = plan.task_site(task)
+            preview, _, site = plan.compile_details(archive.verify(payload), board=True)
             if site.site_id == BCLEAR and site.ugv['map_id'] == MNPQ_MAP:
                 from tools.orange_task.live_map import verify_replacement
                 verify_replacement()
-            self.preview = plan.compile_plan(task, site.mapping)
+            self.preview = preview
             self.payload = payload
             return self.preview
 

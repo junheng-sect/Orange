@@ -2,7 +2,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -58,19 +58,20 @@ class OfflineScreen(unittest.TestCase):
 
     def test_split_compiles_each_leg_and_reverses_high_start(self):
         groups = _points()
-        with patch.object(pc.plan, 'compile_plan', side_effect=[ValueError('转场未观测'), {}, {}]) as compile_, \
-                patch.object(pc, 'FourCorridor') as corridor:
+        corridor = Mock()
+        with patch.object(pc.plan, 'check_map', side_effect=[ValueError('转场未观测'), corridor, corridor]) as check:
             pc._segment(self.site, self.folder, self.samples, groups)
-        self.assertEqual([len(call.args[0]['stations']) for call in compile_.call_args_list], [2, 1, 1])
-        self.assertEqual(corridor.return_value.check_all.call_count, 12)
+        tracks = [call.args[2]['ugvTrack'] for call in check.call_args_list]
+        self.assertEqual([len(t['stations']) for t in tracks], [2, 1, 1])
+        self.assertEqual(corridor.check_all.call_count, 12)
         self.assertEqual({p['status'] for g in groups for p in g}, {'pass'})
         self.assertNotEqual(groups[0][0]['segment'], groups[1][0]['segment'])
         self.assertIn('站内反向', groups[1][0]['segment'])
-        self.assertEqual(compile_.call_args.args[0]['stations'][0]['targets'][0]['id'], groups[1][-1]['id'])
+        self.assertEqual(tracks[-1]['stations'][0]['targets'][0]['name'], groups[1][-1]['id'])
 
     def test_single_station_return_conflict_blocks_segment(self):
         groups = _points()[:1]
-        with patch.object(pc.plan, 'compile_plan'), patch.object(pc, 'FourCorridor') as corridor:
+        with patch.object(pc.plan, 'check_map') as corridor:
             corridor.return_value.check_all.side_effect = ValueError('返顶段机体通道存在占用栅格')
             pc._segment(self.site, self.folder, self.samples, groups)
         self.assertTrue(all(p['status'] == 'review' and not p['segment'] for p in groups[0]))

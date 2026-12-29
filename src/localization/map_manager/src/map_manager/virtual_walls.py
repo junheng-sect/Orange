@@ -8,7 +8,7 @@ from itertools import product
 import numpy as np
 
 from . import calib
-from .validator import bounded, finite, unique
+from .validator import bounded, finite, read_bytes, unique
 
 
 def geometry_signature(site):
@@ -24,10 +24,7 @@ def geometry_signature(site):
 def load(binding, site=None):
     from .site import ROOT
     path = bounded(ROOT, binding['file'])
-    raw = path.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != binding['sha256']:
-        raise ValueError('虚拟墙文件指纹不一致')
-    model = _parse(raw)
+    model = _parse(read_bytes(path), binding['sha256'])
     if site:
         data = model.data
         if (data['site'] != site.site_id or data['map_id'] != site.uav['map_id']
@@ -40,7 +37,9 @@ def load(binding, site=None):
 
 
 @lru_cache(maxsize=4)
-def _parse(raw):
+def _parse(raw, expected):
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError('虚拟墙文件指纹不一致')
     return VirtualWalls(json.loads(raw, object_pairs_hook=unique))
 
 

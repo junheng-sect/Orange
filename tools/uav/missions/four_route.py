@@ -5,11 +5,10 @@ import numpy as np
 
 from map_manager.four_stations import CROSSING
 from map_manager.roof import check_pose, check_start_heading, require_clear
-from map_manager.validator import finite
+from map_manager.validator import finite, validation_reads
 from orange_gates import LIMITS
 from ugv_bridge.ros_client import UGVRosClient, xyyaw
-from tools.uav.missions.roof_route import (Corridor, check_bounds, confirmed_endpoint,
-                                           confirmed_rest, require_stationary)
+from tools.uav.missions.roof_route import Corridor, check_bounds, confirmed_endpoint, require_stationary
 from tools.uav.station_gate import StationGate, station_policy, station_limit, within, deviation
 from tools.uav.skills import drive_leg
 from tools.uav.math_util import odom_vertical
@@ -70,8 +69,13 @@ def check_continuous_home(track, start, pnc):
     require_clear(track, [start, track['points'][1]], padded)
 
 
+@validation_reads()
 def check_ground_route(track, start, pnc):
     approach(track, start, pnc)
+    check_fixed_route(track, pnc)
+
+
+def check_fixed_route(track, pnc):
     for i, (first, end) in enumerate(zip(track['points'][1:], track['points'][2:]), 1):
         try:
             require_clear(track, [first,end], pnc)
@@ -146,7 +150,7 @@ class StationCar(UGVRosClient):
                 if gate is not self.gate or gate.token != self.roof_token or gate.goal != self.goal:
                     raise RuntimeError('站位监护车段已变化')
                 ready = gate.check(self.warn)
-                pose = confirmed_rest(self)
+                pose = self.stationary_pose(arrived=True)
                 if dispatch_start is not None:
                     check_pose(pose, dispatch_start, self.pnc, '实际发车位')
                 if ready or not wait:
@@ -353,7 +357,7 @@ class FourCorridor(Corridor):
             if xyz[:,2].min()-pad[2] <= anchor[2]:
                 raise SegmentError(label+' 机体通道低于锚点')
             try:
-                self.virtual.sweep(xyz[:1],xyz[1:],anchor,anchor,label)
+                self.virtual.sweep_checked(xyz[:1],xyz[1:],anchor,anchor,label)
             except ValueError as exc:
                 raise SegmentError(str(exc)) from exc
             return
@@ -395,6 +399,7 @@ class FourCorridor(Corridor):
             if not np.all(np.any(mask & (tube == 1), axis=(0,1))):
                 raise SegmentError(label+' 系留通道存在未观测高度层')
 
+    @validation_reads()
     def check_all(self, offset=(0.,0.,0.), odom_from_map=None):
         problems = []
         for i, pos in enumerate(self.track['points'][1:]):
@@ -418,8 +423,10 @@ class FourCorridor(Corridor):
         if problems:
             raise ValueError('MN 巡检预检未通过，禁止发车和起飞。'+'。'.join(problems))
 
+    @validation_reads()
     def check(self, start, offset=(0.,0.,0.), odom_from_map=None):
-        check_ground_route(self.track, start, self.pnc)
+        # check_all 的 check_leg / check_crossing 同步核对固定车道和空中扫掠。
+        approach(self.track, start, self.pnc)
         self.check_all(offset, odom_from_map)
 
 
@@ -455,11 +462,22 @@ def check_grid_coverage(cfg, grid, label):
                  label+' EGO 膨胀范围 uav_odom', padding)
 
 
-def check_long_flight(site, track, folder, get_param):
-    """在准备、派发及任务进程核对双判据路线的控制器回读、先验和规划窗口。"""
+def check_long_flight(site, track, folder, get_param, *, cfg=None):
+    """每阶段独立读取一次 EGO 栅格，任务进程复用本次客户端收到的原始配置。"""
     plan = track['planning']
     label = str(sum(len(s['targets']) for s in track['stations'])) + ' 点'
+    grid = get_param('/uav_ego/grid_map', {})
+    if not isinstance(grid, dict):
+        raise ValueError(label + ' EGO 栅格回读无效，禁止派发')
+    if not matches_prior(site, plan, grid):
+        raise ValueError(label + ' EGO 先验与本趟任务不一致，禁止派发')
     ceiling = plan.get('ego_ceil_z_m', 5.)
+    if 'ego_ceil_z_m' in plan and (grid.get('virtual_ceil_height') != ceiling
+            or not finite(grid.get('map_size_z')) or not finite(grid.get('ground_height'))
+            or grid['map_size_z'] + grid['ground_height'] != ceiling):
+        raise ValueError(label + ' EGO 高度范围与本趟任务不一致，禁止派发')
+    if 'press_policy' not in plan:
+        return  # 普通 20、28 点只指定先验和可选的高度范围。
     size_x = plan.get('ego_size_x_m', 20.)
     shifted = 'ego_center_x_m' in plan
     backend = plan.get('map_backend', 'column')
@@ -469,8 +487,8 @@ def check_long_flight(site, track, folder, get_param):
     rolling = backend == 'rolling'
     columns = 'ego_size_x_m' in plan and not incremental
     loaded = get_param('/uav/loaded_config', {})
-    cfg = get_param('/uav/_ego/config', {})
-    grid = get_param('/uav_ego/grid_map', {})
+    if cfg is None:
+        cfg = get_param('/uav/_ego/config', {})
     if (not isinstance(loaded, dict) or not isinstance(cfg, dict)
             or loaded.get('path') != str(folder/'uav.yaml')
             or any(obj.get('press_policy') != plan['press_policy']
@@ -481,8 +499,6 @@ def check_long_flight(site, track, folder, get_param):
                     resolution=.1, ground_height=-1., virtual_ceil_height=ceiling)
     if 'nav_radius_m' in plan:
         geometry.update(nav_radius=plan['nav_radius_m'], nav_half_height=plan['nav_half_height_m'])
-    if not isinstance(grid, dict):
-        raise ValueError(label + ' EGO 栅格回读无效，禁止派发')
     if incremental:
         if (grid.get('incremental') is not True or grid.get('rolling') is not rolling
                 or grid.get('incremental_active') is not True or grid.get('rolling_active') is not rolling
@@ -509,8 +525,7 @@ def check_long_flight(site, track, folder, get_param):
             actual = f'{value:g} m' if finite(value) else '缺失或无效'
             raise ValueError(f"{label} {track['labels'][1]} 至 {track['labels'][-1]} EGO 栅格 "
                              f"uav_odom {key} 回读 {actual}，要求 {expected:g} m，禁止派发")
-    if (not matches_prior(site, plan, grid)
-            or grid.get('prior_map_sha256') != site.uav['map_sha256']
+    if (grid.get('prior_map_sha256') != site.uav['map_sha256']
             or not finite(grid.get('nav_radius'))
             or (columns and grid.get('column_inflation_active') is not True)
             or (not columns and not incremental and 'ego_ceil_z_m' in plan and (
@@ -540,7 +555,7 @@ def main():
     from pathlib import Path
     from map_manager.four_stations import POINT_TASKS, ROUTE_TASKS, flight_site, load_four
     from map_manager.site import load_site
-    from uav_mapping.prior_grid import build, sha256, verify
+    from uav_mapping.prior_grid import build, sha256
 
     parser = argparse.ArgumentParser(description='离线复核货架路段及飞行空间，不连接设备')
     parser.add_argument('--site', choices=('mn_four', 'mn_four_level'), default='mn_four')
@@ -568,10 +583,9 @@ def main():
             raise ValueError('独立先验已存在，请使用新目录重建或直接校验')
         build(folder, bag, track['planning'].get('prior_bounds_m'), high_prior=site.uav['prior_grid'],
               dense_rays=args.points == 203)
-    prior = site.verify_map(folder, prior_path=args.prior)
-    verify(folder, prior)
+    prior = site.verify_map(folder, prior_path=args.prior, navigation=True)
     corridor = FourCorridor(site, track, prior)
-    check_ground_route(track, track['points'][0], corridor.pnc)
+    approach(track, track['points'][0], corridor.pnc)
     print(f"车图已核验，参考点 1 至 {track['labels'][1]} 约 {track['approach_m']:.2f} m，换列共 {track['length_m']:.2f} m")
     for station in track['stations']:
         print(station['name'], ' → '.join(

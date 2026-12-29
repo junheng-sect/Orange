@@ -14,14 +14,13 @@ from roof_route import config
 from test7_recording import recording_open
 from tools.warehouse_monitor.recording_status import FRESH_S
 from trip_progress import report
-from ugv_bridge.ros_client import UGVRosClient, xyyaw
+from ugv_bridge.ros_client import UGVRosClient
 
 
 ACTIONS = (('OUTBOUND', '从点 1 驶向折返点'), ('TURN', '折返点原地掉头'),
            ('INBOUND', '原路返回点 1'), ('RESTORE', '原地恢复出发朝向'))
 ODOM = ('/fastlio/odom_world', '/mavros/local_position/odom')
 STREAMS = (*ODOM, '/ugv/pose', '/ugv/odom')
-UGV = LIMITS['ugv']
 
 
 class Recording:
@@ -155,13 +154,7 @@ class RoundtripCar(UGVRosClient):
         self.goal = None
 
     def stationary(self):
-        self.check_ready()
-        if self.leg:
-            require(self.check_ride() == 'ARRIVED' and self.wait_arrived(0), '本段到站或停稳证据失效')
-        twist = self.odom.twist.twist
-        require(math.hypot(twist.linear.x, twist.linear.y) <= UGV['rest_speed_mps']
-                and abs(twist.angular.z) <= UGV['rest_yaw_rate_radps'], '未连续停稳')
-        pose = xyyaw(self.pose)
+        pose = self.stationary_pose(arrived=bool(self.leg))
         if self.leg:
             check_pose(pose, self.goal, self.pnc, '到站车位')
         else:

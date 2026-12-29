@@ -106,7 +106,8 @@ class Dispatch:
         elif verb in ("prepare", "submit"):
             if board.get("profile") == "ugv" and not board.get("siteId"):
                 raise TaskConflict("运行场地未知，请刷新")
-            data = catalog(cache=self.cache, site_id=board.get("siteId"), fixed_only=board.get("profile") == "fixed")
+            data = catalog(cache=self.cache, site_id=board.get("siteId"), fixed_only=board.get("profile") == "fixed",
+                           only_task=body.get('taskId'))
             if data.get("site") and (data["siteSignature"] != board.get("siteSignature")
                                      or data["site"]["revision"] != board.get("siteRevision")):
                 raise TaskConflict("运行场地或任务版本不符")

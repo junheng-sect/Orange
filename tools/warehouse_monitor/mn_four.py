@@ -62,7 +62,8 @@ def check_mode(points, site_id, level_ev):
 
 def selection(points, site_id=SITE, *, level_ev=False, pace=Pace()):
     check_mode(points, site_id, level_ev)
-    data = catalog(site_id=site_id, include_terminal=True, level_ev=level_ev, level_task=task_key(points), pace=pace)
+    data = catalog(site_id=site_id, include_terminal=True, level_ev=level_ev, level_task=task_key(points),
+                   only_task=task_key(points), pace=pace)
     task = next((t for t in data['tasks'] if t['id'] == task_key(points)), None)
     if not task or task['attachProfile'] != 'ugv' or not task['automatic']:
         raise ValueError('场地与车载任务不匹配')
@@ -125,34 +126,23 @@ def preview(points, site_id, folder=None, *, level_ev=False, pace=Pace()):
         from map_manager.site import load_site
         for module in ('localization/uav_mapping', 'localization/uav_relocalization', 'drivers/ugv_bridge'):
             sys.path.append(str(ROOT/'src'/module/'src'))
-        from uav_relocalization import cache, settings
-        selected = flight_site(load_site(site_id), track)
-        if ground and level_ev:
-            # 地面往返不启动 EGO，但 map_manager 仍需核对场地默认先验。
-            prior = selected.verify_map(folder)
-            print('调平场地默认先验指纹通过', prior.name)
-        elif ground:
-            from tools.warehouse_common import fingerprint
-            if folder.name != site['mapId'] or fingerprint(folder/'map_world.pcd') != site['mapSha256']:
-                raise ValueError('往返机图目录或点云指纹不符')
-        else:
-            from tools.uav.missions.four_route import FourCorridor
-            from uav_mapping.prior_grid import verify
-            prior = selected.verify_map(folder)
-            verify(folder, prior)
-        cfg = settings.load(selected.reloc_config, zone_center_xy_m=selected.uav['reloc_center_xy_m'],
-                            zone_center_z_m=selected.uav['reloc_center_z_m'])
-        if not cache.cache_valid(folder, cfg):
-            raise ValueError('重定位缓存缺失或与地图、配置不符')
+        base_site = load_site(site_id, validate_routes=False)
+        selected = flight_site(base_site, track)
         if ground:
+            if level_ev:
+                selected.verify_localization(folder, check_cache=True)
+            else:
+                selected.verify_map(folder, check_cache=True)
             print('机图与重定位缓存指纹通过。地面任务不使用 EGO，实测车位和现场净空另验。')
             return
+        from tools.uav.missions.four_route import FourCorridor
+        prior = selected.verify_map(folder, check_cache=True, navigation=True, base=base_site)
         corridor = FourCorridor(selected, track, prior)
         corridor.check(track['points'][0])
         if pace.motion:
             from tools.uav.missions.four_route import check_continuous_home
             check_continuous_home(track, track['points'][0], corridor.pnc)
-        print(f'{prior.name}、重定位缓存指纹和名义通道通过，实测起降与现场净空另验')
+        print(f'{prior.path.name}、重定位缓存指纹和名义通道通过，实测起降与现场净空另验')
     elif ground:
         print('未核验本地机图及缓存，可加 --map-dir。')
         return
@@ -334,6 +324,8 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
         if task_id != ROUNDTRIP:
             body['levelFlight'] = flight_binding(trip)
             display.show('调平巡检任务版本', task['revision'][:12], '· 本次底座仅执行此趟')
+    else:
+        body['terminalTask'] = task_id
     validate(data, 'up', body)
     def remember(session):
         if stop.is_set():
@@ -444,8 +436,10 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
             raise ValueError('地面往返出现飞行提示，保持上锁并核实停车')
         if reconnect:
             display.show('接回原趟', trip['taskId'], key[:8])
-            if attach_only:
-                display.show('仅接回原趟，不会准备或派发任务。确认着地上锁后按 Ctrl+C 请求收尾。')
+            attach_only = True
+            if trip.get('submit') and (active or {}).get('state') == 'prepared':
+                display.show('未收到本趟状态回执，禁止重复请求。核实地面状态后按 Ctrl+C 收尾。')
+            display.show('仅接回原趟，不会准备或派发任务。确认着地上锁后按 Ctrl+C 请求收尾。')
             reconnect = False
         if not active and not result:
             result = next((r for r in view.get('recent', []) if r['id'] == key), None)
@@ -518,13 +512,10 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
         view = checked(api.rpc('status', {}))
 
 
-def terminal_plan(code, folder=None):
+def terminal_plan(code, folder=None, *, executing=False):
     from tools.orange_task import aisle, plan
-    from import_route import build
     task = aisle.read_release(code)
-    site = plan.task_site(task, allow_unbound=True)
-    result = plan.compile_plan(task, folder or site.mapping)
-    _, selected = build(task)
+    result, selected, _ = plan.compile_details(task, folder, board=executing, use_site_map=folder is None)
     track = selected['ugvTrack']
     print(task['name'], task['version'], '·', len(track['stations']), '站', len(selected['points']), '点')
     window = track['planning']
@@ -628,7 +619,7 @@ def main():
             except BlockingIOError:
                 raise ValueError('车载终端已打开，请勿重复启动') from None
             if args.aisle:
-                task = terminal_plan(args.aisle)['task']
+                task = terminal_plan(args.aisle, executing=True)['task']
                 return run_imported(task, stop, board, display, request_id=uuid.uuid4().hex)
             return run(args.points, stop, board, display, args.site, level_ev=args.level_ev, attach_only=args.attach, pace=pace)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:

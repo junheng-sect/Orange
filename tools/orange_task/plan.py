@@ -9,9 +9,9 @@ for rel in ('', 'tools/warehouse_monitor', 'src/localization/uav_mapping/src',
         sys.path.append(str(ROOT/rel))
 
 from console_protocol import FOUR_TASKS, TASKS, catalog, load_site
-from map_manager.four_stations import FOUR, FOUR_203, flight_site, load_four
+from map_manager.four_stations import FOUR, FOUR_203, flight_site
 from map_manager.site import MN_LEVEL as SITE, MONITOR_SITES
-from map_manager.validator import digest, finite
+from map_manager.validator import digest, finite, validation_reads
 from tools.uav.mn_pace import Pace
 from .profiles import RACK_PROFILES, resources
 
@@ -35,13 +35,14 @@ def task_site(task, *, allow_unbound=False):
     return load_site(task['site'], validate_routes=not independent(task), allow_unbound=allow_unbound)
 
 
+@validation_reads()
 def preset(profile, pace=Pace()):
     """生成可编辑的联合 map 配置。车图坐标不直接交给开发者填写。"""
     if profile not in PRESET_TASKS:
         raise ValueError('未知 MN 模板')
     site = load_site(SITE)
     data = catalog(site_id=SITE, include_terminal=True, level_ev=True,
-                   level_task=profile, pace=pace)
+                   level_task=profile, only_task=profile, pace=pace)
     task = next(t for t in data['tasks'] if t['id'] == profile)
     if task.get('blocked'):
         raise ValueError(task['blocked'])
@@ -61,9 +62,12 @@ def check_id(name, seen, label):
     seen.add(name)
 
 
-def validate(task):
-    if not isinstance(task, dict):
-        raise ValueError('任务配置须为对象')
+def _resolve(source, *, signed, allow_unbound):
+    """同轮只构造一次本地策略。封装生成身份，导入须逐项匹配原签名。"""
+    from import_route import template, preset_stations
+    if not isinstance(source, dict):
+        raise ValueError('任务格式错误')
+    task = {k:v for k,v in source.items() if k not in META} if signed else source.copy()
     fields = {'id', 'version', 'name', 'site', 'frame', 'profile', 'stations'}
     if 'pace' in task:
         fields.add('pace')
@@ -78,9 +82,13 @@ def validate(task):
         raise ValueError('任务模板不受支持')
     if not isinstance(task['stations'], list) or not task['stations']:
         raise ValueError('至少需要一个车站')
-    site = task_site(task, allow_unbound=True)
+    site = task_site(task, allow_unbound=allow_unbound)
+    pace = Pace.parse(task['pace']) if 'pace' in task else Pace()
+    if 'pace' in task:
+        pace.check_scope(profile, task['site'], True, False)
+    data, selected = template(site, task, pace)
     # 只用本地绑定的策略决定本趟范围，返回的底座场地及签名仍保持原值。
-    bounds = flight_site(site, resources(site, profile)[1]) if profile in RACK_PROFILES else site
+    bounds = flight_site(site, selected['ugvTrack']) if profile in RACK_PROFILES else site
     low, high = bounds.uav['warehouse_min_m'], bounds.uav['warehouse_max_m']
     station_names, point_names = set(), set()
     for station in task['stations']:
@@ -100,61 +108,50 @@ def validate(task):
                     or not all(finite(v) and a < v < b for v,a,b in zip(xyz,low,high))
                     or not finite(point['yaw_deg']) or not finite(point['hover_s']) or point['hover_s'] <= 0):
                 raise ValueError(point['id']+' 航点越界、朝向无效或悬停时间错误')
-    if 'pace' in task:
-        pace = Pace.parse(task['pace'])
-        pace.check_scope(profile, task['site'], True, False)
-        if pace.mode == 'standard' or task['stations'] != preset(profile, pace)['stations']:
-            raise ValueError('提速仅支持原版 15、56、42 点，标准速度请省略 pace')
-    return site
-
-
-def prepare(source, *, signed=False):
-    """封装时生成身份，导入时拒绝用当前板端配置替换作者绑定的身份。"""
-    if not isinstance(source, dict):
-        raise ValueError('任务格式错误')
-    task = {k:v for k,v in source.items() if k not in META} if signed else source.copy()
-    site = validate(task)
-    profile = resources if independent(task) else load_four
+    if 'pace' in task and (pace.mode == 'standard' or task['stations'] != preset_stations(site, selected)):
+        raise ValueError('提速仅支持原版 15、56、42 点，标准速度请省略 pace')
     task.update(schema=1, siteSignature=site.asset_signature, mapSha256=site.uav['map_sha256'],
-                profileRevision=profile(site, task['profile'])[2])
+                profileRevision=selected['routeRevision'])
     if signed and (task != source or type(source.get('schema')) is not int):
         raise ValueError('任务格式、地图、标定或模板版本不一致，请重新发布')
-    return task
+    return task, site, data, selected
+
+
+@validation_reads()
+def prepare(source, *, signed=False):
+    return _resolve(source, signed=signed, allow_unbound=True)[0]
 
 
 def check_map(folder, site, selected):
     from tools.uav.missions.four_route import FourCorridor, check_continuous_home
-    from uav_mapping.prior_grid import verify
-    from uav_relocalization import cache, settings
     track = selected['ugvTrack']
     chosen = flight_site(site, track)
-    if 'virtual_walls' not in chosen.uav and chosen.uav['prior_grid'] != site.uav['prior_grid']:
-        # 底座地图管理先核验默认先验，执行器再使用本趟专用先验。
-        site.verify_map(folder)
-    prior = chosen.verify_map(folder)
-    if 'virtual_walls' not in chosen.uav:
-        verify(folder, prior)
-    cfg = settings.load(chosen.reloc_config, zone_center_xy_m=chosen.uav['reloc_center_xy_m'],
-                        zone_center_z_m=chosen.uav['reloc_center_z_m'])
-    if not cache.cache_valid(folder, cfg):
-        raise ValueError('重定位缓存缺失或与地图不符')
+    prior = chosen.verify_map(folder, check_cache=True, navigation=True, base=site)
     corridor = FourCorridor(chosen, track, prior)
     corridor.check(track['points'][0])
     if track.get('home_profile') or ('pace' in selected and Pace.parse(selected['pace']).motion):
         check_continuous_home(track, track['points'][0], corridor.pnc)
+    return corridor
 
 
 def compile_plan(task, folder=None):
-    """网关总是传入板端地图目录。离线无图时只做配置和路线校验。"""
-    from import_route import build
-    site = task_site(task, allow_unbound=True)
-    data, selected = build(task)
-    if site.signature != data['siteSignature']:
-        raise ValueError('预检期间场地绑定已变化，请重新核对')
+    return compile_details(task, folder)[0]
+
+
+@validation_reads()
+def compile_details(source, folder=None, *, signed=True, board=False, use_site_map=False, samples=()):
+    """返回传输计划及本轮实际选中的任务，预览不再重复构造目录。"""
+    from import_route import bind_route
+    task, site, data, selected = _resolve(source, signed=signed, allow_unbound=not board)
+    bind_route(site, task, data, selected)
+    if board or use_site_map:
+        folder = site.mapping
     if selected.get('blocked') or not selected.get('levelEv') or selected.get('capturePhotos') is not False:
         raise ValueError(selected.get('blocked') or '任务必须为调平且不拍照')
     if folder is not None:
-        check_map(folder, site, selected)
+        corridor = check_map(folder, site, selected)
+        for offset, odom in samples:
+            corridor.check_all(offset, odom)
     elif 'virtual_walls' in selected['ugvTrack'].get('planning', {}):
         from tools.uav.missions.four_route import FourCorridor
         track = selected['ugvTrack']
@@ -168,6 +165,7 @@ def compile_plan(task, folder=None):
         transfers.append({'from':first['id'], 'to':second['id'], 'points':[
             start, [first['x'], first['y'], start[2]], [second['x'], second['y'], start[2]], end]})
     plan_id = digest([task, data['site']['revision'], selected['revision'], selected['routeRevision']])
-    return dict(task=task, planId=plan_id, routeRevision=selected['routeRevision'],
+    result = dict(task=task, planId=plan_id, routeRevision=selected['routeRevision'],
                 mapId=site.uav['map_id'], mapPath=str((folder or site.mapping)/'map_world.pcd'),
                 mapFromUavMap=site.uav['map_from_uav_map'], transfers=transfers)
+    return result, selected, site

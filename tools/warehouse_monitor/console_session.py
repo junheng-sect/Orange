@@ -19,8 +19,9 @@ from console_protocol import binding_pace, expected_flight
 
 sys.path[:0] = [str(ROOT), str(ROOT/'tools/uav'), str(ROOT/'tools/uav/missions')]
 from scripts.flight_profile import LIMITS
-from orange_gates import DIGEST
-from base_inputs import PILOT_TAKEOVER_EXIT
+from orange_gates import DIGEST, SOURCE
+from map_manager.validator import ResourceChanged, check_versions, track_file, validation_reads
+from base_inputs import FeedbackUnavailable, PILOT_TAKEOVER_EXIT
 from winch_custody import WinchCustody, describe_winch
 
 MANUAL_TIMEOUT = yaml.safe_load((ROOT/'tools/winch/winch.yaml').read_text())['manual_timeout_s']
@@ -37,7 +38,7 @@ def tail(path):
 
 
 class Session:
-    def __init__(self, hw, profile, session, *, level_ev=False, level_flight=None, simulated=False):
+    def __init__(self, hw, profile, session, *, level_ev=False, level_flight=None, simulated=False, terminal_task=None):
         self.level_ev = level_ev
         self.level_flight = level_flight
         self.pace = binding_pace(level_flight, simulated=simulated)
@@ -56,7 +57,8 @@ class Session:
             self.import_transform = site.uav['map_from_uav_map']
         else:
             self.data = catalog(fixed_only=profile=='fixed', site_id=None if profile=='fixed' else os.getenv('ORANGE_SITE'),
-                                include_terminal=True, level_ev=level_ev, level_task=self.level_task, pace=self.pace)
+                                include_terminal=True, level_ev=level_ev, level_task=self.level_task, pace=self.pace,
+                                only_task=self.level_task if level_ev else terminal_task)
         self.state = 'ready'
         self.message = '等待底座反馈'
         self.active = self.child = self.manual = None
@@ -106,7 +108,7 @@ class Session:
         write(self.folder/('flight_'+self.task['id']+'.json'), self.flight)
         write(STATE/(self.active['id']+'.json'), self.active)
 
-    def prepare(self, task, key):
+    def prepare(self, task, key, versions=None):
         if self.level_ev:
             if self.level_flight:
                 if not task.get('levelEv') or self.level_flight != expected_flight(task, key):
@@ -119,6 +121,9 @@ class Session:
                 or self.state != 'ready' or task['attachProfile'] != self.profile):
             raise ValueError('底座不匹配、请求已用或设备正在使用')
         self.hw.ready()
+        self.trip_generation = getattr(self.hw, 'ugv_gen', None)
+        self.resource_versions = versions or {}
+        self.recovering = False
         self.seen.add(key)
         self.folder = TRIPS/(time.strftime('%Y%m%d_%H%M%S_')+task['id']+'_'+key[:8])
         self.folder.mkdir(parents=True)
@@ -170,7 +175,10 @@ class Session:
             if task['id'] == ROUNDTRIP:
                 self.window = self.hw.switch('OFF')
                 self.phase('WINCH_OFF', '准备地面往返，等待绞盘 OFF 和零输出')
-            self.hw.prepare(task, self.folder)
+            with validation_reads() as files:
+                self.hw.prepare(task, self.folder)
+            check_versions(self.resource_versions)
+            self.resource_versions.update(files)
             if 'virtual_walls' in task.get('ugvTrack', {}).get('planning', {}):
                 self.phase('PREPARE', '几何预检通过，等待 EGO 虚拟墙与设备就绪')
             self.photos = getattr(self.hw, 'photos', None)
@@ -187,19 +195,24 @@ class Session:
             return self.winch(body)
         if verb in ('prepare', 'submit') and body.get('levelEv', False) is not self.level_ev:
             raise ValueError('外部定位模式与本次底座不符')
-        task = validate(self.data, verb, body)
-        if task and task.get('siteId'):
-            if self.import_task is not None:
-                from import_route import frozen
-                current, snapshot = frozen(STATE, self.level_flight)
-                if snapshot != self.import_task or (verb == 'submit' and (
-                        not self.active or read(self.folder/'import_task.json') != self.import_task)):
-                    raise ValueError('导入任务快照不符，拒绝派发')
-            else:
-                current = catalog(site_id=self.data['siteId'], include_terminal=True,
-                                  level_ev=self.level_ev, level_task=self.level_task, pace=self.pace)
-            if current['site']['revision'] != self.data['site']['revision'] or validate(current,verb,body) != task:
-                raise ValueError('任务或场地已变化，需重新准备')
+        with validation_reads() as versions:
+            if verb in ('prepare', 'submit') and body.get('taskId') in FOUR_TASKS | {ROUNDTRIP}:
+                track_file(SOURCE)
+                track_file(ROOT/'tools/ugv/pnc.yaml')
+            task = validate(self.data, verb, body)
+            if task and task.get('siteId'):
+                if self.import_task is not None:
+                    from import_route import frozen
+                    current, snapshot = frozen(STATE, self.level_flight)
+                    if snapshot != self.import_task or (verb == 'submit' and (
+                            not self.active or read(self.folder/'import_task.json') != self.import_task)):
+                        raise ValueError('导入任务快照不符，拒绝派发')
+                else:
+                    current = catalog(site_id=self.data['siteId'], include_terminal=True,
+                                      level_ev=self.level_ev, level_task=self.level_task, pace=self.pace,
+                                      only_task=task['id'])
+                if current['site']['revision'] != self.data['site']['revision'] or validate(current,verb,body) != task:
+                    raise ValueError('任务或场地已变化，需重新准备')
         key = body['id']
         if verb == 'down':
             if self.active or body['profile'] != self.profile or self.manual or self.release_requested:
@@ -209,18 +222,27 @@ class Session:
             self.state = 'stopping'
             self.window = self.hw.switch('OFF')
         elif verb == 'prepare':
-            self.prepare(task, key)
+            self.prepare(task, key, versions)
         elif not self.active or self.active['id'] != key:
             raise ValueError('趟次不匹配')
         elif verb == 'submit':
             if task != self.task or self.active['state'] != 'prepared':
                 raise ValueError('本趟未经准备或已经派发')
-            self.hw.ready(task)
+            # 此次请求已送达。复核失败不能等反馈恢复后代为派发。
+            try:
+                self._trip_ready()
+            except (ValueError, RuntimeError) as exc:
+                self.finish('failed', str(exc))
+                raise
             if task['id'] == ROUNDTRIP and not self.hw.confirmed('OFF', self.window):
                 raise ValueError('绞盘 OFF 或零输出未确认')
-            self.active.update(state='starting')
-            self.phase('STARTING', '复核本趟设备状态')
-            self.window = self.hw.switch('OFF' if task['id'] in PREWIND or task['id'] == ROUNDTRIP else 'AUTO')
+            try:
+                self.active.update(state='starting')
+                self.phase('STARTING', '复核本趟设备状态')
+                self.window = self.hw.switch('OFF' if task['id'] in PREWIND or task['id'] == ROUNDTRIP else 'AUTO')
+            except Exception as exc:
+                self.finish('failed', str(exc))
+                raise
             self.deadline = self.window + LIMITS['readiness']['connect_s']
         elif verb in ('cancel','cancel_ground','stop'):
             # 导入任务的旧网页取消入口也只能在请求当下确认着地上锁后执行，不排队。
@@ -359,6 +381,23 @@ class Session:
         self.active = self.child = self.finishing = self.custody = None
         self.message = '等待新一趟底座反馈'
 
+    def _trip_ready(self):
+        check_versions(self.resource_versions)
+        if self.trip_generation is not None and self.hw.ugv_gen != self.trip_generation:
+            raise RuntimeError('准备期间车桥连接已变化')
+        self.hw.ready(self.task)
+
+    def _wait_feedback(self, exc):
+        # 只恢复本趟已订阅话题的缺帧。绝不重新调用 prepare 或延长准备截止时间。
+        if exc.topic not in self.hw.inputs.ttl or time.monotonic() >= self.deadline:
+            self.finish('failed', str(exc))
+        elif not self.recovering:
+            self.recovering = True
+            self.active.update(state='preparing')
+            self.phase('PREPARE', f'{exc}，等待反馈恢复，暂停派发')
+        else:
+            self.active['message'] = str(exc)
+
     def tick(self):
         self.safe = self.hw.parked() and self.hw.ground()
         if self.manual and (not self.safe or time.monotonic() >= self.expires):
@@ -392,20 +431,28 @@ class Session:
         state = a['state']
         if state in ('preparing','prepared','starting'):
             try:
-                self.hw.ready(self.task)
-                if self.task['id'] == ROUNDTRIP:
-                    if not self.hw.confirmed('OFF', self.window):
-                        raise ValueError('等待绞盘 OFF 和零输出回执')
-                elif state == 'starting':
-                    mode = 'OFF' if self.task['id'] in PREWIND else 'AUTO'
-                    if not self.hw.confirmed(mode, self.window):
-                        raise ValueError('等待收线模式确认')
+                self._trip_ready()
             except (ValueError, RuntimeError) as exc:
                 a['message'] = str(exc)
-                if state == 'prepared' or time.monotonic() >= self.deadline:
+                if (state == 'prepared' or self.recovering) and isinstance(exc, FeedbackUnavailable):
+                    self._wait_feedback(exc)
+                elif (isinstance(exc, ResourceChanged) or state != 'preparing' or self.recovering
+                      or time.monotonic() >= self.deadline
+                      or (self.trip_generation is not None and self.hw.ugv_gen != self.trip_generation)):
                     self.finish('failed', str(exc))
                 return
+            if self.recovering and time.monotonic() >= self.deadline:
+                self.finish('failed', '反馈恢复已超过本趟准备截止时间')
+                return
+            if self.task['id'] == ROUNDTRIP or state == 'starting':
+                mode = 'OFF' if self.task['id'] in PREWIND or self.task['id'] == ROUNDTRIP else 'AUTO'
+                if not self.hw.confirmed(mode, self.window):
+                    a['message'] = '等待绞盘 OFF 和零输出回执' if mode == 'OFF' else '等待收线模式确认'
+                    if state == 'prepared' or self.recovering or time.monotonic() >= self.deadline:
+                        self.finish('failed', a['message'])
+                    return
             if state == 'preparing':
+                self.recovering = False
                 a.update(state='prepared')
                 virtual = 'virtual_walls' in self.task.get('ugvTrack', {}).get('planning', {})
                 self.phase('PREPARED', 'EGO 虚拟墙和设备就绪，等待人工确认派发' if virtual
@@ -492,7 +539,8 @@ def run(profile, session, events, request):
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: print("请通过控制台在着地上锁后收尾", flush=True))
     hw = Hardware(profile, session)
-    app = Session(hw, profile, session, level_ev=request.get('levelEv', False), level_flight=request.get('levelFlight'))
+    app = Session(hw, profile, session, level_ev=request.get('levelEv', False), level_flight=request.get('levelFlight'),
+                  terminal_task=request.get('terminalTask'))
     rospy.set_param('~anchor_mode', profile)
     try:
         validate(app.data, 'up', request)

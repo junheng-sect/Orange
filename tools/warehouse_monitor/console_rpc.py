@@ -133,6 +133,8 @@ exec python3 -uB tools/warehouse_monitor/console_session.py {body['profile']} {s
 
 def rpc(verb, body):
     if verb == "up":
+        if 'terminalTask' in body:
+            raise ValueError('终端任务只能从本机终端启动')
         return start(body)
     # 存活底座用冻结的目录校验请求，停止和取消不依赖磁盘配置。
     try:

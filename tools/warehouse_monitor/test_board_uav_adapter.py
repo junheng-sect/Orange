@@ -176,7 +176,6 @@ class BoardAdapter(unittest.TestCase):
             header = b'EGO_PRIOR_1 uav_map 0.05 -3 -2 -1 140 90 90\n'
             ctx.enter_context(patch.multiple(h.base,site=site,mapping=root))
             ctx.enter_context(patch.object(type(site),'verify_map',return_value=prior))
-            ctx.enter_context(patch.object(h,'verify'))
             ctx.enter_context(patch.object(h.rosnode,'get_node_names',return_value=[]))
             master = ctx.enter_context(patch.object(h.rosgraph,'Master'))
             master.return_value.getSystemState.return_value = [[],[],[]]
@@ -192,7 +191,13 @@ class BoardAdapter(unittest.TestCase):
             proc.assert_not_called()
             cells[bad] = 1
             prior.write_bytes(header+cells)
-            hw.prepare(task,root)
+            import four_route
+            with patch.object(four_route, 'require_clear', wraps=four_route.require_clear) as clear:
+                hw.prepare(task, root)
+                self.assertEqual(clear.call_count, 4)
+                hw.check_track(task)
+                self.assertEqual(clear.call_count, 5)
+                self.assertEqual(clear.call_args.args[1][1], track['points'][1])
             ctx.callback(hw.out.close)
             self.assertEqual(proc.call_count,1)
             self.assertEqual(set(hw.aux),{'uav'})
@@ -442,7 +447,7 @@ class BoardAdapter(unittest.TestCase):
         with ExitStack() as ctx:
             ctx.enter_context(patch.multiple(base, site=None, mapping=None, owner='b'*32))
             site = base.select_site('mn_four_level')
-            ctx.enter_context(patch.dict(h.os.environ,RC_RECORD_CONFIG='mock'))
+            ctx.enter_context(patch.dict(h.os.environ, RC_RECORD_CONFIG='mock', ORANGE_IMPORT_DIGEST=''))
             ctx.enter_context(patch.object(Path,'is_file',return_value=True))
             ctx.enter_context(patch.object(h.rosnode,'get_node_names',return_value=[]))
             master = ctx.enter_context(patch.object(h.rosgraph,'Master'))
@@ -453,13 +458,15 @@ class BoardAdapter(unittest.TestCase):
             pubs.return_value = [[],[],[]]
             ctx.enter_context(patch.object(rospy,'Publisher'))
             ctx.enter_context(patch.object(rospy,'loginfo'))
-            for name in ('ground','banner','show_pair','check_ugv','start_frames','parking_feedback',
+            for name in ('ground','banner','show_pair','check_ugv','parking_feedback',
                          'wait_parked','check_map_link','launch','wait_for'):
                 ctx.enter_context(patch.object(base,name))
             events = []
             base.launch.side_effect = lambda key,*args: events.append(key)
             def wait(topic,*args,**kwargs):
                 events.append(topic)
+                if topic == '/map/frame_status':
+                    return NS(configured=True)
                 if topic == '/uav_reloc/status':
                     info = dict(valid=True,state='LOCALIZED',map=site.mapping.name)
                     self.assertFalse(args[1](NS(data=json.dumps(info))))
@@ -475,10 +482,25 @@ class BoardAdapter(unittest.TestCase):
             order = ['手飞定位','/fastlio/odom_world_raw','重定位','/uav_reloc/status','/fastlio/level_start',
                      '/fastlio/odom_world','/mavros/vision_pose/pose_cov','/rc_record/status']
             self.assertEqual([events.index(x) for x in order], sorted(events.index(x) for x in order))
-            self.assertEqual([c.args[-2:] for c in base.launch.call_args_list[1:]],
+            self.assertEqual([c.args[-2:] for c in base.launch.call_args_list
+                              if c.args[0] in ('手飞定位', '重定位')],
                              [('--level-session',base.owner)]*2)
             self.assertEqual([c.args[0] for c in base.launch.call_args_list
                               if '--allow-unsynced-clock' in c.args], ['手飞定位'])
+            self.assertNotIn('--level-roundtrip', base.launch.call_args_list[0].args)
+            base.launch.reset_mock()
+            with self.assertRaisesRegex(RuntimeError, '地面往返'):
+                base.start(level_ev=True, walls_sha='f'*64)
+            with patch.dict(h.os.environ, ORANGE_IMPORT_DIGEST='a'*64), self.assertRaisesRegex(RuntimeError, '地面往返'):
+                base.start(level_ev=True)
+            base.launch.assert_not_called()
+            base.start(level_ev=True)
+            manager = base.launch.call_args_list[0].args
+            self.assertEqual(manager[0], '场地管理')
+            self.assertIn('--level-roundtrip', manager)
+            self.assertNotIn('--virtual-walls-sha256', manager)
+            self.assertEqual(manager[manager.index('--signature')+1], site.signature)
+            self.assertEqual(manager[manager.index('--session')+1], base.owner)
 
     def test_base_progress_follows_evidence(self):
         import console_session  # Load the board's Python search paths.
@@ -545,7 +567,6 @@ class BoardAdapter(unittest.TestCase):
             ctx.enter_context(patch.object(h.rosservice,'get_service_list',return_value=list(h.SERVICES)))
             ctx.enter_context(patch('map_manager.site.Site.verify_map', return_value=Path('prior_grid.bin')))
             ctx.enter_context(patch.object(h.base,'map_valid', return_value=True))
-            ctx.enter_context(patch.object(h,'verify'))
             cam = ctx.enter_context(patch.object(h,'CameraScanTelemetry'))
             cam.return_value.snapshot.return_value = {'ok':True}
             master = ctx.enter_context(patch.object(h.rosgraph,'Master'))

@@ -2,9 +2,68 @@
 import hashlib
 import json
 import math
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 import yaml
+
+
+_reads = ContextVar('map_manager_reads', default=None)
+
+
+class ResourceChanged(ValueError):
+    """本趟静态检查所依据的文件已失效。"""
+
+
+def version(path):
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def check_versions(versions):
+    for path, expected in versions.items():
+        try:
+            if version(path) == expected:
+                continue
+        except OSError:
+            pass
+        raise ResourceChanged(f'本趟资源已变化或不可读，请重新准备 {path.name}')
+
+
+@contextmanager
+def validation_reads():
+    """一次同步校验共享配置原文，退出只保留文件版本，不跨进程或派发复用。"""
+    current = _reads.get()
+    if current is not None:
+        yield current[1]
+        return
+    versions = {}
+    token = _reads.set(({}, versions))
+    try:
+        yield versions
+        check_versions(versions)
+    finally:
+        _reads.reset(token)
+
+
+def read_bytes(path):
+    current = _reads.get()
+    if current is None:
+        return path.read_bytes()
+    contents, versions = current
+    if path not in contents:
+        before = version(path)
+        contents[path] = path.read_bytes()
+        versions.setdefault(path, before)
+    return contents[path]
+
+
+def track_file(path):
+    """大文件由调用方流式读取，只记录读前的版本。"""
+    current = _reads.get()
+    if current is not None:
+        current[1].setdefault(path, version(path))
 
 
 def unique(pairs):
@@ -26,7 +85,7 @@ class Loader(yaml.SafeLoader):
 
 def read(path):
     path = Path(path)
-    data = path.read_text(encoding='utf-8')
+    data = read_bytes(path).decode('utf-8')
     result = (json.loads(data, object_pairs_hook=unique) if path.suffix == '.json'
               else yaml.load(data, Loader=Loader))
     if not isinstance(result, dict):

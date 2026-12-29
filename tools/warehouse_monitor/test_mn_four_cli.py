@@ -446,8 +446,13 @@ class LevelFlightTests(TerminalTests):
         with self.assertRaisesRegex(ValueError,'趟次'):
             app.prepare(dict(app.task,id=cli.ROUNDTRIP),app.active['id'])
         self.assertFalse(self.api.hw.executions)
-        self.assertEqual(self.run_trip(8), 0)
-        self.assertEqual(len(self.api.hw.executions), 1)
+        # 同参数重开与 --attach 一样只能观察和收尾，不能补发首次 submit。
+        def close(verb, view):
+            if '仅接回原趟' in self.text.getvalue():
+                self.stop.set()
+        self.assertEqual(self.run_trip(8, close), 0)
+        self.assertEqual([v for v, _ in self.log], ['prepare', 'cancel_ground', 'down'])
+        self.assertFalse(self.api.hw.executions)
 
     def test_70(self):
         self.assert_one_trip(70)

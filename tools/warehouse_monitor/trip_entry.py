@@ -41,14 +41,17 @@ def check_flight(task):
     if imported:
         from import_route import build, loader
         snapshot = json.loads((path.parent/'import_task.json').read_text(encoding='utf-8'))
-        _, selected = build(snapshot)
+        from map_manager.validator import validation_reads
+        with validation_reads() as versions:
+            _, selected = build(snapshot)
         if (selected['importDigest'] != imported or selected['id'] != task
                 or selected['siteId'] != env['ORANGE_SITE'] or selected['siteSignature'] != flight['site_signature']
                 or selected.get('pace') != flight.get('pace')):
             raise ValueError('导入任务摘要、控制配置或档位已变化')
-        route_loader = loader(snapshot, selected)
+        route_loader = loader(snapshot, selected, versions)
     else:
-        data = catalog(site_id=env['ORANGE_SITE'], include_terminal=True, level_ev=True, level_task=task, pace=pace)
+        data = catalog(site_id=env['ORANGE_SITE'], include_terminal=True, level_ev=True,
+                       level_task=task, only_task=task, pace=pace)
         selected = next(t for t in data['tasks'] if t['id'] == task)
     if 'pace' in flight and (flight['pace'] != selected.get('pace')
             or flight['parameters'].get('dwell') != selected['dwell']

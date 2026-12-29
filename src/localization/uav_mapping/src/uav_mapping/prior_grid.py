@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from typing import NamedTuple
 
 import numpy as np
 
@@ -98,8 +99,15 @@ def file_stamp(folder):
     return ':'.join(str(value) for st in stats for value in (st.st_mtime_ns, st.st_size))
 
 
-def verify(folder, path=None):
-    path = folder / 'prior_grid.bin' if path is None else path
+class VerifiedGrid(NamedTuple):
+    path: Path
+    resolution: float
+    origin: np.ndarray
+    cells: np.ndarray
+
+
+def read_verified(path, expected_map, expected_file=None):
+    """同一份字节同时核对整文件指纹、头部和负载，直接返回只读体素视图。"""
     with path.open('rb') as stream:
         header = stream.readline(MAX_HEADER + 1)
         if len(header) > MAX_HEADER or not header.endswith(b'\n'):
@@ -116,8 +124,20 @@ def verify(folder, path=None):
         if (len(payload) != math.prod(shape) or hashlib.sha256(payload).hexdigest() != payload_sha
                 or np.frombuffer(payload, dtype=np.uint8).max() > 2):
             raise ValueError('先验栅格内容校验失败')
-    if sha256(folder / 'map_world.pcd') != map_sha:
+    if expected_file is not None:
+        file_hash = hashlib.sha256(header)
+        file_hash.update(payload)
+        if file_hash.hexdigest() != expected_file:
+            raise ValueError('场地先验栅格指纹不一致，禁止使用其他版本')
+    if expected_map != map_sha:
         raise ValueError('先验栅格与当前 map_world.pcd 的 SHA-256 不符')
+    return VerifiedGrid(path, RESOLUTION, np.asarray(origin), np.frombuffer(payload, np.uint8).reshape(shape))
+
+
+def verify(folder, path=None):
+    path = folder / 'prior_grid.bin' if path is None else path
+    map_sha = sha256(folder / 'map_world.pcd')
+    read_verified(path, map_sha)
     return map_sha
 
 

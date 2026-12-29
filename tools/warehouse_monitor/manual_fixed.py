@@ -60,7 +60,8 @@ def run(stop, exchange, folder, *, simulated=False):
 
     board = request('status')
     owner = folder / 'manual_fixed.json'
-    if board['state'] == 'stopped':
+    reconnect = board['state'] != 'stopped'
+    if not reconnect:
         task = manual_task()
         if stop.is_set():
             return 0
@@ -77,7 +78,7 @@ def run(stop, exchange, folder, *, simulated=False):
         trip = read(owner, {})
         if trip.get('session') != board['session'] or trip.get('taskId') != TASK:
             raise ValueError('已有其他入口启动的固定底座，请从原入口操作')
-        show('接回本次固定系留手飞，核对板端状态。')
+        show('仅接回本次固定系留手飞，不补发准备或派发请求。确认着地上锁并关包后按 Ctrl+C 收尾。')
 
     session, key = trip['session'], trip['id']
     common = dict(protocol=PROTOCOL, session=session)
@@ -123,7 +124,7 @@ def run(stop, exchange, folder, *, simulated=False):
             if state == 'running' and previous[0] != state and not closing:
                 if simulated:
                     show('模拟手飞已就绪。请按一次 Ctrl+C 测试结束流程。')
-                elif previous[0] is None:
+                elif reconnect:
                     show('已接回运行中的手飞，请核对当前绞盘和录包状态。')
                 else:
                     show('固定系留手飞已就绪，绞盘 AUTO。CH6 拨高录包，由飞手控制起降。')
@@ -139,12 +140,12 @@ def run(stop, exchange, folder, *, simulated=False):
             if state == 'ready' and board.get('manualAllowed'):
                 board = request('down', **common, id=uuid.uuid4().hex, profile='fixed', confirmed=True)
                 continue
-        elif (state == 'ready' and board.get('available')) or state == 'prepared':
+        elif not reconnect and ((state == 'ready' and board.get('available')) or state == 'prepared'):
             task = manual_task()
             if task['revision'] != trip['revision'] or (active and active['revision'] != trip['revision']):
                 raise ValueError('本趟任务版本已变化')
             verb = 'prepare' if state == 'ready' else 'submit'
-            # 请求发出前记下阶段。断线时只依据板端新状态前进，绝不重发未确认的控制。
+            # 在请求发出前记录阶段，未确认的请求不重发。
             if trip.get(verb):
                 raise ValueError('未收到本趟状态回执，请核对网页')
             trip[verb] = True

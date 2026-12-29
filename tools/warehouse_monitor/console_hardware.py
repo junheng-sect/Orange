@@ -17,10 +17,10 @@ from std_msgs.msg import Bool, Empty, Int32, String
 from nav_msgs.msg import Odometry, Path as CarPath
 from recorder_msgs.srv import SetRecorderSession
 from geometry_msgs.msg import PoseStamped
-from uav_mapping.prior_grid import verify
+from map_manager.validator import validation_reads
 from orange_gates import LIMITS
 from tools.uav.missions import base_session as base
-from base_inputs import Inputs
+from base_inputs import FeedbackUnavailable, Inputs, ReadySamples, localized
 from tools.uav.dll_observer import Observer
 from tools.uav import mn_pace
 from tools.uav.camera_scan_health import CameraScanTelemetry, SERVICES
@@ -60,6 +60,7 @@ class Hardware:
         self.photos = None
         self.ugv_gen = None
         self.rest_since = None
+        self.rest_gap = None
         self.mode = None
         self.manual = rospy.Publisher('/winch/manual_duty', Int32, queue_size=1)
         self.aux = {}
@@ -170,26 +171,55 @@ class Hardware:
     def parked(self):
         if self.fixed:
             return True
+        samples = ReadySamples(self.inputs)
+        try:
+            self._parking(samples)
+            return samples.missing is None
+        except (RuntimeError, ValueError, TypeError):
+            return False
+
+    def _parking(self, samples):
+        """先取停车所需的四路样本，缺帧后只能用新数据重新积累停稳时间。"""
         from ugv_bridge.ros_client import xyyaw
         self.ugv_map = self.ugv_floor = self.ugv_pose = self.ugv_state = None
-        try:
-            status = self.inputs.get('/ugv/status')
+        status, state, pose, odom = (samples.get('/ugv/'+key) for key in ('status','state','pose','odom'))
+        if status is not None:
             if self.ugv_gen != status.connection_gen:
-                self.rest_since = None
+                self.rest_since = self.rest_gap = None
                 self.ugv_gen = status.connection_gen
             self.ugv_map, self.ugv_floor = status.map_id, status.floor_id
-            self.ugv_state = self.inputs.get('/ugv/state').data
-            self.ugv_pose = xyyaw(self.inputs.get('/ugv/pose'))
-            v = self.inputs.get('/ugv/odom').twist.twist
-            still = (status.ws_connected and status.ugv_alive and status.pose_fresh and status.odom_fresh
-                     and self.ugv_state in ('IDLE', 'ARRIVED')
-                     and math.hypot(v.linear.x, v.linear.y) <= UGV['rest_speed_mps']
-                     and abs(v.angular.z) <= UGV['rest_yaw_rate_radps'])
+        try:
+            if state is not None:
+                self.ugv_state = state.data
+            if pose is not None:
+                self.ugv_pose = xyyaw(pose)
+            if status is not None and not (status.ws_connected and status.ugv_alive
+                                            and status.pose_fresh and status.odom_fresh):
+                raise ValueError('小车连接、定位或轮速失效')
+            if state is not None and state.data not in ('IDLE', 'ARRIVED'):
+                raise ValueError('小车未空闲')
+            if odom is not None:
+                v = odom.twist.twist
+                if not (math.hypot(v.linear.x, v.linear.y) <= UGV['rest_speed_mps']
+                        and abs(v.angular.z) <= UGV['rest_yaw_rate_radps']):
+                    raise ValueError('小车未停稳或轮速无效')
         except (RuntimeError, ValueError, TypeError):
-            still = False
+            self.rest_since = self.rest_gap = None
+            raise
         now = time.monotonic()
-        self.rest_since = (self.rest_since or now) if still else None
-        return still and now - self.rest_since >= UGV['stopped_s']
+        if samples.missing:
+            self.rest_since = None
+            self.rest_gap = samples.missing.topic
+        else:
+            if self.rest_since is None:
+                self.rest_since = now
+            if now-self.rest_since >= UGV['stopped_s']:
+                self.rest_gap = None
+            elif self.rest_gap:
+                samples.missing = FeedbackUnavailable(self.rest_gap, '反馈已恢复，等待重新确认连续停车')
+            else:
+                raise ValueError('等待连续停车复核')
+        return status
 
     def idle_recorder(self):
         try:
@@ -238,37 +268,47 @@ class Hardware:
 
     def ready(self, task=None):
         base.check_children()
-        if not self.ground() or not self.parked():
-            raise ValueError('等待飞控着地上锁和停车复核')
-        if not self.idle_recorder():
-            raise ValueError('请先拨低 CH6，等待封包')
-        rc = self.inputs.get('/rc_record/status').data
-        if 'healthy=True' not in rc or 'rc_valid=True' not in rc:
-            raise ValueError('等待录包器和遥控器')
-        self.inputs.get('/fastlio/odom_world')
-        state, duty, distance = self.winch()
-        if state not in (*AUTOMATIC, 'OFF') or duty < 0 or not math.isfinite(distance):
+        samples = ReadySamples(self.inputs)
+        get = samples.get
+        if not self.fixed:
+            status = self._parking(samples)
+        fcu, landed = get('/mavros/state'), get('/mavros/extended_state')
+        if ((fcu is not None and (not fcu.connected or fcu.armed))
+                or (landed is not None and landed.landed_state != 1)):
+            raise ValueError('请确认飞控已连接、着地上锁')
+        rc = get('/rc_record/status')
+        if rc is not None:
+            if 'state=IDLE ' not in rc.data:
+                raise ValueError('请先拨低 CH6，等待封包')
+            if 'healthy=True' not in rc.data or 'rc_valid=True' not in rc.data:
+                raise ValueError('等待录包器和遥控器')
+        get('/fastlio/odom_world')
+        state, duty, distance = (get('/winch/'+key) for key in ('state','duty','distance'))
+        if ((state is not None and state.data not in (*AUTOMATIC, 'OFF'))
+                or (duty is not None and duty.data < 0)
+                or (distance is not None and not math.isfinite(distance.data))):
             raise ValueError('请核对绕线器及端点')
         if not self.fixed:
             from ugv_bridge.ros_client import check_status
-            check_status(self.inputs.get('/ugv/status'), base.site.ugv['map_id'], base.site.ugv['floor_id'])
-            if not base.map_valid(self.inputs.get('/map/status')):
+            if status is not None:
+                check_status(status, base.site.ugv['map_id'], base.site.ugv['floor_id'])
+            site, reloc = get('/map/status'), get('/uav_reloc/status')
+            if site is not None and not base.map_valid(site):
                 raise ValueError('场地管理失效或版本不符')
-            if not self.inputs.localized():
+            if reloc is not None and not localized(reloc, self.inputs.mapping):
                 raise ValueError('等待机端重定位')
-            self.inputs.get('/ugv/twist_map')
-            self.inputs.get('/ugv/pose_map')
-            if task and task.get('ugvTrack'):
-                self.check_track(task)
+            get('/ugv/twist_map')
+            get('/ugv/pose_map')
         if task:
             session = self.record.get('rc_session', (None, {}))[1]
             if (session.get('bag_prefix') != task['id'] or session.get('bag_dir') != str(self.trip_directory)
                     or session.get('pending_bag_dir')):
                 raise ValueError('等待本趟录包会话回读')
         if task and task['id'] == ROUNDTRIP:
-            self.inputs.get('/mavros/local_position/odom')
-            return
-        if task and task['automatic']:
+            if ((state is not None and state.data != 'OFF') or (duty is not None and duty.data != 0)):
+                raise ValueError('绞盘 OFF 或零输出未确认')
+            get('/mavros/local_position/odom')
+        elif task and task['automatic']:
             if task['id'] in ROOF_TASKS and not self.prior_ready:
                 if 'virtual_walls' in task.get('ugvTrack', {}).get('planning', {}):
                     raise ValueError('几何预检通过，等待 EGO 虚拟墙投影及实时点云')
@@ -284,12 +324,14 @@ class Hardware:
                 from four_route import check_long_flight
                 track = task['ugvTrack']
                 check_long_flight(flight_site(base.site, track), track, self.trip_directory, rospy.get_param)
-            if self.inputs.get('/mavros/state').mode != 'POSCTL':
+            if fcu is not None and fcu.mode != 'POSCTL':
                 raise ValueError('等待 POSCTL 模式')
-            if (not self.inputs.get('/uav/ready').data or self.inputs.get('/uav/state').data != 'IDLE'
-                    or self.inputs.get('/uav/odom').child_frame_id != 'uav_control'):
+            ready, state, odom = get('/uav/ready'), get('/uav/state'), get('/uav/odom')
+            if ((ready is not None and not ready.data) or (state is not None and state.data != 'IDLE')
+                    or (odom is not None and odom.child_frame_id != 'uav_control')):
                 raise ValueError('等待 UAV 就绪')
-            if self.inputs.get('/uav/_ego/status').data not in ('0', '1', '2', '3', '4', '6'):
+            ego = get('/uav/_ego/status')
+            if ego is not None and ego.data not in ('0', '1', '2', '3', '4', '6'):
                 raise ValueError('EGO 处于紧急状态')
             if any(p.poll() is not None for p in self.aux.values()):
                 raise ValueError('本趟进程已退出')
@@ -298,11 +340,16 @@ class Hardware:
                 raise ValueError('飞控输出未独占')
             if self.camera and (not self.camera.snapshot()['ok'] or not set(SERVICES) <= set(rosservice.get_service_list())):
                 raise ValueError('等待相机标定、角点流和读码服务')
+        if not self.fixed and task and task.get('ugvTrack'):
+            self.check_track(task, samples=samples)
+        if samples.missing:
+            raise samples.missing
 
-    def check_track(self, task):
+    def check_track(self, task, *, preparing=False, samples=None):
         track = task['ugvTrack']
-        status = self.inputs.get('/ugv/status')
-        if (status.map_id, status.floor_id) != (str(track['map_id']), str(track['floor_id'])):
+        get = samples.get if samples is not None else self.inputs.get
+        status = get('/ugv/status')
+        if status is not None and (status.map_id, status.floor_id) != (str(track['map_id']), str(track['floor_id'])):
             raise ValueError('车图或楼层与路线不一致')
         if task['id'] in ROOF_TASKS or task['id'] == ROUNDTRIP:
             from ugv_bridge.ros_client import xyyaw, roof_result
@@ -310,17 +357,25 @@ class Hardware:
             from roof_route import config
             mn = task['id'] in FOUR_TASKS
             receipt = '/ugv/mn_roof_state' if mn else '/ugv/roof_state'
-            roof_result(self.inputs.get(receipt).data, mn_obstacles=mn)
-            pose = xyyaw(self.inputs.get('/ugv/pose'))
+            message = get(receipt)
+            if message is not None:
+                roof_result(message.data, mn_obstacles=mn)
+            raw = get('/ugv/pose')
+            if raw is None:
+                return  # ready 中统一报告缺帧，不能采用名义起点代替实测。
+            pose = xyyaw(raw)
+            if preparing and mn:
+                return pose  # 下方 corridor.check 用这次实测姿态一并检查进站与固定段
             pnc = config('tools/ugv/pnc.yaml')
             if task['id'] == ROUNDTRIP:
                 from map_manager.roundtrip import check_route
                 check_route(track, pose, pnc)
             elif task['id'] in FOUR_TASKS:
-                from four_route import check_ground_route
-                check_ground_route(track, pose, pnc)
+                from four_route import approach
+                approach(track, pose, pnc)
             else:
                 check_start_heading(pose, track['points'][0][2], pnc)
+            return pose
 
     def takeover_status(self):
         try:
@@ -374,6 +429,7 @@ class Hardware:
                 response.active_bag_dir != str(directory)):
             raise ValueError('录包会话尚未切换')
 
+    @validation_reads()
     def prepare(self, task, folder):
         self.ready()
         names = set(rosnode.get_node_names())
@@ -389,15 +445,13 @@ class Hardware:
         if not task['automatic'] or task['id'] == ROUNDTRIP:
             return
         site = flight_site(base.site, task['ugvTrack']) if task['id'] in FOUR_TASKS else base.site
-        prior = site.verify_map(base.mapping)
+        prior = site.verify_map(base.mapping, navigation=True)
         walls = site.uav.get('virtual_walls')
         if walls:
             if rospy.get_param('/map_manager/virtual_walls_active_sha256', '') != walls['sha256']:
                 raise ValueError('底座虚拟墙版本不一致')
-        else:
-            verify(base.mapping, prior)
         if task.get('ugvTrack'):
-            self.check_track(task)
+            start = self.check_track(task, preparing=True)
         extra = []
         if pace.mode != 'standard':
             extra += ['mn_pace:='+pace.mode, 'uav_speed_level:='+str(pace.uav_level),
@@ -408,11 +462,10 @@ class Hardware:
                            for k in ('ugv', 'uav')}
         if task['id'] in ROOF_TASKS:
             from roof_route import Corridor
-            from ugv_bridge.ros_client import xyyaw
             from four_route import FourCorridor
             kind = FourCorridor if task['id'] in FOUR_TASKS else Corridor
             corridor = kind(site, task['ugvTrack'], prior)
-            corridor.check(xyyaw(self.inputs.get('/ugv/pose')))
+            corridor.check(start)
             path = folder/'uav.yaml'
             path.write_text(yaml.safe_dump(pace.follow_config(corridor.cfg) if pace.ugv_level else corridor.cfg))
             extra.append('config:='+str(path))
@@ -445,7 +498,7 @@ class Hardware:
         if walls:
             extra.extend(['virtual_walls_file:='+str(prior), 'virtual_walls_sha256:='+walls['sha256'],
                           'virtual_map_sha256:='+site.uav['map_sha256']])
-        launch('uav', 'map_dir:='+str(base.mapping), 'prior_grid_file:='+('' if walls else str(prior)), 'enable_output:=true',
+        launch('uav', 'map_dir:='+str(base.mapping), 'prior_grid_file:='+('' if walls else str(getattr(prior, 'path', prior))), 'enable_output:=true',
                'relative_follow:='+('true' if task['id'] in (SCAN | ROOF_TASKS) else 'false'), *extra)
         if captures_photos(task):
             # 可选的拍照进程不加入飞行就绪和解锁检查，也不启动扫码链路。

@@ -6,6 +6,7 @@ import numpy as np
 import yaml
 
 from map_manager import calib
+from map_manager.validator import read_bytes
 from map_manager.roof import check_pose, check_start_heading, require_clear, segment
 from orange_gates import LIMITS
 
@@ -18,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 def config(path):
-    return yaml.safe_load((ROOT/path).read_text())
+    return yaml.safe_load(read_bytes(ROOT/path))
 
 
 def check_bounds(points, lower, upper, label, half=0.):
@@ -54,14 +55,8 @@ def climb(uav, height):
     return float(dz)
 
 
-def require_stationary(ugv, *, landing_goal=None):
-    from ugv_bridge.ros_client import xyyaw
-    ugv.check_ready()
-    twist = ugv.odom.twist.twist
-    if not (abs(twist.linear.x) <= LIMITS['ugv']['rest_speed_mps']
-            and abs(twist.angular.z) <= LIMITS['ugv']['rest_yaw_rate_radps']):
-        raise RuntimeError('小车未停稳')
-    pose = xyyaw(ugv.pose)
+def require_stationary(ugv, *, landing_goal=None, arrived=False):
+    pose = ugv.stationary_pose(arrived=arrived)
     if landing_goal is not None:
         check_pose(pose, landing_goal, ugv.pnc, '降落点')
     elif 'stations' not in ugv.route:
@@ -70,18 +65,9 @@ def require_stationary(ugv, *, landing_goal=None):
     return pose
 
 
-def confirmed_rest(ugv, *, landing_goal=None):
-    """站位偏差待确认时仍须无条件检查回执、定位和轮速。"""
-    if ugv.check_ride() != 'ARRIVED' or ugv.state != 'ARRIVED':
-        raise RuntimeError('本趟到站回执失效，禁止返顶降落')
-    if not ugv.wait_arrived(0):
-        raise RuntimeError('小车连续停稳证据失效，禁止返顶降落')
-    return require_stationary(ugv, landing_goal=landing_goal)
-
-
 def confirmed_endpoint(ugv, goal):
     """空车验收与空地返顶共用本趟回执、连续停稳证据和实际终点。"""
-    return confirmed_rest(ugv, landing_goal=goal)
+    return require_stationary(ugv, landing_goal=goal, arrived=True)
 
 
 class Corridor:
@@ -96,6 +82,8 @@ class Corridor:
         if 'virtual_walls' in track.get('planning', {}):
             from map_manager.virtual_walls import load
             self.virtual = VirtualCorridor(load(track['planning']['virtual_walls'], site), self.cfg)
+        elif hasattr(prior, 'cells'):
+            self.ds, self.origin, self.cells = prior.resolution, prior.origin, prior.cells
         else:
             with prior.open('rb') as stream:
                 header = stream.readline().split()
@@ -215,6 +203,10 @@ class VirtualCorridor:
     def sweep(self, start, end, anchor, next_anchor, label):
         check_bounds(np.vstack((start,end)), self.cfg['warehouse_min_m'],
                      self.cfg['warehouse_max_m'], label+' 机体 map', self.pad)
+        self.sweep_checked(start, end, anchor, next_anchor, label)
+
+    def sweep_checked(self, start, end, anchor, next_anchor, label):
+        """调用者已核对相同端点和包络的 map 边界。"""
         # 仅为收紧斜向长航段的外包盒细分，每个子段均包含两端和中间所有位置。
         delta = max(np.linalg.norm((end-start)[:,:2],axis=1))
         n = max(1, math.ceil(delta/self.pad[0]))

@@ -26,6 +26,8 @@ rosrun uav_mapping build_prior_grid "$HOME/test_data/migrated/$id" --verify
 
 ## 节点与标定
 
+普通底座检查默认静态先验，签名虚拟墙任务核对墙模型和场地绑定。只有 `mn_four_level` 的调平上锁地面往返允许底座内部传入 `--level-roundtrip`。该模式要求受管会话、场地签名、定位点云和匹配的重定位缓存，不读取飞行先验文件，不能与导入巡检、虚拟墙或飞行会话混用。
+
 底座先启动 map_manager，待 /map/site_config 锁存后，再以同一 session 启动 [tf_bridge](../tf_bridge/README.md)。/map/status 汇总 /map/frame_status、/ugv/status 和 /uav_reloc/status。先等待 ugv_ready 及轮速，再等待重定位与联合 ready。任务还须核对独立的上锁、停车、录包、飞控和随动反馈。管理进程失联后不派发新任务。
 
 车载底座默认只核对车图和楼层。仅在地面启动时显式传入 `--auto-set-map`，确认错图后才尝试切换。若车端 UGV 未运行，底座先启动它以取得反馈，退出时只回收本会话启动的进程。切图前并行检查车桥、运动状态、轮速及飞控连接、着地和上锁状态。连接换代、车辆运动或停车反馈中断均取消切图。每次启动最多请求一次，受理后仍须核对实际车图、楼层和定位，失败不自动重试。

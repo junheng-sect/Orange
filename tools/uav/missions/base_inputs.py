@@ -12,12 +12,43 @@ def require(ok, reason):
         raise RuntimeError(reason)
 
 
+class FeedbackUnavailable(RuntimeError):
+    """只表示话题样本缺失或已过期，不表示设备回报了异常状态。"""
+    def __init__(self, topic, reason='缺少反馈'):
+        self.topic = topic
+        super().__init__(topic + reason)
+
+
 def fresh_feedback(name, msg, at, limit):
-    require(msg is not None, name + '缺少反馈')
+    if msg is None:
+        raise FeedbackUnavailable(name)
     age = time.monotonic()-at
     if age > limit:
-        raise RuntimeError(f'{name}反馈过期，接收龄 {age:.4g} s，门限 {limit:g} s')
+        raise FeedbackUnavailable(name, f'反馈过期，接收龄 {age:.4g} s，门限 {limit:g} s')
     return msg
+
+
+class ReadySamples:
+    """准备期一次读数。先查其余有效反馈中的明确故障，最后报告缺帧。"""
+    def __init__(self, inputs):
+        self.latest = inputs.latest.copy()
+        self.ttl = inputs.ttl
+        self.missing = None
+
+    def get(self, name):
+        at, msg = self.latest.get(name, (0., None))
+        try:
+            return fresh_feedback(name, msg, at, self.ttl[name])
+        except FeedbackUnavailable as exc:
+            if self.missing is None:
+                self.missing = exc
+            return None
+
+
+def localized(msg, mapping):
+    import json
+    s = json.loads(msg.data)
+    return s.get('valid') and s.get('state') == 'LOCALIZED' and s.get('map') == mapping.name
 
 
 class Inputs:
@@ -70,9 +101,7 @@ class Inputs:
         return fresh_feedback(name, msg, at, self.ttl[name])
 
     def localized(self):
-        import json
-        s = json.loads(self.get('/uav_reloc/status').data)
-        return s.get('valid') and s.get('state') == 'LOCALIZED' and s.get('map') == self.mapping.name
+        return localized(self.get('/uav_reloc/status'), self.mapping)
 
     def grounded(self, after):
         try:

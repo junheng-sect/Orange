@@ -9,6 +9,7 @@ from collections import defaultdict
 import numpy as np
 
 from tools.rack_inspection import precheck as pc
+from import_route import build
 from tools.orange_task import profiles
 from tools.rack_inspection.adjust import alternatives
 from tools.rack_inspection.optics import Camera, Frame
@@ -29,7 +30,7 @@ class RackProfiles(unittest.TestCase):
             task['stations'][0]['targets'][0]['xyz'][2]=7.5
             prepared = pc.plan.prepare(task)
             self.assertEqual(site.asset_signature,prepared['siteSignature'])
-            info, selected = pc.build(prepared)
+            info, selected = build(prepared)
             self.assertEqual(info['site']['warehouseBounds'][1][2],8.)
             self.assertFalse(selected['capturePhotos'])
             with self.assertRaisesRegex(ValueError,'航点越界'):

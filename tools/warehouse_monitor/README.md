@@ -95,6 +95,14 @@ python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --level-ev --
 
 每趟仅绑定一套提速参数。任务版本、准备和派发请求、趟次记录均携带该配置。`--status` 与 `--attach` 均不能附加提速参数。接回只接受原来的会话、趟次、版本和档位，不会重新派发。隔离模拟退出时清理临时会话，不能通过实机入口接回模拟任务。
 
+## 任务准备与等待恢复
+
+终端只解析所选任务及其依赖。网页列出各任务的可用状态，单条路线损坏时显示对应原因。场地版本绑定机图、车图和标定，准备和正式派发分别核对本趟路线与策略。固定车道在准备时逐段核验。等待期间持续核对文件版本、设备反馈和实测进站段，实际出发前仍用当时的车姿复核。
+
+本趟已准备好且尚未派发时，只有已订阅遥测的短暂缺帧或过期可以回到等待。沿用本次准备的 `readiness.startup_s` 截止时间，反复缺帧不会延长等待。停车证据中断后须重新累计连续停稳。持续就绪时可以正常等待人工确认。解锁、车辆移动、定位失效、换图或连接换代、进程退出和配置变化等明确故障仍会中止。
+
+恢复后网页需要确认派发，原终端仍在线时可按原流程首次派发。已发送的请求不自动重发。MN 和固定系留终端断线后接回只查看和收尾，不补发准备或派发请求。
+
 ## MN 局域网启动与断线接回
 
 `mn_four` 和 `mn_four_level` 场地的车载底座启动定位时复用 `fusion.sh --allow-unsynced-clock`。启动只检查一次 chrony，跳过最长 60 秒的对时等待。定位、车桥、录包等就绪检查仍然有效。未同步时使用板端本地时间，跳过本次飞控 RTC 校时，bag 和 ULog 的日期可能不准。运行期间仍冻结 chronyd，正常收尾后恢复。
@@ -129,7 +137,7 @@ python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --roundtrip -
 
 ### 调平位姿接入 PX4 的上锁载机实验
 
-仅终端显式使用 `--site mn_four_level --roundtrip --level-ev`。**实验路线名义单程 20 m，往返 40 m。** 按 [往返任务配置](../../config/routes/mn_follow/roundtrip.yaml) 中的 `level_ev_one_way_m`，从车图点 1 沿原走廊直线选取固定折返点，现场须单独核实该处转向净空。返回目标和朝向仍按实测起点锁定，实际距离会随起始车位略有变化。省略 `--level-ev` 时保留原重力对齐输出和单程 27.76 m 的 XZ 对照路线。场地管理仍会核对默认 prior_grid.bin。先用下面两条命令验证点云、默认先验、重定位缓存和终端流程。
+仅终端显式使用 `--site mn_four_level --roundtrip --level-ev`。**实验路线名义单程 20 m，往返 40 m。** 按 [往返任务配置](../../config/routes/mn_follow/roundtrip.yaml) 中的 `level_ev_one_way_m`，从车图点 1 沿原走廊直线选取固定折返点，现场须单独核实该处转向净空。返回目标和朝向仍按实测起点锁定，实际距离会随起始车位略有变化。省略 `--level-ev` 时保留原重力对齐输出和单程 27.76 m 的 XZ 对照路线。普通底座仍须核对默认 `prior_grid.bin`。专用调平地面会话不启动 EGO，只验证定位点云和重定位缓存，并保留车图、车轨和设备检查。先用下面两条命令核对本机地图和终端流程。
 
 ```bash
 python3 -B tools/warehouse_monitor/mn_four.py --site mn_four_level --roundtrip --level-ev --preview --map-dir "$MAP_ROOT/1224_MN_single_aisle_leveled"

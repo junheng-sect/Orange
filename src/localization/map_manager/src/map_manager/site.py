@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 from . import calib
-from .validator import bounded, digest, extrinsic, finite, read, validate_route
+from .validator import bounded, digest, extrinsic, finite, read, read_bytes, track_file, validate_route
 
 ROOT = Path(__file__).resolve().parents[5]
 MN_LEVEL = 'mn_four_level'
@@ -89,6 +89,8 @@ class Site:
             args.extend(['--zone-center-xy-m', *map(str, self.uav['reloc_center_xy_m'])])
         if 'reloc_center_z_m' in self.uav:
             args.extend(['--zone-center-z-m', str(self.uav['reloc_center_z_m'])])
+        if self.uav.get('reloc_zone_cache'):
+            args.append('--zone-cache')
         if 'reloc_pipeline_workers' in self.uav:
             args.extend(['--pipeline', '--search-workers', str(self.uav['reloc_pipeline_workers'])])
         return args
@@ -101,26 +103,48 @@ class Site:
         grid = read(self.paths['ugv_grid'])
         return scan, validate_route(self, scan, track, grid)
 
-    def verify_localization(self, folder):
+    def verify_localization(self, folder, *, check_cache=False):
         if folder.name != self.uav['map_id']:
             raise ValueError('UAV 地图目录不符')
         actual = hashlib.sha256()
-        with (folder / 'map_world.pcd').open('rb') as f:
-            for chunk in iter(lambda: f.read(1024*1024), b''):
-                actual.update(chunk)
+        pcd = folder / 'map_world.pcd'
+        track_file(pcd)
+        if check_cache:
+            from uav_relocalization import cache, settings
+            cfg = settings.load(self.reloc_config, zone_center_xy_m=self.uav['reloc_center_xy_m'],
+                                zone_center_z_m=self.uav['reloc_center_z_m'])
+            if not cache.cache_valid(folder, cfg, pcd_hash=actual,
+                                     zone_cache=self.uav.get('reloc_zone_cache', False)):
+                raise ValueError('重定位缓存缺失或与地图、配置不符')
+        else:
+            with pcd.open('rb') as f:
+                for chunk in iter(lambda: f.read(1024*1024), b''):
+                    actual.update(chunk)
         if actual.hexdigest() != self.uav['map_sha256']:
             raise ValueError('UAV 地图文件指纹不一致')
 
-    def verify_map(self, folder, *, prior_path=None):
-        self.verify_localization(folder)
+    def verify_map(self, folder, *, prior_path=None, check_cache=False, navigation=False, base=None):
+        """只在当前调用内复用定位图校验。导航调用方直接消费已验过的体素。"""
+        self.verify_localization(folder, check_cache=check_cache)
         if 'virtual_walls' in self.uav:
             from .virtual_walls import load
             binding = self.uav['virtual_walls']
             load(binding, self)
             return bounded(ROOT, binding['file'])
+        if base is not None and base.uav['prior_grid'] != self.uav['prior_grid']:
+            if base.uav['map_sha256'] != self.uav['map_sha256'] or base.uav['map_id'] != self.uav['map_id']:
+                raise ValueError('底座和本趟定位地图不一致')
+            base._prior(folder)
+        return self._prior(folder, prior_path, navigation)
+
+    def _prior(self, folder, prior_path=None, navigation=False):
         prior = prior_path or bounded(folder, self.uav['prior_grid'])
         if not prior.is_file():
             raise ValueError(f'缺少任务先验 {prior.name}，请核对地图目录')
+        track_file(prior)
+        if navigation:
+            from uav_mapping.prior_grid import read_verified
+            return read_verified(prior, self.uav['map_sha256'], self.uav.get('prior_sha256'))
         # 单包与双包先验可能共用一份点云。场地签名同时绑定选定的先验文件。
         if 'prior_sha256' in self.uav:
             if hashlib.sha256(prior.read_bytes()).hexdigest() != self.uav['prior_sha256']:
@@ -190,36 +214,16 @@ def load_site(site_id=None, root=ROOT, *, validate_routes=True, allow_unbound=Fa
         if type(ugv['parked_only']) is not bool or (ugv['parked_only'] and routes):
             raise ValueError('parked_only 须为布尔值，驻车场地不能绑定行车路线')
     if ugv and ugv.get('roof_only') and name != BCLEAR:
-        keys = set(routes)
-        if 'four_left' in keys:
-            if name != 'mn_four_level' or not {'four_56', 'four_70', 'four_28'} <= keys:
-                raise ValueError('左排及双面巡检须绑定调平场地、低空和高位路线')
-            keys.remove('four_left')
-        for route, grid in (('four_15', 'ugv_grid_20'), ('four_42', 'ugv_grid_roundtrip'),
-                            ('four_203', 'ugv_grid_roundtrip')):
-            if route in keys:
-                if name != 'mn_four_level' or not {'four_28', grid} <= keys:
-                    raise ValueError(f'{route} 须绑定调平场地、高位先验和对应车图')
-                keys.remove(route)
-        if 'four_56' in keys:
-            if name != 'mn_four_level' or 'four_40' not in keys:
-                raise ValueError('56 点仅支持绑定长车图的调平场地')
-            keys.remove('four_56')
-        if ugv['roof_only'] is not True or keys not in (
-                {'roof_follow','ugv_grid'}, {'roof_follow','ugv_grid','four_stations'},
-                {'roof_follow','ugv_grid','four_stations','four_28'},
-                {'roof_follow','ugv_grid','four_stations','four_28','four_20','ugv_grid_20'},
-                {'roof_follow','ugv_grid','four_stations','four_28','four_20','ugv_grid_20',
-                 'roundtrip','ugv_grid_roundtrip'},
-                {'roof_follow','ugv_grid','four_stations','four_28','four_20','ugv_grid_20',
-                 'roundtrip','ugv_grid_roundtrip','four_40'},
-                {'roof_follow','ugv_grid','four_stations','four_28','four_20','ugv_grid_20',
-                 'roundtrip','ugv_grid_roundtrip','four_40','four_70'}):
-            raise ValueError('车顶随动场地须绑定独立的短程路线和车图')
+        # 可用任务由各自的加载器核实依赖，场地不要求按历史任务顺序配齐。
+        from .four_stations import OPTIONAL_ROUTES, DEDICATED_GRIDS
+        allowed = {'roof_follow', 'four_stations', 'roundtrip', 'ugv_grid',
+                   *OPTIONAL_ROUTES.values(), *DEDICATED_GRIDS.values()}
+        if ugv['roof_only'] is not True or set(routes) - allowed:
+            raise ValueError('车顶随动场地的路线配置无效')
     elif routes and (not ugv or set(routes) != {'scan','test7_track','ugv_grid'}):
         raise ValueError('路线必须同时绑定 UGV 地图、车轨、栅格与观察点')
     paths = {k:bounded(root, v) for k,v in routes.items()}
-    reloc_sha = hashlib.sha256(reloc.read_bytes()).hexdigest()
+    reloc_sha = hashlib.sha256(read_bytes(reloc)).hexdigest()
     signature = digest([name,src['mode'],uav,ugv,reloc_sha])
     # 预览、底座与 ROS 桥仍核对含真实车图 ID 的完整 signature。
     asset = digest([name,src['mode'],uav,dict(ugv,map_id=None),reloc_sha]) if name == BCLEAR else signature
@@ -227,13 +231,6 @@ def load_site(site_id=None, root=ROOT, *, validate_routes=True, allow_unbound=Fa
         ugv_map_id=int(ugv['map_id']) if ugv and ugv['map_id'] else None, height=float(ugv['ugv_base_height']) if ugv else None,
         map_ugv=calib.se2(**ugv['map_from_ugv_map']) if ugv else None))
     site = Site(name,uav,ugv,paths,reloc,signature,calibration,asset)
-    if validate_routes and 'roof_follow' in paths:
-        from .roof import load_roof
-        if 'four_stations' in paths:
-            from .four_stations import load_four
-            load_four(site)
-        else:
-            load_roof(site)
-    elif paths and validate_routes:
+    if validate_routes and 'scan' in paths:
         site.route()
     return site

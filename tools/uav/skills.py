@@ -26,15 +26,19 @@ class MissionContext:
     feedback: Callable = report
     cancelled: Callable = lambda: False
     base_winch: bool = False
-    before_action: Callable = lambda: None
+    check_station: Callable = lambda *, wait: None
 
-    def check_cancel(self):
+    def check_inputs(self):
         if self.cancelled():
             raise InterruptedError('任务已取消')
 
+    def check_cancel(self):
+        self.check_inputs()
+        self.check_station(wait=False)
+
     def permit(self):
-        self.check_cancel()
-        self.before_action()
+        self.check_inputs()
+        self.check_station(wait=True)
 
     def __post_init__(self):
         self.uav.feedback = self.feedback
@@ -162,16 +166,14 @@ def follow_leg(ctx, roof, path, *, height, height_frame='uav_map', yaw_mode='ugv
     goal = transfer_point(uav, roof, height, **options)
     if align_first or not _near_transfer(uav, goal):
         uav.goto(*goal, frame='map')
-    ctx.before_action()
+    ctx.permit()
     with uav.follow_ugv(roof.offset, height, **options) as session:
-        ctx.check_cancel()
         uav.guard('FOLLOWING')
         ctx.feedback('FOLLOWING', '车顶随动', lease_id=session.lease_id)
         drive_leg(ugv, path, check_cancel=ctx.check_cancel, check_ride=check_ride,
-                  keep_following=lambda: uav.guard('FOLLOWING'), pause_s=pause_s)
+                  keep_following=lambda: uav.require_state('FOLLOWING'), pause_s=pause_s)
         if next_entry is not None:
             # 只移交本段退出时的制动状态，站位、走廊和下一点仍由 visit 独立验收。
-            ctx.check_cancel()
             uav.guard('FOLLOWING')
             session.prepare_entry(ugv.roof_token, next_entry)
     return session.lease_id

@@ -70,12 +70,12 @@ def main():
         if args.command == 'pack':
             if args.output.suffix != '.orangetask':
                 raise ValueError('交付文件扩展名须为 .orangetask')
-            task = plan.prepare(read(args.source))
+            raw = read(args.source)
         else:
             with args.source.open('rb') as stream:
                 raw = archive.verify(stream.read(archive.MAX_ARCHIVE+1), args.public_key)
-            task = plan.prepare(raw, signed=True)
-        result = plan.compile_plan(task, args.map_dir)
+        result, _, site = plan.compile_details(raw, args.map_dir, signed=args.command == 'verify')
+        task = result['task']
         if args.command == 'pack':
             archive.exclusive(args.output, archive.sign(task, args.key))
             print('已签名', args.output)
@@ -86,7 +86,7 @@ def main():
             print('几何预检通过，EGO 与设备就绪另验' if args.map_dir else '几何预检通过，未核验定位地图、EGO 和设备状态')
         else:
             print('完整地图静态预检通过，现场动态条件另验' if args.map_dir else '仅校验配置，未加载地图检查净空')
-        if plan.task_site(task, allow_unbound=True).ugv['map_id'] is None:
+        if site.ugv['map_id'] is None:
             print('本机没有 M65 新地图绑定。仅可离线核验，设备计划会另行绑定实际车图 ID。')
         if args.command == 'verify' and args.simulate:
             from .simulate import simulate

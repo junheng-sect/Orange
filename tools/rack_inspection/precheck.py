@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from tools.orange_task import plan
-from import_route import _custom, build
+from import_route import _custom
 from map_manager import calib
 from map_manager.four_stations import flight_site
 from map_manager.roof import require_clear
@@ -119,7 +119,7 @@ def _assign(site, folder, groups, samples, *, profile, optics, checks, history):
     _, original, _ = plan.resources(site, profile)
     track = _custom(site, original, stations)
     chosen = flight_site(site, track)
-    cc = FourCorridor(chosen, track, chosen.verify_map(folder))
+    cc = FourCorridor(chosen, track, chosen.verify_map(folder, navigation=True))
     for index, rows in enumerate(groups):
         try:
             _check_footprint(cc, track['points'][index + 1])
@@ -188,14 +188,7 @@ def _segment(site, folder, samples, groups):
     task = dict(id='rack-preview', version='1', name='库位分段离线预检', frame='map',
                 site=site.site_id, profile=profile, stations=[_station(rows) for rows in ordered])
     try:
-        prepared = plan.prepare(task)
-        plan.compile_plan(prepared, folder)
-        _, selected = build(prepared)
-        track = selected['ugvTrack']
-        chosen = flight_site(site, track)
-        cc = FourCorridor(chosen, track, folder / chosen.uav['prior_grid'])
-        for offset, odom in samples:
-            cc.check_all(offset, odom)
+        plan.compile_details(task, folder, signed=False, samples=samples)
     except ValueError as exc:
         # 两段仍须分别从配置起点进站并完成起降，不按单点结果推断转场可行。
         if len(groups) > 1:

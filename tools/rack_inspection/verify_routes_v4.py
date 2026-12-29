@@ -12,6 +12,7 @@ from .report import write
 from .v4 import COUNTS, CROSS_Z
 from tools.uav.missions.four_route import TURN_STEPS, approach, needs_turns
 from uav_mapping import prior_grid
+from map_manager.validator import validation_reads
 
 
 def routes(data):
@@ -55,6 +56,7 @@ def transfer(cc, i, offset, odom):
         bearing = start[2]
 
 
+@validation_reads()
 def check_route(name, groups, base, folder, samples, failures, *, reference, virtual=False):
     profile = 'aisle-rack-second' if name.startswith('D2') else 'aisle-rack'
     if virtual:
@@ -62,9 +64,7 @@ def check_route(name, groups, base, folder, samples, failures, *, reference, vir
     _, original, revision = pc.plan.resources(base, profile)
     track = pc._custom(base, original, [pc._station(rows) for rows in groups])
     site = pc.flight_site(base, track)
-    prior = site.verify_map(folder)
-    if not virtual:
-        prior_grid.verify(folder, prior)
+    prior = site.verify_map(folder, navigation=True)
     cc = pc.FourCorridor(site, track, prior)
     poses = track['points'][1:]
     labels = track['labels'][1:]

@@ -271,7 +271,7 @@ class UGVRosClient:
     def check_ride(self):
         with self.cv:
             now = time.monotonic()
-            if self._closed:
+            if self._closed or not self.status:
                 raise RuntimeError('车桥失联，请核实停车并接管')
             check_status(self.status, self.route['map_id'], self.route['floor_id'])
             for key in ('odom','pose','state','roof_state'):
@@ -280,7 +280,7 @@ class UGVRosClient:
                     detail = '缺少反馈' if at is None else f'反馈过期，龄期 {now-at:.3f} s，门限 {FRESH:g} s'
                     topic = self.receipt if key == 'roof_state' else key
                     raise RuntimeError(f'/ugv/{topic} {detail}，请核实停车并接管')
-            result = roof_result(self.fresh('roof_state', now), self.roof_token, mn_obstacles=self.mn_obstacles)
+            result = roof_result(self.roof_state, self.roof_token, mn_obstacles=self.mn_obstacles)
             if self.route.get('home_profile') and self.leg == 2:
                 receipt = self.fresh('pace_receipt', now)
                 if not receipt or (receipt[0] != self.roof_token and now-self.sent_at > FRESH):
@@ -289,7 +289,28 @@ class UGVRosClient:
                 raise RuntimeError('本趟行车回执缺失或已被替换')
             return result
 
+    def stationary_pose(self, *, arrived=False):
+        """同一把锁内核对车桥、回执、停稳证据和当前轮速，只返回这一轮的车姿。"""
+        with self.cv:
+            if arrived:
+                # check_ride 已核对连接、地图、定位、各路时效和本段专用回执。
+                if self.roof_token is None or self.check_ride() != 'ARRIVED' or self.state != 'ARRIVED':
+                    raise RuntimeError('本趟到站回执失效，禁止继续')
+                if not self.arrival.done:
+                    raise RuntimeError('小车连续停稳证据失效，禁止继续')
+                if not self.status.pose_fresh or not self.status.odom_fresh:
+                    raise RuntimeError('小车未空闲或反馈不完整')
+            else:
+                self.check_ready()
+            twist = self.odom.twist.twist
+            speed = (math.hypot(twist.linear.x, twist.linear.y) if self.route.get('roundtrip')
+                     else abs(twist.linear.x))
+            if not (speed <= UGV['rest_speed_mps'] and abs(twist.angular.z) <= UGV['rest_yaw_rate_radps']):
+                raise RuntimeError('小车未停稳')
+            return xyyaw(self.pose)
+
     def _check_roof_leg(self, points, stamp):
+        self.check_ready()
         if self.roof_token:
             raise RuntimeError('短程任务仅允许一次直线发车')
 
@@ -300,7 +321,9 @@ class UGVRosClient:
         if not self.connected(recorder=True):
             raise RuntimeError('车桥或录包器未连接车控话题')
         with self.cv:
-            self.check_ready()
+            # 车顶任务在 _check_roof_leg 内按本段阶段核验出发前空闲或上一段到站。
+            if not self.roof:
+                self.check_ready()
             msg = Path()
             msg.header.stamp, msg.header.frame_id = rospy.Time.now(), 'ugv_map'
             for x, y, a in points:

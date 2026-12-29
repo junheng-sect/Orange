@@ -29,7 +29,7 @@ class Simulation:
         self.session = uuid.uuid4().hex
         on_session(self.session)
         self.app = cs.Session(self.hw, 'ugv', self.session, level_ev=body.get('levelEv', False),
-                              level_flight=body.get('levelFlight'), simulated=True)
+                              level_flight=body.get('levelFlight'), simulated=True, terminal_task=body.get('terminalTask'))
         return self.app.status()
 
     def progress(self):
