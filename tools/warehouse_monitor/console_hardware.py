@@ -44,6 +44,8 @@ def trip_environment(task):
     if pace.mode != 'standard':
         env.update(ORANGE_MN_TASK=task['id'], ORANGE_SITE=task['siteId'], ORANGE_LEVEL_EV='1')
         env[mn_pace.ENV] = json.dumps(pace.as_dict(), sort_keys=True)
+        if pace.d05s2c3:
+            env['ORANGE_IMPORT_DIGEST'] = task['importDigest']
     return env
 
 
@@ -109,7 +111,11 @@ class Hardware:
             self.inputs.ttl['/uav/pose'] = FRESH
             self.inputs.subs.append(rospy.Subscriber('/uav/pose', PoseStamped, self.receive, '/uav/pose', queue_size=1))
         track = selected.get('ugvTrack', {})
-        profile = track.get('home_profile') or mn_pace.for_task(selected).car_profile
+        pace = mn_pace.for_task(selected)
+        if pace.d05s2c3 and (not level_ev or track.get('home_profile')
+                             or selected['importDigest'] != os.getenv('ORANGE_IMPORT_DIGEST')):
+            raise ValueError('D05S2C3 车档须绑定本趟调平实验任务')
+        profile = track.get('home_profile') or pace.car_profile
         walls = track.get('planning', {}).get('virtual_walls')
         args = {'walls_sha': walls['sha256']} if walls else {}
         self.mode = base.start(self.fixed, report, observed=observed, auto_set_map=switch, level_ev=level_ev,

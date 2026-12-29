@@ -2,6 +2,15 @@
 import math
 
 
+def inspection_actions(pace):
+    """任务客户端与控制器必须使用同一组专用动作，T 档不启用首次进点转向。"""
+    if pace.d05s2c3t:
+        return ('row', 'row_timed', 'entry')
+    if pace.motion:
+        return ('row', 'first', 'entry')
+    return ('row',) if pace.mode != 'standard' else ()
+
+
 class RowEvidence:
     """以新的定位样本累计。重规划、失效或时间不连续时丢弃旧证据。"""
 
@@ -40,8 +49,12 @@ def row_profile(c, pace):
     """先按原 launch 折算单轴上限，再按动作缩放。"""
     v, a = c.max_vel/math.sqrt(3), c.max_acc/math.sqrt(3)
     vs, acs = pace.uav_scale, 1. if pace.velocity_only else pace.uav_scale
-    return dict(enabled=pace.mode != 'standard', level=pace.uav_level, velocity_only=pace.velocity_only,
-                max_vel=v*vs, max_acc=a*acs, max_vel_z=min(v,c.max_vel_z)*vs, max_acc_z=min(a,c.max_acc_z)*acs)
+    profile = dict(enabled=pace.mode != 'standard', level=pace.uav_level, velocity_only=pace.velocity_only,
+                   max_vel=v*vs, max_acc=a*acs, max_vel_z=min(v,c.max_vel_z)*vs, max_acc_z=min(a,c.max_acc_z)*acs)
+    if pace.d05s2c3:
+        # 旧规划器没有分轴档位标志。仅本实验要求显式回读，原有任务仍兼容旧版。
+        profile.update(z_only=True, max_vel=v, max_acc=a)
+    return profile
 
 
 def verify_profiles(c, pace, get_param):

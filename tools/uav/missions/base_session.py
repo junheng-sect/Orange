@@ -61,6 +61,16 @@ def start_ugv(profile=''):
     own_ugv = True
 
 
+def check_car_profile(profile):
+    from ugv_bridge.pace import decode_pace
+    def matches(msg):
+        receipt = decode_pace(msg.data, DIGEST, profile)
+        if not profile and msg.data.startswith(('pace2-d05c3 ', 'pace2-d05c3t ')):
+            raise RuntimeError('D05S2C3 车端仍在运行，不能复用为标准巡检')
+        return receipt is not None and (profile not in ('d05c3', 'd05c3t') or receipt[0] == 0)
+    wait_for('/ugv/mn_pace_state', String, matches, LIMITS['readiness']['connect_s'])
+
+
 def check_ugv(require_alive=False, generation=None):
     from ugv_bridge.msg import UGVStatus
     from ugv_bridge.ros_client import check_status
@@ -337,6 +347,9 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
         if check_ugv(require_alive=own_ugv, generation=generation):
             if car_profile:
                 raise RuntimeError('提速须使用本趟独立启动的车端节点，不能复用其他会话')
+            if level_flight:
+                # D05S2C3 也接收双姿态 MN 车令，复用前必须排除遗留的实验档进程。
+                check_car_profile('')
             report('ok', '车端 UGV 进程已启动' if own_ugv else '小车定位通过，复用空闲的 UGV')
         else:
             report('phase', '正在启动车端 UGV')
@@ -344,10 +357,7 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
             check_ugv(require_alive=True, generation=generation)
             report('ok', '车端 UGV 进程已启动')
         if car_profile:
-            from ugv_bridge.pace import decode_pace
-            wait_for('/ugv/mn_pace_state', String,
-                     lambda m: decode_pace(m.data, DIGEST, car_profile) is not None,
-                     LIMITS['readiness']['connect_s'])
+            check_car_profile(car_profile)
             report('ok', 'M65 本趟速度档回读通过 '+car_profile.upper())
         report('phase', '正在启动车机坐标桥，等待小车里程计')
         wait_for('/map/status', MapStatus, lambda msg: map_valid(msg, combined=False))

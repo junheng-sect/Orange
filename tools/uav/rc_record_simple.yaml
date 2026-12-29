@@ -39,6 +39,7 @@ rc_bag_recorder:
     - /uav/takeoff
     - /uav/goal
     - /uav/row_goal
+    - /uav/row_timed_goal
     - /uav/first_goal
     - /uav/entry_goal
     - /uav/entry_release

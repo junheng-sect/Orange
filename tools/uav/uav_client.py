@@ -6,7 +6,7 @@ import threading
 import uuid
 import os
 import json
-from inspection_pace import verify_profiles
+from inspection_pace import inspection_actions, verify_profiles
 from mn_pace import current
 from trip_progress import report
 from types import SimpleNamespace
@@ -40,7 +40,7 @@ class FollowSession:
         self.authorized = self.error = self.pending_entry = None
 
     def prepare_entry(self, token, goal):
-        if (not self.uav.pace.motion or self.uav.session is not self or self.done.is_set()
+        if ('entry' not in inspection_actions(self.uav.pace) or self.uav.session is not self or self.done.is_set()
                 or self.pending_entry is not None or self.msg.yaw_mode != self.msg.YAW_MAP_FIXED
                 or type(token) is not int or token <= 0 or finite(goal).shape != (4,)):
             raise RuntimeError('换列交接会话、车段或目标无效')
@@ -143,7 +143,7 @@ class UAVClient:
                  feedback=report, check_cancel=lambda: None):
         self.feedback, self.check_cancel = feedback, check_cancel
         self.relative = relative_follow
-        self.session = self.receipt = self.entry = self.released = None
+        self.session = self.receipt = self.entry = self.released = self.arrival_receipt = None
         self.rejected_goal = self.active_goal = None
         self.reject_sub = rospy.Subscriber('/uav/_ego/rejected', String, self.rejected, queue_size=8)
         self.pace = current()
@@ -157,13 +157,11 @@ class UAVClient:
         self.fcu, self.ext, self.current, self.ugv = State(), ExtendedState(), None, None
         commands = dict(takeoff=Float32, goal=PoseStamped, land=Float32, stop=Empty,
                         align_goal=PoseStamped, align_land=Float32)
-        if self.pace.mode != 'standard':
-            commands['row_goal'] = PoseStamped
-        if self.pace.motion:
-            commands.update(first_goal=PoseStamped, entry_goal=PoseStamped)
-            if relative_follow:
-                commands['entry_release'] = String
-                self.pace_sub = rospy.Subscriber('/uav/pace_status', String, self.pace_feedback, queue_size=10)
+        actions = inspection_actions(self.pace)
+        commands.update({action+'_goal': PoseStamped for action in actions})
+        if relative_follow and 'entry' in actions:
+            commands['entry_release'] = String
+            self.pace_sub = rospy.Subscriber('/uav/pace_status', String, self.pace_feedback, queue_size=10)
         if relative_follow:
             from uav_msgs.msg import FollowCommand, FollowStatus
             if not hasattr(FollowCommand, 'roof_z_m'):
@@ -183,8 +181,13 @@ class UAVClient:
             event = json.loads(msg.data)
         except ValueError:
             return
-        if isinstance(event, dict) and event.get('event') == 'released':
+        if not isinstance(event, dict):
+            return
+        if event.get('event') == 'released':
             self.released = (event.get('lease_id'), event.get('roof_token'))
+        elif (event.get('event') in ('entry_arrived', 'row_arrived') and self.active_goal
+              and event.get('goal_stamp') == self.active_goal):
+            self.arrival_receipt = (event['event'], event['goal_stamp'])
 
     def release_entry(self, entry):
         lease, token, goal = entry
@@ -387,8 +390,10 @@ class UAVClient:
         entry = getattr(self, 'entry', None)
         self.entry = None
         if inspection is not None:
-            if precision or frame != 'map' or inspection not in ('first', 'entry', 'row'):
+            if precision or frame != 'map' or inspection not in ('first', 'entry', 'row', 'row_timed'):
                 raise ValueError('普通巡检点动作或坐标系无效')
+            if inspection == 'entry' and entry is None and (handoff is not None or self.pace.d05s2c3t):
+                raise RuntimeError('缺少本车段随动交接回执')
             # 未预备交接时使用原有微调，不把识别出的失配当作普通动作。
             if inspection != 'entry' or entry is not None:
                 if inspection == 'entry' and (handoff != entry[:2] or (x, y, z, yaw_deg) != entry[2]):
@@ -397,7 +402,7 @@ class UAVClient:
                 if key not in self.pub:
                     raise RuntimeError('本趟未启用该巡检动作')
         goal = target(x, y, z, yaw_deg, frame)
-        self.rejected_goal = None
+        self.rejected_goal = self.arrival_receipt = None
         self.active_goal = [goal.header.stamp.secs, goal.header.stamp.nsecs]
         if waypoint:
             self.feedback('ROUTE', '飞往 '+waypoint, point=waypoint, goal_stamp=self.active_goal)
@@ -416,15 +421,26 @@ class UAVClient:
         try:
             self.wait(lambda: reached('MOVING'), 2, 'HOVER')
             self.wait(lambda: reached('HOVER'), 125, 'MOVING')
+            if inspection in ('row_timed', 'entry') and self.pace.d05s2c3t:
+                # 停止或接管也可能进入 HOVER，需本目标的成功回执才能作业。
+                event = 'entry_arrived' if inspection == 'entry' else 'row_arrived'
+                self.wait(lambda: self.arrival_receipt == (event, self.active_goal),
+                          FOLLOW['handoff_timeout_s'], 'HOVER')
         finally:
             self.active_goal = None
         if not arrived():
             raise RuntimeError('已悬停，未到目标点')
 
-    def hover(self, seconds):
+    def hover(self, seconds, *, observe=None):
         end = time.monotonic()+seconds
+
+        def complete():
+            if observe is not None:
+                observe()
+            return time.monotonic() >= end
+
         self.guard('HOVER')
-        self.wait(lambda: time.monotonic() >= end, during='HOVER')
+        self.wait(complete, during='HOVER')
         self.guard('HOVER')
 
     def land(self, vel=.10, *, precision=False):

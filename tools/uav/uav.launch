@@ -39,6 +39,7 @@
     <param name="fsm/row_enabled" type="bool" value="$(eval arg('mn_pace') != 'standard')"/>
     <param name="fsm/row_level" type="int" value="$(arg uav_speed_level)"/>
     <param name="fsm/row_velocity_only" type="bool" value="$(arg velocity_only)"/>
+    <param name="fsm/row_z_only" type="bool" value="$(eval arg('mn_pace') in ('d05s2c3', 'd05s2c3t'))"/>
     <remap from="~row_segment" to="/uav/_ego/row_segment"/>
     <remap from="~segment" to="/uav/_ego/segment"/>
     <remap from="~cancel" to="/uav/_ego/cancel"/>

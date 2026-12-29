@@ -154,13 +154,18 @@ def _near_transfer(uav, goal):
 
 
 def follow_leg(ctx, roof, path, *, height, height_frame='uav_map', yaw_mode='ugv_relative',
-               yaw_deg=None, yaw_frame='map', pause_s=1., check_ride=None, align_first=False, next_entry=None):
+               yaw_deg=None, yaw_frame='map', pause_s=1., check_ride=None, align_first=False, next_entry=None,
+               aligned=None):
     uav, ugv = ctx.uav, ctx.ugv
     ctx.permit()
     options = dict(height_frame=height_frame, yaw_mode=yaw_mode, yaw_frame=yaw_frame,
                    yaw_deg=roof.yaw_offset_deg if yaw_deg is None else yaw_deg)
     goal = transfer_point(uav, roof, height, **options)
-    if align_first or not _near_transfer(uav, goal):
+    if aligned is None:
+        needs_alignment = align_first or not _near_transfer(uav, goal)
+    else:
+        needs_alignment = not (_near_transfer(uav, goal) and aligned(goal))
+    if needs_alignment:
         uav.goto(*goal, frame='map')
     ctx.before_action()
     with uav.follow_ugv(roof.offset, height, **options) as session:

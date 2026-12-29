@@ -14,9 +14,25 @@ struct Params {
     double rest_speed=.01, rest_yaw_rate=.05, rest_hold_s=1., zero_hold_s=.6;
     double steering_preview_s=.30;
 };
-// 高车速只属于这一趟的连续进站和专用换列。普通指令沿用安装时的 PNC 参数。
+inline bool d05Profile(const std::string& profile) {
+    return profile=="d05c3" || profile=="d05c3t";
+}
+inline bool standardArrival(const Params& cfg) {
+    const Params standard;
+    return cfg.rest_speed==standard.rest_speed && cfg.rest_yaw_rate==standard.rest_yaw_rate
+        && cfg.rest_hold_s==standard.rest_hold_s && cfg.goal_yaw_tol_deg==standard.goal_yaw_tol_deg
+        && cfg.goal_xy_tol==standard.goal_xy_tol;
+}
+// 非默认速度只在独立进程中使用。D05 的双姿态车令保留原转向、末端制动和停稳曲线。
 inline Params mnProfile(Params base, const std::string& profile) {
     if (profile.empty()) return base;
+    if (d05Profile(profile)) {
+        if (base.max_v!=Params{}.max_v || base.accel_v!=Params{}.accel_v || base.max_w!=Params{}.max_w)
+            throw std::invalid_argument("D05 C3 requires standard PNC limits");
+        if (profile=="d05c3t" && !standardArrival(base))
+            throw std::invalid_argument("D05 C3T requires standard arrival settings");
+        return mnProfile(base,"c3");
+    }
     if (profile=="d06") {
         // 只给首站三姿态车令选用。普通段及避障前视仍从安装配置读取。
         if (base.max_v!=Params{}.max_v || base.accel_v!=Params{}.accel_v)
@@ -31,6 +47,13 @@ inline Params mnProfile(Params base, const std::string& profile) {
     base.max_v=speeds[profile[1]-'1'];
     if (profile[0]=='c') base.accel_v=base.max_v;
     return base;
+}
+
+inline bool allowRoofCommand(const std::string& profile, bool mn, bool home, bool improved, bool first) {
+    // D05 只用两姿态普通 MN 车令。D06 首条必须三姿态连续进站，随后恢复普通换列。
+    if (d05Profile(profile)) return mn && !improved && !home;
+    if (profile=="d06") return mn && !improved && home==first;
+    return true;
 }
 struct Pose { double x=0, y=0, yaw=0; };
 struct Twist { double v=0, w=0; };
@@ -97,6 +120,11 @@ struct Controller {
     // 仅 MN 的显式连续进站和优化换列使用。普通 start 每次都恢复旧曲线。
     bool paced=false, line_pending_scan=false;
     Pose departure;
+    bool d05C3Active(bool timed=false) const {
+        const auto c3=mnProfile(Params{},"c3");
+        return !paced && cfg.max_v==c3.max_v && cfg.accel_v==c3.accel_v && cfg.max_w==c3.max_w
+            && (!timed || standardArrival(cfg));
+    }
     double yawTolerance() const { return cfg.goal_yaw_tol_deg*std::acos(-1.)/180.; }
     bool validApproach(Pose start, Pose turn_pose, Pose goal) const {
         // 三个姿态表达原地转向和前进，不接收可任意绕行的多点路线。

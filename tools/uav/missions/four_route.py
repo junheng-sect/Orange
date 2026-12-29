@@ -5,6 +5,7 @@ import numpy as np
 
 from map_manager.four_stations import CROSSING
 from map_manager.roof import check_pose, check_start_heading, require_clear
+from map_manager.site import BCLEAR
 from map_manager.validator import finite
 from orange_gates import LIMITS
 from ugv_bridge.ros_client import UGVRosClient, xyyaw
@@ -13,7 +14,7 @@ from tools.uav.missions.roof_route import (Corridor, check_bounds, confirmed_end
 from tools.uav.station_gate import StationGate, station_policy, station_limit, within, deviation
 from tools.uav.skills import drive_leg
 from tools.uav.math_util import odom_vertical
-from tools.uav.mn_pace import current, TASKS as PACE_TASKS
+from tools.uav.mn_pace import current, D05S2C3, D05S2C3T, TASKS as PACE_TASKS
 
 
 TURN_STEPS = ('原地对准下一站', '直行至下一站', '原地对准目标航向')
@@ -79,6 +80,28 @@ def check_ground_route(track, start, pnc):
             raise ValueError(f"{track['labels'][i]} 至 {track['labels'][i+1]}：{exc}") from exc
 
 
+def check_d05s2c3(track):
+    """终端摘要已由导入器核验。发车前复核每站首点之后都是同列升降。"""
+    stations = track['stations']
+    if (not track.get('imported') or track.get('track_id') != BCLEAR+'_import'
+            or track.get('station_profile') != 'pnc' or len(stations) != 8
+            or 'crossover' in track or track.get('return_via')):
+        raise ValueError('D05S2C3 须使用双廊八站导入车轨')
+    for i, station in enumerate(stations):
+        targets = station['targets']
+        if (len(targets) != 7 or station.get('exit_via') or station.get('pivot')
+                or bool(station.get('turns')) != (i == 3)):
+            raise ValueError('D05S2C3 须逐站七层并在第四站后换排')
+        if track.get('terminal_aisle') == D05S2C3T and any(
+                point.get('hover_s') != (1. if j in (0, 6) else .5) for j, point in enumerate(targets)):
+            raise ValueError('D05S2C3T 首末点须停留 1 秒，中间点 0.5 秒')
+        direction = 1 if i % 2 == 0 else -1
+        for a, b in zip(targets, targets[1:]):
+            if (a['xyz'][:2] != b['xyz'][:2] or a['yaw_deg'] != b['yaw_deg']
+                    or not direction*(b['xyz'][2]-a['xyz'][2]) > 0):
+                raise ValueError(f"D05S2C3 {station['name']} 须同列同航向逐层升降")
+
+
 class StationCar(UGVRosClient):
     """仅允许一次归位转向、进站和按站序换列。原短程客户端仍只发一次。"""
     def __init__(self, route, pnc, *, mn_obstacles=False):
@@ -89,7 +112,13 @@ class StationCar(UGVRosClient):
                 route['home_profile'] == 'd06' and route.get('terminal_aisle') == 'D06'
                 and route.get('imported') and mn_obstacles and pace.mode == 'standard'):
             raise ValueError('专用进站档只允许 D06 签名终端任务')
-        if pace.mode != 'standard':
+        code = route.get('terminal_aisle')
+        if (pace.d05s2c3 != (code in (D05S2C3, D05S2C3T))
+                or pace.d05s2c3t != (code == D05S2C3T) or (pace.d05s2c3 and not mn_obstacles)):
+            raise ValueError('D05S2C3 仅允许绑定相同档位的签名载机巡检')
+        if pace.d05s2c3:
+            check_d05s2c3(route)
+        elif pace.mode != 'standard':
             count = sum(len(s['targets']) for s in route['stations'])
             prefix, _, task = route.get('track_id', '').rpartition('_')
             if (not mn_obstacles or 'crossover' in route or f'uav_mn_four_{count}' not in PACE_TASKS
@@ -131,7 +160,14 @@ class StationCar(UGVRosClient):
             super().receive(msg, key)
             try:
                 pose = xyyaw(msg)
-                if (self.arrival.done and self.state == 'ARRIVED'
+                if self.arrival.car_token:
+                    # 正式到站后第一帧立即计入站位监护。不能等板端放行才发现连续偏移。
+                    start = self.arrival.arrived_ns
+                    if start is not None and stamp >= start and self.roof_token == gate.token:
+                        gate.observe(stamp, pose)
+                        self.arrival.station_ok = gate.ready and not gate.fault
+                        self._confirm_car_arrival(self.at['pose'])
+                elif (self.arrival.done and self.state == 'ARRIVED'
                         and self.check_ride() == 'ARRIVED' and self.roof_token == gate.token):
                     gate.observe(stamp, pose)
             except (ValueError, RuntimeError) as exc:
@@ -194,7 +230,8 @@ class StationCar(UGVRosClient):
         if self.policy and self.leg >= 2:
             self.gate = StationGate(self.route, self.policy, index, stamp,
                                     command=goal if phase is not None else None)
-        return bool(self.policy and 2 < self.leg < len(self.steps)+1)
+        # 两次地面进站保留原判据。T 版覆盖全部空中车段，含末次换列和端墙三步。
+        return bool(self.policy and self.leg > 2 and (self.d05c3t or self.leg < len(self.steps)+1))
 
 
 def arrive_s29(car, guard, feedback):

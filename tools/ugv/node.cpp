@@ -101,13 +101,18 @@ class Node {
         if (!mn_frames || !pace_pub.getNumSubscribers()) return;
         const bool low=odom_time>=0 && std::abs(measured.v)<=control.cfg.rest_speed &&
             std::abs(measured.w)<=control.cfg.rest_yaw_rate;
+        // T 版正式到站后只对轮速重新运动撤销停稳证明，车姿和航向漂移由站位监护逐帧判定。
         const bool rest=roof.gate.enabled() && control.aligning && control.rest>=0 &&
             have_pose && !control.path.empty() && low &&
-            std::abs(wrap(control.path.back().yaw-ugv.yaw))<=control.yawTolerance();
+            ((profile=="d05c3t" && roof.result=="ARRIVED") ||
+             std::abs(wrap(control.path.back().yaw-ugv.yaw))<=control.yawTolerance());
         const std::string phase=rest && roof.result=="ARRIVED" ? "ARRIVED" :
             rest && roof.active() ? "REST" : "MOVING";
         std_msgs::String status;
-        status.data=(profile.empty() ? "pace1 " : "pace2-"+profile+" ")+mn_digest+" "+std::to_string(roof.gate.enabled() ? roof.id : 0)+" "+
+        // D05 专用进程在首令前和各段中均核对实际控制参数，不用启动参数代替回读。
+        const bool mismatch=d05Profile(profile) && !control.d05C3Active(profile=="d05c3t");
+        const auto tag=mismatch ? "pace-invalid" : (profile.empty() ? "pace1" : "pace2-"+profile);
+        status.data=tag+" "+mn_digest+" "+std::to_string(roof.gate.enabled() ? roof.id : 0)+" "+
             std::to_string(msg.header.stamp.toNSec())+" "+std::to_string(++pace_seq)+" "+phase;
         pace_pub.publish(status);
     }
@@ -155,7 +160,7 @@ class Node {
         have_score=true;
     }
     void accept(Path points) {
-        if (roof.active() || profile=="d06") return;
+        if (roof.active() || profile=="d06" || d05Profile(profile)) return;
         acceptPath(std::move(points));
     }
     void acceptPath(Path points) {
@@ -181,8 +186,7 @@ class Node {
     void beginRoof(const nav_msgs::Path& msg, int frames, bool improved=false) {
         const bool home=frames && !improved && msg.poses.size()==3;
         if ((!home && msg.poses.size()!=2) || msg.header.frame_id!="map") return;
-        // D06 的第一条 MN 车令必须为一次连续进站。之后仅允许标准两姿态车令。
-        if (profile=="d06" && (!frames || improved || home!=(roof.id==0))) return;
+        if (!allowRoofCommand(profile,frames!=0,home,improved,roof.id==0)) return;
         const Pose start=planar(msg.poses.front()), end=planar(msg.poses.back());
         const bool ready=(!home || (finite(planar(msg.poses[1])) &&
                 control.validApproach(start,planar(msg.poses[1]),end)))
@@ -195,7 +199,7 @@ class Node {
             if (!frames) return acceptPath({start,end});
             // 同一轮 spinOnce 中紧随发车指令到达的扫描也要检查。
             transfer=improved;
-            control.cfg=(home || improved) ? selected : ordinary;
+            control.cfg=(home || improved || d05Profile(profile)) ? selected : ordinary;
             control.start(ugv,home ? Path{end} : Path{start,end},home || improved);
             if (home) control.departure=start;  // 绑定预检时的起点，不能连续平移两次容差
         }
@@ -236,6 +240,10 @@ public:
         priv.getParam("zero_hold_s",c.zero_hold_s);
         ordinary=c;
         selected=mnProfile(c,profile);
+        if (d05Profile(profile)) {
+            if (!mn_frames) throw std::invalid_argument("D05 C3 requires MN obstacle monitoring");
+            c=selected;
+        }
         if (!profile.empty()) ROS_INFO_STREAM("MN 车速档 " << profile << "，直线速度上限 "
             << selected.max_v << " m/s，加速度上限 " << selected.accel_v << " m/s²，转向前视 "
             << selected.steering_preview_s << " s");
@@ -249,7 +257,8 @@ public:
             Twist u;
             const bool connected=roof.gate.enabled()
                 ? (transfer ? transfer_sub : mn_sub).getNumPublishers() && scan_sub.getNumPublishers() : roof_sub.getNumPublishers()>0;
-            if (roof.active() && (!have_pose || scan_time<0 || odom_time<0 || !connected)) {
+            if (roof.active() && (!have_pose || scan_time<0 || odom_time<0 || !connected ||
+                                  (d05Profile(profile) && !control.d05C3Active(profile=="d05c3t")))) {
                 pending.clear();
                 u=roof.cancel(control,"CANCELLED");
             } else if (before=="MOVING" && have_pose && scan_time>=0 && odom_time>=0) {

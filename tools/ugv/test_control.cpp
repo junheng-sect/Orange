@@ -158,6 +158,83 @@ static void continuousEntry() {
     assert(legacy==approach(false) && !c.paced && !c.line_pending_scan);
 }
 
+static void d05C3() {
+    const Params ordinary;
+    const auto selected=mnProfile(ordinary,"d05c3");
+    const auto timed=mnProfile(ordinary,"d05c3t");
+    assert(timed.max_v==selected.max_v && timed.accel_v==selected.accel_v);
+    assert(timed.rest_hold_s==1. && timed.rest_speed==.01 && timed.rest_yaw_rate==.05);
+    assert(timed.goal_xy_tol==.05 && timed.goal_yaw_tol_deg==3.);
+    for (auto field : {&Params::rest_hold_s,&Params::rest_speed,&Params::rest_yaw_rate,
+                       &Params::goal_xy_tol,&Params::goal_yaw_tol_deg}) {
+        Params changed;
+        changed.*field+=.01;
+        try { mnProfile(changed,"d05c3t"); assert(false); } catch (const std::invalid_argument&) {}
+        Controller probe;
+        probe.cfg=timed;
+        assert(probe.d05C3Active(true));
+        probe.cfg.*field+=.01;
+        assert(!probe.d05C3Active(true));
+        assert(probe.d05C3Active());
+    }
+    assert(selected.max_v==.45 && selected.accel_v==.45 && selected.max_w==.60);
+    assert(selected.rest_hold_s==ordinary.rest_hold_s && selected.steering_preview_s==ordinary.steering_preview_s);
+    assert(selected.lookahead_obs_m==ordinary.lookahead_obs_m && selected.obstacle_margin==ordinary.obstacle_margin);
+    for (auto field : {&Params::max_v,&Params::accel_v,&Params::max_w}) {
+        Params changed;
+        changed.*field+=.01;
+        try { mnProfile(changed,"d05c3"); assert(false); } catch (const std::invalid_argument&) {}
+    }
+    for (bool first : {true,false}) {
+        assert(allowRoofCommand("d05c3",true,false,false,first));
+        assert(!allowRoofCommand("d05c3",false,false,false,first));
+        assert(!allowRoofCommand("d05c3",true,true,false,first));
+        assert(!allowRoofCommand("d05c3",true,false,true,first));
+        assert(allowRoofCommand("d05c3t",true,false,false,first));
+        assert(!allowRoofCommand("d05c3t",false,false,false,first));
+        assert(!allowRoofCommand("d05c3t",true,true,false,first));
+        assert(!allowRoofCommand("d05c3t",true,false,true,first));
+        assert(allowRoofCommand("d06",true,first,false,first));
+        assert(!allowRoofCommand("d06",true,!first,false,first));
+    }
+    Controller c;
+    assert(!c.d05C3Active());
+    c.cfg=selected;
+    assert(c.d05C3Active());
+    c.start({},{{},{1.,0}},true);
+    assert(!c.d05C3Active());
+    // 普通两姿态进站，直线升至 C3，末段仍使用标准制动曲线。
+    c.start({},{{},{1.76,0}});
+    assert(c.d05C3Active());
+    double last=0.;
+    for (int i=0;i<55;++i) {
+        double v=c.step({},{last,0},i*.02,{},i*.02).v;
+        assert(std::abs(v-std::min(.45,last+.009))<1e-9);
+        last=v;
+    }
+    c.start({},{{},{.20,0}});
+    c.previous=.1;
+    assert(std::abs(c.step({.15,0},{.1,0},2,{},2).v-1.65*.05)<1e-9);
+    for (double yaw : {1.57,-1.57,-1.57}) {
+        c.start({},{{},{0,0,yaw}});
+        Twist u=c.step({}, {},3,{},3);
+        assert(u.v==0 && u.w==std::copysign(.60,yaw));
+        assert(zero(c.step({0,0,yaw},{},4,{},4)));
+        assert(zero(c.step({0,0,yaw},{},4.99,{},4.99)) && c.state=="MOVING");
+        assert(zero(c.step({0,0,yaw},{},5,{},5)) && c.state=="ARRIVED");
+    }
+    RoofTrip trip;
+    assert(trip.begin(1,true,3));
+    c.start({},{{},{1.76,0}});
+    for (Stamp n=1;n<=3;++n) {
+        assert(trip.scan(c,{},{{.9,0}},n));
+        const auto u=trip.step(c,{}, {},n,{},n);
+        if (n<3) assert(u.v>0 && trip.active());
+        else assert(zero(u) && trip.result=="OBSTACLE");
+    }
+    assert(c.path.empty() && !trip.begin(1,true,3));
+}
+
 int main() {
     const Params old;
     assert(mnProfile(old,"").max_v==old.max_v);
@@ -193,6 +270,7 @@ int main() {
     }
     assert(last>.59);
     assert(zero(fast.stop()));
+    d05C3();
     continuousEntry();
     scanConfirmation();
     for (bool first : {true,false}) {

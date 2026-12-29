@@ -125,11 +125,14 @@ namespace ego_planner
       const bool enabled = nh.param("fsm/row_enabled", false);
       const int level = nh.param("fsm/row_level", 0);
       const bool velocity_only = nh.param("fsm/row_velocity_only", false);
-      if (level < 0 || level > 4 || (!enabled && (level || velocity_only)))
+      const bool z_only = nh.param("fsm/row_z_only", false);
+      if (level < 0 || level > 4 || (!enabled && (level || velocity_only)) ||
+          (z_only && (!enabled || level != 2 || velocity_only)))
         throw std::invalid_argument("MN 升降档位无效");
       const double v_scale = 1.0 + 0.25 * level;
       const double a_scale = velocity_only ? 1.0 : v_scale;
-      row_limits_ = {base_limits_.v * v_scale, base_limits_.a * a_scale,
+      row_limits_ = {z_only ? base_limits_.v : base_limits_.v * v_scale,
+                     z_only ? base_limits_.a : base_limits_.a * a_scale,
                      base_limits_.vz * v_scale, base_limits_.az * a_scale};
       if(grid()->rolling()) {
         const auto& lim=enabled ? row_limits_:base_limits_;
@@ -146,6 +149,7 @@ namespace ego_planner
       profile["enabled"] = enabled;
       profile["level"] = level;
       profile["velocity_only"] = velocity_only;
+      profile["z_only"] = z_only;
       profile["max_vel"] = row_limits_.v;
       profile["max_acc"] = row_limits_.a;
       profile["max_vel_z"] = row_limits_.vz;
@@ -446,7 +450,8 @@ namespace ego_planner
                       << map->getInflateOccupancy(start) << ", " << map->getInflateOccupancy(goal));
       return;
     }
-    if (row_limits_.v != base_limits_.v)
+    // 同列仅加快 Z 时，水平限值相同。每个受理段都要重新选择，段内重规划沿用该选择。
+    if (row_limits_.v != base_limits_.v || row_limits_.vz != base_limits_.vz)
       planner_manager_->selectMotionLimits(row && !short_segment ? row_limits_ : base_limits_);
     segment_stamp_ = msg->header.stamp;
     init_pt_ = start;

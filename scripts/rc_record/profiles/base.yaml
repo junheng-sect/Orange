@@ -84,6 +84,7 @@ topics:
   /uav/takeoff: {type: std_msgs/Float32}
   /uav/goal: {type: geometry_msgs/PoseStamped}
   /uav/row_goal: {type: geometry_msgs/PoseStamped, record: false}
+  /uav/row_timed_goal: {type: geometry_msgs/PoseStamped, record: false}
   /uav/first_goal: {type: geometry_msgs/PoseStamped, record: false}
   /uav/entry_goal: {type: geometry_msgs/PoseStamped, record: false}
   /uav/entry_release: {type: std_msgs/String, record: false}

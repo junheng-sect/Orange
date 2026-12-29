@@ -125,7 +125,11 @@ def build(task):
     original_revision = selected['revision']
     exact = not independent(task) and task['stations'] == preset_stations(site, selected)
     if not exact:
-        if pace != Pace():
+        if pace.d05s2c3:
+            pace.check_scope(selected['id'], task['site'], selected['levelEv'], selected['capturePhotos'],
+                             import_digest=digest(task))
+            selected['pace'] = pace.as_dict()
+        elif pace != Pace():
             raise ValueError('提速仅限与板端原版位置、站序、朝向和悬停时长完全一致的预设')
         track = _imported_track(site, selected['ugvTrack'], task)
         targets = [p for s in track['stations'] for p in s['targets']]

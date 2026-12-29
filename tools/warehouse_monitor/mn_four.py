@@ -18,7 +18,7 @@ from map_manager.site import BCLEAR, MONITOR_SITES
 
 sys.path.insert(0, str(ROOT))
 from scripts.flight_profile import LIMITS
-from tools.uav.mn_pace import MODES, Pace
+from tools.uav.mn_pace import D05S2C3, D05S2C3T, MODES, Pace, for_task
 
 SITE = 'mn_four'
 SITES = (SITE, 'mn_four_level')
@@ -86,11 +86,13 @@ def describe_pace(pace, task):
     car = config('tools/ugv/pnc.yaml')
     limits = pace.follow_config(config('tools/uav/uav.yaml'))
     accel = car['accel_v']*(1. if pace.velocity_only else pace.ugv_scale)
+    dwell = ('每列首末点 1 秒，中间点 0.5 秒，下降仍收线补至 1 秒'
+             if pace.d05s2c3t else f"到点悬停 {task['dwell']:g} 秒")
     return (f"巡检档位 {pace.mode} · S{pace.uav_level} / C{pace.ugv_level} · {speed} · "
-            f"起飞悬停 {task['hover']:g} 秒 · 到点悬停 {task['dwell']:g} 秒\n"
+            f"起飞悬停 {task['hover']:g} 秒 · {dwell}\n"
             f"同列升降速度 ×{pace.uav_scale:g} · 加速度 ×{1. if pace.velocity_only else pace.uav_scale:g} · "
             f"小车 {car['max_v']*pace.ugv_scale:.2f} m/s、{accel:.2f} m/s² · "
-            f"随动 {limits['follow_max_vel']:.2f} m/s、{limits['follow_max_acc']:.2f} m/s²")
+            f"随动 {limits['follow_max_vel']:g} m/s、{limits['follow_max_acc']:.2f} m/s²")
 
 
 def preview(points, site_id, folder=None, *, level_ev=False, pace=Pace()):
@@ -293,6 +295,8 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
     if import_task is not None:
         from import_route import build
         data, task = build(import_task)
+        if for_task(task) != pace:
+            raise ValueError('本趟车机档位与签名任务不一致')
     else:
         data, task = selection(points, site_id, level_ev=level_ev, pace=pace)
     site = data['site']
@@ -372,8 +376,14 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
     if pace.mode != 'standard':
         if attach_only:
             raise ValueError('接回时请保留原趟配置')
-        key = import_task['profile'] if import_task is not None else POINT_TASKS.get(points)
-        pace.check_scope(key, site_id, level_ev, False)
+        if pace.d05s2c3:
+            from tools.orange_task.plan import executor, digest
+            if not import_task:
+                raise ValueError('D05S2C3 需要签名终端任务')
+            pace.check_scope(executor(import_task), site_id, level_ev, False, import_digest=digest(import_task))
+        else:
+            key = import_task['profile'] if import_task is not None else POINT_TASKS.get(points)
+            pace.check_scope(key, site_id, level_ev, False)
     owner = api.STATE/'mn_four.json'
     sent = time.monotonic()
     view = checked(api.rpc('status', {}))
@@ -532,9 +542,17 @@ def terminal_plan(code, folder=None):
     print('机图', result['mapId'], '·', prior, '· 计划', result['planId'][:12])
     print('任务', selected['revision'][:12], '航线', selected['routeRevision'][:12], '· 已通过完整地图静态预检')
     print(selected['route'])
-    speed = .60 if track.get('home_profile') else .30
+    pace = for_task(selected)
+    if pace.d05s2c3:
+        print(describe_pace(pace, selected))
+        if pace.d05s2c3t:
+            print('40 个中间点复用稳定时间，6 次普通换列按需对正。9 个空中车段核实车端停稳及新车姿后继续。')
+        else:
+            print('24 段上升、24 段下降，8 段直行。原地转向、停稳、起降和绕线器保持标准。')
+    speed = .60 if track.get('home_profile') else .30 * pace.ugv_scale
+    hold = '地面进站和起降保持原流程' if pace.d05s2c3t else '逐点悬停 1 秒'
     print(f"开包确认后载机进站约 {track['approach_m']:.2f} m，直线最高 {speed:.2f} m/s，实际按停车位复核。"
-          "起飞后车速上限 0.30 m/s，逐点悬停 1 秒。")
+          f"起飞后车速上限 {.30 * pace.ugv_scale:.2f} m/s，{hold}。")
     return result
 
 
@@ -548,7 +566,8 @@ def main():
     parser.add_argument('--velocity-only', action='store_true', help='fast 只提升速度，不提升加速度')
     parser.add_argument('--map-dir', type=Path, help='仅供 --preview 校验离线地图目录')
     target = parser.add_mutually_exclusive_group()
-    target.add_argument('--aisle', choices=('D05', 'D06'), help='双廊终端签名巡检，D06 仅首站进站提速')
+    target.add_argument('--aisle', choices=('D05', D05S2C3, D05S2C3T, 'D06'),
+                        help='双廊签名巡检，D05S2C3 升降和直行提速，D05S2C3T 另优化等待，D06 仅首站进站提速')
     target.add_argument('--points', type=int, choices=sorted(POINT_TASKS),
                         help='右排点数，56 点仅限调平图，15、42、203 点须用 --site mn_four_level --level-ev')
     target.add_argument('--route', dest='points', choices=tuple(ROUTE_TASKS),

@@ -4,8 +4,8 @@ import time
 
 from orange_gates import LIMITS
 from four_route import CROSSING, TURN_STEPS, needs_turns
-from tools.uav.mn_pace import current
-from tools.uav.math_util import short_line_duration
+from tools.uav.inspection_pace import RowEvidence
+from tools.uav.math_util import rotation, rz, short_line_duration, wrap, xyz, yaw
 from mission_mn_follow import healthy_auto
 from roof_route import require_stationary, climb
 from skills import PilotTakeover, check_ground, follow_leg, transfer_point
@@ -31,7 +31,54 @@ def preview_entry(inputs, measured, target, cfg):
     return info
 
 
-def hover_point(ctx, index, total, target, yaw, seconds, *, photo=False, inspection=None, handoff=None):
+class DepartureProof:
+    """仅本站末点悬停时采样。车顶投影、飞机实测位置与末点指令须同时满足对正要求。"""
+    def __init__(self, monitor, roof, target, heading):
+        self.monitor, self.roof = monitor, roof
+        self.token = monitor.car.roof_token
+        self.target, self.heading = target, heading
+        self.samples = RowEvidence()
+        self.used = False
+
+    def observe(self, goal=None):
+        import rospy
+        car, uav = self.monitor.car, self.monitor.ctx.uav
+        if self.token != car.roof_token:
+            raise RuntimeError('换列前车段已变化，拒绝复用对正')
+        if not car.gate.ready or car.gate.fault or uav.state != 'HOVER':
+            self.samples.reset()
+            return
+        odom = self.monitor.inputs.get('/uav/odom')
+        stamp = odom.header.stamp.to_sec()
+        c = uav.c
+        if ((odom.header.frame_id, odom.child_frame_id) != ('uav_odom', 'uav_control')
+                or not -c.future_tolerance_s <= rospy.get_time()-stamp <= c.odom_timeout_s):
+            self.samples.reset()
+            return
+        if goal is None:
+            if stamp == self.samples.last:
+                return
+            goal = transfer_point(uav, self.roof, self.target['uav_map'][2], height_frame='uav_map',
+                                  yaw_mode='map_fixed', yaw_deg=self.heading)
+        # 位姿和速度取自同一帧。与控制器相同，先把 map 目标转换到 uav_odom。
+        r, t = uav.transform('uav_odom', 'map')
+        p = odom.pose.pose
+        angle = yaw(rotation(p.orientation)) - yaw(r @ rz(math.radians(goal[3])))
+        valid = (math.dist(xyz(p.position), r @ goal[:3]+t) <= c.arrival_m
+                 and math.degrees(abs(wrap(angle))) <= c.arrival_deg
+                 and math.hypot(*xyz(odom.twist.twist.linear)) <= c.settled_mps
+                 and math.dist(self.target['xyz'], goal[:3]) <= c.arrival_m
+                 and abs((self.heading-goal[3]+180.) % 360.-180.) <= c.arrival_deg)
+        self.samples.update(stamp, valid, c.odom_timeout_s)
+
+    def confirmed(self, goal):
+        self.observe(goal)
+        self.used = self.samples.elapsed >= self.monitor.ctx.uav.c.settle_s
+        return self.used
+
+
+def hover_point(ctx, index, total, target, yaw, seconds, *, photo=False, inspection=None, handoff=None,
+                departure=None, winch_inputs=None, full_hold=None):
     uav = ctx.uav
     xyz, name = target['xyz'], target['name']
     ctx.permit()
@@ -48,7 +95,24 @@ def hover_point(ctx, index, total, target, yaw, seconds, *, photo=False, inspect
         fields['inspection'] = inspection
     ctx.feedback('POINT', f'{index}/{total} · {name} 到位，悬停 {seconds:g} 秒',
                  target=xyz, yaw_deg=yaw, **fields)
-    uav.hover(seconds)
+    if departure is None:
+        uav.hover(seconds)
+    else:
+        uav.hover(seconds, observe=departure.observe)
+    details = {}
+    if winch_inputs is not None:
+        # 仅本点悬停开始后的 LOW 和写零回执允许短停。异常仍由原任务监护处理。
+        ctx.check_cancel()
+        snapshot = winch_inputs.latest.copy()
+        at, state = snapshot.get('/winch/state', (0., None))
+        dt, duty = snapshot.get('/winch/duty', (0., None))
+        done = (min(at, dt) > begin and state is not None and state.data == 'LOW'
+                and duty is not None and duty.data == 0)
+        details['winch_extended'] = not done
+        if not done:
+            elapsed = max(seconds, time.monotonic()-begin)
+            if elapsed < full_hold:
+                uav.hover(full_hold-elapsed)
     actual = uav.pose('map')
     distance = math.dist(actual[:3], xyz)
     angle = abs((actual[3]-yaw+180.) % 360.-180.)
@@ -57,7 +121,7 @@ def hover_point(ctx, index, total, target, yaw, seconds, *, photo=False, inspect
                            f'允许 {uav.c.arrival_m:g} m / {uav.c.arrival_deg:g}°')
     ctx.feedback('POINT_DONE', f'{index}/{total} · {name} 完成，偏差 {distance:.3f} m / {angle:.2f}°',
                  point=name, index=index, actual=list(map(float, actual)), target=xyz, yaw_deg=yaw,
-                 hold_s=time.monotonic()-begin, error_m=distance, error_deg=angle)
+                 hold_s=time.monotonic()-begin, error_m=distance, error_deg=angle, **details)
 
 
 class StationMonitor:
@@ -159,11 +223,12 @@ class HoverInspection:
         self.track = monitor.car.route
         self.stations, self.yaw = self.track['stations'], self.track['yaw_deg']
         self.height = self.stations[0]['targets'][0]['xyz'][2]
-        self.pace = current()
+        self.pace = monitor.car.pace  # 与车端共用已核对签名车轨和站内动作的本趟档位
         if self.pace.mode != 'standard' and photo:
             raise ValueError('提速任务不能缩短拍摄窗口')
         self.dwell = self.pace.dwell(route['point_hover_s'])
         self.pending_entry = None
+        self.departure = None
         self.total = sum(len(s['targets']) for s in self.stations)
         self.index = 0
         self.ctx = monitor.ctx
@@ -199,20 +264,30 @@ class HoverInspection:
         for j, target in enumerate(station['targets']):
             self.check_entry(i, roof, target)
             inspection, handoff = None, None
+            heading = target.get('yaw_deg', station.get('yaw_deg', self.yaw))
+            final = j == len(station['targets'])-1
+            timed = self.pace.d05s2c3t and j > 0 and not final
             if self.pace.mode != 'standard' and j:
-                inspection = 'row'
+                inspection = 'row_timed' if timed else 'row'
             elif self.pace.motion and not i:
                 inspection = 'first'
-            elif self.pace.motion and self.pending_entry:
+            elif (self.pace.motion or self.pace.d05s2c3t) and self.pending_entry:
                 station_id, token, lease, goal = self.pending_entry
                 self.pending_entry = None
                 if token != ctx.ugv.roof_token or station_id != i:
                     raise RuntimeError('车段或站序变化，拒绝交接')
-                if goal == (*target['xyz'], self.yaw):
+                if goal == (*target['xyz'], heading):
                     inspection, handoff = 'entry', (lease, token)
+                elif self.pace.d05s2c3t:
+                    raise RuntimeError('换列交接首点或航向已变化')
+            if (self.pace.d05s2c3t and final and i+1 < len(self.stations)
+                    and not needs_turns(self.track, i) and not station.get('pivot')):
+                self.departure = DepartureProof(self.monitor, roof, target, heading)
+            downward = timed and target['xyz'][2] < station['targets'][j-1]['xyz'][2]
             self.index += 1
-            hover_point(ctx, self.index, self.total, target, target.get('yaw_deg', station.get('yaw_deg', self.yaw)),
-                        target.get('hover_s', self.dwell), photo=self.photo, inspection=inspection, handoff=handoff)
+            hover_point(ctx, self.index, self.total, target, heading, target.get('hover_s', self.dwell),
+                        photo=self.photo, inspection=inspection, handoff=handoff, departure=self.departure,
+                        winch_inputs=self.monitor.inputs if downward else None, full_hold=self.dwell)
 
     def transfer(self, ctx, i, roof):
         station = self.stations[i]
@@ -242,9 +317,12 @@ class HoverInspection:
         car = ctx.ugv
         self.check_entry(i, roof)
         next_entry = None
-        if self.pace.mode != 'standard':
+        departure, self.departure = self.departure, None
+        ordinary = self.pace.d05s2c3t and phase is None and options['yaw_mode'] == 'map_fixed'
+        if self.pace.shadow or self.pace.timing or ordinary:
             target = self.stations[i+1]
-            next_entry = (*target['targets'][0]['xyz'], target.get('yaw_deg', self.yaw))
+            first = target['targets'][0]
+            next_entry = (*first['xyz'], first.get('yaw_deg', target.get('yaw_deg', self.yaw)))
         self.pending_entry = None
         previous, peak, samples = None, None, 0
         relative = []
@@ -257,7 +335,7 @@ class HoverInspection:
                 goal = transfer_point(ctx.uav, roof, **options)
                 pose = ctx.uav.pose('map')
                 error = math.dist(goal[:3], pose[:3])
-                if self.pace.mode != 'standard':
+                if next_entry is not None:
                     candidate = preview_entry(self.monitor.inputs, pose, next_entry, ctx.uav.c)
                 if math.isfinite(error):
                     peak = max(peak or 0., error)
@@ -269,19 +347,23 @@ class HoverInspection:
                     relative.append(ref + (angle-ref+180.) % 360. - 180.)
             if state and state != previous:
                 previous = state
-                text = '随车行进' if state == 'MOVING' else '核实连续停稳'
+                text = '随车行进' if state == 'MOVING' else (
+                    '复核到站车姿与轮速' if self.pace.d05s2c3t else '核实连续停稳')
                 ctx.feedback('FOLLOWING', label+' · '+text, roof_token=car.roof_token, ugv_state=state)
 
         self.monitor.in_transit = True
         lease = follow_leg(ctx, roof, path, pause_s=0., check_ride=receipt,
                            align_first=phase == 0 or (phase is None and self.track.get('imported', False)),
-                           next_entry=next_entry if self.pace.motion else None, **options)
+                           aligned=departure.confirmed if ordinary and departure else None,
+                           next_entry=next_entry if self.pace.motion or ordinary else None, **options)
         actual = self.monitor.arrived()
         details = {}
-        if self.pace.mode != 'standard':
+        if next_entry is not None:
             details.update(car.pace_metrics)
             details.update(candidate)
-        if self.pace.motion:
+        if ordinary:
+            details['departure_reused'] = bool(departure and departure.used)
+        if self.pace.motion or ordinary:
             self.pending_entry = (i+1, car.roof_token, lease, next_entry)
         if relative:
             details.update(relative_yaw_min_deg=min(relative), relative_yaw_max_deg=max(relative),

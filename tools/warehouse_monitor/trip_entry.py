@@ -22,7 +22,8 @@ def check_flight(task):
         raise ValueError('任务提速模式或档位与底座不符')
     if pace.mode != 'standard':
         pace.check_scope(task, env['ORANGE_SITE'], flight.get('level_ev'),
-                         flight.get('parameters', {}).get('capturePhotos'))
+                         flight.get('parameters', {}).get('capturePhotos'),
+                         import_digest=env.get('ORANGE_IMPORT_DIGEST'))
     imported = env.get('ORANGE_IMPORT_DIGEST', '')
     if imported != flight.get('import_digest', ''):
         raise ValueError('导入巡检与本趟快照不符')

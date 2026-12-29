@@ -12,7 +12,7 @@ from console_protocol import FOUR_TASKS, TASKS, catalog, load_site
 from map_manager.four_stations import FOUR, FOUR_203, flight_site, load_four
 from map_manager.site import MN_LEVEL as SITE, MONITOR_SITES
 from map_manager.validator import digest, finite
-from tools.uav.mn_pace import Pace
+from tools.uav.mn_pace import D05S2C3, D05S2C3T, Pace
 from .profiles import RACK_PROFILES, resources
 
 META = {'schema', 'siteSignature', 'mapSha256', 'profileRevision'}
@@ -100,8 +100,16 @@ def validate(task):
                     or not all(finite(v) and a < v < b for v,a,b in zip(xyz,low,high))
                     or not finite(point['yaw_deg']) or not finite(point['hover_s']) or point['hover_s'] <= 0):
                 raise ValueError(point['id']+' 航点越界、朝向无效或悬停时间错误')
-    if 'pace' in task:
-        pace = Pace.parse(task['pace'])
+    pace = Pace.parse(task['pace']) if 'pace' in task else Pace()
+    if pace.d05s2c3:
+        if profile != 'aisle-rack' or task['id'].split('-')[-1] != pace.mode.upper():
+            raise ValueError('D05S2C3 仅支持双廊终端原版库位路线')
+        bound = dict(task, schema=1, siteSignature=site.asset_signature, mapSha256=site.uav['map_sha256'],
+                     profileRevision=resources(site, profile)[2])
+        pace.check_scope(executor(task), task['site'], True, False, import_digest=digest(bound))
+    elif task['id'].split('-')[-1] in (D05S2C3, D05S2C3T):
+        raise ValueError('D05S2C3 缺少固定实验档位')
+    elif 'pace' in task:
         pace.check_scope(profile, task['site'], True, False)
         if pace.mode == 'standard' or task['stations'] != preset(profile, pace)['stations']:
             raise ValueError('提速仅支持原版 15、56、42 点，标准速度请省略 pace')

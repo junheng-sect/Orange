@@ -72,12 +72,16 @@ class Arrival:
         self.pnc = pnc
         self.reset(None)
 
-    def reset(self, home):
+    def reset(self, home, *, car_token=None):
         self.home = home
         self.moving = self.done = False
         self.since = self.last = None
         self.window = None
         self.shadow_credit = self.applied_credit = None
+        # 仅 D05S2C3T 空中车令启用。每次发车清除上段到站、轮速及站位证据。
+        self.car_token = car_token
+        self.mn_moving = self.station_ok = False
+        self.arrived_ns = self.odom_ns = None
 
     def observe_rest(self, token, max_credit, *, apply):
         self.window = RestWindow(token, self.pnc['rest_hold_s'], max_credit, FRESH)
@@ -145,6 +149,17 @@ class UGVRosClient:
         self.mn_obstacles = mn_obstacles
         self.pace = pace if mn_obstacles else None
         self.pace_receipt = None
+        code = route.get('terminal_aisle')
+        self.d05c3t = code == 'D05S2C3T'
+        self.d05c3 = self.d05c3t or code == 'D05S2C3'
+        if self.d05c3 or (pace and pace.car_profile in ('d05c3','d05c3t')):
+            if not (self.d05c3 and self.roof and route.get('imported') and not route.get('home_profile')
+                    and self.pace and self.pace.car_profile == ('d05c3t' if self.d05c3t else 'd05c3')
+                    and self.pace.mode == code.lower()
+                    and not self.pace.motion and not self.pace.timing):
+                raise ValueError('D05 C3 仅接受本趟签名任务的普通分段车令')
+        self.pace_fault = None
+        self.previous_token = 0
         self.roof_path = 'mn_roof_path' if mn_obstacles else 'roof_path'
         self.receipt = 'mn_roof_state' if mn_obstacles else 'roof_state'
         if self.roof:
@@ -181,7 +196,7 @@ class UGVRosClient:
                     break
                 if (self.status and self.status.pose_fresh and self.status.odom_fresh
                         and self.state and self.pose and self.odom and (not self.roof or self.roof_state)
-                        and (not getattr(self, 'pace', None) or not (self.pace.motion or self.route.get('home_profile'))
+                        and (not getattr(self, 'pace', None) or not (self.pace.motion or self.d05c3 or self.route.get('home_profile'))
                              or self.fresh('pace_receipt', time.monotonic()))
                         and self.connected(recorder=True)):
                     self.check_ready()
@@ -215,6 +230,10 @@ class UGVRosClient:
     def receive(self, msg, key):
         with self.cv:
             now = time.monotonic()
+            car_sample = key in ('state','roof_state','pace_receipt','odom','pose') and self.arrival.car_token
+            if car_sample and key in self.at and now-self.at[key] > FRESH:
+                # 主循环若恰好跨过断流，后续一帧正常回执不能复活旧的停稳证据。
+                self.pace_fault = f'D05 C3T {key} 反馈过期，间隔 {now-self.at[key]:.3f} s，门限 {FRESH:g} s'
             if key == 'status':
                 if (self._closed or not msg.ws_connected or not msg.ugv_alive
                         or (self.status and msg.connection_gen != self.status.connection_gen)):
@@ -222,11 +241,29 @@ class UGVRosClient:
                 self.status = msg
             elif key == 'state':
                 self.state = msg.data
+                if self.arrival.car_token and self.arrival.done and self.state != 'ARRIVED':
+                    self.pace_fault = 'D05 C3T 到站后车端状态已变化'
                 self.arrival.on_state(self.state)
             elif key == 'roof_state':
                 self.roof_state = msg.data
+                if self.arrival.car_token:
+                    self._observe_car_result()
             elif key == 'pace_receipt':
-                self.pace_receipt = decode_pace(msg.data, DIGEST, self.route.get('home_profile') or self.pace.car_profile)
+                receipt = decode_pace(msg.data, DIGEST, self.route.get('home_profile') or self.pace.car_profile)
+                if self.d05c3:
+                    last = self.pace_receipt
+                    if not receipt:
+                        self.pace_fault = 'D05 C3 车端实际档位或门限指纹不符'
+                    elif last and (receipt[1] < last[1] or receipt[2] < last[2]):
+                        self.pace_fault = 'D05 C3 车端轮速时间或回执序号倒退'
+                    elif last and (receipt[1] == last[1] or receipt[2] == last[2]):
+                        return  # 重复轮速帧不能续期
+                    elif receipt[0] != (self.roof_token or 0) and not (
+                            last and receipt[0] == last[0] == self.previous_token):
+                        self.pace_fault = 'D05 C3 车端回执车令号不符'
+                    elif self.arrival.car_token and self.arrival.done and receipt[-1] != 'ARRIVED':
+                        self.pace_fault = 'D05 C3T 到站后停稳回执失效'
+                self.pace_receipt = receipt
                 if self.arrival.window:
                     if self.pace_receipt and not self.dead:
                         self.arrival.window.feed(now, *self.pace_receipt)
@@ -237,6 +274,9 @@ class UGVRosClient:
             elif key == 'pose':
                 self.pose = msg
             elif key == 'odom':
+                if self.arrival.car_token and self.arrival.arrived_ns is not None:
+                    if not self._observe_car_odom(msg):
+                        return  # 到站前的旧轮速、重复及倒序的轮速均不能续期
                 self.odom = msg
                 if self.arrival.window:
                     # 可选通道不是到站许可。车桥重新连接、正式回执缺失或换段时不得复用。
@@ -247,13 +287,75 @@ class UGVRosClient:
                     if (self.dead or not result or self.fresh('pose', now) is None
                             or (self.fresh('state', now) == 'ARRIVED' and result != 'ARRIVED')):
                         self.arrival.window.clear()
-                self.arrival.update(now, self.fresh('state', now), self.fresh('pose', now), msg.twist.twist)
+                if self.arrival.car_token is None:
+                    self.arrival.update(now, self.fresh('state', now), self.fresh('pose', now), msg.twist.twist)
             self.at[key] = now
+            if car_sample:
+                self._confirm_car_arrival(now)
             self.cv.notify_all()
+
+    def _observe_car_result(self):
+        import rospy
+        a = self.arrival
+        try:
+            result = roof_result(self.roof_state, a.car_token, mn_obstacles=True)
+        except RuntimeError as exc:
+            # check_ride 保持遇障等正式回执的异常类型，后续好帧不能掩盖本次拒绝。
+            self.pace_fault = str(exc)
+            return
+        if a.arrived_ns is not None and result != 'ARRIVED':
+            self.pace_fault = 'D05 C3T 到站后本段回执失效'
+        elif result == 'MOVING':
+            a.mn_moving = True
+        elif result == 'ARRIVED' and a.arrived_ns is None:
+            if not a.mn_moving:
+                self.pace_fault = 'D05 C3T 缺少同号行进回执'
+                return
+            # 车姿和里程计的 header 都由板端车桥用 ROS 时间重标，不能用 M65 时钟比较。
+            a.arrived_ns = round(rospy.get_time()*1e9)
+
+    def _observe_car_odom(self, msg):
+        import rospy
+        a = self.arrival
+        stamp = msg.header.stamp.to_nsec()
+        if stamp < a.arrived_ns or (a.odom_ns is not None and stamp <= a.odom_ns):
+            return False
+        v = msg.twist.twist
+        if not (-LIMITS['localization']['future_s'] <= rospy.get_time()-stamp*1e-9 <= FRESH
+                and abs(v.linear.x) <= UGV['rest_speed_mps'] and abs(v.angular.z) <= UGV['rest_yaw_rate_radps']):
+            self.pace_fault = 'D05 C3T 到站后轮速过期或小车重新移动'
+            return
+        a.odom_ns = stamp
+        return True
+
+    def _confirm_car_arrival(self, now):
+        # 不重启板端停稳计时。三路回执顺序可不同，必须都对应本车段，且有到站后的新车姿与轮速。
+        a = self.arrival
+        if a.done or not (a.moving and a.station_ok and a.odom_ns and not self.pace_fault):
+            return
+        pace = self.fresh('pace_receipt', now)
+        if (pace and pace[0] == a.car_token and pace[-1] == 'ARRIVED'
+                and self.fresh('state', now) == 'ARRIVED' and self.fresh('roof_state', now) is not None
+                and self.fresh('pose', now) is not None and self.fresh('odom', now) is not None
+                and not self._closed and self.status and self.status.pose_fresh and self.status.odom_fresh):
+            a.done = True
 
     def fresh(self, key, now):
         if now-self.at.get(key, -math.inf) <= FRESH:
             return getattr(self, key)
+
+    def _check_c3(self, now, *, waiting=False):
+        if self.pace_fault:
+            raise RuntimeError(self.pace_fault)
+        receipt = self.fresh('pace_receipt', now)
+        if not receipt:
+            raise RuntimeError(f'D05 C3 车速档回执缺失或过期，门限 {FRESH:g} s')
+        if receipt[0] == (self.roof_token or 0):
+            return True
+        # 两个话题独立传输。新车令发出后可以短暂等候同号回执，旧号不能用于到站。
+        if waiting and receipt[0] == self.previous_token and now-self.sent_at <= FRESH:
+            return False
+        raise RuntimeError(f'D05 C3 车速档回执车令号 {receipt[0]} 与本段 {self.roof_token or 0} 不符')
 
     def check_ready(self):
         with self.cv:
@@ -267,6 +369,8 @@ class UGVRosClient:
                 raise RuntimeError('小车未空闲或反馈不完整')
             if self.roof:
                 roof_result(self.fresh('roof_state', now), mn_obstacles=self.mn_obstacles)
+                if self.d05c3:
+                    self._check_c3(now)
 
     def check_ride(self):
         with self.cv:
@@ -281,6 +385,8 @@ class UGVRosClient:
                     topic = self.receipt if key == 'roof_state' else key
                     raise RuntimeError(f'/ugv/{topic} {detail}，请核实停车并接管')
             result = roof_result(self.fresh('roof_state', now), self.roof_token, mn_obstacles=self.mn_obstacles)
+            if self.d05c3 and not self._check_c3(now, waiting=True):
+                return None
             if self.route.get('home_profile') and self.leg == 2:
                 receipt = self.fresh('pace_receipt', now)
                 if not receipt or (receipt[0] != self.roof_token and now-self.sent_at > FRESH):
@@ -321,10 +427,13 @@ class UGVRosClient:
                     raise RuntimeError('车顶任务车轨格式或阶段不符')
                 stamp = msg.header.stamp.to_nsec()
                 observe = self._check_roof_leg(points, stamp)
-            self.arrival.reset(home)
+                if self.d05c3:
+                    self._check_c3(time.monotonic())
+            self.arrival.reset(home, car_token=stamp if self.d05c3t and observe else None)
             if self.roof:
                 # 首次检查可能早于车端回调。保留最新实测值和原始接收时间，
                 # 仅凭本趟 token 对应的回执及重置后的停稳证据确认到站。
+                self.previous_token = self.roof_token or 0
                 self.roof_token = stamp
                 self.sent_at = time.monotonic()
                 if observe and self.pace and (self.pace.shadow or self.pace.timing):
