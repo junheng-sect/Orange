@@ -34,6 +34,7 @@ def main(entry=None):
                    help='裁图及起飞区中心，单位 m，使用原始 uav_map 坐标')
     p.add_argument('--zone-center-z-m', type=float, metavar='Z',
                    help='起飞区高度中心，原始 uav_map 坐标（m），默认 0，仅用于验收匹配结果')
+    p.add_argument('--zone-cache', action='store_true', help='使用独立起飞区的重定位缓存，保留默认索引')
     p.add_argument('--bag',default='');p.add_argument('--at',type=float,default=1.)
     p.add_argument('--eval',action='store_true');p.add_argument('--startup-eval',action='store_true')
     p.add_argument('--step',type=float,default=5.);p.add_argument('--yaw-perturb',action='store_true')
@@ -44,6 +45,8 @@ def main(entry=None):
     p.add_argument('--out',default='');p.add_argument('--save',default=os.path.expanduser('~/test_data/reloc'))
     import rospy
     args=p.parse_args(rospy.myargv()[1:])
+    if args.zone_cache and (args.zone_center_xy_m is None or args.zone_center_z_m is None):
+        p.error('独立起飞区需要完整的 XY 和 Z 中心')
     if args.level_session:
         import re
         if args.bag or not re.fullmatch('[0-9a-f]{32}', args.level_session):
@@ -67,7 +70,8 @@ def main(entry=None):
             print('重定位中心 uav_map (%.3f, %.3f) m，水平半径 %.2f m，原图 Z 中心 %+.3f m，容差 ±%.2f m' %
                   (*cfg.get('zone_center_xy_m', (0., 0.)), cfg['zone_radius'],
                    cfg.get('zone_center_z_m', 0.), cfg['zone_height']), flush=True)
-        M=MapModel(args.map,cfg)
+        M=MapModel(args.map,cfg,zone_cache=args.zone_cache,
+                   require_cache=args.zone_cache and bool(args.level_session))
         if args.search_workers:
             M.configure_search(args.search_workers)
         print('地图 %d 点%s，载入 %.2fs，cache=%s'%(len(M.P),'（起飞区 %g m 内裁图，起飞圆柱 r=%g m）'%(cfg['crop_radius'],cfg['zone_radius']) if cfg['crop_radius'] else '',M.load_s,M.cache_hit),flush=True)
