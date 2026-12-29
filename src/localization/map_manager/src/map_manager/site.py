@@ -15,9 +15,9 @@ MONITOR_SITES = (MN_LEVEL, BCLEAR)
 MN_FLOOR = '1797649731878'
 SINGLE_MAP = '1797652541960'
 MNPQ_MAP = '1797759159851'
-# 原 ID 只可绑定这一版 B-clear，包括将 image 指向车端同名 PGM 后的 YAML。
+# 原 ID 仅绑定 B-clear 深端封口版。只改 39 格，沿用原车端 YAML 和定位文件。
 REPLACEMENT_SHA = {
-    'pgm': 'bf1187b64351fa9726db3680fd3eb9de2763fb32b3901a9dd75cc453dbc345b5',
+    'pgm': 'e5d646951250bb9a2afaa7da25025e69053223ff00f4b1b546470dd3c10ec490',
     'pbstream': '1d9fe94f75000eab5c9b71562bfbddf5de2000ed4f8c64bf463bdc3c7486cc57',
     'yaml': 'a6123e7c4d5a04c9661851a7c01487b2cb5183119799d9bba473b29c0ead3d6d',
 }

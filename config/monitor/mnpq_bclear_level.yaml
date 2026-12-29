@@ -2,8 +2,8 @@
 start: [-1.4122665100090794, 29.60936902016009, -1.607]
 initial_hover_s: 3.0
 grids:
-  rack: [config/monitor/mnpq_bclear_level_rack.json, 702e787ab36daa45b1ea39b92df4f85b72850eecaa16adb7453289cd0fdd45cf]
-  first: [config/monitor/bclear_grid.json, f3116f41fb5fa9fbd8fb375f31f8d226d295cc58927eea042107bdd370e459de]
+  rack: [config/monitor/mnpq_bclear_level_rack.json, e30287fb21212f9e64d1c2e0c3198855d87d7cbc7ab9ee23bed490bb64ff6b2a]
+  first: [config/monitor/bclear_grid.json, e94d8f9b908d9436b4df9ede6aebb40c69a033488cf916aabb10612929852eb9]
 priors:
   # 双廊库位共用的全量射线先验，含 K 通道。原四条任务继续使用 mn。
   rack: [prior_grid_rack.bin, eeb0ddaef58be81d5ce1f798b185e71e2dcc7740e16826f8b18c0da1d5d5303d]

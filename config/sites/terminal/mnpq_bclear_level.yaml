@@ -1,7 +1,7 @@
 # Orange Monitor 专用。原 ID 替换后只允许预览，旧 mnpq_level 已归档。
 # 车图 ID 在板端单独绑定。未绑定时仅可离线制作和校验。
 site_id: mnpq_bclear_level
-title: 双走廊 · B-clear
+title: 双走廊 · B-clear 深端封口版
 mode: ugv_and_uav
 uav:
   map_id: 20261220_170822_mnpq_clean_level
@@ -45,7 +45,7 @@ ugv:
     y: -24.955630261335923
     z: 0.0
     yaw_deg: 3.622962718217991
-  pgm_sha256: bf1187b64351fa9726db3680fd3eb9de2763fb32b3901a9dd75cc453dbc345b5
+  pgm_sha256: e5d646951250bb9a2afaa7da25025e69053223ff00f4b1b546470dd3c10ec490
   pbstream_sha256: 1d9fe94f75000eab5c9b71562bfbddf5de2000ed4f8c64bf463bdc3c7486cc57
 routes: {}
 uav_overrides: {}

@@ -40,7 +40,7 @@ def check_grid(msg):
             or origin['orientation'] != dict(x=0., y=0., z=0., w=1.)
             or len(data) != 966*762 or any(type(x) is not int or x not in (-1, 0, 100) for x in data)
             or hashlib.sha256(bytes(x & 255 for x in data)).hexdigest() !=
-            '20ea4f8d4587e90f2504a75984471c023845dbe378e8281b0db3eba6233bc35d'):
+            '5834646201b69edb7da5d5082186d6d98bf23f96457b5b62a8756d1cd0f422cf'):
         raise ValueError('M65 正在发布的栅格与双走廊 B-clear 不符')
 
 
