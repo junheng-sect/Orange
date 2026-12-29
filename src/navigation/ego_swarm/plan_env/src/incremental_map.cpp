@@ -112,7 +112,6 @@ void GridMap::seed(const Vector3i& id) {
       mp_.clamp_min_log_-mp_.unknown_flag_ :
       (state==plan_env::PriorCell::Occupied ? mp_.clamp_max_log_:mp_.clamp_min_log_);
   hits_[i]=0;
-  if(!trip_free_seen_.empty()) trip_free_seen_[i]=-std::numeric_limits<float>::infinity();
   md_.flag_traverse_[i]=md_.flag_rayend_[i]=0;
   md_.count_hit_[i]=md_.count_hit_and_miss_[i]=0;
   dirty(i);

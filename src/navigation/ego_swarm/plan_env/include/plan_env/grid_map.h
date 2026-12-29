@@ -68,8 +68,7 @@ struct MappingParameters {
   /* time out */
   double odom_depth_timeout_;
   // Safe initialisation for direct construction outside a ROS launch.
-  double entry_length_m_ = .20;
-  int entry_frames_ = 3, max_path_points_ = 2000;
+  int max_path_points_ = 2000;
 
   /* depth image projection filtering */
   double depth_filter_maxdist_, depth_filter_mindist_, depth_filter_tolerance_;
@@ -201,8 +200,7 @@ public:
   inline bool isKnownFree(const Eigen::Vector3i& id);
   inline bool isKnownOccupied(const Eigen::Vector3i& id);
 
-  void initMap(ros::NodeHandle& nh);
-  void initMap(ros::NodeHandle& nh, const ros::NodeHandle& params, bool trip_grid);
+  void initMap(ros::NodeHandle& params);
 
   void publishMap();
   void publishMapInflate(bool all_info = false);
@@ -333,13 +331,6 @@ private:
   ros::Publisher prior_ready_pub_;
   ros::WallTimer prior_timer_;
   void initPrior(const ros::NodeHandle& params);
-  ros::ServiceServer entry_service_;
-  ros::Time trip_start_;
-  unsigned trip_frames_ = 0;
-  // Seconds since the trip started. Only allocated for the task's own map.
-  std::vector<float> trip_free_seen_;
-  bool entryObserved(const Eigen::Vector3d& center);
-  bool checkEntry(traj_utils::CheckTrajectory::Request&, traj_utils::CheckTrajectory::Response&);
   void refreshPrior(const ros::WallTimerEvent&);
   void onPriorRelocResult(const std_msgs::String::ConstPtr& message);
   void onPriorRelocStatus(const std_msgs::String::ConstPtr& message);

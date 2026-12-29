@@ -4,6 +4,10 @@
 
 调平右排 15、56、42 点的提速模式与车机选档见 [MN 终端](../warehouse_monitor/README.md#mn-155642-点提速对照)。未选实验模式时保持下文原有流程。
 
+## 版本切换
+
+归档 test5 的专属车道净空程序和 EGO `trip_grid` 服务已退役，现役轨迹检查仍使用 `check_trajectory`。重新编译依赖 `plan_env` 的包后再部署。清理旧车道门限会更新 `thresholds_sha256`，须在地面关闭旧会话，同步配置和代码，重启相关进程并核对车桥和车端的门限指纹。新旧指纹不一致时禁止派发。历史航次仍按各自的门限快照解码。
+
 ## EGO 航段回执和故障记录
 
 [增量与滚动地图](../rack_inspection/ego_probe/README.md#增量地图与滚动窗口)使用 `/uav/_ego/segment_result`（`std_msgs/String`，JSON）。以请求的 `sec`、`nsec` 和 `row` 匹配当前航段。收到 `ACCEPTED` 后仍须等待可用样条。已明确拒绝的请求立即沿原有制动流程悬停，取消后不自动续飞。回执丢失时保留原候选等待和状态过期保护。

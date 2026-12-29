@@ -225,18 +225,24 @@ protected:
     EXPECT_EQ(map.getOccupancy(wall),1);
     EXPECT_EQ(map.getInflateOccupancy(near),1);
     if(incremental) {
-      map.setOccupancy(hit,1);
+      update(hit);
+      Eigen::Vector3i hit_id;
+      map.posToIndex(hit,hit_id);
+      const int slot=map.toAddress(hit_id);
+      ASSERT_EQ(map.getOccupancy(hit),1);
+      ASSERT_GT(map.count(slot),0u);
+      ASSERT_GT(map.hits_[slot],0u);
       EXPECT_NE(map.evidence(hit).find("dynamic_count"),std::string::npos);
-      map.trip_free_seen_.assign(n,1.f);
       for(const auto& c:std::vector<Eigen::Vector3d>{{.3,.2,1.},{-.4,-.3,1.},{.0,.0,1.},
            {3.,3.,1.},{0.,0.,1.},{100.,50.,1.},{200.,100.,1.},{0.,0.,1.}}) {
         map.slide(c);
         compareCounts();
       }
+      EXPECT_EQ(map.getOccupancy(hit),0);
+      EXPECT_EQ(map.count(slot),0u);
+      EXPECT_EQ(map.hits_[slot],0u);
       EXPECT_EQ(map.getInflateOccupancy(hit),0);
       EXPECT_EQ(map.getInflateOccupancy(near),1);
-      EXPECT_TRUE(std::all_of(map.trip_free_seen_.begin(),map.trip_free_seen_.end(),
-          [](float v){return !std::isfinite(v);}));
       EXPECT_NE(map.evidence(near).find("rack"),std::string::npos);
       map.concurrent_=true;
       map.mp_.show_occ_time_=false;

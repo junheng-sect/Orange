@@ -82,15 +82,12 @@ import rospy
 sys.path[:0] = ['scripts', 'tools/uav/missions']
 import preflight_probe as probe
 from mission_test7 import load_plan
-from tools.ugv.clearance import check_corridor
 from tools.ugv.robot_ssh import RobotSshClient, parse_ugv_endpoint
 from tools.ugv.ugv_client import UGVClient
 
 assert len(load_plan().ugv_legs[0]) == 31
 assert parse_ugv_endpoint('ws://example.org:9091/') == ('example.org', 9091)
 assert RobotSshClient('example.org').url == 'ws://example.org:9090'
-assert check_corridor((0, 0, 0), (1, 0, 0), 1) == 1
-
 
 assert '"$DIR/preflight_probe.py" fusion' in Path('scripts/fusion.sh').read_text()
 argv = ['probe', 'fusion', '--no-mavros', '--roscore-active', '--roscore-unit', 'core',

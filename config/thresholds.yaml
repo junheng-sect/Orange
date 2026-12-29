@@ -41,14 +41,8 @@ ugv:
   scan_station_xy_m: 0.08      # MN 新路线中间站至名义站位的平面距离，首末站仍用 PNC 到位容差
   station_exceed_frames: 3     # MN 停稳后 XY 和航向分别连续超限的新车姿帧数
   mn_obstacle_frames: 3        # MN 右排载机全程，连续有效激光命中达到此帧数即停车取消，未达到继续
-  yaw_deg: 45.0                # 直线路径
-  corridor_pad_m: 0.15         # 纵向容差
-  corridor_y_m: 0.25           # 横向误差
   rest_speed_mps: 0.01        # 停车线速度
   rest_yaw_rate_radps: 0.05   # 停车角速度
-  max_grid_resolution_m: 0.10 # 栅格分辨率
-  scan_min_points: 100        # 激光有效点
-  clearance_m: 0.10            # 车身额外净空
 winch:
   status_s: 0.50               # 监护状态
 readiness:

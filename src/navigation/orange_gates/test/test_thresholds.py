@@ -20,17 +20,20 @@ class LimitsTest(unittest.TestCase):
     def test_invalid_config(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'thresholds.yaml'
-            for bad in ['scan_min_points: -1', 'scan_min_points: 1.5', 'scan_min_points: .nan',
-                        'scan_min_points: 1\n  scan_min_points: 2', 'invalid_key: 1.0']:
-                path.write_text(SOURCE.read_text().replace('scan_min_points: 100', bad))
-                with self.assertRaises(ValueError):
+            key = 'mn_obstacle_frames'
+            valid = f"{key}: {LIMITS['ugv'][key]}"
+            for bad in [f'{key}: -1', f'{key}: 1.5', f'{key}: .nan',
+                        f'{key}: 1\n  {key}: 2', 'invalid_key: 1.0']:
+                path.write_text(SOURCE.read_text().replace(valid, bad))
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
                     load(path)
 
     def test_removed_inactive_limits(self):
         self.assertTrue({'hover_xy_m', 'hover_speed_mps', 'cruise_yaw_deg'}.isdisjoint(LIMITS['follow']))
         self.assertNotIn('hold_warning_mps', LIMITS['inspection'])
 
-        self.assertNotIn('station_xy_m', LIMITS['ugv'])
+        self.assertTrue({'station_xy_m', 'yaw_deg', 'corridor_pad_m', 'corridor_y_m',
+                         'max_grid_resolution_m', 'scan_min_points', 'clearance_m'}.isdisjoint(LIMITS['ugv']))
         self.assertNotIn('dispatch_timeout_s', LIMITS['follow'])
         self.assertNotIn('winch_fixed', LIMITS)
 
@@ -51,7 +54,6 @@ class LimitsTest(unittest.TestCase):
                                         ('takeoff', 'min_delay_s', LIMITS['takeoff']['delay_s']+1),
                                         ('landing', 'max_velocity_mps', .001),
                                         ('ugv', 'stopped_s', -1),
-                                        ('ugv', 'scan_min_points', 2.5),
                                         ('ugv', 'scan_station_xy_m', 0),
                                         ('ugv', 'scan_station_xy_m', float('nan')),
                                         ('ugv', 'station_exceed_frames', 1.5),

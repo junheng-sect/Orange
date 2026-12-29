@@ -10,14 +10,9 @@
 // #define current_img_ md_.depth_image_[image_cnt_ & 1]
 // #define last_img_ md_.depth_image_[!(image_cnt_ & 1)]
 
-void GridMap::initMap(ros::NodeHandle& nh)
+void GridMap::initMap(ros::NodeHandle& params)
 {
-  initMap(nh, nh, false);
-}
-
-void GridMap::initMap(ros::NodeHandle &nh, const ros::NodeHandle& params, bool trip_grid)
-{
-  node_ = nh;
+  node_ = params;
   params.param("grid_map/incremental",incremental_,false);
   params.param("grid_map/rolling",rolling_,false);
   params.param("grid_map/concurrent",concurrent_,false);
@@ -81,10 +76,8 @@ void GridMap::initMap(ros::NodeHandle &nh, const ros::NodeHandle& params, bool t
 
   params.param("grid_map/odom_depth_timeout", mp_.odom_depth_timeout_, 1.0);
   // Non-Orange EGO launches do not load the Orange navigation profile.
-  params.getParam("grid_map/entry_length_m", mp_.entry_length_m_);
-  params.getParam("grid_map/entry_frames", mp_.entry_frames_);
   params.getParam("grid_map/max_path_points", mp_.max_path_points_);
-  if (!(mp_.entry_length_m_ > 0.) || mp_.entry_frames_ < 1 || mp_.max_path_points_ < 2)
+  if (mp_.max_path_points_ < 2)
     throw std::runtime_error("invalid trajectory validation thresholds");
 
   if( mp_.virtual_ceil_height_ - mp_.ground_height_ > z_size)
@@ -128,7 +121,7 @@ void GridMap::initMap(ros::NodeHandle &nh, const ros::NodeHandle& params, bool t
 
   params.param("grid_map/column_inflation", column_inflation_, false);
   lattice_=mp_.map_origin_;
-  if((rolling_ && !incremental_) || (concurrent_ && (!rolling_ || trip_grid || nav_unknown_above_free_)) ||
+  if((rolling_ && !incremental_) || (concurrent_ && (!rolling_ || nav_unknown_above_free_)) ||
      (incremental_ && column_inflation_) ||
      mp_.map_voxel_num_.cast<double>().prod()>6000000)
     throw std::runtime_error("地图模式冲突或局部内存超限");
@@ -214,11 +207,6 @@ void GridMap::initMap(ros::NodeHandle &nh, const ros::NodeHandle& params, bool t
 
   md_.local_bound_min_.setZero();
   md_.local_bound_max_.setZero();
-  if (trip_grid) {
-    trip_start_ = ros::Time::now();
-    trip_free_seen_.assign(buffer_size, -std::numeric_limits<float>::infinity());
-    entry_service_ = node_.advertiseService("check_entry", &GridMap::checkEntry, this);
-  }
   initPrior(params);
   if(rolling_ && (!walls_ || !inWindow(Eigen::Vector3d::Zero(),
        std::max(mp_.max_ray_length_,mp_.local_update_range_.head<2>().maxCoeff()))))
@@ -742,8 +730,6 @@ void GridMap::raycastProcess()
       const auto ms=(last_odom_stamp_-epoch_).toNSec()/1000000;
       hits_[idx_ctns]=ms>=0 && ms<UINT32_MAX ? uint32_t(ms+1):0;
     }
-    if (!trip_free_seen_.empty() && !live_hit)
-      trip_free_seen_[idx_ctns] = (last_odom_stamp_ - trip_start_).toSec();
     if (!prior_flags_.empty()) {
       const bool seeded = prior_flags_[idx_ctns] & Seeded;
       prior_flags_[idx_ctns] |= SeenLive;
@@ -979,7 +965,7 @@ void GridMap::updateOccupancyCallback(const ros::TimerEvent & /*event*/)
 void GridMap::depthPoseCallback(const sensor_msgs::ImageConstPtr &img,
                                 const geometry_msgs::PoseStampedConstPtr &pose)
 {
-  if (prior_required_ || !trip_free_seen_.empty()) return;
+  if (prior_required_) return;
   /* get depth image */
   cv_bridge::CvImagePtr cv_ptr;
   cv_ptr = cv_bridge::toCvCopy(img, img->encoding);
@@ -1030,8 +1016,6 @@ void GridMap::odomCallback(const nav_msgs::OdometryConstPtr &odom)
 
 void GridMap::cloudCallback(const sensor_msgs::PointCloud2ConstPtr &img)
 {
-  if (!trip_free_seen_.empty() && (img->header.stamp <= trip_start_ ||
-      img->header.stamp > ros::Time::now() || (prior_required_ && !prior_alignment_ok_))) return;
   if((prior_required_ && !prior_projected_) || !md_.has_odom_ || img->header.frame_id!=mp_.frame_id_ || img->header.stamp<=last_cloud_stamp_ ||
      img->header.stamp!=last_odom_stamp_ || (ros::Time::now()-img->header.stamp).toSec()>.3) return;
   const auto start = mp_.show_occ_time_ ? ros::WallTime::now() : ros::WallTime();
@@ -1056,7 +1040,6 @@ void GridMap::cloudCallback(const sensor_msgs::PointCloud2ConstPtr &img)
   dirty(origin_address);
   if(!incremental_) inflateNavigationMap();
   ++version_;
-  if (!trip_free_seen_.empty()) ++trip_frames_;
   last_cloud_stamp_=img->header.stamp;
   const auto completed=ros::WallTime::now();
   if(!concurrent_) last_cloud_wall_=completed;
@@ -1146,59 +1129,6 @@ std::string GridMap::unknownColumnReason(const Eigen::Vector3d &pos)
     " inflated="+std::to_string(int(md_.occupancy_buffer_inflate_[toAddress(below)]));
  }
  return "no observed voxel below in column "+std::to_string(id.x())+","+std::to_string(id.y());
-}
-
-// The regular collision and unknown-space policy still checks the entire path.
-bool GridMap::entryObserved(const Eigen::Vector3d& center)
-{
-  const double age_limit = mp_.odom_depth_timeout_;
-  const double cutoff = (ros::Time::now()-trip_start_).toSec() - age_limit;
-  Eigen::Vector3i cell;
-  posToIndex(center, cell);
-  const int xy = std::ceil(nav_radius_ / mp_.resolution_);
-  const int z = std::ceil(nav_half_height_ / mp_.resolution_);
-  int columns = 0;
-  for (int x=std::max(0,cell.x()-xy); x<=std::min(mp_.map_voxel_num_.x()-1,cell.x()+xy); ++x)
-    for (int y=std::max(0,cell.y()-xy); y<=std::min(mp_.map_voxel_num_.y()-1,cell.y()+xy); ++y)
-      for (int k=std::max(0,cell.z()-z); k<=std::min(mp_.map_voxel_num_.z()-1,cell.z()+z); ++k) {
-        const int address = toAddress(Eigen::Vector3i(x, y, k));
-        if (trip_free_seen_[address] >= cutoff && md_.occupancy_buffer_[address] <= mp_.min_occupancy_log_) {
-          if (++columns == 2) return true;
-          break;
-        }
-      }
-  return false;
-}
-
-bool GridMap::checkEntry(traj_utils::CheckTrajectory::Request& req, traj_utils::CheckTrajectory::Response& res)
-{
-  checkPath(req,res);
-  if (!res.valid) return true;
-  const double length = mp_.entry_length_m_;
-  double covered = 0.;
-  const auto position = [](const geometry_msgs::PoseStamped& pose) {
-    const auto& p = pose.pose.position;
-    return Eigen::Vector3d(p.x,p.y,p.z);
-  };
-  Eigen::Vector3d prev = position(req.path.poses.front());
-  for (const auto& pose : req.path.poses) {
-    const Eigen::Vector3d p = position(pose);
-    const double segment = (p-prev).norm();
-    const double distance = std::min(segment, length-covered);
-    const int steps = std::max(1, int(std::ceil(distance/(.5*mp_.resolution_))));
-    for (int i=0; i<=steps; ++i) {
-      const double fraction = segment > 0. ? distance*i/(steps*segment) : 0.;
-      if (trip_frames_ < static_cast<unsigned>(mp_.entry_frames_) || !entryObserved(prev + (p-prev)*fraction)) {
-        res.valid = false;
-        res.reason = "waiting for fresh trip observations in launch corridor";
-        return true;
-      }
-    }
-    covered += distance;
-    if (covered >= length) break;
-    prev = p;
-  }
-  return true;
 }
 
 bool GridMap::checkPath(traj_utils::CheckTrajectory::Request &req, traj_utils::CheckTrajectory::Response &res)
@@ -1377,7 +1307,7 @@ void GridMap::extrinsicCallback(const nav_msgs::OdometryConstPtr &odom)
 void GridMap::depthOdomCallback(const sensor_msgs::ImageConstPtr &img,
                                 const nav_msgs::OdometryConstPtr &odom)
 {
-  if (prior_required_ || !trip_free_seen_.empty()) return;
+  if (prior_required_) return;
   /* get pose */
   Eigen::Quaterniond body_q = Eigen::Quaterniond(odom->pose.pose.orientation.w,
                                                  odom->pose.pose.orientation.x,

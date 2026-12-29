@@ -69,7 +69,7 @@
                  p_hit: 0.98, p_miss: 0.35, p_min: 0.12, p_max: 0.90, p_occ: 0.80,
                  min_ray_length: 0.1, max_ray_length: 4.5,
                  visualization_truncate_height: 1.8, pose_type: 1, frame_id: uav_odom,
-                 odom_depth_timeout: 0.5, entry_length_m: 0.2, entry_frames: 3, max_path_points: 2000}
+                 odom_depth_timeout: 0.5, max_path_points: 2000}
       manager: {drone_id: 0, replan_ts_scale: 1.0, max_jerk: 4.0, control_points_distance: 0.2,
                 feasibility_tolerance: 0.05, planning_horizon: 3.0, use_distinctive_trajs: true}
       optimization: {lambda_smooth: 1.0, lambda_collision: 10.0, lambda_feasibility: 1.0,
