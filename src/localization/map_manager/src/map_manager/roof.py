@@ -48,6 +48,9 @@ def check_pose(pose, goal, pnc, label):
 
 def require_clear(track, points, pnc):
     """车体扫过的胶囊与占据格或未知格不得相交，计入半个栅格对角线。"""
+    if 'virtual_walls' in track.get('planning', {}):
+        from .virtual_walls import load
+        return load(track['planning']['virtual_walls']).ground(points, pnc['body_radius']+pnc['obstacle_margin'])
     g = track['grid']
     res, w, h = g['resolution'], g['width'], g['height']
     ox, oy = g['origin']

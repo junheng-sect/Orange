@@ -10,12 +10,12 @@ import yaml
 BASE = Path(__file__).resolve().parents[1]
 ROOT = BASE.parents[1]
 sys.path.insert(0, str(BASE))
+sys.path.append(str(ROOT/'src/localization/map_manager/src'))
 from p2_landing import ROOF
 from skills import MissionContext, home_ugv, land_on_roof, mission_guard, prewind, takeoff_from_ugv
 from tether_inspection import InspectionPlan, inspect_stations
 from test7_recording import wait_recording
 
-sys.path.append(str(ROOT/'src/localization/map_manager/src'))
 from map_manager.site import load_site
 from map_manager.validator import digest
 

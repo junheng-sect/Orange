@@ -47,11 +47,14 @@ link_directories(${PCL_LIBRARY_DIRS})
 
 add_library( plan_env 
     src/grid_map.cpp
+    src/incremental_map.cpp
     src/prior_grid.cpp
+    src/virtual_walls.cpp
     src/raycast.cpp
     src/obj_predictor.cpp 
     )
 target_link_libraries( plan_env
+    OpenSSL::Crypto
     ${catkin_LIBRARIES} 
     ${PCL_LIBRARIES}
     ${OpenCV_LIBS}

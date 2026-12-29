@@ -90,6 +90,73 @@ class IndependentTasks(unittest.TestCase):
                         self.assertEqual(sel['stationPolicy']['winch'], 'base-v1')
                         self.assertEqual(sel['ugvTrack']['station_profile'], 'scan' if profile=='aisle-scan' else 'pnc')
 
+    def test_virtual_no_raster(self):
+        from copy import deepcopy
+        from tools.uav.missions.four_route import matches_prior
+        for name,profile in [(sites.MN_LEVEL,'aisle-virtual'), (sites.BCLEAR,'aisle-virtual'),
+                             (sites.BCLEAR,'aisle-virtual-second')]:
+            task = plan.prepare(dict(self.source,site=name,profile=profile))
+            selected = import_route.build(task)[1]
+            track = selected['ugvTrack']
+            self.assertNotIn('grid',track)
+            p = track['planning']
+            self.assertNotIn('prior_grid',p)
+            model = p['virtual_walls']
+            grid = dict(virtual_walls_file=str(plan.ROOT/model['file']),
+                        virtual_walls_active_sha256=model['sha256'])
+            self.assertTrue(matches_prior(None,p,grid))
+            self.assertFalse(matches_prior(None,p,dict(grid,prior_grid_file='legacy')))
+            self.assertFalse(matches_prior(None,p,dict(grid,virtual_walls_active_sha256='0'*64)))
+            if name == sites.MN_LEVEL:
+                result = plan.compile_plan(task)
+                self.assertEqual(simulate(result)['state'], 'done')
+                with self.assertRaisesRegex(ValueError,'相对起飞高度'):
+                    source = dict(deepcopy(self.source),site=name,profile=profile)
+                    source['stations'][0]['targets'][0]['xyz'][2]=4.
+                    plan.compile_plan(plan.prepare(source))
+            else:
+                with patch.object(sites, 'registered_map', return_value='9000000000001'):
+                    rebound = import_route.build(task)[1]['ugvTrack']
+                    self.assertEqual(rebound['map_id'],'9000000000001')
+                    self.assertEqual(rebound['planning'],p)
+
+    def test_rolling_window_budget_and_signature(self):
+        from . import profiles
+        name = sites.MN_LEVEL
+        site = plan.load_site(name, validate_routes=False, allow_unbound=True)
+        profile = 'aisle-virtual'
+        cfg = read(plan.ROOT/'config/monitor'/(name+'.yaml'))
+        original = profiles.resources(site,profile)[2]
+        selected = cfg['profiles'][profile]
+        with patch.object(profiles,'read',return_value=cfg):
+            selected['map_backend']='incremental'
+            self.assertNotEqual(original, profiles.resources(site,profile)[2])
+            selected['planning'].update(ego_size_x_m=200.,ego_size_y_m=100.)
+            with self.assertRaises(ValueError):
+                profiles.resources(site,profile)
+            selected['map_backend']='rolling'
+            _,track,revision=profiles.resources(site,profile)
+            self.assertEqual(track['planning']['map_backend'],'rolling')
+            self.assertNotEqual(original,revision)
+            selected['planning']['ego_ceil_z_m']=24.
+            with self.assertRaises(ValueError):
+                profiles.resources(site,profile)
+
+    def test_virtual_moving_tether(self):
+        from tools.uav.missions.roof_route import VirtualCorridor
+        from map_manager.virtual_walls import VirtualWalls
+        import numpy as np
+        tf = dict(x=0,y=0,z=0,yaw_deg=0)
+        walls = VirtualWalls(dict(schema=1,frame='map',audited=True,front_margin_m=.1,
+            axis=dict(uav_rotation_deg=0,offset_m=[0,0]),map_from_uav_map=tf,map_from_ugv_map=tf,
+            boxes=[dict(id='横梁',lo=[-.1,-.1,1],hi=[.1,.1,2])],
+            rooms=[dict(id='通道',lo=[-3,-3,0],hi=[3,3,5])]))
+        cc = VirtualCorridor(walls,dict(body_half_extent=[.27,.27,.15],
+            warehouse_min_m=[-3,-3,0],warehouse_max_m=[3,3,5]))
+        with self.assertRaisesRegex(ValueError,'系留线.*横梁'):
+            cc.sweep(np.array([[-1.,0,3]]),np.array([[1.,0,3]]),
+                     np.array([-1.,0,.4]),np.array([1.,0,.4]),'转场')
+
     def test_only_selected_profile_affects_revision(self):
         task = plan.prepare(self.source)
         original = plan.compile_plan(task)

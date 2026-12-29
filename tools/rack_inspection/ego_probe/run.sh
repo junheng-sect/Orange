@@ -14,6 +14,11 @@ roscore -p 11431 > "$HOME/master.log" 2>&1 &
 core=$!
 trap 'kill -INT "$core" 2>/dev/null || true; wait "$core" || true' EXIT
 for i in $(seq 1 40); do if rosnode list >/dev/null 2>&1; then break; fi; sleep .15; done
+if [[ ${EGO_SCENARIOS:-0} == 1 ]]; then
+  test "$1" = S && test "${VIRTUAL_WALLS:-0}" = 1 || exit 4
+  timeout -k 10 150 python3 -Bu /suite/probe.py S b3c8854f
+  exit
+fi
 for code in "$@"; do
  mkdir -p "/out/$code"
  for run in $(cat /out/history.txt); do

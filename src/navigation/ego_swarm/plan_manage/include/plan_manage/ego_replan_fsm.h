@@ -153,6 +153,14 @@ namespace ego_planner
     void startShortGoal(const Eigen::Vector3d &start, const Eigen::Vector3d &goal);
     void invalidateShortGoal();
     ros::Time segment_stamp_;
+    ros::Publisher segment_result_pub_;
+    Eigen::Vector3d request_start_,request_goal_;
+    mutable Eigen::Vector3d blocked_;
+    double response_s_=0;
+    bool sent_spline_=false;
+    bool rejected_=false, row_request_=false;
+    void result(const std::string& code,const Eigen::Vector3d* blocked=nullptr);
+    bool verifiedSpline();
     void triggerCallback(const geometry_msgs::PoseStampedPtr &msg);
     void odometryCallback(const nav_msgs::OdometryConstPtr &msg);
     void swarmTrajsCallback(const traj_utils::MultiBsplinesPtr &msg);
@@ -170,6 +178,7 @@ namespace ego_planner
     }
 
     void init(ros::NodeHandle &nh);
+    GridMap::Ptr grid() { return planner_manager_->grid_map_; }
 
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
   };

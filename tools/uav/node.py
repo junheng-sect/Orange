@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import queue
 import threading
 from collections import deque
 from math import radians
@@ -29,8 +30,22 @@ def held_since(start, condition, now):
     return now if start is None else start
 
 
+REASONS = {
+    'START_OCCUPIED': '起点或悬停交接区域被占用',
+    'GOAL_OCCUPIED': '目标被占用',
+    'PATH_BLOCKED': '航段碰撞检查未通过',
+    'MAP_UNKNOWN': '航段空间证据不足',
+    'OUT_OF_BOUNDS': '目标或航段越界',
+    'MAP_STALE': '地图或定位未就绪',
+    'OPTIMIZATION_FAILED': '轨迹优化失败',
+    'PLANNING_TIMEOUT': '未收到可用轨迹',
+}
+
+
 class Control:
     def __init__(self, cfg, pace=None):
+        self.pending_segment = self.goal_stamp = None
+        self.on_reject = lambda data: None
         self.pace = pace or Pace()
         self.inspection = self.trajectory_end = self.entry = None
         self.evidence = RowEvidence()
@@ -74,7 +89,24 @@ class Control:
         if not armed:
             self.released = False
 
+    def segment_result(self, data):
+        if (self.phase != 'ego' or self.pending_segment is None or not isinstance(data, dict)
+                or any(type(data.get(k)) is not int for k in ('sec','nsec'))
+                or (data['sec'],data['nsec']) != self.pending_segment
+                or data.get('row') is not (self.inspection == 'row')
+                or not isinstance(data.get('code'), str) or data['code'] not in REASONS):
+            return
+        self.reject(data)
+
+    def reject(self, data):
+        reason = REASONS[data['code']] + '，取消目标并刹停悬停'
+        event = dict(data, detail=reason, goal_stamp=self.goal_stamp,
+                     task=os.environ.get('ORANGE_EGO_TASK'), inspection=self.inspection)
+        self.stop(warning=reason)
+        self.on_reject(event)
+
     def stop(self, release=False, *, warning=None):
+        self.pending_segment = None
         self.inspection = self.trajectory_end = self.entry = None
         self.evidence.reset()
         if warning:
@@ -242,7 +274,9 @@ class Control:
                 return self.stop(warning='规划器状态过期，刹停悬停')
             if self.spline is None:
                 if elapsed > c.candidate_timeout_s:
-                    self.stop(warning='未收到可用轨迹，取消目标')
+                    req = self.pending_segment or (None,None)
+                    self.reject(dict(code='PLANNING_TIMEOUT', sec=req[0], nsec=req[1],
+                                     elapsed_s=elapsed, limit_s=c.candidate_timeout_s))
                 return
             t = now-self.spline_at
             self.p, self.v, self.acc = self.spline(t)
@@ -522,6 +556,10 @@ class Node(Control):
         self.busy = {k: threading.Lock() for k in ('disarm', 'OFFBOARD', 'POSCTL')}
         self.out = rospy.Publisher('/mavros/setpoint_raw/local', PositionTarget, queue_size=1) if args.enable_output else None
         self.warn = rospy.logwarn
+        self.reject_pub = rospy.Publisher('/uav/_ego/rejected', String, queue_size=8)
+        self.records = queue.Queue(maxsize=16)
+        self.on_reject = self.archive_rejection
+        threading.Thread(target=self.record_rejections, daemon=True).start()
         self.cancel = lambda: self.pub['_ego/cancel'].publish(Empty())
         self.relative = args.relative_follow
         if pace.mode != 'standard':
@@ -549,8 +587,8 @@ class Node(Control):
                 rospy.Subscriber(topic, typ, self.roof_input, topic, queue_size=10, tcp_nodelay=True)
         for key, typ in [('takeoff', Float32), ('goal', PoseStamped), ('align_goal', PoseStamped),
                          ('align_land', Float32),
-                         ('land', Float32), ('stop', Empty), ('_ego/status', String), ('_ego/bspline', Bspline)]:
-            rospy.Subscriber('/uav/'+key, typ, self.recv, key, queue_size=1)
+                         ('land', Float32), ('stop', Empty), ('_ego/status', String), ('_ego/segment_result', String), ('_ego/bspline', Bspline)]:
+            rospy.Subscriber('/uav/'+key, typ, self.recv, key, queue_size=8 if key == '_ego/segment_result' else 1)
         for key, typ in [('state', State), ('extended_state', ExtendedState), ('local_position/odom', Odometry)]:
             rospy.Subscriber('/mavros/'+key, typ, self.recv, key, queue_size=5)
         od = message_filters.Subscriber('/fastlio/odom_world', Odometry)
@@ -658,13 +696,36 @@ class Node(Control):
         except (KeyError, ValueError, tf2_ros.TransformException) as e:
             rospy.logwarn_throttle(2., str(e))
 
+    def archive_rejection(self, event):
+        try:
+            raw = json.dumps(event, ensure_ascii=False, allow_nan=False)
+            self.reject_pub.publish(raw)
+            self.records.put_nowait(raw)
+        except (ValueError, queue.Full) as exc:
+            rospy.logerr('EGO 拒绝记录未归档 %s', exc)
+
+    def record_rejections(self):
+        folder = os.environ.get('ORANGE_TRIP_FOLDER')
+        while True:
+            raw = self.records.get()
+            try:
+                if folder:
+                    with (Path(folder)/'ego_rejections.jsonl').open('a',encoding='utf-8') as stream:
+                        print(raw, file=stream)
+                else:
+                    rospy.logwarn('EGO 航段拒绝 %s', raw)
+            except OSError as exc:
+                rospy.logerr('EGO 拒绝记录写入失败 %s', exc)
+
     def send_goal(self, p, a):
         # 起终点同一帧交付，真实 /uav/odom 保持独立。航向仍由执行器控制。
         def pose(position, angle):
             return Pose(Point(*position), Quaternion(0, 0, np.sin(angle/2), np.cos(angle/2)))
         key = '_ego/row_segment' if self.inspection == 'row' else '_ego/segment'
+        request = rospy.Time.now()
+        self.pending_segment = request.secs, request.nsecs
         self.pub[key].publish(PoseArray(
-            Header(stamp=rospy.Time.now(), frame_id='uav_odom'),
+            Header(stamp=request, frame_id='uav_odom'),
             [pose(self.start, self.a), pose(p, a)]))
 
     def recv(self, m, key):
@@ -683,6 +744,8 @@ class Node(Control):
                     sample = stamp(m), xyz(m.pose.pose.position), r @ xyz(m.twist.twist.linear), yaw(r), xyz(m.twist.twist.angular)
                     self.samples.append(sample)
                     self.px_at, self.px, self.pv, self.pa, _ = sample
+                elif key == '_ego/segment_result':
+                    self.segment_result(json.loads(m.data))
                 elif key == '_ego/status':
                     self.planner_status(now, m.data)
                 elif key == '_ego/bspline':
@@ -714,6 +777,8 @@ class Node(Control):
                             return
                     r, t = self.tf('uav_odom', m.header.frame_id)
                     value = r @ xyz(m.pose.position)+t, yaw(r @ rotation(m.pose.orientation))
+                    if self.state == 'HOVER':
+                        self.goal_stamp = (m.header.stamp.secs, m.header.stamp.nsecs)
                     self.command(now, 'goal', value, align=key == 'align_goal', inspection=action)
                 elif key == 'follow':
                     if self.frames_current(now):

@@ -22,7 +22,7 @@ def run(ctx, route, corridor, inputs, *, task=TASK, capture_photos=True):
     ctx.base_winch = True
     with monitor, mission_guard(ctx):
         start = require_stationary(ctx.ugv)
-        if ctx.ugv.route.get('terminal_aisle'):
+        if ctx.ugv.route.get('terminal_aisle') or 'virtual_walls' in ctx.ugv.route.get('planning', {}):
             # 发车前先按当前车机实测关系核对起降、系留与规划窗口，首站仍重新绑定。
             ctx.uav.wait_follow_ready()
             offset, angle = ctx.uav.measure_roof_offset()

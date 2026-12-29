@@ -46,7 +46,12 @@ def flight_site(site, track):
     plan = track.get('planning')
     if plan is None:
         return site
-    uav = dict(site.uav, prior_grid=plan['prior_grid'], prior_sha256=plan['prior_sha256'])
+    if 'virtual_walls' in plan:
+        uav = dict(site.uav, virtual_walls=plan['virtual_walls'])
+        uav.pop('prior_grid')
+        uav.pop('prior_sha256', None)
+    else:
+        uav = dict(site.uav, prior_grid=plan['prior_grid'], prior_sha256=plan['prior_sha256'])
     if 'warehouse_max_z_m' in plan:
         uav['warehouse_max_m'] = [*site.uav['warehouse_max_m'][:2], plan['warehouse_max_z_m']]
     x, y, z = site.uav['local_max_m']

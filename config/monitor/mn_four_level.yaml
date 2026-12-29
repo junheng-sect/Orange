@@ -10,6 +10,7 @@ priors:
   rack: [prior_grid_rack.bin, 040bd1bfcfd890453e1d4079df65379a358c3d2af1a8e2c0249486848b7b4d3e]
   low: [prior_grid_20.bin, 3f30f9010077d601232f5b613f057ac2b9c046a08eaad1a2675ce0ecfe73b3df]
   high: [prior_grid_28.bin, 8513a48c726edfb1135c33f7e8ea559a99018eae29ca9c132abbe6250da99328]
+virtual_walls: {file: config/monitor/mn_four_level_walls.json, sha256: 274a67decb117b2cc2e12a457ce12f1de95be4313ba04bf0b030bb1e349e3a62}
 profiles:
   aisle-short: {grid: near, station_profile: pnc}
   aisle-long: {grid: aisle, station_profile: pnc, prior: low}
@@ -40,3 +41,9 @@ profiles:
       local_max_z_m: 7.2
       warehouse_max_z_m: 8.0
       press_policy: standard
+  aisle-virtual:
+    # 单廊旧重定位中心紧邻低位回波。以 V3 S1L-B12-C02 作名义起点，实测进站独立复核。
+    start: [-0.776596971, 0.38075344, -0.027791147]
+    station_profile: pnc
+    control_point_bounds: true
+    planning: *rack_window

@@ -91,6 +91,8 @@ def _check_footprint(cc, pose):
         require_clear(cc.track, [pose, pose], cc.pnc)
     except ValueError:
         # require_clear 对车图外未覆盖和图内未知格共用一个异常，报告中分开标注。
+        if 'virtual_walls' in cc.track.get('planning', {}):
+            raise
         grid = cc.track['grid']
         ds = grid['resolution']
         x, y = np.subtract(pose[:2], grid['origin'])

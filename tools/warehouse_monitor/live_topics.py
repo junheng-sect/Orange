@@ -1,4 +1,5 @@
 """Display-only projection of the small ROS interfaces. All cache reads hold Monitor.lock."""
+import json
 import math
 import time
 import numpy as np
@@ -33,7 +34,7 @@ class LiveTopics:
         types = {'/uav/pose': PoseStamped, '/uav/state': String, '/uav/ready': Bool,
                  '/uav/goal': PoseStamped, '/uav/align_goal': PoseStamped,
                  '/uav/follow_pose': PoseStamped,
-                 '/uav/setpoint_preview': PositionTarget, '/uav/_ego/status': String,
+                 '/uav/setpoint_preview': PositionTarget, '/uav/_ego/status': String, '/uav/_ego/rejected': String,
                  '/ugv/pose_map': PoseStamped, '/ugv/twist_map': TwistStamped, '/ugv/state': String, '/uav/pose_map': PoseStamped, '/ugv/loc_score': Float32,
                  '/winch/state': String, '/winch/duty': Int32, '/winch/distance': Float32,
                  '/winch/endpoints': PoseArray, '/winch/mode': String, '/winch/manual_duty': Int32}
@@ -55,6 +56,7 @@ class LiveTopics:
                         self.live.pop(topic, None)
             if key in ('/uav/goal', '/uav/align_goal'):
                 self.live.pop('spline', None)
+                self.live.pop('/uav/_ego/rejected', None)
             self.live[key] = time.monotonic(), value, caller
 
     def sample_live(self, key, now, age=POSE_AGE, source=None):
@@ -128,6 +130,14 @@ class LiveTopics:
         if state or ready is not None:
             health['uav'] = dict(ok=ready is True, state=state, detail=state or '等待 UAV')
             health['ego_planner'] = dict(ok=ego in ('0','1','2','3','4','6'), detail=ego or '等待 EGO')
+        rejected = self.sample_live('/uav/_ego/rejected', now)
+        if rejected:
+            try:
+                detail = json.loads(rejected)['detail']
+                if isinstance(detail, str):
+                    health['ego_planner'] = dict(ok=False, detail=detail)
+            except (ValueError, KeyError, TypeError):
+                pass
         if not result['aligned'] or not state:
             return
         follow = state == 'FOLLOWING'

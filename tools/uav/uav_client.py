@@ -144,6 +144,8 @@ class UAVClient:
         self.feedback, self.check_cancel = feedback, check_cancel
         self.relative = relative_follow
         self.session = self.receipt = self.entry = self.released = None
+        self.rejected_goal = self.active_goal = None
+        self.reject_sub = rospy.Subscriber('/uav/_ego/rejected', String, self.rejected, queue_size=8)
         self.pace = current()
         cfg = rospy.get_param('/uav/_ego/config', yaml.safe_load(Path(__file__).with_name('uav.yaml').read_text()))
         cfg.pop('map_id', None)  # 仅规划器使用的地图路径，不参与数值配置校验。
@@ -371,7 +373,15 @@ class UAVClient:
         if abs(self.pose('uav_odom')[2]-z-h) > self.c.arrival_m:
             raise RuntimeError('起飞未到目标高度')
 
-    def goto(self, x, y, z, yaw_deg, frame='uav_map', *, precision=False, inspection=None, handoff=None):
+    def rejected(self, msg):
+        try:
+            data = json.loads(msg.data)
+            if self.active_goal and data['goal_stamp'] == self.active_goal:
+                self.rejected_goal = (data['goal_stamp'], str(data['detail']))
+        except (ValueError, TypeError, KeyError):
+            return
+
+    def goto(self, x, y, z, yaw_deg, frame='uav_map', *, precision=False, inspection=None, handoff=None, waypoint=None):
         self.guard('HOVER')
         key = 'align_goal' if precision else 'goal'
         entry = getattr(self, 'entry', None)
@@ -386,14 +396,28 @@ class UAVClient:
                 key = inspection + '_goal'
                 if key not in self.pub:
                     raise RuntimeError('本趟未启用该巡检动作')
-        self.feedback('ROUTE', '飞往目标点')
-        self.pub[key].publish(target(x, y, z, yaw_deg, frame))
+        goal = target(x, y, z, yaw_deg, frame)
+        self.rejected_goal = None
+        self.active_goal = [goal.header.stamp.secs, goal.header.stamp.nsecs]
+        if waypoint:
+            self.feedback('ROUTE', '飞往 '+waypoint, point=waypoint, goal_stamp=self.active_goal)
+        else:
+            self.feedback('ROUTE', '飞往目标点')
+        self.pub[key].publish(goal)
         def arrived():
             *p, a = self.pose(frame)
             return (np.linalg.norm(np.array(p)-[x,y,z]) <= self.c.arrival_m
                     and abs(degrees(wrap(radians(a-yaw_deg)))) <= self.c.arrival_deg)
-        self.wait(lambda: self.state == 'MOVING', 2, 'HOVER')
-        self.wait(lambda: self.state == 'HOVER', 125, 'MOVING')
+        def reached(state):
+            event = self.rejected_goal
+            if event and event[0] == self.active_goal:
+                raise RuntimeError((waypoint+' ' if waypoint else '') + event[1])
+            return self.state == state
+        try:
+            self.wait(lambda: reached('MOVING'), 2, 'HOVER')
+            self.wait(lambda: reached('HOVER'), 125, 'MOVING')
+        finally:
+            self.active_goal = None
         if not arrived():
             raise RuntimeError('已悬停，未到目标点')
 

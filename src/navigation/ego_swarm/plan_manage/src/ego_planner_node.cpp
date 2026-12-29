@@ -16,7 +16,15 @@ int main(int argc, char **argv)
   rebo_replan.init(nh);
 
   // ros::Duration(1.0).sleep();
-  ros::spin();
+  auto grid=rebo_replan.grid();
+  if(grid->concurrent()) {
+    grid->startWorker();
+    while(ros::ok()) {
+      grid->beginRead();
+      ros::getGlobalCallbackQueue()->callOne(ros::WallDuration(.01));
+    }
+    grid->stopWorker();
+  } else ros::spin();
 
   return 0;
 }

@@ -38,7 +38,7 @@ def hover_point(ctx, index, total, target, yaw, seconds, *, photo=False, inspect
     action = {'inspection': inspection} if inspection else {}
     if handoff is not None:
         action['handoff'] = handoff
-    uav.goto(*xyz, yaw, frame='map', **action)
+    uav.goto(*xyz, yaw, frame='map', waypoint=name, **action)
     ctx.permit()
     begin = time.monotonic()
     # 复用原有到位事件。即使底座稍后才读到，也不能把拍摄窗口向后平移。

@@ -306,7 +306,16 @@ class FourCorridor(Corridor):
         start_z = (stations[index-1]['targets'][-1] if index else targets[0])['xyz'][2]
         end_z = targets[-1]['xyz'][2]
         poses = [actual, self.track['points'][index+1]]
-        if odom is not None:
+        if self.virtual and not index:
+            vertical = odom[0][2,2] if odom is not None else 1.
+            if not finite(vertical) or vertical <= 0:
+                raise SegmentError('起飞坐标竖直方向无效')
+            rise = (start_z-self.base_z-offset[2])/vertical
+            limits = LIMITS['takeoff']
+            if not limits['min_height_m'] <= rise <= limits['max_height_m']:
+                raise SegmentError(f"{stations[index]['name']} 相对起飞高度 {rise:.3f} m 超出 "
+                                   f"[{limits['min_height_m']}, {limits['max_height_m']}] m")
+        if odom is not None or self.virtual:
             if not index:
                 self._check_segment(index, '起飞段', poses, start_z, offset, odom, include_roof=True)
             if index == len(stations)-1:
@@ -340,6 +349,14 @@ class FourCorridor(Corridor):
             r, t = odom
             check_bounds(xyz @ r.T + t, cfg['bounds_min'], cfg['bounds_max'], label+' 局部 uav_odom',
                          0. if self.track.get('control_point_bounds') else np.abs(r) @ pad)
+        if self.virtual:
+            if xyz[:,2].min()-pad[2] <= anchor[2]:
+                raise SegmentError(label+' 机体通道低于锚点')
+            try:
+                self.virtual.sweep(xyz[:1],xyz[1:],anchor,anchor,label)
+            except ValueError as exc:
+                raise SegmentError(str(exc)) from exc
+            return
         tf = self.air_from_map
         p, q = xyz @ tf[:3,:3].T + tf[:3,3]
         a = tf[:3,:3] @ anchor + tf[:3,3]
@@ -406,6 +423,17 @@ class FourCorridor(Corridor):
         self.check_all(offset, odom_from_map)
 
 
+def matches_prior(site, plan, grid):
+    if 'virtual_walls' not in plan:
+        return grid.get('prior_grid_file') == str(site.mapping/plan['prior_grid'])
+    from map_manager.site import ROOT
+    from map_manager.validator import bounded
+    binding = plan['virtual_walls']
+    return (not grid.get('prior_grid_file')
+            and grid.get('virtual_walls_file') == str(bounded(ROOT,binding['file']))
+            and grid.get('virtual_walls_active_sha256') == binding['sha256'])
+
+
 def check_grid_coverage(cfg, grid, label):
     """覆盖整个允许控制点窗口，按 GridMap 的体素取整规则另验膨胀余量。"""
     body = cfg.get('body_half_extent')
@@ -417,6 +445,11 @@ def check_grid_coverage(cfg, grid, label):
     padding = np.ceil(np.array([radius, radius, half])/res)*res
     x, y = grid['map_size_x']/2, grid['map_size_y']/2
     center = grid.get('map_center_x_active', 0.)
+    if grid.get('rolling_active'):
+        if (grid['ground_height'] + padding[2] > cfg['bounds_min'][2]
+                or grid['virtual_ceil_height'] - padding[2] < cfg['bounds_max'][2]):
+            raise ValueError(label+' 滚动窗口垂直范围不足')
+        return
     check_bounds(np.array([cfg['bounds_min'], cfg['bounds_max']]),
                  [center-x, -y, grid['ground_height']], [center+x, y, grid['virtual_ceil_height']],
                  label+' EGO 膨胀范围 uav_odom', padding)
@@ -429,7 +462,12 @@ def check_long_flight(site, track, folder, get_param):
     ceiling = plan.get('ego_ceil_z_m', 5.)
     size_x = plan.get('ego_size_x_m', 20.)
     shifted = 'ego_center_x_m' in plan
-    columns = 'ego_size_x_m' in plan
+    backend = plan.get('map_backend', 'column')
+    if backend not in ('incremental','rolling','column') or (backend=='rolling' and 'virtual_walls' not in plan):
+        raise ValueError(label+' EGO 地图策略与先验不符')
+    incremental = backend in ('incremental', 'rolling')
+    rolling = backend == 'rolling'
+    columns = 'ego_size_x_m' in plan and not incremental
     loaded = get_param('/uav/loaded_config', {})
     cfg = get_param('/uav/_ego/config', {})
     grid = get_param('/uav_ego/grid_map', {})
@@ -445,9 +483,21 @@ def check_long_flight(site, track, folder, get_param):
         geometry.update(nav_radius=plan['nav_radius_m'], nav_half_height=plan['nav_half_height_m'])
     if not isinstance(grid, dict):
         raise ValueError(label + ' EGO 栅格回读无效，禁止派发')
+    if incremental:
+        if (grid.get('incremental') is not True or grid.get('rolling') is not rolling
+                or grid.get('incremental_active') is not True or grid.get('rolling_active') is not rolling
+                or grid.get('incremental_layers') != math.ceil((ceiling+1.)/.1)
+                or grid.get('column_inflation') is not False
+                or grid.get('column_inflation_active', False)):
+            raise ValueError(label + ' EGO 增量地图模式或层数不符，禁止派发')
+    elif any(grid.get(k) for k in ('incremental','rolling','incremental_active','rolling_active')):
+        raise ValueError(label + ' 未请求增量地图，禁止派发')
+    if rolling:
+        geometry.update(map_size_x=16., map_size_y=16., map_center_x=0.)
     if shifted:
         # map_center_x 是 launch 入参，active 由 GridMap 实际分配后回读。旧二进制缺少后者。
-        geometry.update(map_center_x=plan['ego_center_x_m'], map_center_x_active=plan['ego_center_x_m'])
+        if not rolling:
+            geometry.update(map_center_x=plan['ego_center_x_m'], map_center_x_active=plan['ego_center_x_m'])
         if (cfg.get('warehouse_min_m') != site.uav['warehouse_min_m']
                 or cfg.get('warehouse_max_m') != site.uav['warehouse_max_m']):
             raise ValueError(label + ' 本趟仓库边界不一致，禁止派发')
@@ -459,17 +509,20 @@ def check_long_flight(site, track, folder, get_param):
             actual = f'{value:g} m' if finite(value) else '缺失或无效'
             raise ValueError(f"{label} {track['labels'][1]} 至 {track['labels'][-1]} EGO 栅格 "
                              f"uav_odom {key} 回读 {actual}，要求 {expected:g} m，禁止派发")
-    if (grid.get('prior_grid_file') != str(site.mapping/plan['prior_grid'])
+    if (not matches_prior(site, plan, grid)
             or grid.get('prior_map_sha256') != site.uav['map_sha256']
             or not finite(grid.get('nav_radius'))
             or (columns and grid.get('column_inflation_active') is not True)
-            or (not columns and 'ego_ceil_z_m' in plan and (
+            or (not columns and not incremental and 'ego_ceil_z_m' in plan and (
                 grid.get('column_inflation') is not False or grid.get('column_inflation_active', False)
                 or not finite(grid.get('nav_half_height'))
                 or site.uav['local_max_m'][2]+grid['nav_half_height'] > ceiling))
             or (not shifted and not track.get('control_point_bounds')
                 and site.uav['local_max_m'][0]+grid['nav_radius'] > size_x/2)):
         raise ValueError(label + ' EGO 栅格、先验或规划范围不一致，禁止派发')
+    if incremental:
+        check_grid_coverage(cfg, grid, label)
+        return
     if shifted or track.get('control_point_bounds'):
         if grid.get('column_inflation') is not True:
             raise ValueError(label + ' EGO 未启用柱状膨胀，禁止派发')

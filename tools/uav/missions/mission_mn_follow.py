@@ -120,7 +120,8 @@ def execute(task, loader, corridor_type, car_type, mission):
         raise RuntimeError('须经网页底座确认本趟车顶任务')
     site = flight_site(site, track)
     prior = site.verify_map(site.mapping)
-    verify(site.mapping, prior)
+    if 'virtual_walls' not in site.uav:
+        verify(site.mapping, prior)
     corridor = corridor_type(site, track, prior)
     rospy.init_node('mission_'+task[4:], disable_signals=True)
     inputs = Inputs(site.mapping)
@@ -139,7 +140,8 @@ def execute(task, loader, corridor_type, car_type, mission):
     if 'planning' in track:
         ceiling = track['planning'].get('ego_ceil_z_m')
         grid = rospy.get_param('/uav_ego/grid_map')
-        if grid['prior_grid_file'] != str(prior) or (ceiling is not None and (
+        from four_route import matches_prior
+        if not matches_prior(site, track['planning'], grid) or (ceiling is not None and (
                 grid['virtual_ceil_height'] != ceiling or grid['map_size_z'] + grid['ground_height'] != ceiling)):
             raise RuntimeError('EGO 高度范围或先验与本趟任务不一致')
     if task in FOUR_TASKS:

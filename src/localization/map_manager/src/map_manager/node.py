@@ -25,7 +25,20 @@ def transform(out, cfg):
 class Manager:
     def __init__(self, args):
         site = self.site = load_site(args.site, validate_routes=not os.getenv('ORANGE_IMPORT_DIGEST'))
-        site.verify_map(args.mapping or site.mapping)
+        if getattr(args, 'virtual_walls_sha256', None):
+            from .virtual_walls import load
+            from .site import ROOT, MONITOR_SITES
+            from .validator import read
+            if not os.getenv('ORANGE_IMPORT_DIGEST') or site.site_id not in MONITOR_SITES:
+                raise ValueError('虚拟墙仅支持签名巡检')
+            binding = read(ROOT/'config/monitor'/(site.site_id+'.yaml'))['virtual_walls']
+            if binding['sha256'] != args.virtual_walls_sha256:
+                raise ValueError('场地虚拟墙版本与底座不一致')
+            site.verify_localization(args.mapping or site.mapping)
+            load(binding, site)
+            rospy.set_param('~virtual_walls_active_sha256', binding['sha256'])
+        else:
+            site.verify_map(args.mapping or site.mapping)
         if args.signature and args.signature != site.signature:
             raise ValueError('场地配置与底座不一致')
         self.identity = dict(session_id=args.session, site_id=site.site_id,
@@ -111,6 +124,7 @@ class Manager:
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--virtual-walls-sha256')
     parser.add_argument('--site')
     parser.add_argument('--session', required=True)
     parser.add_argument('--signature')

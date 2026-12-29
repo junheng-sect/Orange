@@ -92,11 +92,16 @@ class Corridor:
         self.pnc = config('tools/ugv/pnc.yaml')
         self.map_from_car = calib.se2(**site.ugv['map_from_ugv_map'])
         self.air_from_map = np.linalg.inv(calib.se2(**site.uav['map_from_uav_map']))
-        with prior.open('rb') as stream:
-            header = stream.readline().split()
-            self.ds = float(header[2])
-            self.origin = np.asarray(header[3:6], float)
-            self.cells = np.fromfile(stream, np.uint8).reshape(tuple(map(int,header[6:9])))
+        self.virtual = None
+        if 'virtual_walls' in track.get('planning', {}):
+            from map_manager.virtual_walls import load
+            self.virtual = VirtualCorridor(load(track['planning']['virtual_walls'], site), self.cfg)
+        else:
+            with prior.open('rb') as stream:
+                header = stream.readline().split()
+                self.ds = float(header[2])
+                self.origin = np.asarray(header[3:6], float)
+                self.cells = np.fromfile(stream, np.uint8).reshape(tuple(map(int,header[6:9])))
         self.base_z = self.map_from_car[2,3] + site.ugv['ugv_base_height']
         self.anchor_z = self.base_z + config('tools/winch/winch.yaml')['ugv_anchor_offset'][2]
 
@@ -120,7 +125,7 @@ class Corridor:
         # 预览时尚无本趟变换；实测复核同时覆盖原车顶、起降投影和高低两个端点。
         up = odom_vertical(odom_from_map[0]) if odom_from_map is not None else np.array([0.,0.,1.])
         roof_z = self.base_z + offset[2]
-        count = math.ceil(np.linalg.norm(end-begin)/self.ds)+1
+        count = 2 if self.virtual else math.ceil(np.linalg.norm(end-begin)/self.ds)+1
         for pos in np.linspace(begin,end,count):
             pos[2] = goal
             roof = np.array([*(pos[:2]+shift), roof_z])
@@ -153,6 +158,9 @@ class Corridor:
                 local = targets @ r.T + t
                 if not (np.all(local-half >= cfg['bounds_min']) and np.all(local+half <= cfg['bounds_max'])):
                     raise ValueError('跟随目标超出本次局部规划覆盖')
+            if self.virtual:
+                yield targets, np.array([*pos[:2], self.anchor_z])
+                continue
             a = self.air_from_map @ pos
             volume = np.vstack((pos[:3], targets)) @ self.air_from_map[:3,:3].T + self.air_from_map[:3,3]
             pad = np.array([np.linalg.norm(half[:2])]*2+[half[2]])
@@ -170,6 +178,13 @@ class Corridor:
     def check_volume(self, points, goal, offset, odom_from_map, *, top=None, include_roof=False,
                      turning=False):
         """在给定车图线段或单站上检查跟随高度，竖向航段同时检查到 top。"""
+        if self.virtual:
+            ends = self.volume_slices(points, goal, offset, odom_from_map, top=top,
+                                      include_roof=include_roof, turning=turning)
+            (a,anchor), (b,next_anchor) = ends
+            self.virtual.sweep(a,b,anchor,next_anchor,'转场或起降')
+            return
+
         def location(p):
             return f'（uav_map 平面位置 {p[0]:.2f}, {p[1]:.2f} m）'
 
@@ -186,3 +201,26 @@ class Corridor:
             if not np.all(np.any(tube == 1, axis=(0,1))):
                 detail = location(a) if self.track.get('control_point_bounds') else ''
                 raise ValueError('起降或系留线通道存在未观测高度层'+detail)
+
+
+class VirtualCorridor:
+    """相邻姿态间使用凸包外接盒，连续覆盖机体、绳路及移动锚点。"""
+    def __init__(self, walls, cfg):
+        self.walls = walls
+        half = cfg['body_half_extent']
+        self.pad = np.array([np.linalg.norm(half[:2])]*2+[half[2]])
+        self.rope = self.pad * [1.,1.,0.]
+        self.cfg = cfg
+
+    def sweep(self, start, end, anchor, next_anchor, label):
+        check_bounds(np.vstack((start,end)), self.cfg['warehouse_min_m'],
+                     self.cfg['warehouse_max_m'], label+' 机体 map', self.pad)
+        # 仅为收紧斜向长航段的外包盒细分，每个子段均包含两端和中间所有位置。
+        delta = max(np.linalg.norm((end-start)[:,:2],axis=1))
+        n = max(1, math.ceil(delta/self.pad[0]))
+        frames = np.linspace(start,end,n+1)
+        anchors = np.linspace(anchor,next_anchor,n+1)
+        for i in range(n):
+            xyz = np.vstack(frames[i:i+2])
+            self.walls.check(xyz,self.pad,label+' 机体')
+            self.walls.check(np.vstack((anchors[i:i+2],xyz)), self.rope,label+' 系留线')

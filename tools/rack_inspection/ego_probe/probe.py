@@ -43,16 +43,26 @@ assert history in data["transforms"]
 folder = Path("/out") / code / history
 folder.mkdir(parents=True, exist_ok=True)
 base = plan.load_site(MN_LEVEL if code == "S" else BCLEAR, validate_routes=False, allow_unbound=True)
-_, track, _ = plan.resources(base, "aisle-rack")
+virtual = os.getenv("VIRTUAL_WALLS") == "1"
+profile = "aisle-virtual" if virtual else "aisle-rack"
+_, track, _ = plan.resources(base, profile)
 if code == "D":
-    assert plan.resources(base, "aisle-rack-second")[1]["planning"] == track["planning"]
+    assert plan.resources(base, profile + "-second")[1]["planning"] == track["planning"]
 site = flight_site(base, track)
-prior = site.mapping / site.uav["prior_grid"]
-assert site.verify_map(site.mapping) == prior.resolve()
-assert verify(site.mapping, prior) == data["sha"] and data["map_id"] == site.uav["map_id"]
+prior = site.verify_map(site.mapping)
+assert data["map_id"] == site.uav["map_id"] and data["sha"] == site.uav["map_sha256"]
+if not virtual:
+    prior = site.mapping / site.uav["prior_grid"]
+    assert verify(site.mapping, prior) == data["sha"]
 window = track["planning"]
 cfg = dict(controller_config(site), press_policy=window["press_policy"])
 (folder / "uav.yaml").write_text(yaml.safe_dump(cfg))
+backend = os.getenv('EGO_BACKEND', 'column')
+if backend not in ('column','incremental','rolling','concurrent'):
+    raise ValueError(backend)
+rolling = backend in ('rolling','concurrent')
+if backend != 'column':
+    window['map_backend'] = 'rolling' if rolling else backend
 args = [
     "roslaunch",
     "--wait",
@@ -61,9 +71,14 @@ args = [
     "relative_follow:=true",
     "config:=" + str(folder / "uav.yaml"),
     "map_dir:=" + str(site.mapping),
-    "prior_grid_file:=" + str(prior),
-    "column_inflation:=true",
+    "prior_grid_file:=" + ("" if virtual else str(prior)),
+    "column_inflation:=true" if backend == 'column' else "incremental:=true",
+    "rolling:="+str(rolling).lower(), "concurrent:="+str(backend=='concurrent').lower(),
 ]
+if virtual:
+    args.extend(["virtual_walls_file:="+str(prior),
+                 "virtual_walls_sha256:="+window["virtual_walls"]["sha256"],
+                 "virtual_map_sha256:="+data["sha"]])
 for field in ["ego_size_x", "ego_size_y", "ego_center_x", "ego_ceil_z"]:
     args.append(field + ":=" + str(window[field + "_m"]))
 raw = data["transforms"][history]
@@ -130,11 +145,11 @@ def send(x):
     odom.publish(o)
     # 空间证据来自实图先验。合成射线远离全部候选，仅保持实时地图的时间戳更新。
     y = Odometry(header=h, child_frame_id="lidar")
-    y.pose.pose.position = Point(-7.0, -6.0, 1.0)
+    y.pose.pose.position = Point(*x) if rolling else Point(-7.0, -6.0, 1.0)
     y.pose.pose.orientation.w = 1.0
     if time.monotonic() - last_cloud >= 0.095:
         sensor.publish(y)
-        cloud.publish(create_cloud_xyz32(h, [(-7.0, -7.0, 1.0)]))
+        cloud.publish(create_cloud_xyz32(h, [(x[0],x[1]+6,x[2])] if rolling else [(-7.0, -7.0, 1.0)]))
         last_cloud = time.monotonic()
 
 
@@ -167,7 +182,7 @@ def no_output():
 
 
 def stats(v):
-    return dict(zip(["n", "p50", "p95", "max"], [len(v)] + np.percentile(v, [50, 95, 100]).tolist()))
+    return dict(zip(["n", "p50", "p95", "p99", "max"], [len(v)] + np.percentile(v, [50, 95, 99, 100]).tolist()))
 
 
 def memory():
@@ -180,6 +195,7 @@ def memory():
 
 
 def sample():
+    global last_cloud
     start = time.monotonic()
     x = points[0]["odom"]
     until(
@@ -194,6 +210,7 @@ def sample():
     check_long_flight(site, track, folder, rospy.get_param)
     no_output()
     grid = rospy.get_param("/uav_ego/grid_map")
+    assert grid.get("concurrent_active", False) == (backend=="concurrent")
     print("grid", {k: v for k, v in grid.items() if k.startswith(("map_size", "map_center", "column", "nav_"))})
     stamps.clear()
     check = rospy.ServiceProxy("/uav_ego/check_trajectory", CheckTrajectory, persistent=True)
@@ -205,9 +222,20 @@ def sample():
             )
         )
 
+    if os.getenv('EGO_SCENARIOS') == '1':
+        assert rolling and virtual and code=='S' and history=='b3c8854f'
+        from scenarios import scenarios
+        scenarios(pathcheck,pose,send,until,waiting,last,segment,cancel,sensor,cloud)
+        no_output()
+        return dict(scenarios=True)
     rows = []
     previous = time.monotonic()
     for p in points:
+        if rolling and np.linalg.norm(p['odom'][:2]-x[:2]) > 3.0:
+            x=p['odom']
+            last_cloud=0
+            send(x)
+            time.sleep(.08)
         if time.monotonic() - previous > 0.052:
             send(x)
             previous = time.monotonic()
@@ -285,7 +313,7 @@ def sample():
         map_id=data["map_id"],
         source_sha256=data["source_sha256"],
         history=history,
-        prior_sha256=window["prior_sha256"],
+        prior_sha256=window["virtual_walls"]["sha256"] if virtual else window["prior_sha256"],
         grid=grid,
         launch_to_ready_s=ready,
         check_counts=counts,
@@ -305,5 +333,9 @@ with (folder / "launch.log").open("w") as log:
         process.wait(timeout=15)
 updates = [float(v) for v in re.findall(r"cloud_update_ms=([0-9.]+)", (folder / "launch.log").read_text())]
 info["cloud_update_ms"] = stats(updates)
+for name in ("ray_ms", "inflate_ms", "slide_ms", "commit_ms", "init_ms", "plan_ms", "flips"):
+    values=[float(v) for v in re.findall(r"\b"+name+r"=([0-9.eE+-]+)", (folder/"launch.log").read_text())]
+    if values:
+        info[name]=stats(values)
 print("timings", {k: v for k, v in info.items() if k.endswith(("_ms", "KiB"))})
 (folder / "summary.json").write_text(json.dumps(info, ensure_ascii=False, indent=2))

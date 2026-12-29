@@ -35,6 +35,36 @@ class ArrivalTest(unittest.TestCase):
         n.actual = (Z, ZERO, 0.)
         n.ext_at = n.status_at = 11.
 
+    def test_segment_rejection_correlated_once(self):
+        n = self.node
+        n.on_reject = Mock()
+        for i, (row, code) in enumerate([(False,'START_OCCUPIED'),(True,'GOAL_OCCUPIED'),
+                                         (False,'GOAL_OCCUPIED')]):
+            n.state, n.phase, n.inspection = 'MOVING','ego','row' if row else None
+            n.pending_segment = (11,i)
+            data = dict(sec=11,nsec=i,row=row,code=code,source='LiveCloud')
+            for other in (dict(data,sec=10),dict(data,row=not row),dict(data,code='ACCEPTED'),
+                          dict(data,nsec=float(i)),{},None):
+                n.segment_result(other)
+            self.assertEqual(n.phase,'ego')
+            n.segment_result(data)
+            n.segment_result(data)
+            self.assertEqual((n.state,n.phase),('HOVER','brake'))
+            self.assertEqual(n.on_reject.call_count,i+1)
+            self.assertEqual(n.cancel.call_count,i+1)
+        n.send_goal.assert_not_called()
+
+    def test_dropped_result_preserves_candidate_timeout(self):
+        n = self.node
+        n.on_reject = Mock()
+        n.state,n.phase,n.spline,n.begin = 'MOVING','ego',None,8.
+        n.pending_segment = (8,1)
+        n.move(11.,.02)
+        n.on_reject.assert_not_called()
+        n.move(11.01,.01)
+        self.assertEqual(n.on_reject.call_args.args[0]['code'],'PLANNING_TIMEOUT')
+        self.assertEqual(n.phase,'brake')
+
     def test_missing_ground(self):
         n = self.node
         n.command(11., 'land', .1)
@@ -149,7 +179,7 @@ class P2LandingTest(unittest.TestCase):
 
     def send(self, key, now, frame='uav_odom', header=None):
         m = SimpleNamespace(_connection_header=self.header if header is None else header, data=.1,
-                            header=SimpleNamespace(frame_id=frame), pose=SimpleNamespace(
+                            header=SimpleNamespace(frame_id=frame, stamp=SimpleNamespace(secs=int(now), nsecs=0)), pose=SimpleNamespace(
                                 position=SimpleNamespace(x=0., y=0., z=1.), orientation=(0., 0., 0., 1.)))
         with patch.object(node, 'rospy', create=True) as ros:
             ros.get_time.return_value = now

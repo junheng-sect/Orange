@@ -28,6 +28,13 @@ class TetherTelemetryTests(unittest.TestCase):
         msg._connection_header = {'callerid': caller}
         self.m.receive_live(msg, '/winch/' + key)
 
+    def test_ego_rejection_details(self):
+        self.m.receive_live(NS(data='HOVER'),'/uav/state')
+        self.m.receive_live(NS(data='1'),'/uav/_ego/status')
+        self.m.receive_live(NS(data=json.dumps(dict(detail='目标被占用'))),'/uav/_ego/rejected')
+        self.assertEqual(self.m.snapshot({})['stackHealth']['ego_planner'],
+                         dict(ok=False,detail='目标被占用'))
+
     def test_map_before_base_is_fresh_and_connected(self):
         car = NS(map_id='17', floor_id='29', connection_gen=4, ws_connected=True,
                  header=NS(stamp=NS(to_sec=lambda:100.)))

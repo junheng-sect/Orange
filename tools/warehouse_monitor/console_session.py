@@ -150,8 +150,12 @@ class Session:
         if task.get('ugvTrack'):
             track = task['ugvTrack']
             self.flight['track'] = dict(track_id=track['track_id'], ugv_map_id=track['map_id'],
-                                        grid_sha256=track['grid']['sha256'], floor_id=track['floor_id'],
+                                        floor_id=track['floor_id'],
                                         calibration_sha256=track['calibration_sha256'])
+            if 'virtual_walls' in track.get('planning', {}):
+                self.flight['track']['virtual_walls_sha256'] = track['planning']['virtual_walls']['sha256']
+            else:
+                self.flight['track']['grid_sha256'] = track['grid']['sha256']
             if task['id'] == ROUNDTRIP:
                 self.flight['track'].update(points=track['points'], labels=track['labels'],
                                             length_m=track['length_m'], sample_s=track['sample_s'])
@@ -167,6 +171,8 @@ class Session:
                 self.window = self.hw.switch('OFF')
                 self.phase('WINCH_OFF', '准备地面往返，等待绞盘 OFF 和零输出')
             self.hw.prepare(task, self.folder)
+            if 'virtual_walls' in task.get('ugvTrack', {}).get('planning', {}):
+                self.phase('PREPARE', '几何预检通过，等待 EGO 虚拟墙与设备就绪')
             self.photos = getattr(self.hw, 'photos', None)
             self.deadline = time.monotonic()+LIMITS['readiness']['startup_s']
         except Exception as exc:
@@ -401,7 +407,9 @@ class Session:
                 return
             if state == 'preparing':
                 a.update(state='prepared')
-                self.phase('PREPARED', '准备完成，等待人工确认派发')
+                virtual = 'virtual_walls' in self.task.get('ugvTrack', {}).get('planning', {})
+                self.phase('PREPARED', 'EGO 虚拟墙和设备就绪，等待人工确认派发' if virtual
+                           else '准备完成，等待人工确认派发')
             elif state == 'starting':
                 kwargs = dict(request_id=a['id']) if self.custody else {}
                 self.child = self.hw.execute(self.task, self.folder, **kwargs)

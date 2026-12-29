@@ -89,11 +89,186 @@ protected:
     map.inflateNavigationMap();
     EXPECT_EQ(std::count(inflated.begin(), inflated.end(), 0), int(inflated.size()));
   }
+  void largeHall() {
+    const auto path=std::string(__FILE__).substr(0,std::string(__FILE__).find_last_of('/'))+"/large_walls_test.json";
+    ros::NodeHandle nh("~large");
+    nh.setParam("/uav_nav/config/bounds_min",std::vector<double>{0.,0.,0.});
+    nh.setParam("/uav_nav/config/bounds_max",std::vector<double>{200.,100.,11.7});
+    nh.setParam("/uav_nav/config/body_half_extent",std::vector<double>{.27,.27,.15});
+    nh.setParam("/uav_nav/config/map_id","large");
+    nh.setParam("grid_map/frame_id","uav_odom");
+    nh.setParam("grid_map/prior_map_sha256",std::string(64,'a'));
+    nh.setParam("grid_map/virtual_walls_file",path);
+    nh.setParam("grid_map/virtual_walls_sha256","81bfc119f0df76f09d848401c5c73c70f0ed9cb0c1e197746ae876205c9a9333");
+    nh.setParam("grid_map/rolling",true);
+    nh.setParam("grid_map/incremental",true);
+    nh.setParam("grid_map/map_size_x",200.);
+    nh.setParam("grid_map/map_size_y",100.);
+    nh.setParam("grid_map/map_size_z",13.);
+    nh.setParam("grid_map/virtual_ceil_height",12.);
+    nh.setParam("grid_map/ground_height",-1.);
+    nh.setParam("grid_map/nav_half_height",.3);
+    nh.setParam("grid_map/resolution",.1);
+    nh.setParam("fsm/planning_horizon",3.);
+    nh.setParam("grid_map/skip_pixel",2);
+    map.initMap(nh);
+    ASSERT_EQ(map.md_.occupancy_buffer_.size(),160u*160*130);
+    ASSERT_TRUE(map.projectPrior(Eigen::Isometry3d::Identity()));
+    Eigen::Vector3d obstacle;
+    EXPECT_TRUE(map.globalClear({2.,2.,2.},{198.,2.,2.},obstacle));
+    EXPECT_FALSE(map.globalClear({2.,20.5,2.},{98.,20.5,2.},obstacle));
+    EXPECT_LT(obstacle.x(),90.);
+    EXPECT_FALSE(map.inWindow({90.,20.,2.}));
+    map.slide({90.,20.,2.});
+    EXPECT_EQ(map.getInflateOccupancy({89.8,20.3,2.}),1);
+    EXPECT_EQ(map.getInflateOccupancy({88.,20.3,2.}),0);
+    map.slide({184.,92.,11.});
+    EXPECT_EQ(map.getInflateOccupancy({184.,92.,11.6}),1);
+    EXPECT_EQ(map.getInflateOccupancy({184.,92.,11.}),0);
+    map.slide({2.,2.,2.});
+    EXPECT_EQ(map.getInflateOccupancy({2.,2.,2.}),0);
+  }
+  void compareCounts() {
+    const auto n=map.mp_.map_voxel_num_;
+    const int r=map.radius_,h=map.height_;
+    std::vector<unsigned> counts(map.counts_.size()+map.wide_.size(),0);
+    std::vector<char> expected(counts.size(),0);
+    for(int x=0;x<n.x();++x) for(int y=0;y<n.y();++y) for(int z=0;z<n.z();++z) {
+      int i=map.toAddress(x,y,z);
+      if(map.md_.occupancy_buffer_[i]<=map.mp_.min_occupancy_log_) continue;
+      for(int a=std::max(0,x-r);a<=std::min(n.x()-1,x+r);++a)
+        for(int b=std::max(0,y-r);b<=std::min(n.y()-1,y+r);++b)
+          for(int c=std::max(0,z-h);c<=std::min(n.z()-1,z+h);++c) {
+            int j=map.toAddress(a,b,c);
+            expected[j]=1;
+            if(!(map.prior_flags_[i]&GridMap::StaticWall)) ++counts[j];
+          }
+    }
+    ASSERT_EQ(expected,map.md_.occupancy_buffer_inflate_);
+    for(size_t i=0;i<counts.size();++i) ASSERT_EQ(counts[i],map.count(i))<<i;
+  }
+
+  void randomCounts(int z) {
+    map.incremental_=true;
+    map.mp_.map_voxel_num_=Eigen::Vector3i(21,19,z);
+    const auto size=21*19*z;
+    map.md_.occupancy_buffer_.assign(size,-2.);
+    map.md_.occupancy_buffer_inflate_.assign(size,0);
+    map.prior_flags_.assign(size,GridMap::Seeded);
+    map.allocateCounts();
+    map.md_.occupancy_buffer_[0]=2.;
+    map.inflateNavigationMap();
+    compareCounts();
+    map.updateCell(Eigen::Vector3i::Zero(),-2.);
+    std::mt19937 random(z);
+    for(int run=0;run<10;++run) {
+      std::vector<Eigen::Vector3i> changed;
+      for(int k=0;k<100;++k) {
+        Eigen::Vector3i id(random()%21,random()%19,random()%z);
+        changed.push_back(id);
+        map.updateCell(id,2.);
+        map.updateCell(id,2.);
+      }
+      compareCounts();
+      for(const auto& id:changed) map.updateCell(id,1.);
+      compareCounts();
+    }
+  }
+
+  void exerciseWalls(bool incremental=false) {
+    const auto path = std::string(__FILE__).substr(0,std::string(__FILE__).find_last_of('/')) + "/virtual_walls_test.json";
+    const auto sha = "7d46fd6e7014234a4fb3941f58df1c0fdc15d32ec0d5032ffec95497d06d6d9c";
+    std::string map_sha(64,'a');
+    EXPECT_THROW(plan_env::VirtualWalls(path,sha,"wrong",map_sha), std::runtime_error);
+    EXPECT_THROW(plan_env::VirtualWalls(path,map_sha,"rack",map_sha), std::runtime_error);
+    ros::NodeHandle nh("~exclusive");
+    nh.setParam("grid_map/virtual_walls_file",path);
+    nh.setParam("grid_map/prior_grid_file","legacy.bin");
+    EXPECT_THROW(map.initPrior(nh),std::runtime_error);
+    map.walls_.reset(new plan_env::VirtualWalls(path,sha,"rack",map_sha));
+    const auto n = map.md_.occupancy_buffer_.size();
+    map.prior_flags_.assign(n,0);
+    map.mp_.clamp_max_log_=2.;
+    map.mp_.prob_hit_log_=3.;
+    map.mp_.prob_miss_log_=-.6;
+    map.mp_.max_ray_length_=4.5;
+    map.mp_.local_update_range_.setConstant(5.);
+    map.md_.count_hit_.assign(n,0);
+    map.md_.count_hit_and_miss_.assign(n,0);
+    map.md_.flag_rayend_.assign(n,-1);
+    map.md_.flag_traverse_.assign(n,-1);
+    map.md_.camera_pos_=Eigen::Vector3d(-.65,.05,.95);
+    if(incremental) {
+      map.incremental_=map.rolling_=true;
+      map.lattice_=map.mp_.map_origin_;
+      map.allocateCounts();
+    }
+    ASSERT_TRUE(map.projectPrior(Eigen::Isometry3d::Identity()));
+    Eigen::Vector3d wall(.95,.05,.95), near(.65,.05,.95), hit(.05,.05,.95), outside(-1.25,.05,.95);
+    EXPECT_EQ(map.getInflateOccupancy(near),1);
+    EXPECT_EQ(map.getInflateOccupancy(hit),0);
+    map.setOccupancy(outside,0);
+    EXPECT_EQ(map.getInflateOccupancy(outside),1);
+    auto update = [&](const Eigen::Vector3d& p) {
+      map.md_.proj_points_.assign(1,p);
+      map.md_.proj_points_cnt=1;
+      map.raycastProcess();
+      if(!incremental) map.inflateNavigationMap();
+    };
+    update(hit);
+    EXPECT_EQ(map.getOccupancy(hit),1);
+    EXPECT_EQ(map.getInflateOccupancy(Eigen::Vector3d(-.25,.05,.95)),1);
+    for(int i=0;i<12;++i) update(Eigen::Vector3d(1.35,.05,.95));
+    EXPECT_EQ(map.getInflateOccupancy(hit),0);
+    map.setOccupancy(wall,0);
+    map.resetBuffer();
+    EXPECT_EQ(map.getOccupancy(wall),1);
+    EXPECT_EQ(map.getInflateOccupancy(near),1);
+    if(incremental) {
+      map.setOccupancy(hit,1);
+      EXPECT_NE(map.evidence(hit).find("dynamic_count"),std::string::npos);
+      map.trip_free_seen_.assign(n,1.f);
+      for(const auto& c:std::vector<Eigen::Vector3d>{{.3,.2,1.},{-.4,-.3,1.},{.0,.0,1.},
+           {3.,3.,1.},{0.,0.,1.},{100.,50.,1.},{200.,100.,1.},{0.,0.,1.}}) {
+        map.slide(c);
+        compareCounts();
+      }
+      EXPECT_EQ(map.getInflateOccupancy(hit),0);
+      EXPECT_EQ(map.getInflateOccupancy(near),1);
+      EXPECT_TRUE(std::all_of(map.trip_free_seen_.begin(),map.trip_free_seen_.end(),
+          [](float v){return !std::isfinite(v);}));
+      EXPECT_NE(map.evidence(near).find("rack"),std::string::npos);
+      map.concurrent_=true;
+      map.mp_.show_occ_time_=false;
+      map.prior_alignment_ok_=true;
+      map.commit();
+      map.fsm_thread_=std::this_thread::get_id();
+      map.beginRead();
+      EXPECT_EQ(map.lookup(hit),0);
+      map.updateCell(Eigen::Vector3i(20,20,19),2.);
+      ++map.version_;
+      map.commit();
+      EXPECT_EQ(map.lookup(hit),0);
+      map.beginRead();
+      EXPECT_EQ(map.lookup(hit),1);
+      map.concurrent_=false;
+    }
+    map.prior_required_=true;
+    map.prior_alignment_ok_=false;
+    EXPECT_FALSE(check().valid);
+  }
   void inflateOnly(const Eigen::Vector3d& pos) {
     Eigen::Vector3i id;map.posToIndex(pos,id);
     map.md_.occupancy_buffer_inflate_[map.toAddress(id)]=1;
   }
 };
+
+TEST_F(GridMapUnknownSpaceTest, LargeHallUsesOnlyLocalVolume) { largeHall(); }
+TEST_F(GridMapUnknownSpaceTest, IncrementalMatchesRawCounts) {
+  for(int z:{1,64,128,129,160}) randomCounts(z);
+}
+TEST_F(GridMapUnknownSpaceTest, RollingWallsAndSnapshot) { exerciseWalls(true); }
+TEST_F(GridMapUnknownSpaceTest, VirtualWalls) { exerciseWalls(); }
 
 TEST_F(GridMapUnknownSpaceTest, ColumnInflationMatchesOriginalAtEdgesAndAfterClearing) {
   compareColumnInflation(400,200,60);

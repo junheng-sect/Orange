@@ -110,8 +110,10 @@ class Hardware:
             self.inputs.subs.append(rospy.Subscriber('/uav/pose', PoseStamped, self.receive, '/uav/pose', queue_size=1))
         track = selected.get('ugvTrack', {})
         profile = track.get('home_profile') or mn_pace.for_task(selected).car_profile
+        walls = track.get('planning', {}).get('virtual_walls')
+        args = {'walls_sha': walls['sha256']} if walls else {}
         self.mode = base.start(self.fixed, report, observed=observed, auto_set_map=switch, level_ev=level_ev,
-                               level_flight=bool(data.get('levelTask')), **({'car_profile': profile} if profile else {}))
+                               level_flight=bool(data.get('levelTask')), **args, **({'car_profile': profile} if profile else {}))
 
     def module_states(self):
         """仅取已订阅的反馈，不运行飞行门禁或改变停车计时。"""
@@ -268,6 +270,8 @@ class Hardware:
             return
         if task and task['automatic']:
             if task['id'] in ROOF_TASKS and not self.prior_ready:
+                if 'virtual_walls' in task.get('ugvTrack', {}).get('planning', {}):
+                    raise ValueError('几何预检通过，等待 EGO 虚拟墙投影及实时点云')
                 raise ValueError('等待本趟 EGO 先验栅格投影完成')
             if 'pace' in task:
                 from types import SimpleNamespace
@@ -386,7 +390,12 @@ class Hardware:
             return
         site = flight_site(base.site, task['ugvTrack']) if task['id'] in FOUR_TASKS else base.site
         prior = site.verify_map(base.mapping)
-        verify(base.mapping, prior)
+        walls = site.uav.get('virtual_walls')
+        if walls:
+            if rospy.get_param('/map_manager/virtual_walls_active_sha256', '') != walls['sha256']:
+                raise ValueError('底座虚拟墙版本不一致')
+        else:
+            verify(base.mapping, prior)
         if task.get('ugvTrack'):
             self.check_track(task)
         extra = []
@@ -413,7 +422,11 @@ class Hardware:
             if 'ego_ceil_z_m' in plan:
                 extra.append('ego_ceil_z:='+str(plan['ego_ceil_z_m']))
             if 'ego_size_x_m' in plan:
-                extra.extend(['ego_size_x:='+str(plan['ego_size_x_m']), 'column_inflation:=true'])
+                extra.append('ego_size_x:='+str(plan['ego_size_x_m']))
+                backend = plan.get('map_backend', 'column')
+                extra.append('column_inflation:=true' if backend == 'column' else 'incremental:=true')
+                if backend == 'rolling':
+                    extra.append('rolling:=true')
                 if 'ego_center_x_m' in plan:
                     extra.append('ego_center_x:='+str(plan['ego_center_x_m']))
             if 'ego_size_y_m' in plan:
@@ -424,12 +437,15 @@ class Hardware:
         self.observer.start(task['id'], folder, base.mapping, site=base.site)
         self.out = (folder/'modules.log').open('ab')
         def launch(name, *args):
-            self.aux[name] = subprocess.Popen(['roslaunch', '--wait', 'tools/uav/'+name+'.launch', *args], env=trip_environment(task),
+            self.aux[name] = subprocess.Popen(['roslaunch', '--wait', 'tools/uav/'+name+'.launch', *args], env=dict(trip_environment(task), ORANGE_TRIP_FOLDER=str(folder), ORANGE_EGO_TASK=task["id"]),
                 stdout=self.out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         if task['id'] in SCAN:
             self.camera = CameraScanTelemetry()
             launch('tether_scan_camera', 'pose_topic:=/uav/_scan/pose')
-        launch('uav', 'map_dir:='+str(base.mapping), 'prior_grid_file:='+str(prior), 'enable_output:=true',
+        if walls:
+            extra.extend(['virtual_walls_file:='+str(prior), 'virtual_walls_sha256:='+walls['sha256'],
+                          'virtual_map_sha256:='+site.uav['map_sha256']])
+        launch('uav', 'map_dir:='+str(base.mapping), 'prior_grid_file:='+('' if walls else str(prior)), 'enable_output:=true',
                'relative_follow:='+('true' if task['id'] in (SCAN | ROOF_TASKS) else 'false'), *extra)
         if captures_photos(task):
             # 可选的拍照进程不加入飞行就绪和解锁检查，也不启动扫码链路。

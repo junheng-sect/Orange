@@ -128,11 +128,12 @@ def check_map(folder, site, selected):
     from uav_relocalization import cache, settings
     track = selected['ugvTrack']
     chosen = flight_site(site, track)
-    if chosen.uav['prior_grid'] != site.uav['prior_grid']:
+    if 'virtual_walls' not in chosen.uav and chosen.uav['prior_grid'] != site.uav['prior_grid']:
         # 底座地图管理先核验默认先验，执行器再使用本趟专用先验。
         site.verify_map(folder)
     prior = chosen.verify_map(folder)
-    verify(folder, prior)
+    if 'virtual_walls' not in chosen.uav:
+        verify(folder, prior)
     cfg = settings.load(chosen.reloc_config, zone_center_xy_m=chosen.uav['reloc_center_xy_m'],
                         zone_center_z_m=chosen.uav['reloc_center_z_m'])
     if not cache.cache_valid(folder, cfg):
@@ -154,6 +155,10 @@ def compile_plan(task, folder=None):
         raise ValueError(selected.get('blocked') or '任务必须为调平且不拍照')
     if folder is not None:
         check_map(folder, site, selected)
+    elif 'virtual_walls' in selected['ugvTrack'].get('planning', {}):
+        from tools.uav.missions.four_route import FourCorridor
+        track = selected['ugvTrack']
+        FourCorridor(flight_site(site,track), track, None).check(track['points'][0])
     # 返回板端实际解析的顺序，预览中车顶 XY 为名义值，实测偏置在首站才可取得。
     transfers = []
     stations = task['stations']

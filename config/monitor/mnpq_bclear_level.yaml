@@ -8,6 +8,7 @@ priors:
   # 双廊库位共用的全量射线先验，含 K 通道。原四条任务继续使用 mn。
   rack: [prior_grid_rack.bin, eeb0ddaef58be81d5ce1f798b185e71e2dcc7740e16826f8b18c0da1d5d5303d]
   mn: [prior_grid_mn.bin, 77a4a2185ed593ba9df85fe88976a2c888ec75627545370d3d5670a606c28b2a]
+virtual_walls: {file: config/monitor/mnpq_bclear_level_walls.json, sha256: 7e745c4c2f1bd212868d69881e9ac72b00548a52e9afdebb1916ea9e4ab31365}
 profiles:
   aisle-short: {grid: first, station_profile: pnc, prior: mn}
   aisle-long:
@@ -47,6 +48,15 @@ profiles:
     grid: rack
     station_profile: pnc
     prior: rack
+    control_point_bounds: true
+    start: [2.9070665911221694, -0.34409713521851204, -1.6103713233510542]
+    planning: *rack_window
+  aisle-virtual:
+    station_profile: pnc
+    control_point_bounds: true
+    planning: *rack_window
+  aisle-virtual-second:
+    station_profile: pnc
     control_point_bounds: true
     start: [2.9070665911221694, -0.34409713521851204, -1.6103713233510542]
     planning: *rack_window

@@ -55,13 +55,16 @@ def transfer(cc, i, offset, odom):
         bearing = start[2]
 
 
-def check_route(name, groups, base, folder, samples, failures, *, reference):
+def check_route(name, groups, base, folder, samples, failures, *, reference, virtual=False):
     profile = 'aisle-rack-second' if name.startswith('D2') else 'aisle-rack'
+    if virtual:
+        profile = profile.replace('rack', 'virtual')
     _, original, revision = pc.plan.resources(base, profile)
     track = pc._custom(base, original, [pc._station(rows) for rows in groups])
     site = pc.flight_site(base, track)
     prior = site.verify_map(folder)
-    prior_grid.verify(folder, prior)
+    if not virtual:
+        prior_grid.verify(folder, prior)
     cc = pc.FourCorridor(site, track, prior)
     poses = track['points'][1:]
     labels = track['labels'][1:]
@@ -119,8 +122,9 @@ def check_route(name, groups, base, folder, samples, failures, *, reference):
                 for kind, values in table.items()}
 
     summary = summarize(tests)
-    result = dict(profile=profile, profile_revision=revision, prior_sha256=site.uav['prior_sha256'],
-                  grid_sha256=track['grid']['sha256'], points=sum(map(len, groups)), stations=len(groups),
+    result = dict(profile=profile, profile_revision=revision, prior_sha256=(track['planning']['virtual_walls']['sha256']
+                  if virtual else site.uav['prior_sha256']),
+                  grid_sha256=None if virtual else track['grid']['sha256'], points=sum(map(len, groups)), stations=len(groups),
                   length_m=track['length_m'], first=labels[0], last=labels[-1],
                   passed=not any(count['failed'] for count in summary.values()), checks=summary)
     if reference:

@@ -10,6 +10,9 @@
   <arg name="ego_size_x" default="20.0"/>
   <arg name="ego_center_x" default="0.0"/>
   <arg name="ego_size_y" default="20.0"/>
+  <arg name="incremental" default="false"/>
+  <arg name="rolling" default="false"/>
+  <arg name="concurrent" default="false"/>
   <arg name="column_inflation" default="false"/>
   <arg name="mn_pace" default="standard"/>
   <arg name="uav_speed_level" default="0"/>
@@ -19,7 +22,10 @@
   <arg name="max_vel_z" default="0.3"/>
   <arg name="max_acc_z" default="0.3"/>
   <arg name="map_dir" default=""/>
-  <arg name="prior_grid_file" default="$(eval (arg('map_dir').rstrip('/') + '/prior_grid.bin') if arg('map_dir') else '')"/>
+  <arg name="virtual_walls_file" default=""/>
+  <arg name="virtual_walls_sha256" default=""/>
+  <arg name="virtual_map_sha256" default=""/>
+  <arg name="prior_grid_file" default="$(eval (arg('map_dir').rstrip('/') + '/prior_grid.bin') if arg('map_dir') and not arg('virtual_walls_file') else '')"/>
   <arg name="grid_path" value="$(eval env('HOME') + arg('prior_grid_file')[1:] if arg('prior_grid_file').startswith('~/') else arg('prior_grid_file'))"/>
   <group ns="/uav/_ego/config" clear_params="true">
     <rosparam file="$(arg config)"/>
@@ -37,6 +43,8 @@
     <remap from="~segment" to="/uav/_ego/segment"/>
     <remap from="~cancel" to="/uav/_ego/cancel"/>
     <remap from="~planning/bspline" to="/uav/_ego/bspline"/>
+    <remap from="~segment_result" to="/uav/_ego/segment_result"/>
+    <remap from="~nav_fault" to="/uav/_ego/nav_fault"/>
     <remap from="~nav_status" to="/uav/_ego/status"/>
     <remap from="~fsm/short_leg_m" to="/uav/_ego/config/short_leg_m"/>
     <!-- 兼容规划器内置的绝对名。 -->
@@ -70,17 +78,23 @@
       prediction: {obj_num: 0, lambda: 1.0, predict_rate: 1.0}
     </rosparam>
     <!-- 地面原点 -1 m，局部栅格和虚拟顶按同一趟任务选择。 -->
-    <param name="grid_map/map_size_x" type="double" value="$(arg ego_size_x)"/>
-    <param name="grid_map/map_center_x" type="double" value="$(arg ego_center_x)"/>
-    <param name="grid_map/map_size_y" type="double" value="$(arg ego_size_y)"/>
+    <param name="grid_map/map_size_x" type="double" value="$(eval 16.0 if arg('rolling') else arg('ego_size_x'))"/>
+    <param name="grid_map/map_center_x" type="double" value="$(eval 0.0 if arg('rolling') else arg('ego_center_x'))"/>
+    <param name="grid_map/map_size_y" type="double" value="$(eval 16.0 if arg('rolling') else arg('ego_size_y'))"/>
+    <param name="grid_map/incremental" type="bool" value="$(arg incremental)"/>
+    <param name="grid_map/rolling" type="bool" value="$(arg rolling)"/>
+    <param name="grid_map/concurrent" type="bool" value="$(eval arg('concurrent') and not arg('enable_output'))"/>
     <param name="grid_map/column_inflation" type="bool" value="$(arg column_inflation)"/>
     <param name="grid_map/map_size_z" type="double" value="$(eval arg('ego_ceil_z') + 1.0)"/>
     <param name="grid_map/virtual_ceil_height" type="double" value="$(arg ego_ceil_z)"/>
     <param name="grid_map/nav_radius" value="$(arg radius)"/>
     <param name="grid_map/nav_half_height" value="$(arg half_height)"/>
-    <param if="$(eval arg('grid_path') != '')" name="grid_map/prior_grid_file" type="str" value="$(arg grid_path)"/>
+    <param name="grid_map/prior_grid_file" type="str" value="$(arg grid_path)"/>
     <param if="$(eval arg('grid_path') != '')" name="grid_map/prior_map_sha256" type="str"
            command="python3 -c &quot;import sys; print(open(sys.argv[1], 'rb').readline(1025).split()[9].decode('ascii'), end='')&quot; &quot;$(arg grid_path)&quot;"/>
+    <param name="grid_map/virtual_walls_file" type="str" value="$(arg virtual_walls_file)"/>
+    <param name="grid_map/virtual_walls_sha256" type="str" value="$(arg virtual_walls_sha256)"/>
+    <param if="$(eval arg('virtual_walls_file') != '')" name="grid_map/prior_map_sha256" type="str" value="$(arg virtual_map_sha256)"/>
     <!-- EGO 对每个轴分别限幅。 -->
     <param name="manager/max_vel" value="$(eval arg('max_vel') / 3**0.5)"/>
     <param name="manager/max_acc" value="$(eval arg('max_acc') / 3**0.5)"/>

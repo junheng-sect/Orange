@@ -18,6 +18,10 @@ void GridMap::initMap(ros::NodeHandle& nh)
 void GridMap::initMap(ros::NodeHandle &nh, const ros::NodeHandle& params, bool trip_grid)
 {
   node_ = nh;
+  params.param("grid_map/incremental",incremental_,false);
+  params.param("grid_map/rolling",rolling_,false);
+  params.param("grid_map/concurrent",concurrent_,false);
+  if(concurrent_) node_.setCallbackQueue(&queue_);
   params.param("grid_map/nav_radius", nav_radius_, 0.4);
   params.param("grid_map/nav_half_height", nav_half_height_, 0.25);
   std::vector<double> lo,hi;
@@ -88,6 +92,14 @@ void GridMap::initMap(ros::NodeHandle &nh, const ros::NodeHandle& params, bool t
     mp_.virtual_ceil_height_ = mp_.ground_height_ + z_size;
   }
 
+  if(rolling_) {
+    x_size=y_size=16.;center_x=0.;
+    double horizon;
+    if(!params.getParam("fsm/planning_horizon",horizon) || !(horizon>0 && horizon+nav_radius_<x_size/2))
+      throw std::runtime_error("规划前瞻超出滚动窗口");
+  }
+  if(!std::isfinite(x_size+y_size+z_size+mp_.resolution_+nav_radius_+nav_half_height_) ||
+     nav_radius_<0 || nav_half_height_<0) throw std::runtime_error("地图参数无效");
   if(mp_.resolution_<=0 || x_size<=0 || y_size<=0 || z_size<=0 || mp_.skip_pixel_<1 || (x_size*y_size*z_size/std::pow(mp_.resolution_,3))>6000000) throw std::runtime_error("invalid map geometry or memory budget");
   mp_.resolution_inv_ = 1 / mp_.resolution_;
   // Shift the allocation in uav_odom, preserving the raycaster's voxel lattice and the start origin.
@@ -115,6 +127,11 @@ void GridMap::initMap(ros::NodeHandle &nh, const ros::NodeHandle& params, bool t
     mp_.map_voxel_num_(i) = ceil(mp_.map_size_(i) / mp_.resolution_);
 
   params.param("grid_map/column_inflation", column_inflation_, false);
+  lattice_=mp_.map_origin_;
+  if((rolling_ && !incremental_) || (concurrent_ && (!rolling_ || trip_grid || nav_unknown_above_free_)) ||
+     (incremental_ && column_inflation_) ||
+     mp_.map_voxel_num_.cast<double>().prod()>6000000)
+    throw std::runtime_error("地图模式冲突或局部内存超限");
   if (column_inflation_ && mp_.map_voxel_num_.z() > 128)
     throw std::runtime_error("column inflation requires at most 128 vertical voxels");
 
@@ -133,7 +150,6 @@ void GridMap::initMap(ros::NodeHandle &nh, const ros::NodeHandle& params, bool t
   md_.flag_rayend_ = vector<char>(buffer_size, -1);
   md_.flag_traverse_ = vector<char>(buffer_size, -1);
 
-  md_.raycast_num_ = 0;
 
   md_.proj_points_.resize(640 * 480 / mp_.skip_pixel_ / mp_.skip_pixel_);
   md_.proj_points_cnt = 0;
@@ -145,35 +161,37 @@ void GridMap::initMap(ros::NodeHandle &nh, const ros::NodeHandle& params, bool t
 
   /* init callback */
 
-  depth_sub_.reset(new message_filters::Subscriber<sensor_msgs::Image>(node_, "grid_map/depth", 50));
-  extrinsic_sub_ = node_.subscribe<nav_msgs::Odometry>(
-      "/vins_estimator/extrinsic", 10, &GridMap::extrinsicCallback, this); //sub
+  if(!incremental_) {
+    depth_sub_.reset(new message_filters::Subscriber<sensor_msgs::Image>(node_, "grid_map/depth", 50));
+    extrinsic_sub_ = node_.subscribe<nav_msgs::Odometry>(
+        "/vins_estimator/extrinsic", 10, &GridMap::extrinsicCallback, this); //sub
 
-  if (mp_.pose_type_ == POSE_STAMPED)
-  {
-    pose_sub_.reset(
-        new message_filters::Subscriber<geometry_msgs::PoseStamped>(node_, "grid_map/pose", 25));
+    if (mp_.pose_type_ == POSE_STAMPED)
+    {
+      pose_sub_.reset(
+          new message_filters::Subscriber<geometry_msgs::PoseStamped>(node_, "grid_map/pose", 25));
 
-    sync_image_pose_.reset(new message_filters::Synchronizer<SyncPolicyImagePose>(
-        SyncPolicyImagePose(100), *depth_sub_, *pose_sub_));
-    sync_image_pose_->registerCallback(boost::bind(&GridMap::depthPoseCallback, this, _1, _2));
+      sync_image_pose_.reset(new message_filters::Synchronizer<SyncPolicyImagePose>(
+          SyncPolicyImagePose(100), *depth_sub_, *pose_sub_));
+      sync_image_pose_->registerCallback(boost::bind(&GridMap::depthPoseCallback, this, _1, _2));
+    }
+    else if (mp_.pose_type_ == ODOMETRY)
+    {
+      odom_sub_.reset(new message_filters::Subscriber<nav_msgs::Odometry>(node_, "grid_map/odom", 100, ros::TransportHints().tcpNoDelay()));
+
+      sync_image_odom_.reset(new message_filters::Synchronizer<SyncPolicyImageOdom>(
+          SyncPolicyImageOdom(100), *depth_sub_, *odom_sub_));
+      sync_image_odom_->registerCallback(boost::bind(&GridMap::depthOdomCallback, this, _1, _2));
+    }
+
   }
-  else if (mp_.pose_type_ == ODOMETRY)
-  {
-    odom_sub_.reset(new message_filters::Subscriber<nav_msgs::Odometry>(node_, "grid_map/odom", 100, ros::TransportHints().tcpNoDelay()));
-
-    sync_image_odom_.reset(new message_filters::Synchronizer<SyncPolicyImageOdom>(
-        SyncPolicyImageOdom(100), *depth_sub_, *odom_sub_));
-    sync_image_odom_->registerCallback(boost::bind(&GridMap::depthOdomCallback, this, _1, _2));
-  }
-
   // use odometry and point cloud
   nav_cloud_sub_.reset(new message_filters::Subscriber<sensor_msgs::PointCloud2>(node_,"grid_map/cloud",3));
   nav_sensor_sub_.reset(new message_filters::Subscriber<nav_msgs::Odometry>(node_,"grid_map/odom",10));
   nav_cloud_sync_.reset(new message_filters::Synchronizer<CloudOdomPolicy>(CloudOdomPolicy(10),*nav_cloud_sub_,*nav_sensor_sub_));
   nav_cloud_sync_->registerCallback(boost::bind(&GridMap::cloudOdomCallback,this,_1,_2));
 
-  occ_timer_ = node_.createTimer(ros::Duration(0.05), &GridMap::updateOccupancyCallback, this);
+  if(!incremental_) occ_timer_ = node_.createTimer(ros::Duration(0.05), &GridMap::updateOccupancyCallback, this);
   vis_timer_ = node_.createTimer(ros::Duration(0.11), &GridMap::visCallback, this);
 
   map_pub_ = node_.advertise<sensor_msgs::PointCloud2>("grid_map/occupancy", 10);
@@ -202,6 +220,16 @@ void GridMap::initMap(ros::NodeHandle &nh, const ros::NodeHandle& params, bool t
     entry_service_ = node_.advertiseService("check_entry", &GridMap::checkEntry, this);
   }
   initPrior(params);
+  if(rolling_ && (!walls_ || !inWindow(Eigen::Vector3d::Zero(),
+       std::max(mp_.max_ray_length_,mp_.local_update_range_.head<2>().maxCoeff()))))
+    throw std::runtime_error("滚动模式需要虚拟墙和足够的局部范围");
+  if(incremental_) {
+    allocateCounts();
+    node_.setParam("grid_map/incremental_active",true);
+    node_.setParam("grid_map/rolling_active",rolling_);
+    node_.setParam("grid_map/concurrent_active",concurrent_);
+    node_.setParam("grid_map/incremental_layers",mp_.map_voxel_num_.z());
+  }
   if (column_inflation_) {
     node_.setParam("grid_map/column_inflation_layers", mp_.map_voxel_num_.z());
     node_.setParam("grid_map/column_inflation_active", true);
@@ -220,7 +248,10 @@ void GridMap::initPrior(const ros::NodeHandle& params)
 {
   std::string path, map_sha;
   params.param<std::string>("grid_map/prior_grid_file", path, "");
-  if (path.empty()) return;
+  std::string model, expected;
+  params.param<std::string>("grid_map/virtual_walls_file", model, "");
+  if (!model.empty() && !path.empty()) throw std::runtime_error("虚拟墙和栅格先验不可同时启用");
+  if (path.empty() && model.empty()) return;
   prior_required_ = true;
   if (mp_.frame_id_ != "uav_odom" ||
       !params.getParam("/uav_nav/config/map_id", prior_map_id_) || prior_map_id_.empty() ||
@@ -228,7 +259,13 @@ void GridMap::initPrior(const ros::NodeHandle& params)
       !nav_min_.allFinite() || !nav_max_.allFinite() || (nav_min_.array() >= nav_max_.array()).any())
     throw std::runtime_error("prior grid requires uav_odom, map_id, verified SHA-256 and navigation bounds");
 
-  prior_grid_.reset(new plan_env::PriorGrid(path, map_sha));
+  if (!model.empty()) {
+    params.param<std::string>("grid_map/virtual_walls_sha256", expected, "");
+    walls_.reset(new plan_env::VirtualWalls(model, expected, prior_map_id_.substr(prior_map_id_.find_last_of("/")+1), map_sha));
+    node_.setParam("grid_map/virtual_walls_active_sha256", walls_->digest());
+  } else {
+    prior_grid_.reset(new plan_env::PriorGrid(path, map_sha));
+  }
   prior_flags_.assign(md_.occupancy_buffer_.size(), 0);
   prior_tf_.reset(new tf2_ros::Buffer);
   prior_tf_listener_.reset(new tf2_ros::TransformListener(*prior_tf_));
@@ -237,7 +274,7 @@ void GridMap::initPrior(const ros::NodeHandle& params)
   prior_ready_pub_ = node_.advertise<std_msgs::Bool>("grid_map/prior_ready", 1, true);
   prior_ready_pub_.publish(std_msgs::Bool());
   prior_timer_ = node_.createWallTimer(ros::WallDuration(0.1), &GridMap::refreshPrior, this);
-  ROS_INFO_STREAM("[grid_map] verified prior grid " << path << ", waiting for confirmed localization");
+  ROS_INFO_STREAM("[grid_map] 已校验静态先验 " << (walls_ ? model : path) << "，等待重定位确认");
 }
 
 void GridMap::onPriorRelocResult(const std_msgs::String::ConstPtr& message)
@@ -252,7 +289,7 @@ void GridMap::onPriorRelocResult(const std_msgs::String::ConstPtr& message)
   } catch (const boost::property_tree::ptree_error&) {
     ROS_WARN_THROTTLE(5, "[grid_map] invalid relocalization result");
   }
-  if (!prior_confirmed_) prior_alignment_ok_ = false;
+  if (!prior_confirmed_) {prior_alignment_ok_ = false;commit();}
 }
 
 void GridMap::onPriorRelocStatus(const std_msgs::String::ConstPtr& message)
@@ -268,11 +305,12 @@ void GridMap::onPriorRelocStatus(const std_msgs::String::ConstPtr& message)
   } catch (const boost::property_tree::ptree_error&) {
     ROS_WARN_THROTTLE(5, "[grid_map] invalid relocalization status");
   }
-  if (!prior_localized_) prior_alignment_ok_ = false;
+  if (!prior_localized_) {prior_alignment_ok_ = false;commit();}
 }
 
 void GridMap::refreshPrior(const ros::WallTimerEvent&)
 {
+  if(concurrent_) busy_=true;
   const bool was_aligned = prior_alignment_ok_;
   prior_alignment_ok_ = false;
   if (prior_confirmed_ && prior_localized_ && !prior_transform_changed_ &&
@@ -289,10 +327,14 @@ void GridMap::refreshPrior(const ros::WallTimerEvent&)
         Eigen::Isometry3d map_from_odom = Eigen::Isometry3d::Identity();
         map_from_odom.linear() = q.normalized().toRotationMatrix();
         map_from_odom.translation() = p;
-        if (!prior_projected_ && prior_grid_) {
+        if (!prior_projected_ && (prior_grid_ || walls_)) {
           prior_projected_ = projectPrior(map_from_odom);
           prior_map_from_odom_ = map_from_odom;
           prior_grid_.reset();
+          if (!prior_projected_ && walls_) {
+            ROS_ERROR("[grid_map] 虚拟墙投影无有效净空或障碍，请核对场地模型后重启");
+            prior_transform_changed_ = true;
+          }
         }
         if (prior_projected_) {
           if ((prior_map_from_odom_.translation() - p).norm() > .01 ||
@@ -310,6 +352,7 @@ void GridMap::refreshPrior(const ros::WallTimerEvent&)
   }
   if (was_aligned && !prior_alignment_ok_)
     ROS_WARN("[grid_map] lost prior grid alignment");
+  if(concurrent_) {commit();busy_=false;}
   const bool ready = !getOdomDepthTimeout();
   if (ready != prior_reported_ready_) {
     std_msgs::Bool status;
@@ -321,20 +364,24 @@ void GridMap::refreshPrior(const ros::WallTimerEvent&)
 
 bool GridMap::projectPrior(const Eigen::Isometry3d& map_from_odom)
 {
+  const auto initialized=ros::WallTime::now();
   const int xy = std::ceil(nav_radius_ / mp_.resolution_);
   const int z_pad = std::ceil(nav_half_height_ / mp_.resolution_);
   const Eigen::Vector3d padding = mp_.resolution_ * Eigen::Vector3d(xy, xy, z_pad);
   // Include obstacles whose inflated shell can touch the allowed navigation volume.
   const Eigen::Vector3d lower = (nav_min_ - padding).cwiseMax(mp_.map_min_boundary_);
   const Eigen::Vector3d upper = (nav_max_ + padding).cwiseMin(mp_.map_max_boundary_);
-  if ((lower.array() >= upper.array()).any()) return false;
+  if (!rolling_ && (lower.array() >= upper.array()).any()) return false;
 
   Eigen::Vector3i lo, hi;
   posToIndex(lower, lo);
   posToIndex(upper, hi);
   boundIndex(lo);
   boundIndex(hi);
-  const plan_env::PriorGrid::Projection projection(*prior_grid_, map_from_odom.linear(), mp_.resolution_);
+  std::unique_ptr<plan_env::PriorGrid::Projection> projection;
+  if(rolling_) {lo.setZero();hi=mp_.map_voxel_num_-Eigen::Vector3i::Ones();}
+  if (walls_) walls_->align(map_from_odom, mp_.resolution_);
+  else projection.reset(new plan_env::PriorGrid::Projection(*prior_grid_, map_from_odom.linear(), mp_.resolution_));
   std::size_t free_count = 0, occupied_count = 0;
   for (int x = lo.x(); x <= hi.x(); ++x)
     for (int y = lo.y(); y <= hi.y(); ++y)
@@ -342,22 +389,23 @@ bool GridMap::projectPrior(const Eigen::Isometry3d& map_from_odom)
         const Eigen::Vector3i id(x, y, z);
         Eigen::Vector3d center;
         indexToPos(id, center);
-        const auto state = projection.classify(map_from_odom * center);
+        const auto state = walls_ ? walls_->classify(center) : projection->classify(map_from_odom * center);
         if (state == plan_env::PriorCell::Unknown) continue;
         const int adr = toAddress(id);
         const bool occupied = state == plan_env::PriorCell::Occupied;
-        prior_flags_[adr] = Seeded;
+        prior_flags_[adr] = Seeded | (walls_ && occupied ? StaticWall : 0);
         md_.occupancy_buffer_[adr] = occupied ? mp_.clamp_max_log_ : mp_.clamp_min_log_;
         if (occupied) ++occupied_count;
         else ++free_count;
       }
-  if (free_count == 0 && occupied_count == 0) {
+  if (walls_ ? (!free_count || (!rolling_ && !occupied_count)) : (!free_count && !occupied_count)) {
     ROS_ERROR("[grid_map] prior has no evidence inside the aligned navigation volume");
     return false;
   }
   md_.local_bound_min_ = lo;
   md_.local_bound_max_ = hi;
   inflateNavigationMap();
+  ROS_INFO_STREAM("[grid_map] init_ms=" << (ros::WallTime::now()-initialized).toSec()*1000);
   ROS_INFO_STREAM("[grid_map] initialized prior in uav_odom: " << free_count
                   << " free, " << occupied_count << " occupied");
   return true;
@@ -384,6 +432,7 @@ void GridMap::resetBuffer(Eigen::Vector3d min_pos, Eigen::Vector3d max_pos)
   boundIndex(min_id);
   boundIndex(max_id);
 
+  if (walls_ || incremental_) return inflateNavigationMap();
   /* reset occ and dist buffer */
   for (int x = min_id(0); x <= max_id(0); ++x)
     for (int y = min_id(1); y <= max_id(1); ++y)
@@ -400,6 +449,7 @@ int GridMap::setCacheOccupancy(Eigen::Vector3d pos, int occ)
 
   Eigen::Vector3i id;
   posToIndex(pos, id);
+  if(!isInMap(id)) return INVALID_IDX;
   int idx_ctns = toAddress(id);
 
   md_.count_hit_and_miss_[idx_ctns] += 1;
@@ -547,9 +597,7 @@ void GridMap::raycastProcess()
 
   ros::Time t1, t2;
 
-  if(md_.raycast_num_==120){std::fill(md_.flag_rayend_.begin(),md_.flag_rayend_.end(),-1);std::fill(md_.flag_traverse_.begin(),md_.flag_traverse_.end(),-1);md_.raycast_num_=0;}
-  md_.raycast_num_ += 1;
-
+  // Every marked voxel is in cache_voxel_. Clear on dequeue, including early exits.
   int vox_idx;
   double length;
 
@@ -610,13 +658,13 @@ void GridMap::raycastProcess()
 
     if (vox_idx != INVALID_IDX)
     {
-      if (md_.flag_rayend_[vox_idx] == md_.raycast_num_)
+      if (md_.flag_rayend_[vox_idx] == 1)
       {
         continue;
       }
       else
       {
-        md_.flag_rayend_[vox_idx] = md_.raycast_num_;
+        md_.flag_rayend_[vox_idx] = 1;
       }
     }
 
@@ -633,13 +681,13 @@ void GridMap::raycastProcess()
 
       if (vox_idx != INVALID_IDX)
       {
-        if (md_.flag_traverse_[vox_idx] == md_.raycast_num_)
+        if (md_.flag_traverse_[vox_idx] == 1)
         {
           break;
         }
         else
         {
-          md_.flag_traverse_[vox_idx] = md_.raycast_num_;
+          md_.flag_traverse_[vox_idx] = 1;
         }
       }
     }
@@ -679,6 +727,8 @@ void GridMap::raycastProcess()
     Eigen::Vector3i idx = md_.cache_voxel_.front();
     int idx_ctns = toAddress(idx);
     md_.cache_voxel_.pop();
+    md_.flag_traverse_[idx_ctns]=md_.flag_rayend_[idx_ctns]=0;
+    dirty(idx_ctns);
 
     double log_odds_update =
         md_.count_hit_[idx_ctns] >= md_.count_hit_and_miss_[idx_ctns] - md_.count_hit_[idx_ctns] ? mp_.prob_hit_log_ : mp_.prob_miss_log_;
@@ -686,13 +736,19 @@ void GridMap::raycastProcess()
     const bool live_hit = md_.count_hit_[idx_ctns] > 0;
     md_.count_hit_[idx_ctns] = md_.count_hit_and_miss_[idx_ctns] = 0;
 
+    if (walls_ && (prior_flags_[idx_ctns] & StaticWall)) continue;
+    if(incremental_ && live_hit) {
+      if(epoch_.isZero()) epoch_=last_odom_stamp_;
+      const auto ms=(last_odom_stamp_-epoch_).toNSec()/1000000;
+      hits_[idx_ctns]=ms>=0 && ms<UINT32_MAX ? uint32_t(ms+1):0;
+    }
     if (!trip_free_seen_.empty() && !live_hit)
       trip_free_seen_[idx_ctns] = (last_odom_stamp_ - trip_start_).toSec();
     if (!prior_flags_.empty()) {
       const bool seeded = prior_flags_[idx_ctns] & Seeded;
       prior_flags_[idx_ctns] |= SeenLive;
       if (seeded && live_hit) {
-        md_.occupancy_buffer_[idx_ctns] = mp_.clamp_max_log_;
+        updateCell(idx,mp_.clamp_max_log_);
         continue;
       }
     }
@@ -703,7 +759,7 @@ void GridMap::raycastProcess()
     }
     else if (log_odds_update <= 0 && md_.occupancy_buffer_[idx_ctns] <= mp_.clamp_min_log_)
     {
-      md_.occupancy_buffer_[idx_ctns] = mp_.clamp_min_log_;
+      updateCell(idx,mp_.clamp_min_log_);
       continue;
     }
 
@@ -711,12 +767,11 @@ void GridMap::raycastProcess()
                     idx(1) <= max_id(1) && idx(2) >= min_id(2) && idx(2) <= max_id(2);
     if (!in_local)
     {
-      md_.occupancy_buffer_[idx_ctns] = mp_.clamp_min_log_;
+      updateCell(idx,mp_.clamp_min_log_);
     }
 
-    md_.occupancy_buffer_[idx_ctns] =
-        std::min(std::max(md_.occupancy_buffer_[idx_ctns] + log_odds_update, mp_.clamp_min_log_),
-                 mp_.clamp_max_log_);
+    updateCell(idx,std::min(std::max(md_.occupancy_buffer_[idx_ctns] + log_odds_update, mp_.clamp_min_log_),
+                 mp_.clamp_max_log_));
   }
 }
 
@@ -748,6 +803,7 @@ Eigen::Vector3d GridMap::closetPointInMap(const Eigen::Vector3d &pt, const Eigen
 
 void GridMap::clearAndInflateLocalMap()
 {
+  if (walls_) return inflateNavigationMap();
   /*clear outside local*/
   const int vec_margin = 5;
   // Eigen::Vector3i min_vec_margin = min_vec - Eigen::Vector3i(vec_margin,
@@ -961,7 +1017,13 @@ void GridMap::odomCallback(const nav_msgs::OdometryConstPtr &odom)
 {
   if(odom->header.frame_id != mp_.frame_id_ || odom->header.stamp <= last_odom_stamp_) return;
   Eigen::Vector3d p(odom->pose.pose.position.x,odom->pose.pose.position.y,odom->pose.pose.position.z);
-  if(!p.allFinite() || !isInMap(p)) return;
+  if(!p.allFinite()) return;
+
+  if(rolling_) {
+    if((p.array()<nav_min_.array()-mp_.max_ray_length_).any() ||
+       (p.array()>nav_max_.array()+mp_.max_ray_length_).any() ||
+       p.z()<=mp_.ground_height_ || p.z()>=mp_.virtual_ceil_height_) return;
+  } else if(!isInMap(p)) return;
   md_.camera_pos_=p; md_.has_odom_=true;
   last_odom_stamp_=odom->header.stamp; last_odom_wall_=ros::WallTime::now();
 }
@@ -979,17 +1041,31 @@ void GridMap::cloudCallback(const sensor_msgs::PointCloud2ConstPtr &img)
     md_.proj_points_.emplace_back(p.x,p.y,p.z);
   if(md_.proj_points_.empty()) return;
   md_.proj_points_cnt=md_.proj_points_.size();
+  if(rolling_) slide(md_.camera_pos_);
+  if(!isInMap(md_.camera_pos_)) return;
+  flips_=0;
+  inflate_ms_=0;
+  const auto rays=ros::WallTime::now();
   raycastProcess();
+  ray_ms_=(ros::WallTime::now()-rays).toSec()*1000-inflate_ms_;
   // Upstream traversal excludes its terminal voxel: the physically occupied sensor cell is known free.
   Eigen::Vector3i origin_id;posToIndex(md_.camera_pos_,origin_id);
   const int origin_address = toAddress(origin_id);
   if(isUnknown(origin_id)) md_.occupancy_buffer_[origin_address]=mp_.clamp_min_log_;
   if(!prior_flags_.empty()) prior_flags_[origin_address] |= SeenLive;
-  inflateNavigationMap();
+  dirty(origin_address);
+  if(!incremental_) inflateNavigationMap();
+  ++version_;
   if (!trip_free_seen_.empty()) ++trip_frames_;
-  last_cloud_stamp_=img->header.stamp; last_cloud_wall_=ros::WallTime::now();md_.has_cloud_=true;
-  if (mp_.show_occ_time_)
-    ROS_INFO_STREAM("[grid_map] cloud_update_ms=" << (last_cloud_wall_ - start).toSec() * 1000);
+  last_cloud_stamp_=img->header.stamp;
+  const auto completed=ros::WallTime::now();
+  if(!concurrent_) last_cloud_wall_=completed;
+  md_.has_cloud_=true;
+  if (mp_.show_occ_time_) {
+    ROS_INFO_STREAM("[grid_map] cloud_update_ms=" << (completed - start).toSec() * 1000);
+    ROS_INFO_STREAM("[grid_map] ray_ms="<<ray_ms_<<" inflate_ms="<<inflate_ms_
+        <<" slide_ms="<<slide_ms_<<" flips="<<flips_);
+  }
 }
 
 namespace {
@@ -1027,6 +1103,10 @@ void inflateColumns(const Eigen::Vector3i& size, int radius, int half_height, do
 
 void GridMap::inflateNavigationMap()
 {
+  if(incremental_) {
+    rebuild(0,mp_.map_voxel_num_.x(),0,mp_.map_voxel_num_.y());
+    return;
+  }
   auto& inflated = md_.occupancy_buffer_inflate_;
   const int radius = std::ceil(nav_radius_ / mp_.resolution_);
   const int half_height = std::ceil(nav_half_height_ / mp_.resolution_);
@@ -1138,6 +1218,7 @@ bool GridMap::checkPath(traj_utils::CheckTrajectory::Request &req, traj_utils::C
    // Only the measured body volume must be observed free: open sky above the lidar never returns
    // a ray, so the clearance shell beyond the body may stay unknown outdoors. With allow_unknown_above
    // the body volume may also be unknown when it sits above observed free space (isUnknownBlocking).
+   if(rolling_ && !inWindow(c)) {res.reason="outside local window, pending verification";return true;}
    if(getInflateOccupancy(c)!=0) {
     if(!isInMap(c) || (c.array()<nav_min_.array()).any() || (c.array()>nav_max_.array()).any() ||
        c.z()<mp_.ground_height_+nav_half_height_ || c.z()>mp_.virtual_ceil_height_-nav_half_height_)

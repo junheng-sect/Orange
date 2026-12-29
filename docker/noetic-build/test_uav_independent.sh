@@ -57,6 +57,8 @@ python3 -B -m unittest discover -s tools/warehouse_monitor -p test_board_uav_ada
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cp -a --parents config tools/uav tools/ugv tools/winch/winch.yaml \
+    src/localization/uav_mapping/src tools/warehouse_monitor/recording_status.py \
+    scripts/rc_record/{recording_registry.py,profiles} \
     scripts/{fusion.sh,flight_profile.py,preflight_probe.py} \
     src/navigation/orange_gates src/drivers/ugv_bridge src/localization/map_manager src/localization/uav_relocalization/config \
     src/perception/barcode_reader_camera/config/layouts/qr_top_tag_bottom.yaml "$work"

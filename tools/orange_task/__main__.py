@@ -82,7 +82,10 @@ def main():
         count = sum(len(s['targets']) for s in task['stations'])
         print(task['name'], task['version'], len(task['stations']), '站', count, '点')
         print('执行计划', result['planId'])
-        print('完整地图静态预检通过，现场动态条件另验' if args.map_dir else '仅校验配置，未加载地图检查净空')
+        if task['profile'].startswith('aisle-virtual'):
+            print('几何预检通过，EGO 与设备就绪另验' if args.map_dir else '几何预检通过，未核验定位地图、EGO 和设备状态')
+        else:
+            print('完整地图静态预检通过，现场动态条件另验' if args.map_dir else '仅校验配置，未加载地图检查净空')
         if plan.task_site(task, allow_unbound=True).ugv['map_id'] is None:
             print('本机没有 M65 新地图绑定。仅可离线核验，设备计划会另行绑定实际车图 ID。')
         if args.command == 'verify' and args.simulate:

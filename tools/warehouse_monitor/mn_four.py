@@ -527,7 +527,9 @@ def terminal_plan(code, folder=None):
     _, selected = build(task)
     track = selected['ugvTrack']
     print(task['name'], task['version'], '·', len(track['stations']), '站', len(selected['points']), '点')
-    print('机图', result['mapId'], '·', track['planning']['prior_grid'], '· 计划', result['planId'][:12])
+    window = track['planning']
+    prior = window['virtual_walls']['file'] if 'virtual_walls' in window else window['prior_grid']
+    print('机图', result['mapId'], '·', prior, '· 计划', result['planId'][:12])
     print('任务', selected['revision'][:12], '航线', selected['routeRevision'][:12], '· 已通过完整地图静态预检')
     print(selected['route'])
     speed = .60 if track.get('home_profile') else .30

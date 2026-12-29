@@ -1,0 +1,5 @@
+{"schema":1,"audited":true,"frame":"map","map_id":"rack",
+      "map_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "axis":{"uav_rotation_deg":0,"offset_m":[0,0]},"map_from_uav_map":{"z":0},
+      "boxes":[{"id":"rack","lo":[0.91,-1,0],"hi":[1.1,1,2]}],
+      "rooms":[{"id":"room","lo":[-1,-1,0],"hi":[1.5,1,2]}]}

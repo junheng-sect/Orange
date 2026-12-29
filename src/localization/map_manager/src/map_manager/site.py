@@ -101,7 +101,7 @@ class Site:
         grid = read(self.paths['ugv_grid'])
         return scan, validate_route(self, scan, track, grid)
 
-    def verify_map(self, folder, *, prior_path=None):
+    def verify_localization(self, folder):
         if folder.name != self.uav['map_id']:
             raise ValueError('UAV 地图目录不符')
         actual = hashlib.sha256()
@@ -110,6 +110,14 @@ class Site:
                 actual.update(chunk)
         if actual.hexdigest() != self.uav['map_sha256']:
             raise ValueError('UAV 地图文件指纹不一致')
+
+    def verify_map(self, folder, *, prior_path=None):
+        self.verify_localization(folder)
+        if 'virtual_walls' in self.uav:
+            from .virtual_walls import load
+            binding = self.uav['virtual_walls']
+            load(binding, self)
+            return bounded(ROOT, binding['file'])
         prior = prior_path or bounded(folder, self.uav['prior_grid'])
         if not prior.is_file():
             raise ValueError(f'缺少任务先验 {prior.name}，请核对地图目录')

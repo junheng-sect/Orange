@@ -1,0 +1,6 @@
+{"schema":1,"audited":true,"frame":"map","map_id":"large",
+ "map_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "axis":{"uav_rotation_deg":0,"offset_m":[0,0]},"map_from_uav_map":{"z":0},
+ "boxes":[{"id":"pillar","lo":[90,20,0],"hi":[91,21,14]},
+          {"id":"beam","lo":[180,91,11.7],"hi":[190,93,12]}],
+ "rooms":[{"id":"hall","lo":[0,0,0],"hi":[200,100,14]}]}
