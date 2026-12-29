@@ -91,6 +91,10 @@ def hover_point(ctx, index, total, target, yaw, seconds, *, photo=False, inspect
     # 复用原有到位事件。即使底座稍后才读到，也不能把拍摄窗口向后平移。
     fields = dict(index=index, point=name, photo_start_ns=time.time_ns(),
                   photo_end_mono=begin+seconds) if photo else {}
+    if photo and photo is not True:
+        error = photo.point(index, name, fields['photo_start_ns'], fields['photo_end_mono'])
+        if error:
+            fields['photo_error'] = error
     if inspection:
         fields['inspection'] = inspection
     ctx.feedback('POINT', f'{index}/{total} · {name} 到位，悬停 {seconds:g} 秒',
@@ -224,7 +228,9 @@ class HoverInspection:
         self.stations, self.yaw = self.track['stations'], self.track['yaw_deg']
         self.height = self.stations[0]['targets'][0]['xyz'][2]
         self.pace = monitor.car.pace  # 与车端共用已核对签名车轨和站内动作的本趟档位
-        if self.pace.mode != 'standard' and photo:
+        if self.pace.mode != 'standard' and photo and not (
+                self.pace.d05s2c3t and self.track.get('terminal_aisle') == 'D05S2C3T'
+                and self.track.get('imported') and photo is not True):
             raise ValueError('提速任务不能缩短拍摄窗口')
         self.dwell = self.pace.dwell(route['point_hover_s'])
         self.pending_entry = None

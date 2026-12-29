@@ -19,8 +19,10 @@ def collect(fd, offset, start_ns, deadline, subscribe):
     """仅接受本点窗口内采集、收到的首张完整灰度图。迟到回调无法改变其他槽。"""
     done = threading.Event()
     lock = threading.Lock()
+    result = None
 
     def receive(msg):
+        nonlocal result
         arrived = time.time_ns()
         stamp = msg.header.stamp.to_nsec()
         if (time.monotonic() >= deadline or not start_ns <= stamp <= arrived
@@ -31,8 +33,9 @@ def collect(fd, offset, start_ns, deadline, subscribe):
             if done.is_set() or time.monotonic() >= deadline:
                 return
             try:
-                if os.pwrite(fd, msg.data, offset + STAMP.size) == PIXELS:
-                    os.pwrite(fd, STAMP.pack(stamp, arrived), offset)
+                if (os.pwrite(fd, msg.data, offset + STAMP.size) == PIXELS
+                        and os.pwrite(fd, STAMP.pack(stamp, arrived), offset) == STAMP.size):
+                    result = (stamp, arrived)
             finally:
                 done.set()
 
@@ -42,8 +45,11 @@ def collect(fd, offset, start_ns, deadline, subscribe):
     try:
         done.wait(max(0., deadline - time.monotonic()))
     finally:
-        done.set()
+        # 归还槽位前等本次写入结束，旧回调即使在退订后到达也不能再写。
+        with lock:
+            done.set()
         sub.unregister()
+    return result
 
 
 def capture(fd):
@@ -64,7 +70,7 @@ def capture(fd):
 
 
 def write_file(path, data):
-    """只在着地收尾时调用。完整写入并同步后才公布正式文件名。"""
+    """完整写入并同步后才公布正式文件名。"""
     temp = path.with_name('.' + path.name)
     try:
         with temp.open('wb') as stream:
@@ -76,7 +82,7 @@ def write_file(path, data):
         temp.unlink(missing_ok=True)
 
 
-def save_png(path, data):
+def encode_png(data):
     import cv2
     import numpy as np
 
@@ -86,7 +92,11 @@ def save_png(path, data):
     ok, png = cv2.imencode('.png', image)
     if not ok:
         raise OSError('PNG 编码失败')
-    write_file(path, png)
+    return png
+
+
+def save_png(path, data):
+    write_file(path, encode_png(data))
 
 
 class PhotoTrip:

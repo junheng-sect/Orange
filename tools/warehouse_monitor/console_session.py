@@ -171,9 +171,9 @@ class Session:
                 self.window = self.hw.switch('OFF')
                 self.phase('WINCH_OFF', '准备地面往返，等待绞盘 OFF 和零输出')
             self.hw.prepare(task, self.folder)
+            self.photos = getattr(self.hw, 'photos', None)
             if 'virtual_walls' in task.get('ugvTrack', {}).get('planning', {}):
                 self.phase('PREPARE', '几何预检通过，等待 EGO 虚拟墙与设备就绪')
-            self.photos = getattr(self.hw, 'photos', None)
             self.deadline = time.monotonic()+LIMITS['readiness']['startup_s']
         except Exception as exc:
             self.finish('failed', str(exc))
@@ -215,7 +215,7 @@ class Session:
         elif verb == 'submit':
             if task != self.task or self.active['state'] != 'prepared':
                 raise ValueError('本趟未经准备或已经派发')
-            self.hw.ready(task)
+            self._trip_ready()
             if task['id'] == ROUNDTRIP and not self.hw.confirmed('OFF', self.window):
                 raise ValueError('绞盘 OFF 或零输出未确认')
             self.active.update(state='starting')
@@ -359,6 +359,13 @@ class Session:
         self.active = self.child = self.finishing = self.custody = None
         self.message = '等待新一趟底座反馈'
 
+    def _trip_ready(self):
+        self.hw.ready(self.task)
+        if self.pace.d05s2c3t and self.active['capturePhotos']:
+            if not self.photos:
+                raise RuntimeError('本趟拍照进程未初始化，禁止发车')
+            self.photos.ready()
+
     def tick(self):
         self.safe = self.hw.parked() and self.hw.ground()
         if self.manual and (not self.safe or time.monotonic() >= self.expires):
@@ -388,11 +395,18 @@ class Session:
                 self.custody.tick()
             a['winchStatus'] = describe_winch(self.hw)
         a['checks']['recording'] = self.hw.evidence(self.folder, self.task)
+        if self.photos and self.pace.d05s2c3t:
+            a['photoProgress'] = self.photos.progress()
         a['logs'] = tail(self.folder/'nav_test.log')
         state = a['state']
         if state in ('preparing','prepared','starting'):
+            # 拍照通道关闭后本趟不能恢复，直接走地面收尾，不等就绪超时。
+            photo_error = a.get('photoProgress', {}).get('error')
+            if photo_error:
+                self.finish('failed', '拍照准备失败，禁止发车 · '+photo_error)
+                return
             try:
-                self.hw.ready(self.task)
+                self._trip_ready()
                 if self.task['id'] == ROUNDTRIP:
                     if not self.hw.confirmed('OFF', self.window):
                         raise ValueError('等待绞盘 OFF 和零输出回执')
@@ -426,7 +440,7 @@ class Session:
                     a['takeover'] = True
                     self.phase('TAKEOVER', '空中切回 POSCTL，已请求停车，底座监护绞盘 AUTO')
                     self.finish('failed', '飞手接管，自动任务已中止')
-                elif self.custody and a.get('phase') == 'STATION_FAULT':
+                elif self.custody and a.get('phase') in ('STATION_FAULT', 'PHOTO_PRECHECK_FAILED'):
                     self.finish('failed', a['message'])
                 elif self.task['id'] in ROOF_TASKS and a.get('phase') == 'OBSTACLE':
                     a['obstacle'] = True

@@ -11,7 +11,8 @@ import uuid
 from threading import Event, Lock, Timer
 
 import console_rpc as board
-from console_protocol import FOUR_20, PROTOCOL, ROOT, ROUNDTRIP, binding_pace, catalog, flight_binding, validate
+from console_protocol import (FOUR_20, PROTOCOL, ROOT, ROUNDTRIP, binding_pace, binding_photos,
+                              catalog, flight_binding, validate)
 from map_manager.four_stations import CROSSING, LEVEL_ONLY_TASKS, POINT_TASKS, ROUTE_COUNTS, ROUTE_TASKS
 from map_manager.roundtrip import check_route
 from map_manager.site import BCLEAR, MONITOR_SITES
@@ -199,6 +200,16 @@ def description(view):
     return message
 
 
+def photo_progress(active):
+    progress = active.get('photoProgress')
+    if not isinstance(progress, dict) or not progress:
+        return ''
+    text = (f"照片已采集 {progress.get('captured','—')} · 已保存 {progress.get('saved','—')} · "
+            f"待保存 {progress.get('pending','—')} · 缓存 {progress.get('used','—')}/{progress.get('capacity','—')} · "
+            f"缺拍 {progress.get('missed','—')} · 写盘失败 {progress.get('write_failed','—')}")
+    return text + (f" · {progress['error']}" if progress.get('error') else '')
+
+
 class Display:
     """解锁提示不写入历史行。即使下一次 RPC 阻塞，也要在本次回执过期时撤回。"""
     def __init__(self, simulated):
@@ -253,7 +264,7 @@ class Display:
         if waiting and not valid:
             message = '等待人工解锁 · 状态待核对，请保持上锁'
         recording = active.get('checks', {}).get('recording', {}).get('detail')
-        current = (message, recording)
+        current = (message, recording, photo_progress(active))
         if current != self.previous:
             self.show(' · '.join(filter(None, current)))
             self.previous = current
@@ -262,7 +273,7 @@ class Display:
 
 
 def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev=False, saved=None, pace=Pace(),
-              import_task=None, request_id=None):
+              import_task=None, request_id=None, photos=False):
     if import_task is not None:
         from tools.orange_task.plan import executor
         task_id = executor(import_task)
@@ -294,14 +305,15 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
 
     if import_task is not None:
         from import_route import build
-        data, task = build(import_task)
+        data, task = build(import_task, photos=photos)
         if for_task(task) != pace:
             raise ValueError('本趟车机档位与签名任务不一致')
     else:
         data, task = selection(points, site_id, level_ev=level_ev, pace=pace)
     site = data['site']
     display.show(site['title'], site['mapId'])
-    display.show(task['title'], '· 不拍照、不扫码 · 核对车图和楼层')
+    display.show(task['title'], '· 逐点拍照、不扫码 · 核对车图和楼层' if photos
+                 else '· 不拍照、不扫码 · 核对车图和楼层')
     if task['ugvTrack'].get('return_via'):
         display.show(task['route'])
         display.show(describe_pace(pace, task))
@@ -328,6 +340,8 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
                 siteRevision=site['revision'], siteSignature=site['siteSignature'])
     if import_task is not None:
         trip['importDigest'] = task['importDigest']
+    if photos:
+        trip['capturePhotos'] = True
     if 'pace' in task:
         display.show(describe_pace(pace, task))
         if pace.ugv_level:
@@ -357,7 +371,7 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
     return trip, checked(api.start(body, on_session=remember, **options))
 
 
-def run_imported(task, stop, api, display, *, request_id):
+def run_imported(task, stop, api, display, *, request_id, photos=False):
     """仅供验签、预检和取得车载终端锁后的网关及双廊终端调用。不会接管现有底座。"""
     from console_protocol import ID
     from tools.orange_task.plan import executor, task_site
@@ -368,11 +382,13 @@ def run_imported(task, stop, api, display, *, request_id):
         raise ValueError('导入任务配置不受支持')
     pace = Pace.parse(task['pace']) if 'pace' in task else Pace()
     return run(None, stop, api, display, imported_site, level_ev=True, pace=pace,
-               import_task=task, request_id=request_id)
+               import_task=task, request_id=request_id, photos=photos)
 
 
 def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only=False, pace=Pace(),
-        import_task=None, request_id=None):
+        import_task=None, request_id=None, photos=False):
+    if photos is not False and (photos is not True or not pace.d05s2c3t or not import_task or attach_only):
+        raise ValueError('逐点拍照仅限新启动的 D05S2C3T 签名终端任务')
     if pace.mode != 'standard':
         if attach_only:
             raise ValueError('接回时请保留原趟配置')
@@ -380,7 +396,7 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
             from tools.orange_task.plan import executor, digest
             if not import_task:
                 raise ValueError('D05S2C3 需要签名终端任务')
-            pace.check_scope(executor(import_task), site_id, level_ev, False, import_digest=digest(import_task))
+            pace.check_scope(executor(import_task), site_id, level_ev, photos, import_digest=digest(import_task))
         else:
             key = import_task['profile'] if import_task is not None else POINT_TASKS.get(points)
             pace.check_scope(key, site_id, level_ev, False)
@@ -398,6 +414,7 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
         if not isinstance(saved, dict):
             raise ValueError('MN 终端记录无效，拒绝接回')
         pace = binding_pace(saved, simulated=display.simulated)
+        photos = binding_photos(saved)
         task = saved.get('taskId')
         site_id = saved.get('siteId')
         level_ev = saved.get('levelEv', False)
@@ -415,7 +432,7 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
     if site_id == BCLEAR and not (level_ev and (import_task or (saved and saved.get('importDigest')))):
         raise ValueError('B-clear 只允许签名巡检或接回原趟')
     trip, view = bind_trip(points, stop, api, display, view, owner, site_id, level_ev=level_ev, saved=saved, pace=pace,
-                           import_task=import_task, request_id=request_id)
+                           import_task=import_task, request_id=request_id, photos=photos)
     key = trip['id']
     ground = trip['taskId'] == ROUNDTRIP
     common = dict(protocol=PROTOCOL, session=trip['session'])
@@ -425,8 +442,8 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
         request['pace'] = trip['pace']
     if level_ev:
         request['levelEv'] = True
-    if trip['taskId'] == FOUR_20:
-        request['capturePhotos'] = False
+    if trip['taskId'] == FOUR_20 or photos:
+        request['capturePhotos'] = photos
     result = None
     uncertain = False
     while True:
@@ -442,18 +459,21 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
             raise ValueError('车载底座或场地不匹配')
         if bool(view.get('levelEv')) != level_ev:
             raise ValueError('底座外部定位模式已改变，拒绝派发')
-        if view.get('levelFlight') != (flight_binding(trip) if level_ev and not ground else None):
+        if (view.get('levelFlight') != (flight_binding(trip) if level_ev and not ground else None)
+                or binding_photos(view.get('levelFlight') or {}) != photos):
             raise ValueError('调平巡检底座与本趟绑定不符')
         active = view.get('active')
         if active and (any(active.get(k) != request[k] for k in ('id','taskId','revision','mapKey'))
                        or active.get('importDigest') != trip.get('importDigest')
                        or binding_pace(active, simulated=display.simulated) != pace
-                       or active.get('capturePhotos', False if ground else None) is not False):
+                       or active.get('capturePhotos', False if ground else None) is not photos):
             raise ValueError('趟次、配置或拍照方式已变更，拒绝接管')
         if ground and (view.get('armPrompt') or (active or {}).get('phase') == 'WAIT_ARM'):
             raise ValueError('地面往返出现飞行提示，保持上锁并核实停车')
         if reconnect:
             display.show('接回原趟', trip['taskId'], key[:8])
+            if photos:
+                display.show('沿用本趟逐点拍照设置')
             if attach_only:
                 display.show('仅接回原趟，不会准备或派发任务。确认着地上锁后按 Ctrl+C 请求收尾。')
             reconnect = False
@@ -565,6 +585,7 @@ def main():
     parser.add_argument('--ugv-speed-level', type=int, choices=range(5), help='小车档位 C0～C4，默认 0')
     parser.add_argument('--velocity-only', action='store_true', help='fast 只提升速度，不提升加速度')
     parser.add_argument('--map-dir', type=Path, help='仅供 --preview 校验离线地图目录')
+    parser.add_argument('--photos', action='store_true', help='仅 D05S2C3T 本趟逐点拍照，保持原悬停时间')
     target = parser.add_mutually_exclusive_group()
     target.add_argument('--aisle', choices=('D05', D05S2C3, D05S2C3T, 'D06'),
                         help='双廊签名巡检，D05S2C3 升降和直行提速，D05S2C3T 另优化等待，D06 仅首站进站提速')
@@ -580,9 +601,11 @@ def main():
     mode.add_argument('--simulate', action='store_true', help='临时目录隔离模拟，不连接 ROS 或真实控制接口')
     mode.add_argument('--preview', action='store_true', help='预览路线和指纹，不访问设备')
     args = parser.parse_args()
+    if args.photos and args.aisle != D05S2C3T:
+        parser.error('--photos 仅支持 --aisle D05S2C3T，查询和接回沿用原趟配置')
     if args.aisle and (args.site or args.level_ev or args.status or args.attach or args.pace
                        or args.uav_speed_level is not None or args.ugv_speed_level is not None or args.velocity_only):
-        parser.error('--aisle 独立绑定场地、调平与车速，仅可配合预览或隔离模拟')
+        parser.error('--aisle 独立绑定场地、调平与车速，支持预览、隔离模拟和 T 版逐点拍照')
     if (args.attach or args.status) and (args.pace or args.uav_speed_level is not None
                                          or args.ugv_speed_level is not None or args.velocity_only):
         parser.error('查询与接回沿用原趟配置，请勿指定提速参数')
@@ -612,15 +635,24 @@ def main():
                          active.get('state', ''), description(view))
             if active.get('taskId') in PATROL_TASKS.values():
                 display.show('拍照', active.get('capturePhotos'), '本趟目录', active['outDir'])
+                if active.get('photoProgress'):
+                    display.show(photo_progress(active))
+            elif (view.get('levelFlight') or {}).get('capturePhotos') is True:
+                display.show('本趟已绑定逐点拍照')
             elif active.get('taskId') == ROUNDTRIP:
                 display.show('地面往返，全程上锁。本趟目录', active['outDir'])
             return 0
         if args.aisle and (args.preview or args.simulate):
             execution = terminal_plan(args.aisle, args.map_dir)
+            if args.photos:
+                print('本趟逐点拍照 · 56 点 · OV13855 全分辨率灰度 PNG · 沿用原悬停时间')
             if args.simulate:
                 from tools.orange_task.simulate import simulate
-                result = simulate(execution)
+                result = simulate(execution, photos=True) if args.photos else simulate(execution)
                 print(f"隔离模拟完成 {result['progress']}/{result['total']}，未连接设备")
+                if args.photos:
+                    summary = result['photos']
+                    print(f"模拟照片已保存 {summary['saved']}/{summary['total']}，未调用真实相机")
             return 0
         if not args.points and not args.attach and not args.aisle:
             parser.error('须指定 --attach、--aisle、--roundtrip、--route 或 --points，点数支持 ' + '、'.join(map(str, sorted(POINT_TASKS))))
@@ -648,7 +680,7 @@ def main():
                 raise ValueError('车载终端已打开，请勿重复启动') from None
             if args.aisle:
                 task = terminal_plan(args.aisle)['task']
-                return run_imported(task, stop, board, display, request_id=uuid.uuid4().hex)
+                return run_imported(task, stop, board, display, request_id=uuid.uuid4().hex, photos=args.photos)
             return run(args.points, stop, board, display, args.site, level_ev=args.level_ev, attach_only=args.attach, pace=pace)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:
         display.show('操作未确认，未重发。', exc)

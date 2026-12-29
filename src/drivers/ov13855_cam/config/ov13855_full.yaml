@@ -11,3 +11,5 @@ image_topic: /ov13855_full/image_raw
 camera_info_topic: /ov13855_full/camera_info
 # 发布 NV12 的 Y 平面（亮度）作为 mono8；不翻转，不缩放采集图像。
 frame_timeout_sec: 5.0
+# 同名主路节点复用 ROS Master 时，普通任务也要清除上一趟的严格时间戳选项。
+strict_pts: false

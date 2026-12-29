@@ -4,13 +4,13 @@ import math
 
 import numpy as np
 
-from console_protocol import ID, PROTOCOL, ROOT, catalog, expected_flight, map_version, site_info
+from console_protocol import ID, PROTOCOL, ROOT, binding_photos, catalog, expected_flight, map_version, site_info
 from map_manager import calib
 from map_manager.four_stations import coordinates, flight_site, load_four
 from map_manager.validator import digest
 from tools.orange_task.plan import SITE, validate, META, independent, resources, executor
 from orange_gates import LIMITS
-from tools.uav.mn_pace import Pace
+from tools.uav.mn_pace import Pace, for_task
 from tools.uav.station_gate import station_policy
 
 
@@ -104,7 +104,7 @@ def _standalone(site, task):
     return data, selected
 
 
-def build(task):
+def build(task, *, photos=False):
     """每次用板端当前配置重建可派发目录，任何签名内容变化都会产生不同派发版本。"""
     if not isinstance(task, dict) or type(task.get('schema')) is not int or task['schema'] != 1:
         raise ValueError('导入任务版本无效')
@@ -146,6 +146,11 @@ def build(task):
     selected['revision'] = digest(['import-mn-v1', original_revision, selected['routeRevision'],
                                    selected['importDigest'], exact])
     # 保留原底座场地版本，仅此次 levelFlight 能够选中该任务。
+    # 先核对整包摘要与车轨。只在运行副本上绑定拍照，签名原件和路线版本保持不变。
+    if photos is not False:
+        if photos is not True or not for_task(selected).d05s2c3t:
+            raise ValueError('逐点拍照只允许 D05S2C3T 签名终端任务')
+        selected['capturePhotos'] = True
     data['tasks'] = [selected]
     return data, selected
 
@@ -159,19 +164,29 @@ def _path(state, flight):
 
 def freeze(state, flight, task):
     """网关专用。抢占同一趟次或复用旧编号均不覆盖已有快照。"""
-    data, selected = build(task)
+    photos = binding_photos(flight)
+    data, selected = build(task, photos=photos)
     if expected_flight(selected, flight['id']) != flight:
         raise ValueError('导入任务与启动绑定不一致')
     path = _path(state, flight)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with path.open('x', encoding='utf-8') as out:
-        json.dump(task, out, allow_nan=False, ensure_ascii=False)
+        # 仅内部状态文件包装拍照选项，归档的 import_task.json 仍为原签名任务。
+        snapshot = dict(task=task, capturePhotos=True) if photos else task
+        json.dump(snapshot, out, allow_nan=False, ensure_ascii=False)
     return data
 
 
 def frozen(state, flight):
     task = json.loads(_path(state, flight).read_text(encoding='utf-8'))
-    data, selected = build(task)
+    photos = binding_photos(flight)
+    if isinstance(task, dict) and set(task) == {'task', 'capturePhotos'} and task['capturePhotos'] is True:
+        if not photos:
+            raise ValueError('本趟拍照绑定已改变')
+        task = task['task']
+    elif photos:
+        raise ValueError('本趟拍照绑定已改变')
+    data, selected = build(task, photos=photos)
     if expected_flight(selected, flight['id']) != flight:
         raise ValueError('本趟导入任务快照、场地或绑定已改变')
     return data, task

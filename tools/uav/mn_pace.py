@@ -82,9 +82,10 @@ class Pace:
     def check_scope(self, task_id, site, level_ev, capture_photos, *, import_digest=None):
         if self.d05s2c3:
             if (task_id != 'uav_mn_four' or site != 'mnpq_bclear_level'
-                    or level_ev is not True or capture_photos is not False
+                    or level_ev is not True or type(capture_photos) is not bool
+                    or (capture_photos and not self.d05s2c3t)
                     or import_digest != (D05S2C3T_DIGEST if self.d05s2c3t else D05S2C3_DIGEST)):
-                raise ValueError(f'S2+C3 实验档须绑定 {self.mode.upper()} 调平无采集签名任务')
+                raise ValueError(f'S2+C3 实验档须绑定 {self.mode.upper()} 调平签名任务，仅 T 版可拍照')
             return
         if self.mode != 'standard' and (site != 'mn_four_level' or task_id not in TASKS
                                        or level_ev is not True or capture_photos is not False):

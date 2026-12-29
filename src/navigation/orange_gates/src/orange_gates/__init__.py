@@ -39,6 +39,7 @@ REQUIRED = {
     'readiness': 'track_age_s connect_s service_wait_s startup_s'.split(),
     'bridge': 'stale_s probe_timeout_s max_roundtrip_s refresh_s max_hold_s step_s'.split(),
     'inspection': 'max_tags min_frames sample_variation_m'.split(),
+    'photos': ['min_free_bytes'],
     'warnings': 'print_interval_s'.split(),
     'relocalization': 'score_ok inlier_ok fit_ok rmse_ok degen_ok amb_max candidate_ratio max_tilt_deg window confirmations consensus_m consensus_deg still_m still_deg freshness timeout tries fit_v_ok'.split(),
 }
@@ -49,7 +50,7 @@ def load(path):
     if not isinstance(data, dict):
         raise ValueError('门限配置必须是字典')
     count_keys = {'scan_min_points', 'station_exceed_frames', 'mn_obstacle_frames', 'max_tags', 'min_frames', 'confirmations', 'tries',
-                  'min_pass_windows', 'min_reference_seconds'}
+                  'min_pass_windows', 'min_reference_seconds', 'min_free_bytes'}
     for section, values in data.items():
         if not isinstance(values, dict) or not values:
             raise ValueError('门限分组缺失或为空 ' + str(section))

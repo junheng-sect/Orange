@@ -16,9 +16,9 @@ from test7_recording import wait_recording
 from tools.uav.station_gate import StationFault
 
 
-def run(ctx, route, corridor, inputs, *, task=TASK, capture_photos=True):
+def run(ctx, route, corridor, inputs, *, task=TASK, capture_photos=True, trigger=None):
     monitor = StationMonitor(ctx, inputs)
-    plan = HoverInspection(route, corridor, monitor, task == FOUR_20 and capture_photos)
+    plan = HoverInspection(route, corridor, monitor, trigger or (task == FOUR_20 and capture_photos))
     ctx.base_winch = True
     with monitor, mission_guard(ctx):
         start = require_stationary(ctx.ugv)
@@ -35,7 +35,16 @@ def run(ctx, route, corridor, inputs, *, task=TASK, capture_photos=True):
         if plan.pace.motion or ctx.ugv.route.get('home_profile'):
             check_continuous_home(ctx.ugv.route, start, ctx.ugv.pnc)
         prewind(ctx)
-        wait_recording(ctx.ugv, feedback=ctx.feedback, check_cancel=ctx.check_cancel, task=task)
+        def photo_check(guard):
+            seconds = min(p['hover_s'] for s in plan.stations for p in s['targets'])
+            ctx.feedback('PHOTO_PRECHECK', f'已开包，发车前复核相机新帧和保存条件（{seconds:g} 秒）')
+            try:
+                trigger.probe(guard, seconds)
+            except RuntimeError as exc:
+                ctx.feedback('PHOTO_PRECHECK_FAILED', f'拍照自检失败，未发车，请拨低 CH6 · {exc}')
+                raise
+        options = dict(before_departure=photo_check) if trigger else {}
+        wait_recording(ctx.ugv, feedback=ctx.feedback, check_cancel=ctx.check_cancel, task=task, **options)
         monitor.in_transit = True
         home_ugv(ctx, ctx.ugv.route['points'][1], approach=arrive_s29)
         monitor.arrived()
@@ -71,9 +80,14 @@ def run(ctx, route, corridor, inputs, *, task=TASK, capture_photos=True):
 
 
 def main(task=TASK, *, route_loader=None):
+    trigger = None
     try:
+        if 'ORANGE_PHOTO_FD' in os.environ:
+            from tools.uav.photo_trigger import PhotoTrigger
+            trigger = PhotoTrigger(int(os.environ.pop('ORANGE_PHOTO_FD')))
         execute(task, route_loader or partial(load_four, task=task), FourCorridor, partial(StationCar, mn_obstacles=True),
-                partial(run, task=task, capture_photos=os.environ.get('ORANGE_CAPTURE_PHOTOS', '1') == '1'))
+                partial(run, task=task, trigger=trigger,
+                        capture_photos=os.environ.get('ORANGE_CAPTURE_PHOTOS', '1') == '1'))
     except StationFault as exc:
         from trip_progress import report
         report('STATION_FAULT', str(exc))
@@ -81,3 +95,6 @@ def main(task=TASK, *, route_loader=None):
     except PilotTakeover as exc:
         print(str(exc), flush=True)
         raise SystemExit(PILOT_TAKEOVER_EXIT)
+    finally:
+        if trigger:
+            trigger.close()

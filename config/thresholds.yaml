@@ -67,6 +67,8 @@ inspection:
   max_tags: 10                 # 每批目标数
   min_frames: 3               # 每点观测
   sample_variation_m: 0.10    # 标签位置离散
+photos:
+  min_free_bytes: 2147483648  # 板端拍照为录包保留 2 GiB，预计写入后不足则停止存图并提示，空中巡检和录包继续
 warnings:
   print_interval_s: 2.0        # 同一阶段、指标的重复告警打印间隔
 relocalization:

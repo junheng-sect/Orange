@@ -19,7 +19,7 @@ def recording_open(session, status, expected):
             and str(Path(path).parent) == expected[0] and (' last='+path+' rc_valid=') in status)
 
 
-def wait_recording(ugv, *, feedback=report, check_cancel=lambda: None, task='uav_test7'):
+def wait_recording(ugv, *, feedback=report, check_cancel=lambda: None, task='uav_test7', before_departure=None):
     import rospy
     from mavros_msgs.msg import State, ExtendedState
     from std_msgs.msg import String
@@ -33,15 +33,7 @@ def wait_recording(ugv, *, feedback=report, check_cancel=lambda: None, task='uav
         folder = os.environ.get('ORANGE_TRIP_FOLDER')
         expected = None
         start = time.monotonic()
-        while not rospy.is_shutdown():
-            check_cancel()
-            snapshot = latest.copy()
-            now = time.monotonic()
-            if len(snapshot) != len(kinds):
-                if now-start > LIMITS['readiness']['connect_s'] or ugv._closed:
-                    raise RuntimeError('启动前缺少车桥、飞控、绞盘或录包回执')
-                time.sleep(.05)
-                continue
+        def checked(snapshot, now):
             def fresh(key, ttl):
                 at, msg = snapshot[key]
                 if now-at > ttl:
@@ -56,6 +48,27 @@ def wait_recording(ugv, *, feedback=report, check_cancel=lambda: None, task='uav
             ugv.check_ready()
             session = json.loads(snapshot['/rc_record/session'][1].data)
             status = fresh('/rc_record/status', LIMITS['readiness']['connect_s']).data
+            return session, status
+
+        def guard():
+            check_cancel()
+            if rospy.is_shutdown():
+                raise InterruptedError('ROS 结束，任务取消')
+            session, status = checked(latest.copy(), time.monotonic())
+            if (not recording_open(session, status, expected)
+                    or session.get('active_bag_path') != opened):
+                raise RuntimeError('自检期间主包变化或已关闭，取消发车')
+
+        while not rospy.is_shutdown():
+            check_cancel()
+            snapshot = latest.copy()
+            now = time.monotonic()
+            if len(snapshot) != len(kinds):
+                if now-start > LIMITS['readiness']['connect_s'] or ugv._closed:
+                    raise RuntimeError('启动前缺少车桥、飞控、绞盘或录包回执')
+                time.sleep(.05)
+                continue
+            session, status = checked(snapshot, now)
             if expected is None:
                 if not status.startswith('state=IDLE ') or session.get('recording'):
                     raise RuntimeError('请先拨低 CH6 关包，重新派发 '+task)
@@ -69,7 +82,11 @@ def wait_recording(ugv, *, feedback=report, check_cancel=lambda: None, task='uav
                 print(message, flush=True)
                 feedback('WAIT_RECORD', message)
             elif recording_open(session, status, expected):
-                print('已确认本趟录包', session['active_bag_path'], flush=True)
+                opened = session['active_bag_path']
+                print('已确认本趟录包', opened, flush=True)
+                if before_departure is not None:
+                    before_departure(guard)
+                    guard()
                 return
             time.sleep(.05)
         raise InterruptedError('ROS 结束，任务取消')

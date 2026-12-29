@@ -40,6 +40,7 @@ def trip_environment(task):
     env = dict(os.environ)
     env.pop(mn_pace.ENV, None)
     env.pop('ORANGE_MN_TASK', None)
+    env.pop('ORANGE_PHOTO_FD', None)
     pace = mn_pace.for_task(task)
     if pace.mode != 'standard':
         env.update(ORANGE_MN_TASK=task['id'], ORANGE_SITE=task['siteId'], ORANGE_LEVEL_EV='1')
@@ -454,16 +455,24 @@ class Hardware:
         launch('uav', 'map_dir:='+str(base.mapping), 'prior_grid_file:='+('' if walls else str(prior)), 'enable_output:=true',
                'relative_follow:='+('true' if task['id'] in (SCAN | ROOF_TASKS) else 'false'), *extra)
         if captures_photos(task):
-            # 可选的拍照进程不加入飞行就绪和解锁检查，也不启动扫码链路。
-            self.photos = PhotoTrip(folder, task['stops'])
+            from photo_stream import PhotoStream
+            kind = PhotoStream if pace.d05s2c3t else PhotoTrip
+            self.photos = kind(folder, task['stops'])
             self.photos.start(self.out)
 
     def execute(self, task, folder, *, request_id=None):
         if not task['automatic']:
             return None
+        env = trip_environment(task)
+        fds = ()
+        if captures_photos(task) and mn_pace.for_task(task).d05s2c3t:
+            self.photos.ready()
+            fds = (self.photos.fileno(),)
+            env['ORANGE_PHOTO_FD'] = str(fds[0])
         with (folder/'nav_test.log').open('ab') as log:
             return subprocess.Popen([sys.executable, '-uB', str(ROOT/'tools/warehouse_monitor/trip_entry.py'), task['id']],
-                env=dict(trip_environment(task), ORANGE_TRIP_FOLDER=str(folder), ORANGE_BASE_SESSION=base.owner,
+                pass_fds=fds,
+                env=dict(env, ORANGE_TRIP_FOLDER=str(folder), ORANGE_BASE_SESSION=base.owner,
                          ORANGE_TRIP_ID=request_id or '', ORANGE_TASK_REVISION=task['revision'],
                          ORANGE_IMPORT_DIGEST=task.get('importDigest', ''),
                          ORANGE_LEVEL_EV='1' if task.get('levelEv') else '0',
@@ -489,6 +498,8 @@ class Hardware:
             self.camera.close()
             self.camera = None
         if self.photos:
+            if hasattr(self.photos, 'close'):
+                self.photos.close()
             if self.photos.driver:
                 self.aux['point_camera'] = self.photos.driver
             self.photos = None

@@ -20,7 +20,7 @@ sys.path.append(str(ROOT))
 sys.path.append(str(ROOT/'src/navigation/orange_gates/src'))
 from orange_gates import SOURCE, load, snapshot
 from tools.uav.station_gate import station_policy
-from tools.uav.mn_pace import Pace
+from tools.uav.mn_pace import Pace, for_task
 
 REMOTE = "tools/warehouse_monitor/console_rpc.py"
 PROTOCOL = "orange-console-3"
@@ -121,14 +121,29 @@ def binding_pace(binding, *, simulated=False):
     return pace
 
 
+def binding_photos(binding):
+    """仅拍照趟次携带此字段。旧的无采集绑定保持原样，拒绝用数字代替布尔值。"""
+    if 'capturePhotos' not in binding:
+        return False
+    pace = binding_pace(binding)
+    if binding['capturePhotos'] is not True or not pace.d05s2c3t:
+        raise ValueError('终端拍照仅限 D05S2C3T 签名任务')
+    pace.check_scope(binding.get('taskId'), binding.get('siteId', BCLEAR),
+                     binding.get('levelEv', True), True, import_digest=binding.get('importDigest'))
+    return True
+
+
 def start_catalog(body, *, simulated=False, import_task=None, state=None):
     """旧的 levelEv 启动请求始终绑定地面往返。巡检还须显式绑定趟次和版本。"""
     flight = body.get('levelFlight')
     if 'levelFlight' in body and (body.get('levelEv') is not True or not isinstance(flight, dict)
-            or set(flight) - {'pace', 'importDigest'} != {'taskId', 'id', 'revision'} or not isinstance(flight['taskId'], str)
+            or set(flight) - {'pace', 'importDigest', 'capturePhotos'} != {'taskId', 'id', 'revision'}
+            or not isinstance(flight['taskId'], str)
             or flight['taskId'] not in FOUR_TASKS or not isinstance(flight['id'], str)
             or not ID.fullmatch(flight['id'])):
         raise ValueError('调平巡检启动绑定无效')
+    if flight and binding_photos(flight) and body.get('siteId') != BCLEAR:
+        raise ValueError('拍照绑定与场地不符')
     if import_task is not None or (flight and 'importDigest' in flight):
         # 只有验签入口能传进程内任务对象。旧的 JSON RPC 不能直接指定内容或路径。
         if (import_task is None or state is None or not flight or 'importDigest' not in flight
@@ -149,6 +164,8 @@ def flight_binding(trip):
         result['importDigest'] = trip['importDigest']
     if 'pace' in trip:
         result['pace'] = Pace.parse(trip['pace']).as_dict()
+    if binding_photos(trip):
+        result['capturePhotos'] = True
     return result
 
 
@@ -158,6 +175,8 @@ def expected_flight(task, key):
         trip['importDigest'] = task['importDigest']
     if 'pace' in task:
         trip['pace'] = task['pace']
+    if task.get('capturePhotos') is True and 'importDigest' in task:
+        trip['capturePhotos'] = captures_photos(task)
     return flight_binding(trip)
 
 
@@ -313,7 +332,13 @@ def binding(data):
 
 
 def captures_photos(task):
-    return task["id"] == FOUR_20 and task.get("capturePhotos", True) is True
+    if task["id"] == FOUR_20:
+        return task.get("capturePhotos", True) is True
+    if task.get('capturePhotos') is not True:
+        return False
+    if not for_task(task).d05s2c3t:
+        raise ValueError('逐点拍照须绑定 D05S2C3T 签名任务')
+    return True
 
 
 def validate_map_confirmation(site, body):
@@ -355,6 +380,7 @@ def validate(data, verb, body):
                     if ((body["siteId"] == BCLEAR and not task.get('importDigest'))
                             or not isinstance(flight, dict) or not isinstance(flight.get('id'), str)
                             or not ID.fullmatch(flight['id']) or task.get('blocked')
+                            or binding_photos(flight) != captures_photos(task)
                             or flight != expected_flight(task, flight['id'])):
                         raise ValueError('本次调平巡检任务或版本不符')
                     common.add('levelFlight')
@@ -380,6 +406,10 @@ def validate(data, verb, body):
         if task and task["id"] == FOUR_20 and body.get("capturePhotos") is False:
             common.add("capturePhotos")
             task = dict(task, capturePhotos=False)
+        if task and task.get('importDigest') and captures_photos(task):
+            if body.get('capturePhotos') is not True:
+                raise ValueError('拍照方式与本趟绑定不符')
+            common.add('capturePhotos')
         if not task or set(body) != common | {"taskId", "revision", "mapKey", "confirmed"}:
             raise ValueError("请选择新版任务")
         if task.get("blocked"):

@@ -10,6 +10,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include "capture_stamp.hpp"
 #include "monitor_encoder.hpp"
 namespace {
 struct Pipeline {
@@ -54,24 +55,21 @@ void checkBus(GstElement* pipeline) {
   }
   gst_message_unref(message); throw std::runtime_error(detail);
 }
-ros::Time captureStamp(GstElement* pipeline, GstSample* sample) {
-  // Map running-time PTS to ROS time, preserving capture age. Not an exposure timestamp.
-  const ros::Time now = ros::Time::now();
-  const GstSegment* segment = gst_sample_get_segment(sample);
-  const GstClockTime pts = GST_BUFFER_PTS(gst_sample_get_buffer(sample));
+bool captureStamp(GstElement* pipeline, GstSample* sample, bool strict_pts, ros::Time& stamp) {
+  stamp = ros::Time::now();
   GstClock* clock = gst_element_get_clock(pipeline);
-  if (clock && segment && segment->format == GST_FORMAT_TIME && GST_CLOCK_TIME_IS_VALID(pts)) {
-    const auto running = gst_segment_to_running_time(segment, GST_FORMAT_TIME, pts);
-    const auto current = gst_clock_get_time(clock);
-    const auto base = gst_element_get_base_time(pipeline);
-    gst_object_unref(clock);
-    if (GST_CLOCK_TIME_IS_VALID(running) && current >= base && current - base >= running) {
-      const double age = static_cast<double>(current - base - running) / GST_SECOND;
-      if (age <= now.toSec()) return now - ros::Duration(age);
-    }
-  } else if (clock) gst_object_unref(clock);
-  ROS_WARN_THROTTLE(5, "No usable capture PTS; using ROS receipt time");
-  return now;
+  const auto current = clock ? gst_clock_get_time(clock) : GST_CLOCK_TIME_NONE;
+  if (clock) gst_object_unref(clock);
+  const auto source = ov13855_cam::mapCaptureStamp(
+      gst_sample_get_segment(sample), GST_BUFFER_PTS(gst_sample_get_buffer(sample)),
+      current, gst_element_get_base_time(pipeline), strict_pts, stamp);
+  if (source == ov13855_cam::StampSource::Drop) {
+    ROS_WARN_ONCE("逐点拍照缺少有效采集 PTS，跳过无效时间戳的图像及相机信息");
+    return false;
+  }
+  if (source == ov13855_cam::StampSource::Receipt)
+    ROS_WARN_THROTTLE(5, "No usable capture PTS; using ROS receipt time");
+  return true;
 }
 void validateInfo(const sensor_msgs::CameraInfo& info, int width, int height) {
   if (info.width != static_cast<unsigned>(width) || info.height != static_cast<unsigned>(height))
@@ -100,6 +98,9 @@ void run() {
   if (!manager.loadCameraInfo(url) || !manager.isCalibrated()) throw std::runtime_error("cannot load calibration");
   validateInfo(manager.getCameraInfo(), width, height);
   bool standalone = pnh.param("monitor_standalone", false);
+  const bool strict_pts = pnh.param("strict_pts", false);
+  // 仅支持采集 PTS 校验的驱动才会发布到这个话题。旧版忽略参数时自检必须失败。
+  if (strict_pts) image_topic += "_pts";
   const bool selfpath = device == "/dev/video12" && width == 1280 && height == 960 && fps == 15;
   std::unique_ptr<CaptureLease> lease(selfpath ? new CaptureLease(standalone) : nullptr);
   std::unique_ptr<MonitorEncoder> encoder(selfpath ? new MonitorEncoder(nh, standalone) : nullptr);
@@ -151,7 +152,8 @@ void run() {
     if (range == GST_VIDEO_COLOR_RANGE_16_235) throw std::runtime_error("limited-range NV12; Y plane is not full-range mono8");
     if (range != GST_VIDEO_COLOR_RANGE_0_255) ROS_WARN_ONCE("NV12 colour range unknown; assuming full-range Y plane");
     auto info = manager.getCameraInfo(); validateInfo(info, width, height);
-    info.header.stamp = captureStamp(stream.pipeline, sample.get()); info.header.frame_id = frame;
+    if (!captureStamp(stream.pipeline, sample.get(), strict_pts, info.header.stamp)) continue;
+    info.header.frame_id = frame;
     if (encoder) encoder->offer(sample.get(), info.header);
     info_pub.publish(info);
     // Without image subscribers (the full-resolution path between barcode reads) the frame is still pulled so

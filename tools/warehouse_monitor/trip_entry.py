@@ -18,11 +18,18 @@ def check_flight(task):
     path = Path(env['ORANGE_TRIP_FOLDER']) / ('flight_' + task + '.json')
     flight = json.loads(path.read_text(encoding='utf-8'))
     pace = current()
+    capture = flight.get('parameters', {}).get('capturePhotos')
+    photos = pace.d05s2c3t and capture is True
+    fd = env.get('ORANGE_PHOTO_FD')
+    if photos:
+        if not fd or not fd.isascii() or not fd.isdecimal() or int(fd) < 3:
+            raise ValueError('本趟拍照通道未正确绑定')
+    elif fd is not None:
+        raise ValueError('本趟未启用终端拍照，拒绝额外拍照通道')
     if pace != (Pace.parse(flight['pace']) if 'pace' in flight else Pace()):
         raise ValueError('任务提速模式或档位与底座不符')
     if pace.mode != 'standard':
-        pace.check_scope(task, env['ORANGE_SITE'], flight.get('level_ev'),
-                         flight.get('parameters', {}).get('capturePhotos'),
+        pace.check_scope(task, env['ORANGE_SITE'], flight.get('level_ev'), capture,
                          import_digest=env.get('ORANGE_IMPORT_DIGEST'))
     imported = env.get('ORANGE_IMPORT_DIGEST', '')
     if imported != flight.get('import_digest', ''):
@@ -36,13 +43,14 @@ def check_flight(task):
             or env['ORANGE_SITE'] not in MONITOR_SITES or flight.get('site_id') != env['ORANGE_SITE']
             or not env['ORANGE_BASE_SESSION'] or flight.get('session_id') != env['ORANGE_BASE_SESSION']
             or not env['ORANGE_TRIP_ID'] or flight.get('request_id') != env['ORANGE_TRIP_ID']
-            or env['ORANGE_CAPTURE_PHOTOS'] != '0'):
+            or env.get('ORANGE_CAPTURE_PHOTOS') != ('1' if photos else '0')
+            or (capture is not None and capture is not photos)):
         raise ValueError('调平巡检会话、趟次或定位模式不符')
     route_loader = None
     if imported:
         from import_route import build, loader
         snapshot = json.loads((path.parent/'import_task.json').read_text(encoding='utf-8'))
-        _, selected = build(snapshot)
+        _, selected = build(snapshot, photos=photos)
         if (selected['importDigest'] != imported or selected['id'] != task
                 or selected['siteId'] != env['ORANGE_SITE'] or selected['siteSignature'] != flight['site_signature']
                 or selected.get('pace') != flight.get('pace')):
