@@ -448,6 +448,7 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
         request['capturePhotos'] = photos
     result = None
     uncertain = False
+    prepare_elapsed = None
     while True:
         if view['session'] != trip['session']:
             raise ValueError('底座会话已变更')
@@ -472,6 +473,10 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
             raise ValueError('趟次、配置或拍照方式已变更，拒绝接管')
         if ground and (view.get('armPrompt') or (active or {}).get('phase') == 'WAIT_ARM'):
             raise ValueError('地面往返出现飞行提示，保持上锁并核实停车')
+        if prepare_elapsed is not None:
+            if active and active['state'] == 'preparing':
+                display.show(f'路线预检通过 · 准备回执耗时 {prepare_elapsed:.2f} s · 等待 EGO 和设备就绪')
+            prepare_elapsed = None
         if reconnect:
             display.show('接回原趟', trip['taskId'], key[:8])
             if photos:
@@ -531,18 +536,25 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
                 data, _ = selection(points, site_id, level_ev=level_ev, pace=pace)
             if data['site']['revision'] != trip['siteRevision']:
                 raise ValueError('场地配置变化')
-            validate(data, verb, request)
+            selected = validate(data, verb, request)
             # 先写入发送意图。即使 SSH 在板端处理请求时断开，也不重放不确定的请求。
             trip[verb] = True
             board.write(owner, trip)
             message = '正式派发，等待预紧和开包提示'
             if ground:
                 message = '已确认绞盘 OFF 和零输出，等待本趟拨高 CH6 提示'
-            display.show('准备本趟' if not active else message, key[:8])
+            if verb == 'prepare':
+                message = '准备本趟'
+                if not ground:
+                    stations = selected['ugvTrack']['stations']
+                    message += f" · 正在检查 {len(stations)} 站、{len(selected['points'])} 个航点"
+            display.show(message, key[:8])
             if stop.is_set():
                 continue
             sent = time.monotonic()
             view = checked(api.rpc(verb, request))
+            if verb == 'prepare' and not ground:
+                prepare_elapsed = time.monotonic() - sent
             continue
 
         time.sleep(.08 if display.simulated else .25)

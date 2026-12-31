@@ -3,14 +3,40 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import signal
+import socket
 from threading import Event
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import mn_four as cli
 from mn_four_sim import simulation
 from console_protocol import captures_photos
+
+
+class PrepareReplyTests(unittest.TestCase):
+    def test_only_prepare_read_uses_service_timeout(self):
+        for verb in ('prepare', 'status', 'submit', 'cancel', 'cancel_ground', 'winch', 'down'):
+            with self.subTest(verb=verb), patch.object(socket, 'socket') as factory:
+                client = factory.return_value.__enter__.return_value
+                reply = client.makefile.return_value.__enter__.return_value
+                reply.readline.return_value = b'{"ok":true}\n'
+                self.assertEqual(cli.board.exchange(verb, {}), {'ok': True})
+                calls = [call.settimeout(3), call.connect(cli.board.SOCKET),
+                         call.sendall(json.dumps([verb, {}]).encode() + b'\n')]
+                if verb == 'prepare':
+                    calls.append(call.settimeout(10))
+                self.assertEqual(client.method_calls, calls + [call.makefile('rb')])
+
+    def test_prepare_timeout_is_not_retried(self):
+        with patch.object(socket, 'socket') as factory:
+            client = factory.return_value.__enter__.return_value
+            client.gettimeout.return_value = 10
+            client.makefile.return_value.__enter__.return_value.readline.side_effect = socket.timeout()
+            with self.assertRaisesRegex(TimeoutError, '准备回执等待超过 10 s'):
+                cli.board.rpc('prepare', {})
+            factory.assert_called_once()
+            client.sendall.assert_called_once()
 
 
 class TerminalTests(unittest.TestCase):
@@ -69,6 +95,8 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(app.recent[0]['state'], 'done')
         self.assertTrue(app.stop)
         output = self.text.getvalue()
+        self.assertIn(f'、{points} 个航点', output)
+        self.assertRegex(output, r'准备回执耗时 \d+\.\d{2} s · 等待 EGO 和设备就绪')
         self.assertIn(f'{points}/{points} · ', output)
         self.assertIn('激光连续命中 3 帧时停车取消，确认前继续行驶', output)
         self.assertIn('底座继续运行', output)
