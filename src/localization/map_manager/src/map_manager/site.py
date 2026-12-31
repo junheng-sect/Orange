@@ -89,6 +89,8 @@ class Site:
             args.extend(['--zone-center-xy-m', *map(str, self.uav['reloc_center_xy_m'])])
         if 'reloc_center_z_m' in self.uav:
             args.extend(['--zone-center-z-m', str(self.uav['reloc_center_z_m'])])
+        if self.uav.get('reloc_zone_cache'):
+            args.append('--zone-cache')
         if 'reloc_pipeline_workers' in self.uav:
             args.extend(['--pipeline', '--search-workers', str(self.uav['reloc_pipeline_workers'])])
         return args
@@ -101,13 +103,22 @@ class Site:
         grid = read(self.paths['ugv_grid'])
         return scan, validate_route(self, scan, track, grid)
 
-    def verify_localization(self, folder):
+    def verify_localization(self, folder, *, check_cache=False):
         if folder.name != self.uav['map_id']:
             raise ValueError('UAV 地图目录不符')
         actual = hashlib.sha256()
-        with (folder / 'map_world.pcd').open('rb') as f:
-            for chunk in iter(lambda: f.read(1024*1024), b''):
-                actual.update(chunk)
+        pcd = folder / 'map_world.pcd'
+        if check_cache:
+            from uav_relocalization import cache, settings
+            cfg = settings.load(self.reloc_config, zone_center_xy_m=self.uav['reloc_center_xy_m'],
+                                zone_center_z_m=self.uav['reloc_center_z_m'])
+            if not cache.cache_valid(folder, cfg, pcd_hash=actual,
+                                     zone_cache=self.uav.get('reloc_zone_cache', False)):
+                raise ValueError('重定位缓存缺失或与地图、配置不符')
+        else:
+            with pcd.open('rb') as f:
+                for chunk in iter(lambda: f.read(1024*1024), b''):
+                    actual.update(chunk)
         if actual.hexdigest() != self.uav['map_sha256']:
             raise ValueError('UAV 地图文件指纹不一致')
 

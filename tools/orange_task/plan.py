@@ -144,7 +144,7 @@ def check_map(folder, site, selected):
         verify(folder, prior)
     cfg = settings.load(chosen.reloc_config, zone_center_xy_m=chosen.uav['reloc_center_xy_m'],
                         zone_center_z_m=chosen.uav['reloc_center_z_m'])
-    if not cache.cache_valid(folder, cfg):
+    if not cache.cache_valid(folder, cfg, zone_cache=chosen.uav.get('reloc_zone_cache', False)):
         raise ValueError('重定位缓存缺失或与地图不符')
     corridor = FourCorridor(chosen, track, prior)
     corridor.check(track['points'][0])

@@ -14,7 +14,7 @@ from .settings import load
 from .search import coarse_to_fine, spatial_peaks
 
 NN_REACH=.15
-from .cache import cache_key, cache_valid
+from .cache import cache_key, cache_path, cache_valid
 
 class NNField:
     """地图最近点查找表：0.05 m 栅格，地图点 NN_REACH 以内的每个格子存离格子中心最近的地图点；再给每个地图点
@@ -98,7 +98,7 @@ class NNField:
 
 
 class MapModel:
-    def __init__(self,d,cfg=None):
+    def __init__(self,d,cfg=None, *, zone_cache=False, require_cache=False):
         tic=time.monotonic();self.cfg=cfg or load();c=self.cfg
         d=os.path.abspath(os.path.expanduser(d));pcd=os.path.join(d,'map_world.pcd')
         with open(os.path.join(d,'meta.json'),'rb') as f:meta_bytes=f.read()
@@ -122,10 +122,12 @@ class MapModel:
         neighbors=sum(i*i+j*j+k*k<=(rad+.5)**2 for i in range(-rad,rad+1) for j in range(-rad,rad+1) for k in range(-rad,rad+1))
         if int(np.prod(dims))>c['max_grid_cells'] or len(P)*neighbors*32>c['max_expand_bytes']:
             raise ValueError('地图超出索引内存预算（%d 点、%.0fM 格），请裁图（crop_radius）或调预算；未分配大数组'%(len(P),np.prod(dims)/1e6))
-        self.key=cache_key(meta_bytes, pcd, c);cache=os.path.join(d,'reloc_cache_v2.npz')
+        self.key=cache_key(meta_bytes, pcd, c);cache=cache_path(d, zone_cache=zone_cache)
         self.nn=NNField.load(cache,P,self.key) if os.path.isfile(cache) else None
         self.cache_hit=self.nn is not None
         if self.nn is None:
+            if require_cache:
+                raise ValueError('指定起飞区重定位缓存无效，须在地面离线重建')
             self.nn=NNField(P,res=c['res'],reach=c['nn_reach'])
             try:self.nn.save(cache,self.key)
             except OSError:pass  # read-only map remains usable
