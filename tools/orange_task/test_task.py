@@ -101,6 +101,41 @@ class Packages(unittest.TestCase):
             run.snapshot(job.identity(run.snapshot()))
         self.assertFalse(run.stop.is_set())
 
+    def test_capture_invalidates_other_gateway_preview(self):
+        # 两个连接不共享内存。模拟录包进程已收尾，任务进程只能由替身接收。
+        board, handheld, ugv = gateway.board, gateway.capture, gateway.ugv_capture
+        verify = archive.verify
+        with ExitStack() as stack:
+            stack.enter_context(patch.multiple(board, STATE=self.root, rpc=lambda *_: dict(state='stopped')))
+            stack.enter_context(patch.multiple(handheld, ROOT=self.root/'handheld', BASE_LOCK=self.root/'base.lock'))
+            stack.enter_context(patch.multiple(ugv, ROOT=self.root/'ugv', MAPPING=self.root/'m65'))
+            stack.enter_context(patch.object(archive, 'verify', lambda raw: verify(raw, self.public)))
+            stack.enter_context(patch.object(plan, 'check_map'))
+            stack.enter_context(patch.object(gateway, 'running', side_effect=job.status))
+            spawn = stack.enter_context(patch.object(gateway, 'spawn', return_value=None))
+            operator, mapper = gateway.Gateway(), gateway.Gateway()
+            stack.callback(operator.close)
+            stack.callback(mapper.close)
+            params = dict(archive=base64.b64encode(self.payload).decode())
+            for prefix, spec in [('capture', handheld), ('ugvCapture', ugv)]:
+                with self.subTest(capture=prefix):
+                    preview = operator.call('import', params)
+                    request = dict(planId=preview['planId'], requestId='7'*32, confirmed=True)
+                    with patch.object(spec, 'spawn', return_value=None):
+                        # 工作进程未录到有效数据便退出，设备重新空闲，原预检同样应失效。
+                        done = mapper.call(prefix+'Start', dict(id='a'*32, name=''))
+                    self.assertEqual(done['phase'], 'failed')
+                    self.assertIsNone(mapper.call(prefix+'Status', dict(id='')))
+                    self.assertEqual(board.read(spec.current_file()), done['id'])
+                    with self.assertRaisesRegex(ValueError, '重新核验'):
+                        operator.call('start', request)
+                    self.assertIsNone(operator.preview)
+                    self.assertIsNone(operator.payload)
+                    spawn.assert_not_called()
+            preview = operator.call('import', params)
+            operator.call('start', dict(request, planId=preview['planId']))
+            spawn.assert_called_once()
+
     def test_import_and_reconnect(self):
         # 使用真实进程及 Unix socket，子进程只允许模拟底座。进程在第一个网关退出后仍能收尾。
         with ExitStack() as stack:

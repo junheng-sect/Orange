@@ -21,6 +21,14 @@ def main():
     maps.add_argument('--key', type=Path, required=True)
     maps.add_argument('--rack-data', type=Path,
                       help='可选。使用该图的货架测量 data.json 生成带三维模型的 V2 地图')
+    ugv = sub.add_parser('ugv-map', help='制作签名车图，供桌面离线预览，不注册或部署到车端')
+    ugv.add_argument('map_dir', type=Path, help='包含 map.pgm、map.yaml 和 map.pbstream 的目录')
+    ugv.add_argument('output', type=Path)
+    ugv.add_argument('--name', required=True, help='车图显示名称')
+    ugv.add_argument('--version', required=True, help='车图版本')
+    ugv.add_argument('--key', required=True, type=Path, help='发布者 Ed25519 私钥')
+    ugv.add_argument('--source-sha256', help='来源文件的 SHA-256，修订图必填')
+    ugv.add_argument('--revision-note', help='填写后标为修订图，说明修改内容和来源')
     register = sub.add_parser('bind-bclear', help='从已核验的 M65 厂商导出副本制作本地绑定，不访问设备')
     register.add_argument('--replace-mnpq', action='store_true',
                           help='核实原 mnpq 同 ID 替换为 B-clear，仅生成预览绑定')
@@ -64,6 +72,15 @@ def main():
         if args.command == 'keygen':
             archive.keygen(args.directory)
             print('生成完成。只分发 publisher.pem 公钥，妥善保管 publisher.key 私钥。')
+            return
+        if args.command == 'ugv-map':
+            from .ugv_map import sign_ugv_map
+            if args.output.suffix != '.orangeugvmap':
+                raise ValueError('车图交付文件扩展名须为 .orangeugvmap')
+            payload = sign_ugv_map(args.map_dir, args.key, args.name, args.version,
+                                   args.source_sha256, args.revision_note)
+            archive.exclusive(args.output, payload)
+            print('已签名桌面车图', args.output, '仅供本地预览，未写入车辆。')
             return
         if args.command == 'map':
             if args.output.suffix != '.orangemap':

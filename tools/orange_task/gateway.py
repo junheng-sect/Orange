@@ -15,7 +15,7 @@ import time
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tools.orange_task import archive, diagnostics, job, plan
+from tools.orange_task import archive, capture, diagnostics, job, plan, ugv_capture
 import console_rpc as board
 from map_manager.validator import unique
 from map_manager.site import BCLEAR, MNPQ_MAP, require_executable
@@ -41,7 +41,7 @@ def capabilities():
         sites.append(info)
     return dict(protocol=PROTOCOL, board=socket.gethostname(),
                 features=['mn-level-map-v1', 'signed-task-v1', 'attach', 'map-pose', 'aisle-profiles-v1',
-                          'diagnostics-v1'],
+                          'diagnostics-v1', capture.FEATURE, ugv_capture.FEATURE],
                 sites=sites)
 
 
@@ -72,6 +72,11 @@ def channel(finish=None):
 
 def matches(view, params):
     return bool(view['session'] and view['tripId'] and params == job.identity(view))
+
+
+def capture_ids():
+    # 两种采集都在 mn_four.lock 内登记 ID，收尾后仍保留。查询活动会话会漏掉已结束的采集。
+    return board.read(capture.current_file()), board.read(ugv_capture.current_file())
 
 
 def running():
@@ -115,11 +120,21 @@ def spawn(request_id, lock, recover=False):
 
 class Gateway:
     def __init__(self):
-        self.preview = self.payload = self.operator = self.child = None
-        self.trip = None
+        self.clear_preview()
+        self.operator = self.child = self.trip = None
         board.STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.ugv_capture = ugv_capture.Controller(locked)
+        self.capture = capture.Controller(locked, guard=self.ugv_capture.ensure_idle)
 
     def close(self):
+        self.capture.close()
+        self.ugv_capture.close()
+        self.release_task()
+
+    def clear_preview(self):
+        self.preview = self.payload = self.preview_capture_ids = None
+
+    def release_task(self):
         if self.operator:
             self.operator.close()
             self.operator = None
@@ -137,6 +152,8 @@ class Gateway:
         self.trip = trip
 
     def snapshot(self):
+        self.capture.reap()
+        self.ugv_capture.reap()
         if self.child and self.child.poll() is not None:
             self.child = None
         view = running()
@@ -144,13 +161,14 @@ class Gateway:
         if not view['attached']:
             view.update(canFinish=False, armFreshMs=0)
         if view['state'] not in job.ACTIVE or view.get('phase') == 'RECOVER':
-            self.close()
+            self.release_task()
             view['attached'] = False
         return view
 
     def prepare(self, params):
-        self.preview = self.payload = None
+        self.clear_preview()
         with locked('mn_four.lock'):
+            self.ugv_capture.ensure_idle()
             if board.rpc('status', {}).get('state') != 'stopped':
                 raise ValueError('请先结束当前底座。运行中仅允许接回本趟')
             payload = base64.b64decode(params['archive'], validate=True)
@@ -161,7 +179,9 @@ class Gateway:
             if site.site_id == BCLEAR and site.ugv['map_id'] == MNPQ_MAP:
                 from tools.orange_task.live_map import verify_replacement
                 verify_replacement()
-            self.preview = plan.compile_plan(task, site.mapping)
+            preview = plan.compile_plan(task, site.mapping)
+            self.preview_capture_ids = capture_ids()
+            self.preview = preview
             self.payload = payload
             return self.preview
 
@@ -173,6 +193,10 @@ class Gateway:
             raise ValueError('请先核对本次计划并明确确认')
         require_executable(self.preview['task']['site'])
         with locked('mn_four.lock') as lock:
+            if self.preview_capture_ids != capture_ids():
+                self.clear_preview()
+                raise ValueError('预检后有新的建图采集，请重新核验巡检路线')
+            self.ugv_capture.ensure_idle()
             if board.rpc('status', {}).get('state') != 'stopped':
                 raise ValueError('已有底座或上次请求未确认，禁止重发')
             self.acquire(rid)
@@ -188,10 +212,16 @@ class Gateway:
                 self.close()
                 raise
             finally:
-                self.preview = self.payload = None
+                self.clear_preview()
         return self.snapshot()
 
     def call(self, op, params):
+        if op in capture.FIELDS or op in ugv_capture.FIELDS:
+            controller = self.capture if op in capture.FIELDS else self.ugv_capture
+            result = controller.call(op, params)
+            if op in ('captureStart', 'ugvCaptureStart'):
+                self.clear_preview()
+            return result
         fields = {'capabilities':set(), 'status':set(), 'import':{'archive'},
                   'start':{'planId','requestId','confirmed'}, 'attach':{'session','tripId'},
                   'finish':{'session','tripId'}, 'current':{'session','tripId'},

@@ -76,7 +76,7 @@ python3 -B -m tools.orange_task map mnpq_bclear_level "$DOUBLE_DIR" double-v2.or
 
 制作端核对测量结果的机图 ID、点云 SHA-256、联合坐标系和外参，标准地图目录中有 `metrics.json` 时还核对测量轴。只提取各跨前架面、立柱和横梁的几何信息，忽略测量报告中的设计航点、预检结果和物料信息。进深、背柱、层板与支撑结构用于示意。画面不参与规划、净空检查或设备控制。只更新显示模型时，原签名任务继续使用。省略 `--rack-data` 仍输出供旧客户端使用的 V1 点云地图。
 
-桌面已预装配套公钥时可直接使用。首次配对或更换发布者时到设置核对。点击地图或任务旁的「＋」分别导入 `.orangemap` 和 `.orangetask`，两种文件都支持多选。选择地图后点选匹配的任务，模型与点云可独立显示。实机派发前须连接设备并取得当前预览。未预装机图时联网预览沿用 SFTP 下载静态点云。导入不会修改设备地图或自动启动。
+桌面已预装配套公钥时可直接使用。在新版 Monitor 的「场地初始化 → 设备设置」核对连接和发布者公钥。在「场地初始化」内打开机图库或任务库，分别导入 `.orangemap` 和 `.orangetask`，两种文件都支持多选。选择地图后点选匹配的任务，模型与点云可独立显示。实机派发前须连接设备并取得当前预览。未预装机图时联网预览沿用 SFTP 下载静态点云。导入不会修改设备地图或自动启动。
 
 ### 双走廊终端任务版本
 
@@ -198,6 +198,59 @@ python3 -B -m tools.orange_task bind-bclear --replace-mnpq "$BEFORE" "$AFTER" 17
 电脑从签名地图或板端取静态 PCD，在本地转换、抽样和绘制。新网关只取必要状态，飞行中不传静态图，不启动旧版点云、相机或视频监看。断开 SSH 不会回收板端底座。话题过期、坐标系不符时位姿留空。实测车姿、起降偏置和动态定位继续由原阶段复核。名义通道校验不证明实际 EGO 绕行或系留线动态净空。
 
 独立巡检使用原车顶巡检执行器的目录前缀，旧模板沿用原 profile 前缀。`import_task.json` 保存本趟完整任务，`flight_*.json` 内的 `import_task`、`import_digest`、`import_preset` 和路线指纹用于区分同模板的不同任务。以这些字段归因，不从文件夹名推断点数。
+
+### 签发无人车地图
+
+在离线制作机上把复核后的二维栅格和定位文件放到同一目录。提供 `map.pgm`、`map.yaml`、`map.pbstream`，YAML 中的 `image` 使用相对文件名 `map.pgm`。如原图使用车端绝对路径，请在制作副本中调整，保留原始文件。签发使用已有的 Ed25519 发布者密钥，私钥留在制作机。
+
+```bash
+python3 -B -m tools.orange_task ugv-map "$UGV_MAP_DIR" measured.orangeugvmap \
+    --name "仓库车图" --version 1.0.0 --key "$KEYS/publisher.key"
+python3 -B -m tools.orange_task ugv-map "$EDITED_DIR" reviewed.orangeugvmap \
+    --name "仓库车图" --version 1.0.1 --key "$KEYS/publisher.key" \
+    --source-sha256 "$ORIGINAL_PGM_SHA256" --revision-note "修订导航栅格，保留原定位图"
+```
+
+输出文件须尚不存在。修订图必须附上来源摘要和修订说明。无修订说明时签为测量原图，可另附原包摘要。来源字段用于追溯，由制作方核实。签名覆盖清单原始字节，清单绑定三个文件的 SHA-256、名称、版本、来源、尺寸、原点、分辨率及栅格分类参数。固定顺序的无压缩 ZIP 成员为 `map.json`、`signature.ed25519`、`map.pgm`、`map.yaml`、`map.pbstream`。
+
+支持 P5 八位灰度栅格、未旋转原点、六项平面 YAML 和二维 Cartographer v2 定位图。核对定位图结构和分辨率，允许导航栅格有单独修订。签发和验签不能证明几何配准、实车定位或通行条件。Monitor 在「场地初始化 → 车图库」中独立导入和预览，不会注册、覆盖或切换 M65 地图，也不改变 `.orangemap` 和 `.orangetask` 的匹配规则。
+
+### M65 人工驾驶采集接口
+
+JSONL V1 可选能力 `ugv-record-v1`。小车无需新建原厂地图。Monitor 连接 Orange Pi，板端以独立进程调用 [M65 录包器](../../scripts/rc_record/ugv_bag_recorder.py) 在车上记录 `/scan`、`/imu/data`、`/raw_odom`、`/tf`、`/tf_static`。沿用 06 的 30 分钟时限和录包器已有的空间要求。设备预检、起录与结束均不发送车辆运动指令。**先手动停车，再结束录包。**
+
+| 操作 | 参数 | 行为 |
+|---|---|---|
+| `ugvCaptureCheck` | 空对象 | 检查设备占用、原始传感器、底盘安装变换和两端存储。比手持预检多返回 `vehicle`、`imu`、`odom`、`tf` |
+| `ugvCaptureStart` | `id`、`name` | 申请独立采集，确认车端文件持续写入后才报 `recording`。同 ID 不重复开录 |
+| `ugvCaptureStatus` | `id` | 空串查当前活动会话，给定 ID 查该次。状态字段沿用手持采集，增加 `odomCount`。路程、平面起点距离来自轮速估算 |
+| `ugvCaptureAttach` | `id` | 断线后人工接回原会话，已有操作端时拒绝 |
+| `ugvCaptureStop` | `id` | 请求当前会话收尾，等待封包、回传与校验完成 |
+| `ugvCaptureRetry` | `id` | 仅在 `unknown` 时核实原录包，或在 `retry` 时重新回传已封包文件。不重开、不自动重发停止 |
+| `ugvCaptureHistory` | 空对象 | 按时间倒序列出本入口已结束的记录 |
+
+小车与手持采集、巡检底座互斥，另使用独立录包目录的 `.record.lock`。任一工作台启动采集后，所有连接先前的巡检预检均失效，须重新核验路线。工作进程和原会话独立于 SSH；断线不能作为停车或封包的依据。车端原包在 `/var/tmp/m65_mapping/<时间>_<id>/`，回传期间显示 `pulling`。板端按文件大小和 SHA-256 校验并检查话题及外参，保留 `~/test_data/m65_mapping/<时间>_<id>/newmap.bag` 和 `ugv_bag_meta.json`。会话索引在 `~/.local/share/orange-monitor/ugv-v1/`。可读但异常的记录标为 `partial`，供下载核查。车至板回传失败时保留原件，已封包的文件可以重新拉取；板至电脑的 SFTP 下载支持断点续传。
+
+本机离线回归用 `python3 -B -m unittest tools.orange_task.test_ugv_capture tools.orange_task.test_ugv_map tools.orange_task.test_capture`，使用临时目录、测试密钥和模拟设备。
+
+### 手持采集接口
+
+JSONL V1 可选能力 `handheld-record-v1`。采集不要求预置场地、航线或发布者公钥。独立工作进程复用 [手持只录包流程](../../src/localization/uav_mapping/README.md#orange-monitor-手持采集)。采集占用底座锁与单趟任务锁，启动后所有连接均须重新取得巡检计划。断开 SSH 只释放本连接操作权，采集可以继续。未确认原始包关闭时请勿断电。
+
+| 操作 | 参数 | 返回和行为 |
+|---|---|---|
+| `captureCheck` | 空对象 | 只读预检，返回 `lidar`、`storage`、`available`、`freeBytes` 和说明 `message` |
+| `captureStart` | `id`、`name` | 启动独立会话并返回状态。ID 为客户端生成的 32 位小写十六进制串，同一 ID 不重复开录。空名称使用板端时间 |
+| `captureStatus` | `id` | 空串查询活动采集，给定 ID 查询该次状态。无记录返回 null。不会取得控制权 |
+| `captureAttach` | `id` | 人工核对后接回当前会话，已有其他操作端时拒绝 |
+| `captureStop` | `id` | 只接受当前操作端对应的会话，重复停止不重复发送信号。收到请求后仍需等待终态 |
+| `captureHistory` | 空对象 | 按时间倒序返回此入口已结束的记录，排除活动采集和未登记的旧包 |
+
+状态字段包括 `id`、`name`、板端时间 `startedAt`、`phase`、`attached`、`message`、`elapsedS`、`pathM`、`distanceM`、`lidarCount`、`imuCount`、`bytes`、`directory` 和 `files`。未测得的数值为空。正常阶段从 `checking`、`initializing`、`recording` 到 `stopping`。终态为 `saved`、`partial` 或 `failed`。只在最终核验后提供可下载清单，每个条目含文件名、字节数和 SHA-256。下载由桌面通过同一 SSH 连接的 SFTP 完成，网关不接受任意文件路径或命令。
+
+索引保存在板端 `~/.local/share/orange-monitor/handheld-v1/<id>/capture.json`，资料在 `~/test_data/mapping/<时间>_<id>/`。重连先查询原 ID，再人工接回。中断后若录制工作进程已退出且没有完成记录，保留目录并提示核查。历史资料被移动、替换为链接或长度变化时不再提供原清单。
+
+本机隔离检查用 `python3 -B -m unittest tools.orange_task.test_capture`。测试仅使用临时目录、模拟采集进程和模拟底座，不启动 ROS 或设备。
 
 ### 1.3.3 故障和事件记录
 
