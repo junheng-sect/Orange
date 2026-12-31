@@ -48,9 +48,20 @@ def check_pose(pose, goal, pnc, label):
 
 def require_clear(track, points, pnc):
     """车体扫过的胶囊与占据格或未知格不得相交，计入半个栅格对角线。"""
-    if 'virtual_walls' in track.get('planning', {}):
+    plan = track.get('planning', {})
+    if 'ground_grid_sha256' in plan:
+        if 'virtual_walls' in plan:
+            valid = bool(plan['virtual_walls']) and 'prior_grid' not in plan and 'prior_sha256' not in plan
+        else:
+            valid = bool(plan.get('prior_grid') and plan.get('prior_sha256'))
+        if (not valid or not isinstance(track.get('grid'), dict)
+                or not plan['ground_grid_sha256'] or track['grid'].get('sha256') != plan['ground_grid_sha256']):
+            raise ValueError('车轨核验缺少唯一的空中先验或车图栅格指纹不符')
+    if 'virtual_walls' in plan:
         from .virtual_walls import load
-        return load(track['planning']['virtual_walls']).ground(points, pnc['body_radius']+pnc['obstacle_margin'])
+        load(plan['virtual_walls']).ground(points, pnc['body_radius']+pnc['obstacle_margin'])
+        if 'grid' not in track:
+            return
     g = track['grid']
     res, w, h = g['resolution'], g['width'], g['height']
     ox, oy = g['origin']

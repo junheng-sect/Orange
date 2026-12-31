@@ -10,7 +10,7 @@ priors:
   rack: [prior_grid_rack.bin, 040bd1bfcfd890453e1d4079df65379a358c3d2af1a8e2c0249486848b7b4d3e]
   low: [prior_grid_20.bin, 3f30f9010077d601232f5b613f057ac2b9c046a08eaad1a2675ce0ecfe73b3df]
   high: [prior_grid_28.bin, 8513a48c726edfb1135c33f7e8ea559a99018eae29ca9c132abbe6250da99328]
-virtual_walls: {file: config/monitor/mn_four_level_walls.json, sha256: 274a67decb117b2cc2e12a457ce12f1de95be4313ba04bf0b030bb1e349e3a62}
+virtual_walls: {file: config/monitor/mn_four_level_walls.json, sha256: f9a3783f87b50b70d6409653d53acc9e1ca05db8b89b761ad0c24846a8b6e3cd}
 profiles:
   aisle-short: {grid: near, station_profile: pnc}
   aisle-long: {grid: aisle, station_profile: pnc, prior: low}

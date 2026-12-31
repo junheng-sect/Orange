@@ -124,7 +124,7 @@ def check_route(name, groups, base, folder, samples, failures, *, reference, vir
     summary = summarize(tests)
     result = dict(profile=profile, profile_revision=revision, prior_sha256=(track['planning']['virtual_walls']['sha256']
                   if virtual else site.uav['prior_sha256']),
-                  grid_sha256=None if virtual else track['grid']['sha256'], points=sum(map(len, groups)), stations=len(groups),
+                  grid_sha256=track['grid']['sha256'], points=sum(map(len, groups)), stations=len(groups),
                   length_m=track['length_m'], first=labels[0], last=labels[-1],
                   passed=not any(count['failed'] for count in summary.values()), checks=summary)
     if reference:

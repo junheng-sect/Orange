@@ -185,7 +185,7 @@ class IndependentTasks(unittest.TestCase):
                         self.assertEqual(sel['stationPolicy']['winch'], 'base-v1')
                         self.assertEqual(sel['ugvTrack']['station_profile'], 'scan' if profile=='aisle-scan' else 'pnc')
 
-    def test_virtual_no_raster(self):
+    def test_virtual_keeps_ground_raster_only(self):
         from copy import deepcopy
         from tools.uav.missions.four_route import matches_prior
         for name,profile in [(sites.MN_LEVEL,'aisle-virtual'), (sites.BCLEAR,'aisle-virtual'),
@@ -193,7 +193,7 @@ class IndependentTasks(unittest.TestCase):
             task = plan.prepare(dict(self.source,site=name,profile=profile))
             selected = import_route.build(task)[1]
             track = selected['ugvTrack']
-            self.assertNotIn('grid',track)
+            self.assertEqual(track['grid']['sha256'],track['planning']['ground_grid_sha256'])
             p = track['planning']
             self.assertNotIn('prior_grid',p)
             model = p['virtual_walls']
@@ -220,10 +220,11 @@ class IndependentTasks(unittest.TestCase):
         name = sites.MN_LEVEL
         site = plan.load_site(name, validate_routes=False, allow_unbound=True)
         profile = 'aisle-virtual'
-        cfg = read(plan.ROOT/'config/monitor'/(name+'.yaml'))
+        path = plan.ROOT/'config/monitor'/(name+'.yaml')
+        cfg = read(path)
         original = profiles.resources(site,profile)[2]
         selected = cfg['profiles'][profile]
-        with patch.object(profiles,'read',return_value=cfg):
+        with patch.object(profiles,'read',side_effect=lambda p: cfg if p == path else read(p)):
             selected['map_backend']='incremental'
             self.assertNotEqual(original, profiles.resources(site,profile)[2])
             selected['planning'].update(ego_size_x_m=200.,ego_size_y_m=100.)

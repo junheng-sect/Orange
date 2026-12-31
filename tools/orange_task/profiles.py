@@ -62,26 +62,15 @@ def resources(site, name):
     if (not isinstance(start, list) or len(start) != 3 or not all(map(finite, start))
             or not finite(hover) or hover <= 0):
         raise ValueError('预检起点或初始悬停配置无效')
-    if name in VIRTUAL_PROFILES:
-        from map_manager.virtual_walls import load
+    virtual = name in VIRTUAL_PROFILES
+    if virtual:
         if 'grid' in p or 'prior' in p or not p.get('control_point_bounds'):
-            raise ValueError('虚拟墙与栅格策略不可混用')
+            raise ValueError('虚拟墙策略须使用场地库位车图，不可另选栅格或空中先验')
         backend = p.get('map_backend', 'column')
         if backend not in ('column', 'incremental', 'rolling'):
             raise ValueError('未知地图模式')
-        _rack_window(site, p['planning'], backend == 'rolling')
-        binding = cfg['virtual_walls']
-        load(binding, site)
-        track = dict(map_id=site.ugv['map_id'], floor_id=site.ugv['floor_id'],
-                     calibration_sha256=site.calibration_sha256, points=[start],
-                     station_profile=p['station_profile'], control_point_bounds=True,
-                     planning=dict(p['planning'], virtual_walls=binding))
-        if backend != 'column':
-            track['planning']['map_backend'] = backend
-        revision = digest(['aisle-virtual-v1', site.asset_signature, name, start, hover,
-                           track['station_profile'], track['planning']])
-        return dict(initial_hover_s=hover), track, revision
-    path, expected = cfg['grids'][p['grid']]
+    # 结构墙不再投影车图像素。使用虚拟墙的通用策略也须保留真实栅格的占用及未知格检查。
+    path, expected = cfg['grids']['rack' if virtual else p['grid']]
     source = read(bounded(ROOT, path))
     ugv = site.ugv
     if (digest(source) != expected or source['floor_id'] != ugv['floor_id']
@@ -101,7 +90,17 @@ def resources(site, name):
     if p.get('control_point_bounds'):
         track['control_point_bounds'] = True
     window = p.get('planning', {})
-    if name in RACK_PROFILES:
+    if virtual:
+        from map_manager.virtual_walls import load
+        backend = p.get('map_backend', 'column')
+        _rack_window(site, window, rolling=backend == 'rolling')
+        binding = cfg['virtual_walls']
+        load(binding, site)
+        # 车图摘要也随本趟传入地面检查，避免丢失裁片时退化为只看墙体。
+        track['planning'] = dict(window, virtual_walls=binding, ground_grid_sha256=g['sha256'])
+        if backend != 'column':
+            track['planning']['map_backend'] = backend
+    elif name in RACK_PROFILES:
         if not p.get('control_point_bounds') or 'prior' not in p:
             raise ValueError('库位巡检缺少控制点窗口或先验')
         if p.get('map_backend', 'column') not in ('column', 'incremental'):
