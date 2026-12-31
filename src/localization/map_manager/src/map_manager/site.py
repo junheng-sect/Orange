@@ -1,5 +1,5 @@
 """共享场地定义。桌面工具、CLI 预览与板端使用同一解析逻辑。"""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import os
 from pathlib import Path
@@ -137,6 +137,20 @@ class Site:
             if hashlib.sha256(prior.read_bytes()).hexdigest() != self.uav['prior_sha256']:
                 raise ValueError('场地先验栅格指纹不一致，禁止使用其他版本')
         return prior
+
+
+def inspection_prior(site, expected):
+    """仅接收摘要。按场地读取本机已登记的巡检先验，不接受任务传入的路径。"""
+    if site.site_id == MN_LEVEL:
+        plan = read(site.paths['four_203'])['planning']
+        filename, sha = plan['prior_grid'], plan['prior_sha256']
+    elif site.site_id == BCLEAR:
+        filename, sha = read(ROOT/'config/monitor'/(BCLEAR+'.yaml'))['priors']['rack']
+    else:
+        raise ValueError('该场地不支持巡检点云先验')
+    if not expected or sha != expected or 'virtual_walls' in site.uav:
+        raise ValueError('场地巡检点云先验与底座不一致')
+    return replace(site, uav=dict(site.uav, prior_grid=filename, prior_sha256=sha))
 
 
 def site_file(root, name):

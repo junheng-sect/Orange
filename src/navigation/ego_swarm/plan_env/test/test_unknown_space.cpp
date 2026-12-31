@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 #include <plan_env/grid_map.h>
+#include <fstream>
+#include <unistd.h>
 
 // Exercise the actual map policy and CheckTrajectory on a private master, without flight inputs.
 class GridMapUnknownSpaceTest : public ::testing::Test {
@@ -175,6 +177,121 @@ protected:
     }
   }
 
+  void rollingPrior() {
+    using Eigen::Vector3d;
+    // 5 cm source with two isolated obstacles, two unknowns and a free path
+    // beyond the initial 4 m window. No obstacle is a permanent wall.
+    std::string payload(160*80*80,1);
+    for (int x:{59,139}) payload[(x*80+41)*80+39]=2;
+    for (int x:{15,91}) payload[(x*80+41)*80+39]=0;
+    char path[]="/tmp/ego-prior-XXXXXX";
+    const int fd=mkstemp(path);
+    ASSERT_NE(fd,-1);
+    close(fd);
+    const std::string sha="dd285664e37e952b36dd10155408619651a4f4c7cf5c278fde6e6ee95b56bcc6";
+    {
+      std::ofstream file(path,std::ios::binary);
+      file<<"EGO_PRIOR_1 uav_map 0.05 -2 -2 -1 160 80 80 "<<std::string(64,'a')
+          <<" 6991c01b8d46ab10d998a5001ab365f254e01afea899799e8b9ea87fb0efdfe1";
+      for(int i=0;i<4;++i) file<<" "<<std::string(64,'b');
+      file<<'\n'<<payload;
+    }
+    ros::NodeHandle nh("~points");
+    map.node_=nh;
+    nh.setParam("/uav_nav/config/map_id","test");
+    nh.setParam("grid_map/prior_map_sha256",std::string(64,'a'));
+    nh.setParam("grid_map/prior_grid_file",std::string(path));
+    nh.setParam("grid_map/prior_grid_sha256",std::string(64,'b'));
+    nh.setParam("grid_map/virtual_walls_active_sha256","obsolete");
+    EXPECT_THROW(map.initPrior(nh),std::runtime_error);
+    EXPECT_EQ(nh.param<std::string>("grid_map/prior_grid_active_sha256","missing"),"");
+    nh.setParam("grid_map/prior_grid_sha256",sha);
+    ASSERT_NO_THROW(map.initPrior(nh));
+    unlink(path);
+    EXPECT_EQ(nh.param<std::string>("grid_map/prior_grid_active_sha256","missing"),sha);
+    EXPECT_EQ(nh.param<std::string>("grid_map/virtual_walls_active_sha256","missing"),"");
+    strict();
+    map.nav_max_.x()=5.5;
+    map.incremental_=map.rolling_=true;
+    map.lattice_=map.mp_.map_origin_;
+    map.allocateCounts();
+    const auto n=map.md_.occupancy_buffer_.size();
+    map.mp_.clamp_max_log_=2.;
+    map.mp_.unknown_flag_=.01;
+    map.mp_.show_occ_time_=false;
+    map.mp_.prob_hit_log_=3.;
+    map.mp_.prob_miss_log_=-.6;
+    map.mp_.max_ray_length_=4.5;
+    map.mp_.local_update_range_.setConstant(5.);
+    map.md_.count_hit_.assign(n,0);
+    map.md_.count_hit_and_miss_.assign(n,0);
+    map.md_.flag_rayend_.assign(n,-1);
+    map.md_.flag_traverse_.assign(n,-1);
+    ASSERT_TRUE(map.projectPrior(Eigen::Isometry3d::Identity()));
+    map.prior_grid_.reset();
+    map.prior_alignment_ok_=true;
+    const Vector3d near(.95,.05,.95), far(4.95,.05,.95), unknown(-1.25,.05,.95);
+    Vector3d blocked;
+    EXPECT_TRUE(map.globalClear({.05,.95,.95},{5.25,.95,.95},blocked));
+    EXPECT_FALSE(map.globalClear({3.25,.05,.95},far,blocked));
+    EXPECT_EQ(map.reason(blocked,"PATH_BLOCKED"),"PATH_BLOCKED");
+    EXPECT_NE(map.evidence(blocked).find("PriorGrid"),std::string::npos);
+    EXPECT_FALSE(map.globalClear({1.55,.05,.95},{3.25,.05,.95},blocked));
+    EXPECT_EQ(map.reason(blocked,"PATH_BLOCKED"),"MAP_UNKNOWN");
+    EXPECT_EQ(map.getInflateOccupancy(unknown),1);
+    EXPECT_FALSE(map.globalClear({.05,.05,.95},near,blocked));
+    EXPECT_NE(map.evidence(near).find("PriorGrid"),std::string::npos);
+    auto ray=[&](double x) {
+      map.md_.proj_points_.assign(1,Vector3d(x,.05,.95));
+      map.md_.proj_points_cnt=1;
+      map.raycastProcess();
+    };
+    map.md_.camera_pos_=Vector3d(-1.55,.05,.95);
+    for(int i=0;i<5;++i) ray(1.75);
+    EXPECT_EQ(map.getInflateOccupancy(unknown),0);
+    EXPECT_TRUE(map.globalClear({.05,.05,.95},near,blocked));
+    map.slide({.35,.25,1.});
+    EXPECT_EQ(map.getInflateOccupancy(near),0);
+    compareCounts();
+    map.md_.camera_pos_=Vector3d(-.25,.05,.95);
+    map.last_odom_stamp_=ros::Time(1,0);
+    ray(.95);
+    EXPECT_NE(map.evidence(near).find("LiveCloud"),std::string::npos);
+    for (const auto& pos:std::vector<Vector3d>{{1.65,-.25,1.},{3.35,.35,1.},{4.85,.15,1.}}) {
+      map.slide(pos);
+      compareCounts();
+    }
+    EXPECT_EQ(map.getInflateOccupancy(far),1);
+    map.slide(Vector3d::Zero());
+    compareCounts();
+    EXPECT_EQ(map.getInflateOccupancy(near),1);
+    EXPECT_EQ(map.getInflateOccupancy(unknown),1);
+    EXPECT_NE(map.evidence(near).find("PriorGrid"),std::string::npos);
+
+    // A newly observed free voxel can have no prior data. The FSM must
+    // attribute the older pinned obstacle without inspecting mutable flags.
+    map.concurrent_=true;
+    ++map.version_;
+    map.commit();
+    map.fsm_thread_=std::this_thread::get_id();
+    map.beginRead();
+    EXPECT_EQ(map.lookup(unknown),1);
+    EXPECT_EQ(map.lookup(near),1);
+    map.fsm_thread_=std::thread::id();
+    map.md_.camera_pos_=Vector3d(-1.55,.05,.95);
+    for(int i=0;i<5;++i) ray(1.75);
+    ++map.version_;
+    map.commit();
+    map.fsm_thread_=std::this_thread::get_id();
+    EXPECT_EQ(map.lookup(unknown),1);
+    EXPECT_EQ(map.lookup(near),1);
+    EXPECT_NE(map.evidence(near).find("PriorGrid"),std::string::npos);
+    map.beginRead();
+    EXPECT_EQ(map.lookup(unknown),0);
+    EXPECT_EQ(map.lookup(near),0);
+    EXPECT_TRUE(map.globalClear({.05,.05,.95},near,blocked));
+  }
+
   void exerciseWalls(bool incremental=false) {
     const auto path = std::string(__FILE__).substr(0,std::string(__FILE__).find_last_of('/')) + "/virtual_walls_test.json";
     const auto sha = "7d46fd6e7014234a4fb3941f58df1c0fdc15d32ec0d5032ffec95497d06d6d9c";
@@ -268,6 +385,7 @@ TEST_F(GridMapUnknownSpaceTest, IncrementalMatchesRawCounts) {
   for(int z:{1,64,128,129,160}) randomCounts(z);
 }
 TEST_F(GridMapUnknownSpaceTest, RollingWallsAndSnapshot) { exerciseWalls(true); }
+TEST_F(GridMapUnknownSpaceTest, RollingPriorAndSnapshot) { rollingPrior(); }
 TEST_F(GridMapUnknownSpaceTest, VirtualWalls) { exerciseWalls(); }
 
 TEST_F(GridMapUnknownSpaceTest, ColumnInflationMatchesOriginalAtEdgesAndAfterClearing) {
@@ -305,6 +423,10 @@ TEST(GridMapGeometry, ShiftedRackGridUsesFullHeightAndReportsActualCenter) {
   double active;
   ASSERT_TRUE(nh.getParam("grid_map/map_center_x_active", active));
   EXPECT_TRUE(nh.param("grid_map/column_inflation_active", false));
+  EXPECT_FALSE(nh.param("grid_map/incremental_active", true));
+  EXPECT_FALSE(nh.param("grid_map/rolling_active", true));
+  EXPECT_FALSE(nh.param("grid_map/concurrent_active", true));
+  EXPECT_FALSE(grid.segmentFeedback());  // 普通柱状任务保持原有回退行为。
   EXPECT_EQ(nh.param("grid_map/column_inflation_layers", 0), 85);
   EXPECT_DOUBLE_EQ(active, 10.);
   EXPECT_EQ(grid.getOrigin(), Eigen::Vector3d(-10., -8.5, -1.));

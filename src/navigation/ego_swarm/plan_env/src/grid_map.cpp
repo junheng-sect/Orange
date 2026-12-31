@@ -220,19 +220,20 @@ void GridMap::initMap(ros::NodeHandle &nh, const ros::NodeHandle& params, bool t
     entry_service_ = node_.advertiseService("check_entry", &GridMap::checkEntry, this);
   }
   initPrior(params);
-  if(rolling_ && (!walls_ || !inWindow(Eigen::Vector3d::Zero(),
+  if(rolling_ && ((!walls_ && !prior_grid_) || !inWindow(Eigen::Vector3d::Zero(),
        std::max(mp_.max_ray_length_,mp_.local_update_range_.head<2>().maxCoeff()))))
-    throw std::runtime_error("滚动模式需要虚拟墙和足够的局部范围");
+    throw std::runtime_error("滚动模式需要静态先验和足够的局部范围");
+  // 显式回读关闭的模式，区分关闭、旧进程残留值和不支持回读的二进制。
+  node_.setParam("grid_map/incremental_active", incremental_);
+  node_.setParam("grid_map/rolling_active", rolling_);
+  node_.setParam("grid_map/concurrent_active", concurrent_);
+  node_.setParam("grid_map/column_inflation_active", column_inflation_);
   if(incremental_) {
     allocateCounts();
-    node_.setParam("grid_map/incremental_active",true);
-    node_.setParam("grid_map/rolling_active",rolling_);
-    node_.setParam("grid_map/concurrent_active",concurrent_);
     node_.setParam("grid_map/incremental_layers",mp_.map_voxel_num_.z());
   }
   if (column_inflation_) {
     node_.setParam("grid_map/column_inflation_layers", mp_.map_voxel_num_.z());
-    node_.setParam("grid_map/column_inflation_active", true);
   }
   // The launch argument alone does not prove that the loaded planner supports the offset.
   if (center_x != 0.0)
@@ -248,8 +249,12 @@ void GridMap::initPrior(const ros::NodeHandle& params)
 {
   std::string path, map_sha;
   params.param<std::string>("grid_map/prior_grid_file", path, "");
-  std::string model, expected;
+  std::string model, expected, grid_sha;
+  node_.setParam("grid_map/prior_grid_active_sha256", std::string());
+  node_.setParam("grid_map/virtual_walls_active_sha256", std::string());
+  params.param<std::string>("grid_map/prior_grid_sha256", grid_sha, "");
   params.param<std::string>("grid_map/virtual_walls_file", model, "");
+  if (!grid_sha.empty() && path.empty()) throw std::runtime_error("缺少与点云先验指纹匹配的文件");
   if (!model.empty() && !path.empty()) throw std::runtime_error("虚拟墙和栅格先验不可同时启用");
   if (path.empty() && model.empty()) return;
   prior_required_ = true;
@@ -265,6 +270,9 @@ void GridMap::initPrior(const ros::NodeHandle& params)
     node_.setParam("grid_map/virtual_walls_active_sha256", walls_->digest());
   } else {
     prior_grid_.reset(new plan_env::PriorGrid(path, map_sha));
+    if (!grid_sha.empty() && prior_grid_->digest()!=grid_sha)
+      throw std::runtime_error("点云先验文件与任务指纹不符");
+    node_.setParam("grid_map/prior_grid_active_sha256", prior_grid_->digest());
   }
   prior_flags_.assign(md_.occupancy_buffer_.size(), 0);
   prior_tf_.reset(new tf2_ros::Buffer);
@@ -381,6 +389,9 @@ bool GridMap::projectPrior(const Eigen::Isometry3d& map_from_odom)
   std::unique_ptr<plan_env::PriorGrid::Projection> projection;
   if(rolling_) {lo.setZero();hi=mp_.map_voxel_num_-Eigen::Vector3i::Ones();}
   if (walls_) walls_->align(map_from_odom, mp_.resolution_);
+  else if (rolling_)
+    projected_.reset(new plan_env::ProjectedPrior(*prior_grid_, map_from_odom, lattice_,
+                    mp_.resolution_, nav_min_, nav_max_, radius_, mp_.map_voxel_num_.z()));
   else projection.reset(new plan_env::PriorGrid::Projection(*prior_grid_, map_from_odom.linear(), mp_.resolution_));
   std::size_t free_count = 0, occupied_count = 0;
   for (int x = lo.x(); x <= hi.x(); ++x)
@@ -389,7 +400,8 @@ bool GridMap::projectPrior(const Eigen::Isometry3d& map_from_odom)
         const Eigen::Vector3i id(x, y, z);
         Eigen::Vector3d center;
         indexToPos(id, center);
-        const auto state = walls_ ? walls_->classify(center) : projection->classify(map_from_odom * center);
+        const auto state = walls_ ? walls_->classify(center) : projected_ ? projected_->at(id) :
+                           projection->classify(map_from_odom * center);
         if (state == plan_env::PriorCell::Unknown) continue;
         const int adr = toAddress(id);
         const bool occupied = state == plan_env::PriorCell::Occupied;

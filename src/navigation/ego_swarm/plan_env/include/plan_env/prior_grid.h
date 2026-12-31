@@ -18,6 +18,7 @@ class PriorGrid {
   static constexpr double resolution = 0.05;
 
   PriorGrid(const std::string& path, const std::string& expected_map_sha);
+  const std::string& digest() const { return digest_; }
 
   struct Projection {
     Projection(const PriorGrid& source, const Eigen::Matrix3d& rotation, double target_resolution);
@@ -37,6 +38,22 @@ class PriorGrid {
   Eigen::Vector3d origin_;
   Eigen::Vector3i size_;
   std::vector<std::uint8_t> states_;
+  std::string digest_;
+};
+
+// One immutable, uninflated odometry lattice. Its indices do not move with the
+// local ring. Only the local copy is changed by subsequent sensor updates.
+class ProjectedPrior {
+ public:
+  ProjectedPrior(const PriorGrid& source, const Eigen::Isometry3d& transform,
+                 const Eigen::Vector3d& lattice, double resolution,
+                 const Eigen::Vector3d& lower, const Eigen::Vector3d& upper,
+                 int radius, int layers);
+  PriorCell at(const Eigen::Vector3i& index) const;
+
+ private:
+  Eigen::Vector3i lo_, size_;
+  std::vector<PriorCell> cells_;
 };
 
 }  // namespace plan_env

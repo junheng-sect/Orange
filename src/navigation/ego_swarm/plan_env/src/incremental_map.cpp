@@ -105,9 +105,10 @@ void GridMap::seed(const Vector3i& id) {
   const int i=toAddress(id);
   Vector3d pos;
   indexToPos(id,pos);
-  const auto state=walls_->classify(pos);
+  const auto state=walls_ ? walls_->classify(pos) :
+      projected_->at(id+Vector3i(shift_.x(),shift_.y(),0));
   prior_flags_[i]=state==plan_env::PriorCell::Unknown ? 0 :
-      Seeded | (state==plan_env::PriorCell::Occupied ? StaticWall:0);
+      Seeded | (walls_ && state==plan_env::PriorCell::Occupied ? StaticWall:0);
   md_.occupancy_buffer_[i]=state==plan_env::PriorCell::Unknown ?
       mp_.clamp_min_log_-mp_.unknown_flag_ :
       (state==plan_env::PriorCell::Occupied ? mp_.clamp_max_log_:mp_.clamp_min_log_);
@@ -126,14 +127,9 @@ void GridMap::slide(const Vector3d& p) {
   posToIndex(p,id);
   Eigen::Vector2i delta=id.head<2>()-n.head<2>()/2;
   if(delta.isZero()) return;
-  // Evict before reusing any slots. Retained cells keep their original physical address.
-  for(int x=0;x<n.x();++x) for(int y=0;y<n.y();++y) {
-    if(x-delta.x()>=0 && x-delta.x()<n.x() && y-delta.y()>=0 && y-delta.y()<n.y()) continue;
-    int i=toAddress(Vector3i(x,y,0));
-    for(int z=0;z<n.z();++z,++i)
-      if(!(prior_flags_[i]&StaticWall) && md_.occupancy_buffer_[i]>mp_.min_occupancy_log_)
-        adjust(Vector3i(x,y,z),-1);
-  }
+  // An evicted voxel only influences retained cells within radius_ of the
+  // outgoing edge. Both halos are rebuilt below, so no per-hit subtraction
+  // is needed, even for dense prior strips. Overlap keeps its physical slots.
   shift_+=delta;
   for(int k=0;k<2;++k) {
     ring_[k]=(shift_[k]%n[k]+n[k])%n[k];
@@ -165,7 +161,28 @@ bool GridMap::inWindow(const Vector3d& p,double reserve) const {
       (mp_.map_size_-d).head<2>().minCoeff()>edge && d.z()>=0 && d.z()<mp_.map_size_.z();
 }
 
-bool GridMap::globalClear(const Vector3d& a,const Vector3d& b,Vector3d& blocked) const {
+plan_env::PriorCell GridMap::priorFootprint(const Vector3d& p) const {
+  using plan_env::PriorCell;
+  if (!projected_ || !p.allFinite() || (p.array()<nav_min_.array()).any() ||
+      (p.array()>nav_max_.array()).any()) return PriorCell::Unknown;
+  const Vector3i id=((p-lattice_)*mp_.resolution_inv_).array().floor().cast<int>();
+  const int body_r=std::min(radius_,int(ceil(nav_body_xy_/mp_.resolution_)));
+  const int body_h=std::min(height_,int(ceil(nav_body_z_/mp_.resolution_)));
+  bool unknown=false;
+  // Match checkPath: obstacles block the entire inflation envelope. Unknown
+  // evidence blocks the measured body, without counting the radius twice.
+  for(int x=-radius_;x<=radius_;++x)
+    for(int y=-radius_;y<=radius_;++y)
+      for(int z=-height_;z<=height_;++z) {
+        const auto state=projected_->at(id+Vector3i(x,y,z));
+        if(state==PriorCell::Occupied) return state;
+        if(state==PriorCell::Unknown && abs(x)<=body_r && abs(y)<=body_r && abs(z)<=body_h)
+          unknown=true;
+      }
+  return unknown ? PriorCell::Unknown : PriorCell::Free;
+}
+
+bool GridMap::globalClear(const Vector3d& a,const Vector3d& b,Vector3d& blocked) {
   if(!a.allFinite() || !b.allFinite() || (b.array()<nav_min_.array()).any() ||
      (b.array()>nav_max_.array()).any()) {blocked=b;return false;}
   const int steps=std::max(1,int(ceil((b-a).norm()/(mp_.resolution_*.5))));
@@ -174,8 +191,13 @@ bool GridMap::globalClear(const Vector3d& a,const Vector3d& b,Vector3d& blocked)
     if((blocked.array()<nav_min_.array()).any() || (blocked.array()>nav_max_.array()).any() ||
        blocked.z()<mp_.ground_height_+nav_half_height_ ||
        blocked.z()>mp_.virtual_ceil_height_-nav_half_height_) return false;
-    const Vector3d center=lattice_+(((blocked-lattice_)*mp_.resolution_inv_).array().floor()+.5).matrix()*mp_.resolution_;
-    if(!walls_->clearBox(center,Vector3d(radius_,radius_,height_)*mp_.resolution_)) return false;
+    if(walls_) {
+      const Vector3d center=lattice_+(((blocked-lattice_)*mp_.resolution_inv_).array().floor()+.5).matrix()*mp_.resolution_;
+      if(!walls_->clearBox(center,Vector3d(radius_,radius_,height_)*mp_.resolution_)) return false;
+    } else if(inWindow(blocked)) {
+      // Live rays may already have cleared an obstacle in the original grid.
+      if(getInflateOccupancy(blocked)!=0) return false;
+    } else if(priorFootprint(blocked)!=plan_env::PriorCell::Free) return false;
   }
   return true;
 }
@@ -211,10 +233,11 @@ void GridMap::commit() {
     for(int j=0;j<Block;++j) {
       const size_t i=k*Block+j;
       if(i>=fixed_.size()) break;
-      page->flags[j]=(md_.occupancy_buffer_inflate_[i]?1:0) |
-          (!(prior_flags_[i]&Seeded) || md_.occupancy_buffer_[i]<mp_.clamp_min_log_-1e-3 ? 2:0) |
-          (md_.occupancy_buffer_[i]>mp_.min_occupancy_log_?4:0) |
-          ((prior_flags_[i]&StaticWall)?8:0);
+      const bool seeded=prior_flags_[i]&Seeded;
+      page->flags[j]=(md_.occupancy_buffer_inflate_[i]?Inflated:0) |
+          ((walls_ && !seeded) || md_.occupancy_buffer_[i]<mp_.clamp_min_log_-1e-3 ? Unknown:0) |
+          (md_.occupancy_buffer_[i]>mp_.min_occupancy_log_?Occupied:0) |
+          ((prior_flags_[i]&StaticWall)?Wall:0) | (seeded?FromPrior:0);
       page->log_odds[j]=md_.occupancy_buffer_[i];
       page->hits[j]=hits_[i];
     }
@@ -258,10 +281,11 @@ int GridMap::lookup(const Vector3d& p) const {
   const Vector3i id=((p-pinned_->origin)*mp_.resolution_inv_).array().floor().cast<int>();
   const auto& r=pinned_->ring;
   const int i=(((id.x()+r.x())%n.x())*n.y()+(id.y()+r.y())%n.y())*n.z()+id.z();
-  return (pinned_->pages[i/Block]->flags[i%Block]&3)!=0;
+  return (pinned_->pages[i/Block]->flags[i%Block]&(Inflated|Unknown))!=0;
 }
 
 std::string GridMap::globalWall(const Vector3d& p) const {
+  if(!walls_) return {};
   const Vector3d center=lattice_+(((p-lattice_)*mp_.resolution_inv_).array().floor()+.5).matrix()*mp_.resolution_;
   std::string nearest;
   double best=std::numeric_limits<double>::infinity();
@@ -279,7 +303,10 @@ std::string GridMap::reason(const Vector3d& p,const std::string& occupied) {
   if(!p.allFinite() || (p.array()<nav_min_.array()).any() || (p.array()>nav_max_.array()).any() ||
       p.z()<mp_.ground_height_+nav_half_height_ || p.z()>mp_.virtual_ceil_height_-nav_half_height_)
     return "OUT_OF_BOUNDS";
-  if(rolling_ && !inWindow(p)) return globalWall(p).empty()?"MAP_UNKNOWN":occupied;
+  if(rolling_ && !inWindow(p)) {
+    const bool hit=walls_ ? !globalWall(p).empty() : priorFootprint(p)==plan_env::PriorCell::Occupied;
+    return hit ? occupied : "MAP_UNKNOWN";
+  }
   if(!reader() && !isInMap(p)) return "OUT_OF_BOUNDS";
   Vector3i id;
   posToIndex(p,id);
@@ -287,7 +314,7 @@ std::string GridMap::reason(const Vector3d& p,const std::string& occupied) {
     const auto n=mp_.map_voxel_num_;
     const auto& r=pinned_->ring;
     const int i=(((id.x()+r.x())%n.x())*n.y()+(id.y()+r.y())%n.y())*n.z()+id.z();
-    if(!(pinned_->pages[i/Block]->flags[i%Block]&1)) return "MAP_UNKNOWN";
+    if(!(pinned_->pages[i/Block]->flags[i%Block]&Inflated)) return "MAP_UNKNOWN";
   } else if(!md_.occupancy_buffer_inflate_[toAddress(id)] && isUnknownBlocking(id)) return "MAP_UNKNOWN";
   return occupied;
 }
@@ -307,6 +334,10 @@ std::string GridMap::evidence(const Vector3d& p) {
     out<<"]";
   }
   if(rolling_ && !inWindow(p)) {
+    if(!walls_) {
+      out<<",\"source\":\""<<(priorFootprint(p)==plan_env::PriorCell::Occupied?"PriorGrid":"Unknown")<<"\"";
+      return out.str();
+    }
     const auto name=globalWall(p);
     if(!name.empty()) out<<",\"source\":\"StaticWall\",\"wall_id\":\""
                         <<boost::property_tree::json_parser::create_escapes(name)<<"\"";
@@ -324,8 +355,9 @@ std::string GridMap::evidence(const Vector3d& p) {
       Vector3i q(x,y,z);
       const int i=view ? (((x+pinned_->ring.x())%n.x())*n.y()+(y+pinned_->ring.y())%n.y())*n.z()+z:toAddress(q);
       const auto* page=view?pinned_->pages[i/Block].get():nullptr;
-      if(view ? !(page->flags[i%Block]&4) : md_.occupancy_buffer_[i]<=mp_.min_occupancy_log_) continue;
-      bool wall=view ? page->flags[i%Block]&8 : !prior_flags_.empty() && (prior_flags_[i]&StaticWall);
+      if(view ? !(page->flags[i%Block]&Occupied) : md_.occupancy_buffer_[i]<=mp_.min_occupancy_log_) continue;
+      bool wall=view ? page->flags[i%Block]&Wall : !prior_flags_.empty() && (prior_flags_[i]&StaticWall);
+      const bool seeded=view ? page->flags[i%Block]&FromPrior : !prior_flags_.empty() && (prior_flags_[i]&Seeded);
       if(wall) ++fixed;else ++cover;
       Vector3d c;indexToPos(q,c);
       double dist=(p-c).norm();
@@ -335,8 +367,8 @@ std::string GridMap::evidence(const Vector3d& p) {
       const double log_odds=view?page->log_odds[i%Block]:md_.occupancy_buffer_[i];
       const Vector3d gap=(p-c).cwiseAbs()-(pad.cast<double>().array()+.5).matrix()*mp_.resolution_;
       std::ostringstream item;
-      item<<",\"source\":\""<<(wall?"StaticWall":tick?"LiveCloud":
-          (!walls_ && prior_required_ && incremental_ && (prior_flags_[i]&Seeded))?"PriorGrid":"Unknown")
+      item<<",\"source\":\""<<(wall?"StaticWall":(tick || walls_)?"LiveCloud":
+          (prior_required_ && incremental_ && seeded)?"PriorGrid":"Unknown")
           <<"\",\"cell\":["<<c.x()<<","<<c.y()<<","<<c.z()<<"],\"distance_m\":"<<dist
           <<",\"clearance_m\":"<<gap.maxCoeff()<<",\"probability\":"<<1./(1.+exp(-log_odds));
       if(wall) item<<",\"wall_id\":\""<<boost::property_tree::json_parser::create_escapes(walls_->wallId(c))<<"\"";

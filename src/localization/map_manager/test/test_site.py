@@ -14,6 +14,39 @@ from map_manager.manager import decide
 
 
 class SiteTest(unittest.TestCase):
+    def test_inspection_prior_is_specific_to_site(self):
+        from map_manager.site import BCLEAR, MN_LEVEL, inspection_prior
+        from map_manager.validator import read
+        single = load_site(MN_LEVEL, validate_routes=False)
+        double = load_site(BCLEAR, validate_routes=False, allow_unbound=True)
+        sha = read(single.paths['four_203'])['planning']['prior_sha256']
+        rack = read(ROOT/'config/monitor'/(BCLEAR+'.yaml'))['priors']['rack'][1]
+        for base, digest, other, filename in (
+                (single, sha, rack, 'prior_grid_203.bin'), (double, rack, sha, 'prior_grid_rack.bin')):
+            bound = inspection_prior(base, digest)
+            self.assertEqual(bound.uav['prior_grid'], filename)
+            self.assertEqual(bound.uav['prior_sha256'], digest)
+            self.assertNotIn('virtual_walls', bound.uav)
+            self.assertEqual(bound.signature, base.signature)
+            for invalid in (other, base.uav['prior_sha256'], '', '0'*64):
+                with self.assertRaises(ValueError):
+                    inspection_prior(base, invalid)
+
+    def test_point_prior_still_requires_ground_clearance(self):
+        from map_manager.roof import require_clear
+        cfg = dict(body_radius=.4, obstacle_margin=.1)
+        grid = dict(sha256='a'*64, resolution=1., width=3, height=3, origin=[0., 0.], data=[0]*9)
+        plan = dict(prior_grid='prior_grid_203.bin', prior_sha256='b'*64, ground_grid_sha256='a'*64)
+        segment = [(1.5, 1.5, 0.)]*2
+        require_clear(dict(grid=grid, planning=plan), segment, cfg)
+        for failure in (dict(ground_grid_sha256='c'*64), dict(virtual_walls={}), dict(prior_sha256='')):
+            with self.assertRaises(ValueError):
+                require_clear(dict(grid=grid, planning=dict(plan, **failure)), segment, cfg)
+        for state in (-1, 100):
+            grid['data'][4] = state
+            with self.assertRaisesRegex(ValueError, '未知或占据'):
+                require_clear(dict(grid=grid, planning=plan), segment, cfg)
+
     def test_four_station_prior_bound_even_with_identical_cloud(self):
         site = load_site('mn_four')
         self.assertNotEqual(site.mapping, load_site('mn_follow').mapping)
