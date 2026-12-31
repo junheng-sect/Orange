@@ -134,11 +134,12 @@ def map_valid(msg, *, combined=True):
             and (msg.ready if combined else msg.ugv_ready))
 
 
-def start_frames(walls_sha=None):
+def start_frames(walls_sha=None, inspection_prior_sha=None):
     from map_manager.msg import SiteConfig, FrameStatus
     launch('场地管理', 'rosrun', 'map_manager', 'map_manager_node', '--site', site.site_id,
            '--session', owner, '--signature', site.signature, '--mapping', str(mapping),
-           *(['--virtual-walls-sha256', walls_sha] if walls_sha else []))
+           *(['--virtual-walls-sha256', walls_sha] if walls_sha else []),
+           *(['--inspection-prior-sha256', inspection_prior_sha] if inspection_prior_sha else []))
     def bound(msg):
         return (msg.session_id == owner and msg.site_signature == site.signature
                 and msg.thresholds_sha256 == DIGEST)
@@ -288,7 +289,8 @@ def set_map_once(observed=None, report=lambda level, text: None):
 
 
 def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, uav_only=False, observed=None,
-          level_ev=False, level_flight=False, car_profile='', walls_sha=None):
+          level_ev=False, level_flight=False, car_profile='', walls_sha=None, reloc_site=None,
+          inspection_prior_sha=None):
     if car_profile and not (level_ev and level_flight):
         raise RuntimeError('提速车档仅支持本趟调平巡检')
     if level_flight and not level_ev:
@@ -311,6 +313,10 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
             raise RuntimeError('底座模式与场地不匹配')
     elif auto_set_map or uav_only:
         raise RuntimeError('固定系留不支持切图')
+    if reloc_site is not None and (fixed or not level_flight or not os.getenv('ORANGE_IMPORT_DIGEST')
+                                   or reloc_site.signature != site.signature or reloc_site.mapping != mapping
+                                   or not reloc_site.uav.get('reloc_zone_cache')):
+        raise RuntimeError('独立起飞区与当前调平巡检底座不匹配')
     if not fixed:
         required.append(mapping/'map_world.pcd')
         from map_manager.site import BCLEAR, MONITOR_SITES
@@ -332,7 +338,7 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
     report('ok', '飞控已连接，已着地上锁')
     if not fixed:
         from map_manager.msg import MapStatus
-        start_frames(walls_sha)
+        start_frames(walls_sha, inspection_prior_sha)
         if uav_only:
             launch('手飞定位', 'tools/uav/missions/manual_flight.sh', '--no-winch', '--bag-prefix', 'uav_only')
             wait_for('/fastlio/odom_world', Odometry, timeout=180)
@@ -382,7 +388,7 @@ def start(fixed=False, report=lambda level, text: None, *, auto_set_map=False, u
     report('ok', '定位融合已输出里程计')
     if not fixed:
         report('phase', '正在进行场地重定位，等待地图对齐')
-        launch('重定位', sys.executable, '-u', 'scripts/uav_reloc.py', *site.reloc_args(),
+        launch('重定位', sys.executable, '-u', 'scripts/uav_reloc.py', *(reloc_site or site).reloc_args(),
                *(['--level-session', owner] if level_ev else []))
         def localized(m):
             s = json.loads(m.data)

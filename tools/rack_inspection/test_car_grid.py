@@ -89,6 +89,8 @@ class CarGridTest(unittest.TestCase):
                 expected['aisle-rack-second'] = starts[-1]
                 for a, b in zip(starts, starts[1:]):
                     cg.require_clear(source, [a, b], pnc)
+                k = cg.plan.resources(loaded, 'aisle-rack-k')[1]['points'][0]
+                cg.require_clear(source, [k, starts[0]], pnc)
                 # 直接横穿中间货架必须拒绝，不能用第二走廊独立起点跳过此处。
                 with self.assertRaisesRegex(ValueError, '未知或占据'):
                     cg.require_clear(source, [starts[0], starts[-1]], pnc)

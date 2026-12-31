@@ -334,7 +334,7 @@ namespace ego_planner
 
   void EGOReplanFSM::result(const std::string& code,const Eigen::Vector3d* blocked)
   {
-    if(target_type_!=TARGET_TYPE::HOVER_SEGMENT || rejected_ || !grid()->incremental()) return;
+    if(target_type_!=TARGET_TYPE::HOVER_SEGMENT || rejected_ || !grid()->segmentFeedback()) return;
     const bool reject=code!="ACCEPTED";
     std::ostringstream json;
     json<<std::setprecision(15)<<"{\"sec\":"<<segment_stamp_.sec<<",\"nsec\":"<<segment_stamp_.nsec
@@ -426,7 +426,7 @@ namespace ego_planner
     const auto &q = msg->poses.back().position;
     const Eigen::Vector3d start(p.x,p.y,p.z),goal(q.x,q.y,q.z);
     if(!start.allFinite() || !goal.allFinite() || exec_state_!=WAIT_TARGET) return;
-    if(map->incremental()) segment_stamp_=msg->header.stamp;
+    if(map->segmentFeedback()) segment_stamp_=msg->header.stamp;
     sent_spline_=false;
     request_start_=start;request_goal_=goal;row_request_=row;rejected_=false;
     if(!have_odom_ || map->getOdomDepthTimeout()) {
@@ -929,7 +929,7 @@ namespace ego_planner
       }
       else
       {
-        if(grid()->incremental() && target_type_==TARGET_TYPE::HOVER_SEGMENT)
+        if(grid()->segmentFeedback() && target_type_==TARGET_TYPE::HOVER_SEGMENT)
           result("OPTIMIZATION_FAILED");
         else {
           notePlanFailure();

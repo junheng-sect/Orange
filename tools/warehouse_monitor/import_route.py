@@ -6,11 +6,11 @@ import numpy as np
 
 from console_protocol import ID, PROTOCOL, ROOT, binding_photos, catalog, expected_flight, map_version, site_info
 from map_manager import calib
-from map_manager.four_stations import coordinates, flight_site, load_four
+from map_manager.four_stations import FOUR_203, coordinates, flight_site, load_four
 from map_manager.validator import digest
 from tools.orange_task.plan import SITE, validate, META, independent, resources, executor
 from orange_gates import LIMITS
-from tools.uav.mn_pace import Pace, for_task
+from tools.uav.mn_pace import D05S2C3T, EGO_BACKENDS, LONG_RELEASES, S203E18, Pace, for_task
 from tools.uav.station_gate import station_policy
 
 
@@ -53,6 +53,9 @@ def _custom(site, original, stations):
                                 yaw_deg=angle(p['yaw_deg']), hover_s=p['hover_s']))
         rows.append(dict(name=s['id'], targets=targets, yaw_deg=targets[0]['yaw_deg'],
                          car_yaw_deg=car_yaw))
+        if 'exit_via' in s:
+            by_name = {p['name']: p for p in targets}
+            rows[-1]['exit_via'] = [by_name[key] for key in s['exit_via']]
     # 仅在原 PNC 航向容差内直行。入段或出段需要转向时分别等车端停稳回执。
     tolerance = station_policy(track)['yaw_deg']
     for row, start, end in zip(rows, points[1:], points[2:]):
@@ -77,7 +80,19 @@ def _imported_track(site, original, task):
     track = _custom(site, original, task['stations'])
     code = code_for(task)
     if code:
-        track['terminal_aisle'] = code
+        # 车桥和换列计时继续核对原 T 运动档。独立发行代号用于整包验签。
+        if code in EGO_BACKENDS:
+            track.update(terminal_aisle=D05S2C3T, terminal_release=code)
+        else:
+            track['terminal_aisle'] = code
+        if code == S203E18:
+            # 历史墙版 18 号的车站源是原 203 点车图。避免联合 map 往返换算后的末位取整改变车令。
+            _, reference, _ = load_four(site, FOUR_203)
+            if (track['labels'][1:] != reference['labels'][1:]
+                    or not np.allclose(track['points'], reference['points'], rtol=0, atol=1e-8)):
+                raise ValueError('18 号点 1 或车站与原单廊 203 点不一致')
+            track.update(points=reference['points'], labels=reference['labels'],
+                         length_m=reference['length_m'], approach_m=reference['approach_m'])
         if code == 'D06':
             track['home_profile'] = 'd06'
     return track
@@ -148,7 +163,8 @@ def build(task, *, photos=False):
     # 保留原底座场地版本，仅此次 levelFlight 能够选中该任务。
     # 先核对整包摘要与车轨。只在运行副本上绑定拍照，签名原件和路线版本保持不变。
     if photos is not False:
-        if photos is not True or not for_task(selected).d05s2c3t:
+        if (photos is not True or selected['ugvTrack'].get('terminal_release') in LONG_RELEASES
+                or not for_task(selected).d05s2c3t):
             raise ValueError('逐点拍照只允许 D05S2C3T 签名终端任务')
         selected['capturePhotos'] = True
     data['tasks'] = [selected]

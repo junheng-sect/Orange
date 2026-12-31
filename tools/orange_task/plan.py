@@ -12,8 +12,9 @@ from console_protocol import FOUR_TASKS, TASKS, catalog, load_site
 from map_manager.four_stations import FOUR, FOUR_203, flight_site, load_four
 from map_manager.site import MN_LEVEL as SITE, MONITOR_SITES
 from map_manager.validator import digest, finite
-from tools.uav.mn_pace import D05S2C3, D05S2C3T, Pace
-from .profiles import RACK_PROFILES, resources
+from tools.uav.mn_pace import D05S2C3, D05S2C3T, EGO_DIGESTS, Pace
+from .profiles import (D05V_PROFILE, D05_EGO_PROFILES, EGO_PROFILES, K_PROFILE, LONG_PROFILES,
+                       POINT_PROFILES, RACK_PROFILES, resources)
 
 META = {'schema', 'siteSignature', 'mapSha256', 'profileRevision'}
 # 203 点专用末站回收绑定固定列序，不可作为任意坐标的导入模板。
@@ -84,7 +85,11 @@ def validate(task):
     low, high = bounds.uav['warehouse_min_m'], bounds.uav['warehouse_max_m']
     station_names, point_names = set(), set()
     for station in task['stations']:
-        if not isinstance(station,dict) or set(station) != {'id','x','y','yaw_deg','targets'}:
+        fields = {'id','x','y','yaw_deg','targets'}
+        if (isinstance(station, dict) and 'exit_via' in station
+                and (profile == K_PROFILE or profile in LONG_PROFILES.values())):
+            fields.add('exit_via')
+        if not isinstance(station,dict) or set(station) != fields:
             raise ValueError('车站必须指定 id、x、y、yaw_deg、targets')
         check_id(station['id'], station_names, '车站')
         if (not all(finite(station[k]) for k in ('x','y','yaw_deg'))
@@ -100,13 +105,28 @@ def validate(task):
                     or not all(finite(v) and a < v < b for v,a,b in zip(xyz,low,high))
                     or not finite(point['yaw_deg']) or not finite(point['hover_s']) or point['hover_s'] <= 0):
                 raise ValueError(point['id']+' 航点越界、朝向无效或悬停时间错误')
+        if 'exit_via' in station:
+            # 只准按原列逆序逐层下降，不接受独立坐标、跳行或其他站的目标。
+            column = station['targets']
+            if (len(column) < 2 or station['exit_via'] != [p['id'] for p in column[-2::-1]]
+                    or any(p['xyz'][:2] != [station['x'], station['y']]
+                           or p['yaw_deg'] != column[0]['yaw_deg'] for p in column)
+                    or any(a['xyz'][2] >= b['xyz'][2] for a, b in zip(column, column[1:]))):
+                raise ValueError(station['id']+' 离站下降须沿本站原列逆序返回最低行')
     pace = Pace.parse(task['pace']) if 'pace' in task else Pace()
+    code = task['id'].split('-')[-1]
+    if code in EGO_PROFILES or profile in EGO_PROFILES.values():
+        if EGO_PROFILES.get(code) != profile or not pace.d05s2c3t:
+            raise ValueError('EGO 分阶段测试须绑定对应的计时签名任务')
     if pace.d05s2c3:
-        if profile != 'aisle-rack' or task['id'].split('-')[-1] != pace.mode.upper():
+        if code not in EGO_PROFILES and (profile != 'aisle-rack' or code != pace.mode.upper()):
             raise ValueError('D05S2C3 仅支持双廊终端原版库位路线')
         bound = dict(task, schema=1, siteSignature=site.asset_signature, mapSha256=site.uav['map_sha256'],
                      profileRevision=resources(site, profile)[2])
-        pace.check_scope(executor(task), task['site'], True, False, import_digest=digest(bound))
+        fingerprint = digest(bound)
+        if code in EGO_PROFILES and EGO_DIGESTS[code] != fingerprint:
+            raise ValueError(f'{code} 任务版本、航线或地图策略已变化，须核对发行件')
+        pace.check_scope(executor(task), task['site'], True, False, import_digest=fingerprint)
     elif task['id'].split('-')[-1] in (D05S2C3, D05S2C3T):
         raise ValueError('D05S2C3 缺少固定实验档位')
     elif 'pace' in task:
@@ -144,7 +164,7 @@ def check_map(folder, site, selected):
         verify(folder, prior)
     cfg = settings.load(chosen.reloc_config, zone_center_xy_m=chosen.uav['reloc_center_xy_m'],
                         zone_center_z_m=chosen.uav['reloc_center_z_m'])
-    if not cache.cache_valid(folder, cfg):
+    if not cache.cache_valid(folder, cfg, zone_cache=chosen.uav.get('reloc_zone_cache', False)):
         raise ValueError('重定位缓存缺失或与地图不符')
     corridor = FourCorridor(chosen, track, prior)
     corridor.check(track['points'][0])
@@ -170,11 +190,13 @@ def compile_plan(task, folder=None):
     # 返回板端实际解析的顺序，预览中车顶 XY 为名义值，实测偏置在首站才可取得。
     transfers = []
     stations = task['stations']
-    for first, second in zip(stations, stations[1:]):
+    for index, (first, second) in enumerate(zip(stations, stations[1:])):
         start = first['targets'][-1]['xyz']
+        via = [p['xyz'] for p in selected['ugvTrack']['stations'][index].get('exit_via', ())]
+        height = via[-1][2] if via else start[2]
         end = second['targets'][0]['xyz']
         transfers.append({'from':first['id'], 'to':second['id'], 'points':[
-            start, [first['x'], first['y'], start[2]], [second['x'], second['y'], start[2]], end]})
+            start, *via, [first['x'], first['y'], height], [second['x'], second['y'], height], end]})
     plan_id = digest([task, data['site']['revision'], selected['revision'], selected['routeRevision']])
     return dict(task=task, planId=plan_id, routeRevision=selected['routeRevision'],
                 mapId=site.uav['map_id'], mapPath=str((folder or site.mapping)/'map_world.pcd'),

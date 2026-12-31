@@ -54,12 +54,20 @@ def _read(path, reader):
     return value
 
 
+def _unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError('导入任务中有重复字段')
+    return result
+
+
 def _json(path):
     def parse(stream, size):
         if size > 16 * 1024 * 1024:
             raise ValueError('JSON 过大')
         data = stream.read(size)
-        value = json.loads(data.decode('utf-8'))
+        value = json.loads(data.decode('utf-8'),
+                           object_pairs_hook=_unique if path.name == 'import_task.json' else None)
         if not isinstance(value, dict):
             raise ValueError('JSON 格式错误')
         # Python's decoder accepts NaN and Infinity by default. Do not let
@@ -67,6 +75,16 @@ def _json(path):
         json.dumps(value, allow_nan=False)
         return value, hashlib.sha256(data).hexdigest()
     return _read(path, parse)
+
+
+def _control_sha(stream, size):
+    # 远端仅用标准库筛查小型文本，参数解析留给桌面端。
+    if not 0 < size <= 1024 * 1024:
+        raise ValueError('控制配置为空或过大')
+    data = stream.read(size)
+    if b'\0' in data or ':' not in data.decode('utf-8'):
+        raise ValueError('控制配置不是有效的键值文本')
+    return hashlib.sha256(data).hexdigest()
 
 
 def _digest(stream, size):
@@ -260,6 +278,38 @@ class _Trip:
             except READ_ERRORS as exc:
                 self.notes.append('跳过 %s，%s' % (suffix, _reason(exc)))
 
+    def inspection(self, flight, sole_flight):
+        # 两份文件均在任务目录下共享，不按 CH6 段命名。
+        tag = re.search(r'[_-]([a-f0-9]{8})$', self.folder.name)
+        request = flight.get('request_id')
+        if tag and request is not None and (not isinstance(request, str) or not request.startswith(tag[1])):
+            self.notes.append('趟次与目录不符，跳过巡检配置附件')
+            return
+        config = self.folder / 'uav.yaml'
+        try:
+            # 旧记录没有控制配置指纹，若目录包含多项任务，即使仅一项和主包
+            # 时间相交，也无法确定谁写入了最后的 uav.yaml。
+            if sole_flight:
+                self.add(config, sha=_read(config, _control_sha))
+            elif config.exists():
+                self.notes.append('目录有多份飞行记录，跳过未绑定的 uav.yaml')
+        except FileNotFoundError:
+            pass
+        except READ_ERRORS as exc:
+            self.notes.append('跳过 uav.yaml，' + _reason(exc))
+        if 'import_digest' not in flight:
+            return
+        path = self.folder / 'import_task.json'
+        try:
+            task, sha = _json(path)
+            # 与 map_manager.validator.digest 一致。传输仍校验文件原始字节。
+            canonical = json.dumps(task, sort_keys=True, separators=(',', ':'), allow_nan=False)
+            if hashlib.sha256(canonical.encode()).hexdigest() != flight['import_digest']:
+                raise ValueError('导入任务指纹与本趟记录不符')
+            self.add(path, sha=sha)
+        except READ_ERRORS as exc:
+            self.notes.append('跳过 import_task.json，' + _reason(exc))
+
     def mission(self):
         if self.folder.parent != self.root / 'nav_test':
             return
@@ -276,7 +326,8 @@ class _Trip:
                 # ended. Never re-use it for a later, unrelated segment.
                 break
             found = []
-            for path in _children(self.folder, role + '_*.json'):
+            paths = _children(self.folder, role + '_*.json')
+            for path in paths:
                 try:
                     doc, sha = _json(path)
                     if doc.get('test') != self.prefix:
@@ -294,8 +345,10 @@ class _Trip:
                 break
             if found:
                 path, doc, sha = found[0]
-                self.optional(path, sha=sha)
+                added = self.optional(path, sha=sha)
                 if role == 'flight':
+                    if added:
+                        self.inspection(doc, len(paths) == 1)
                     goal = doc.get('goal_record') or 'goal_' + path.name[len('flight_'):]
                     if isinstance(goal, str) and NAME.fullmatch(goal) and goal.startswith('goal_') and goal.endswith('.json'):
                         try:
@@ -377,6 +430,7 @@ class _Trip:
                 # Attachments with independent identity checks above may not
                 # be reintroduced by a stale manifest.
                 if (not isinstance(name, str) or name == self.bag.name or name.startswith(('ugv_', 'car_', 'flight_'))
+                        or name.casefold() in ('uav.yaml', 'import_task.json')
                         or name.endswith(('.bag', '.active', '.recording_quality.json', '.experiment_config.json'))
                         or (name.startswith('goal_') and name.endswith('.json'))):
                     continue

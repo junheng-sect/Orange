@@ -25,7 +25,14 @@ def transform(out, cfg):
 class Manager:
     def __init__(self, args):
         site = self.site = load_site(args.site, validate_routes=not os.getenv('ORANGE_IMPORT_DIGEST'))
-        if getattr(args, 'virtual_walls_sha256', None):
+        point_sha = getattr(args, 'inspection_prior_sha256', None)
+        if point_sha is not None:
+            from .site import inspection_prior
+            if not os.getenv('ORANGE_IMPORT_DIGEST') or getattr(args, 'virtual_walls_sha256', None):
+                raise ValueError('点云先验仅支持独立绑定的签名巡检')
+            selected = inspection_prior(site, point_sha)
+            selected.verify_map(args.mapping or site.mapping)
+        elif getattr(args, 'virtual_walls_sha256', None):
             from .virtual_walls import load
             from .site import ROOT, MONITOR_SITES
             from .validator import read
@@ -36,11 +43,13 @@ class Manager:
                 raise ValueError('场地虚拟墙版本与底座不一致')
             site.verify_localization(args.mapping or site.mapping)
             load(binding, site)
-            rospy.set_param('~virtual_walls_active_sha256', binding['sha256'])
         else:
             site.verify_map(args.mapping or site.mapping)
         if args.signature and args.signature != site.signature:
             raise ValueError('场地配置与底座不一致')
+        # 常驻 Master 保留上一趟参数。只在校验成功后发布本趟指纹，清掉另一种先验。
+        rospy.set_param('~virtual_walls_active_sha256', getattr(args, 'virtual_walls_sha256', None) or '')
+        rospy.set_param('~prior_grid_active_sha256', point_sha or '')
         self.identity = dict(session_id=args.session, site_id=site.site_id,
                              site_signature=site.signature, thresholds_sha256=DIGEST)
         cfg = SiteConfig(**self.identity)
@@ -124,7 +133,9 @@ class Manager:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--virtual-walls-sha256')
+    prior = parser.add_mutually_exclusive_group()
+    prior.add_argument('--virtual-walls-sha256')
+    prior.add_argument('--inspection-prior-sha256')
     parser.add_argument('--site')
     parser.add_argument('--session', required=True)
     parser.add_argument('--signature')

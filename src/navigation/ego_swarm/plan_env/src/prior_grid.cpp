@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <fstream>
 #include <iomanip>
+#include <memory>
+#include <openssl/evp.h>
 #include <openssl/sha.h>
 #include <sstream>
 #include <stdexcept>
@@ -17,10 +19,15 @@ bool validHash(const std::string& hash)
   return hash.size() == 64 && hash.find_first_not_of("0123456789abcdef") == std::string::npos;
 }
 
-std::string hashData(const std::vector<std::uint8_t>& data)
+std::string hashData(const std::vector<std::uint8_t>& data, const std::string& header = {})
 {
   unsigned char digest[SHA256_DIGEST_LENGTH];
-  SHA256(data.data(), data.size(), digest);
+  std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+  if (!ctx || !EVP_DigestInit_ex(ctx.get(), EVP_sha256(), nullptr) ||
+      !EVP_DigestUpdate(ctx.get(), header.data(), header.size()) ||
+      !EVP_DigestUpdate(ctx.get(), data.data(), data.size()) ||
+      !EVP_DigestFinal_ex(ctx.get(), digest, nullptr))
+    throw std::runtime_error("cannot calculate prior SHA-256");
   std::ostringstream hex;
   hex << std::hex << std::setfill('0');
   for (const auto value : digest) hex << std::setw(2) << unsigned(value);
@@ -36,7 +43,8 @@ PriorGrid::PriorGrid(const std::string& path, const std::string& expected_map_sh
   char line[1025];
   if (!file.getline(line, sizeof(line)) || file.eof())
     throw std::runtime_error("missing or invalid prior grid header: " + path);
-  std::istringstream header(line);
+  const std::string bytes(line, file.gcount()-1); // getline counted the newline
+  std::istringstream header(bytes);
   std::string magic, frame, map_sha, payload_sha, source_sha, extra;
   double spacing;
   if (!(header >> magic >> frame >> spacing >> origin_.x() >> origin_.y() >> origin_.z()
@@ -58,6 +66,8 @@ PriorGrid::PriorGrid(const std::string& path, const std::string& expected_map_sh
       file.peek() != std::char_traits<char>::eof() ||
       *std::max_element(states_.begin(), states_.end()) > 2 || hashData(states_) != payload_sha)
     throw std::runtime_error("prior grid payload validation failed: " + path);
+  // Bind the exact bytes verified above, without reopening a replaceable path.
+  digest_ = hashData(states_, bytes + '\n');
 }
 
 PriorCell PriorGrid::at(const Eigen::Vector3i& id) const
@@ -120,6 +130,40 @@ PriorCell PriorGrid::Projection::classify(const Eigen::Vector3d& center_map) con
         all_free &= state == PriorCell::Free;
       }
   return found && all_free ? PriorCell::Free : PriorCell::Unknown;
+}
+
+ProjectedPrior::ProjectedPrior(const PriorGrid& source, const Eigen::Isometry3d& transform,
+                               const Eigen::Vector3d& lattice, double resolution,
+                               const Eigen::Vector3d& lower, const Eigen::Vector3d& upper,
+                               int radius, int layers)
+{
+  // Keep the full Z range and the XY inflation halo of all allowable centres.
+  // Reuse the navigation map budget for the projection as well as the ring.
+  const Eigen::Vector2d first = ((lower-lattice).head<2>() / resolution).array().floor() - radius;
+  const Eigen::Vector2d last = ((upper-lattice).head<2>() / resolution).array().floor() + radius;
+  const Eigen::Vector2d span = (last-first).array() + 1.;
+  if (!first.allFinite() || !last.allFinite() || (lower.array()>=upper.array()).any() ||
+      (lower.head<2>().array()>0).any() || (upper.head<2>().array()<0).any() ||
+      layers<=0 || span.prod()*layers>6000000)
+    throw std::runtime_error("点云先验投影超出导航范围或栅格预算");
+  lo_ = Eigen::Vector3i(int(first.x()), int(first.y()), 0);
+  size_ = Eigen::Vector3i(int(span.x()), int(span.y()), layers);
+  const PriorGrid::Projection projection(source, transform.linear(), resolution);
+  cells_.reserve(size_.prod());
+  for (int x=0; x<size_.x(); ++x)
+    for (int y=0; y<size_.y(); ++y)
+      for (int z=0; z<size_.z(); ++z) {
+        const Eigen::Vector3d center = lattice + resolution *
+            ((lo_+Eigen::Vector3i(x,y,z)).cast<double>().array()+.5).matrix();
+        cells_.push_back(projection.classify(transform * center));
+      }
+}
+
+PriorCell ProjectedPrior::at(const Eigen::Vector3i& index) const
+{
+  const Eigen::Vector3i id = index-lo_;
+  if ((id.array()<0).any() || (id.array()>=size_.array()).any()) return PriorCell::Unknown;
+  return cells_[(id.x()*size_.y()+id.y())*size_.z()+id.z()];
 }
 
 }  // namespace plan_env

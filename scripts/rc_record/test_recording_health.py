@@ -132,6 +132,57 @@ class AuditChecks(unittest.TestCase):
         self.assertEqual(data['vec'], [2., -3.])
         self.assertEqual(audit.read_parameters(None), {})
 
+    def test_inspection_readback_is_scoped_and_preserves_other_results(self):
+        calls = []
+        data = {
+            '/map_manager/virtual_walls_active_sha256': 'a'*64,
+            '/uav/_ego/config': {'max_vel_z': .3},
+            '/uav/loaded_config': {'path': '/private/uav.yaml', 'press_policy': 'standard'},
+            '/uav_ego/row_profile': {'enabled': True, 'z_only': True, 'max_vel_z': .43},
+            '/uav_ego/grid_map': {'nav_radius': .5, 'column_inflation': False, 'incremental_active': True,
+                                  'incremental_layers': 85, 'virtual_walls_active_sha256': 'a'*64,
+                                  'prior_grid_file': 'private', 'unrelated': [1]*512},
+        }
+
+        def get_param(caller, key):
+            self.assertEqual(caller, '/rc_record_audit')
+            calls.append(key)
+            if key == '/uav/pace_profile':
+                raise TimeoutError('private')
+            return (1, '', data[key]) if key in data else (-1, '', None)
+
+        start = dict(recorder={}, opened_ns=12, prefix='uav_mn_four_203')
+        with patch.object(audit, 'ServerProxy') as proxy, patch.object(audit, 'git_snapshot', return_value={}), \
+                patch.dict(audit.os.environ, ROS_MASTER_URI='mock'):
+            proxy.return_value.__enter__.return_value.getParam.side_effect = get_param
+            result = audit.capture(start)
+            self.assertEqual(calls, list(audit.PARAM_KEYS) + list(audit.INSPECTION_KEYS))
+            self.assertIn('/uav/pace_profile', str(result['notes']))
+            self.assertNotIn('private', str(result))
+            params = result['parameters']
+            self.assertEqual(params['/uav/_ego/config']['max_vel_z'], .3)
+            self.assertEqual(params['/uav_ego/row_profile'], data['/uav_ego/row_profile'])
+            self.assertEqual(params['/uav/loaded_config'], {'press_policy': 'standard'})
+            self.assertEqual(params['/map_manager/virtual_walls_active_sha256'], 'a'*64)
+            self.assertEqual(params['/uav_ego/grid_map'], dict(nav_radius=.5, column_inflation=False,
+                incremental_active=True, incremental_layers=85, virtual_walls_active_sha256='a'*64))
+            calls.clear()
+            audit.capture(dict(start, prefix='manual'))
+            self.assertEqual(calls, list(audit.PARAM_KEYS))
+
+    def test_legacy_nodes_can_omit_individual_readbacks(self):
+        def get_param(caller, key):
+            if key == '/uav/pace_profile':
+                return 1, '', dict(mode='fast', level=2, ugv_level=3, velocity_only=True, follow_max_vel=.675)
+            return -1, '', None
+        notes = []
+        with patch.object(audit, 'ServerProxy') as proxy:
+            proxy.return_value.__enter__.return_value.getParam.side_effect = get_param
+            data = audit.read_parameters('mock', inspection=True, notes=notes)
+        self.assertEqual(data['/uav/pace_profile']['level'], 2)
+        self.assertNotIn('/uav_ego/row_profile', data)
+        self.assertIn('/uav_ego/row_profile', str(notes))
+
     def test_reserve_old_reports(self):
         self.path.with_suffix('.experiment_config.json').write_text('old')
         self.assertEqual(Path(SequenceAllocator(str(self.path.parent), 'test5').allocate()).name,

@@ -8,7 +8,7 @@ priors:
   # 双廊库位共用的全量射线先验，含 K 通道。原四条任务继续使用 mn。
   rack: [prior_grid_rack.bin, eeb0ddaef58be81d5ce1f798b185e71e2dcc7740e16826f8b18c0da1d5d5303d]
   mn: [prior_grid_mn.bin, 77a4a2185ed593ba9df85fe88976a2c888ec75627545370d3d5670a606c28b2a]
-virtual_walls: {file: config/monitor/mnpq_bclear_level_walls.json, sha256: 7e745c4c2f1bd212868d69881e9ac72b00548a52e9afdebb1916ea9e4ab31365}
+virtual_walls: {file: config/monitor/mnpq_bclear_level_walls.json, sha256: a1e3cc0b28a4e7a70ca0dff450a3f0e8d8762af8a6530539e492835f0c0ecb64}
 profiles:
   aisle-short: {grid: first, station_profile: pnc, prior: mn}
   aisle-long:
@@ -43,6 +43,13 @@ profiles:
       local_max_z_m: 7.2
       warehouse_max_z_m: 8.0
       press_policy: standard
+  # D05V 沿用第一廊车图及窗口。车轨同时核对栅格和墙体，空中使用虚拟墙和固定窗口增量膨胀。
+  aisle-rack-virtual:
+    grid: rack
+    station_profile: pnc
+    control_point_bounds: true
+    map_backend: incremental
+    planning: *rack_window
   # 第二走廊由 K 通道对侧独立进站，起点为车图 XY 和弧度。
   aisle-rack-second:
     grid: rack
@@ -51,6 +58,25 @@ profiles:
     control_point_bounds: true
     start: [2.9070665911221694, -0.34409713521851204, -1.6103713233510542]
     planning: *rack_window
+  # 第一廊入口 K 车位，车图 XY / rad。重定位中心另用调平 uav_map，单位 m。
+  aisle-rack-k:
+    grid: rack
+    station_profile: pnc
+    prior: rack
+    control_point_bounds: true
+    start: [-2.902508592, 0.286558610, 1.530718177]
+    reloc_center_m: [24.974888959, 1.145921073, 0.542243670]
+    planning:
+      ego_size_x_m: 40.0
+      ego_center_x_m: 13.0
+      ego_size_y_m: 17.0
+      ego_ceil_z_m: 7.5
+      local_min_x_m: -6.6
+      local_max_x_m: 32.6
+      local_half_y_m: 8.1
+      local_max_z_m: 7.2
+      warehouse_max_z_m: 8.0
+      press_policy: standard
   aisle-virtual:
     station_profile: pnc
     control_point_bounds: true

@@ -152,6 +152,64 @@ class ScanTest(unittest.TestCase):
         for path in (flight, goal, check):
             self.assertNotIn(path.name, names)
 
+    def inspection(self):
+        control = self.folder / 'uav.yaml'
+        control.write_text('max_vel: 0.50\npress_policy: standard\n')
+        task = dict(name='双廊巡检', version='1.3.2', id='D07',
+                    stations=[dict(id='S1', targets=[dict(id=i) for i in range(406)])])
+        imported = self.folder / 'import_task.json'
+        imported.write_text(json.dumps(task, ensure_ascii=False, indent=2))
+        digest = hashlib.sha256(json.dumps(task, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        flight = _json(self.folder / 'flight_task.json', test='task', request_id='abcdef01'*4,
+                       start_wall=5, end_wall=18, import_digest=digest)
+        return flight, control, imported
+
+    def test_standalone_inspection_collects_control_and_canonical_task(self):
+        flight, control, imported = self.inspection()
+        request = json.dumps(dict(op='describe', key=str(self.bag.relative_to(self.root))))
+        source = Path(board_scan.__file__).read_text()
+        response = subprocess.check_output([sys.executable, '-B', '-S', '-c', source, request],
+                                           env=dict(os.environ, HOME=str(self.home)), text=True)
+        self.assertCountEqual(json.loads(response)['files'],
+                              [_item(self.bag), _item(flight), _item(control), _item(imported)])
+        # 原生任务未导入签名文件，不取同目录的遗留文件。
+        _json(flight, test='task', start_wall=5, end_wall=18)
+        self.assertCountEqual(self.describe()['files'], [_item(self.bag), _item(flight), _item(control)])
+
+    def test_inspection_rejects_stale_index_and_ambiguous_control(self):
+        flight, control, imported = self.inspection()
+        run = '1970-01-01/080010_task_000001'
+        index = self.root / 'video_exports/runs' / run / 'manifest.json'
+        _json(imported, id='D06')
+        _json(index, run_id=run, files=[_item(self.bag), _item(control), _item(imported)])
+        other = _json(self.folder / 'flight_other.json', test='other', start_wall=21, end_wall=22)
+        result = self.describe()
+        self.assertCountEqual(result['files'], [_item(self.bag), _item(flight)])
+        self.assertIn('uav.yaml', ' '.join(result['notes']))
+        self.assertIn('任务指纹', ' '.join(result['notes']))
+        _json(other, test='task', start_wall=10, end_wall=16)
+        self.assertEqual(self.describe()['files'], [_item(self.bag)])
+
+    def test_bad_inspection_files_are_optional(self):
+        flight, control, imported = self.inspection()
+        imported.write_text('{"id":"D06",' + imported.read_text()[1:])
+        for data in (b'', b'max_vel: \x00', b'x: ' + b'0' * 1024**2):
+            control.write_bytes(data)
+            result = self.describe()
+            self.assertCountEqual(result['files'], [_item(self.bag), _item(flight)])
+            self.assertIn('重复字段', ' '.join(result['notes']))
+        control.unlink()
+        control.symlink_to(flight)
+        imported.unlink()
+        self.assertCountEqual(self.describe()['files'], [_item(self.bag), _item(flight)])
+
+    def test_inspection_requires_consistent_trip_identity(self):
+        flight, _, _ = self.inspection()
+        record = json.loads(flight.read_text())
+        record['request_id'] = '12345678'*4
+        _json(flight, **record)
+        self.assertCountEqual(self.describe()['files'], [_item(self.bag), _item(flight)])
+
     def test_verify_m65_and_ignore_wrong_segment_or_failed_return(self):
         ugv = _bag(self.folder / 'ugv_m65_000001.bag')
         _bag(self.folder / 'ugv_m65_000002.bag')

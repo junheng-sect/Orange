@@ -1,5 +1,5 @@
 """共享场地定义。桌面工具、CLI 预览与板端使用同一解析逻辑。"""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import os
 from pathlib import Path
@@ -89,6 +89,8 @@ class Site:
             args.extend(['--zone-center-xy-m', *map(str, self.uav['reloc_center_xy_m'])])
         if 'reloc_center_z_m' in self.uav:
             args.extend(['--zone-center-z-m', str(self.uav['reloc_center_z_m'])])
+        if self.uav.get('reloc_zone_cache'):
+            args.append('--zone-cache')
         if 'reloc_pipeline_workers' in self.uav:
             args.extend(['--pipeline', '--search-workers', str(self.uav['reloc_pipeline_workers'])])
         return args
@@ -101,13 +103,22 @@ class Site:
         grid = read(self.paths['ugv_grid'])
         return scan, validate_route(self, scan, track, grid)
 
-    def verify_localization(self, folder):
+    def verify_localization(self, folder, *, check_cache=False):
         if folder.name != self.uav['map_id']:
             raise ValueError('UAV 地图目录不符')
         actual = hashlib.sha256()
-        with (folder / 'map_world.pcd').open('rb') as f:
-            for chunk in iter(lambda: f.read(1024*1024), b''):
-                actual.update(chunk)
+        pcd = folder / 'map_world.pcd'
+        if check_cache:
+            from uav_relocalization import cache, settings
+            cfg = settings.load(self.reloc_config, zone_center_xy_m=self.uav['reloc_center_xy_m'],
+                                zone_center_z_m=self.uav['reloc_center_z_m'])
+            if not cache.cache_valid(folder, cfg, pcd_hash=actual,
+                                     zone_cache=self.uav.get('reloc_zone_cache', False)):
+                raise ValueError('重定位缓存缺失或与地图、配置不符')
+        else:
+            with pcd.open('rb') as f:
+                for chunk in iter(lambda: f.read(1024*1024), b''):
+                    actual.update(chunk)
         if actual.hexdigest() != self.uav['map_sha256']:
             raise ValueError('UAV 地图文件指纹不一致')
 
@@ -126,6 +137,20 @@ class Site:
             if hashlib.sha256(prior.read_bytes()).hexdigest() != self.uav['prior_sha256']:
                 raise ValueError('场地先验栅格指纹不一致，禁止使用其他版本')
         return prior
+
+
+def inspection_prior(site, expected):
+    """仅接收摘要。按场地读取本机已登记的巡检先验，不接受任务传入的路径。"""
+    if site.site_id == MN_LEVEL:
+        plan = read(site.paths['four_203'])['planning']
+        filename, sha = plan['prior_grid'], plan['prior_sha256']
+    elif site.site_id == BCLEAR:
+        filename, sha = read(ROOT/'config/monitor'/(BCLEAR+'.yaml'))['priors']['rack']
+    else:
+        raise ValueError('该场地不支持巡检点云先验')
+    if not expected or sha != expected or 'virtual_walls' in site.uav:
+        raise ValueError('场地巡检点云先验与底座不一致')
+    return replace(site, uav=dict(site.uav, prior_grid=filename, prior_sha256=sha))
 
 
 def site_file(root, name):

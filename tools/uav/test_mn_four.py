@@ -1374,6 +1374,75 @@ class FourStations(unittest.TestCase):
                     self.assertEqual(self.alignments, [reuse]*6)
                     self.assertEqual(self.car.leg,11)
 
+    def test_recovery_before_b10_never_reuses_high_departure(self):
+        from station_inspection import HoverInspection
+        from tools.uav.mn_pace import TIMED, D07P19
+        self.use_level_route(FOUR_203)
+        # 只取 25 站末点上升至 08 行、随后要退至 02 行的局部动作。旧趟的对正不能继承。
+        station = self.track['stations'][24]
+        for p in station['targets']:
+            p['yaw_deg'] = self.track['yaw_deg']
+        station['exit_via'] = station['targets'][-2::-1]
+        self.track['terminal_release'] = D07P19
+        monitor, roof, corridor = Mock(), Mock(), Mock()
+        monitor.car.route, monitor.car.pace = self.track, TIMED
+        monitor.car.pace_metrics = {}
+        monitor.ctx.ugv = monitor.car
+        corridor.check_leg.return_value = self.track['points'][25:27]
+        with self.assertRaisesRegex(ValueError, '不允许拍照'):
+            HoverInspection(self.cfg, corridor, monitor, Mock())
+        visit = HoverInspection(self.cfg, corridor, monitor, False)
+        visit.index = 168
+        visit.departure = Mock()
+        with patch('station_inspection.hover_point') as capture, patch('station_inspection.DepartureProof') as proof:
+            visit.visit(monitor.ctx, 24, station, roof)
+            self.assertEqual(visit.index, 175)
+            self.assertEqual(capture.call_count, 7)
+            proof.assert_not_called()
+            self.assertTrue(all(call.kwargs['departure'] is None for call in capture.call_args_list))
+        self.assertIsNone(visit.departure)
+        self.assertEqual([call.args[:3] for call in monitor.ctx.uav.goto.call_args_list],
+                         [tuple(p['xyz']) for p in station['exit_via']])
+        self.assertEqual(corridor.check_station.call_count, 7)
+        with patch('station_inspection.follow_leg', return_value='test') as follow:
+            visit.transfer(monitor.ctx, 24, roof)
+            self.assertIsNone(follow.call_args.kwargs['aligned'])
+            self.assertEqual(follow.call_args.kwargs['height'], station['targets'][0]['uav_map'][2])
+
+    def test_signed_full_scans_one_takeoff_and_no_photos(self):
+        from tools.orange_task import plan, aisle
+        from tools.uav.mn_pace import LONG_RELEASES, SINGLE_RELEASES, POINT_RELEASES, ENV, TIMED
+        from import_route import build, loader
+        for code in sorted(LONG_RELEASES):
+            with self.subTest(code=code), patch.dict(os.environ, {ENV:json.dumps(TIMED.as_dict())}):
+                if not (Path.home()/'.config/orange-task/terminal'/(code+'.orangetask')).is_file():
+                    self.skipTest('隔离 HOME 内未安装整面任务')
+                signed = aisle.read_release(code)
+                self.site = plan.task_site(signed)
+                _, selected = build(signed)
+                self.cfg, self.track, _ = loader(signed, selected)(self.site)
+                self.start = self.track['points'][0]
+                chosen = flight_site(self.site, self.track)
+                prior = chosen.verify_map(chosen.mapping) if code in POINT_RELEASES else None
+                self.c = FourCorridor(chosen, self.track, prior)
+                # K 入口朝端墙，与两版右排 203 点的起始朝向相反。
+                single = code in SINGLE_RELEASES
+                center = np.array([*chosen.uav['reloc_center_xy_m'],chosen.uav['reloc_center_z_m']])
+                rotation = np.eye(3) if single else np.diag([-1.,-1.,1.])
+                tf = self.c.air_from_map
+                odom = rotation @ tf[:3,:3], rotation @ (tf[:3,3] - center)
+                self.assertTrue(self.simulate('aligned', capture_photos=False, odom_from_map=odom))
+                self.assertEqual(self.points, [p['id'] for s in signed['stations'] for p in s['targets']])
+                self.assertEqual(len(self.points), 203 if single else 406)
+                self.assertFalse(self.photos)
+                self.assertEqual(self.events.count('arm'), 1)
+                self.assertEqual(self.car.leg, 30 if single else 61)
+                self.assertEqual(self.alignments, [True]*28 if single else [True]*24+[False]+[True]*31)
+                self.assertEqual(len(self.crossings), 0 if single else 3)
+                self.assertEqual([c.args[0] for c in self.uav.hover.call_args_list],
+                                 [3.] + ([1.]+[.5]*5+[1.])*(29 if single else 58))
+                self.uav.land.assert_called_once_with(.10, precision=True)
+
     def test_timed_late_drift_obstacle_and_takeover(self):
         with self.use_timed_fixture():
             with self.assertRaisesRegex(RuntimeError,'XY.*3/3'):

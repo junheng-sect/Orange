@@ -11,6 +11,7 @@ import uuid
 
 from console_protocol import ROOT, PROFILES, PROTOCOL, binding, start_catalog, validate
 from map_manager.site import require_executable
+from orange_gates import LIMITS
 
 BOOT = Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-", "")
 STATE = Path.home() / ".cache/warehouse-monitor/uav" / BOOT
@@ -36,7 +37,16 @@ def exchange(verb, body):
         client.settimeout(3)
         client.connect(SOCKET)
         client.sendall(json.dumps([verb, body]).encode() + b"\n")
-        return json.loads(client.makefile("rb").readline())
+        # 底座在回复 prepare 前同步检查整条走廊。只延长该回执的等待时间。
+        if verb == "prepare":
+            client.settimeout(LIMITS["readiness"]["service_wait_s"])
+        with client.makefile("rb") as reply:
+            try:
+                return json.loads(reply.readline())
+            except socket.timeout as exc:
+                if verb != "prepare":
+                    raise
+                raise TimeoutError(f"准备回执等待超过 {client.gettimeout():g} s，请核对原趟状态") from exc
 
 
 def running():

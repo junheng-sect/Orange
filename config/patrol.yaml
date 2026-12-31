@@ -1,0 +1,7 @@
+# SSH 巡检默认值。各开关只选择已安装的完整任务，支持的组合见 ./patrol --list。
+# incremental = 15 号点云先验固定增量，拍照开启。
+# virtual = 固定窗口增量 + 虚拟墙。column = 已有柱状膨胀 + 原飞行先验。
+# D06 只有地面首段进站提速。D07 从入口 K 启动。
+D05: {speed: s2c3, timing: true,  photos: true,  ego: incremental}
+D06: {speed: approach, timing: false, photos: false, ego: column}
+D07: {speed: standard, timing: false, photos: false, ego: column}

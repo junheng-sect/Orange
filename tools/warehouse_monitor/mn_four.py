@@ -19,7 +19,8 @@ from map_manager.site import BCLEAR, MONITOR_SITES
 
 sys.path.insert(0, str(ROOT))
 from scripts.flight_profile import LIMITS
-from tools.uav.mn_pace import D05S2C3, D05S2C3T, MODES, Pace, for_task
+from tools.uav.mn_pace import (D05S2C3, D05S2C3T, D05S2C3TV, D05_EGO_BACKENDS, EGO_BACKENDS,
+                               LONG_RELEASES, MODES, OFFLINE_RELEASES, S203E18, S203P18, Pace, for_task)
 
 SITE = 'mn_four'
 SITES = (SITE, 'mn_four_level')
@@ -367,7 +368,8 @@ def bind_trip(points, stop, api, display, view, owner, site_id=SITE, *, level_ev
         display.show('启动底座，检查通过后自动收线。保持着地上锁、CH6 低位，确认转向和绳路净空。')
     options = {'import_task': import_task} if import_task is not None else {}
     if api is board and import_task is not None and task['ugvTrack'].get('terminal_aisle'):
-        options['terminal_code'] = task['ugvTrack']['terminal_aisle']
+        track = task['ugvTrack']
+        options['terminal_code'] = track.get('terminal_release', track['terminal_aisle'])
     return trip, checked(api.start(body, on_session=remember, **options))
 
 
@@ -446,6 +448,7 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
         request['capturePhotos'] = photos
     result = None
     uncertain = False
+    prepare_elapsed = None
     while True:
         if view['session'] != trip['session']:
             raise ValueError('底座会话已变更')
@@ -470,6 +473,10 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
             raise ValueError('趟次、配置或拍照方式已变更，拒绝接管')
         if ground and (view.get('armPrompt') or (active or {}).get('phase') == 'WAIT_ARM'):
             raise ValueError('地面往返出现飞行提示，保持上锁并核实停车')
+        if prepare_elapsed is not None:
+            if active and active['state'] == 'preparing':
+                display.show(f'路线预检通过 · 准备回执耗时 {prepare_elapsed:.2f} s · 等待 EGO 和设备就绪')
+            prepare_elapsed = None
         if reconnect:
             display.show('接回原趟', trip['taskId'], key[:8])
             if photos:
@@ -529,18 +536,25 @@ def run(points, stop, api, display, site_id=SITE, *, level_ev=False, attach_only
                 data, _ = selection(points, site_id, level_ev=level_ev, pace=pace)
             if data['site']['revision'] != trip['siteRevision']:
                 raise ValueError('场地配置变化')
-            validate(data, verb, request)
+            selected = validate(data, verb, request)
             # 先写入发送意图。即使 SSH 在板端处理请求时断开，也不重放不确定的请求。
             trip[verb] = True
             board.write(owner, trip)
             message = '正式派发，等待预紧和开包提示'
             if ground:
                 message = '已确认绞盘 OFF 和零输出，等待本趟拨高 CH6 提示'
-            display.show('准备本趟' if not active else message, key[:8])
+            if verb == 'prepare':
+                message = '准备本趟'
+                if not ground:
+                    stations = selected['ugvTrack']['stations']
+                    message += f" · 正在检查 {len(stations)} 站、{len(selected['points'])} 个航点"
+            display.show(message, key[:8])
             if stop.is_set():
                 continue
             sent = time.monotonic()
             view = checked(api.rpc(verb, request))
+            if verb == 'prepare' and not ground:
+                prepare_elapsed = time.monotonic() - sent
             continue
 
         time.sleep(.08 if display.simulated else .25)
@@ -560,13 +574,38 @@ def terminal_plan(code, folder=None):
     window = track['planning']
     prior = window['virtual_walls']['file'] if 'virtual_walls' in window else window['prior_grid']
     print('机图', result['mapId'], '·', prior, '· 计划', result['planId'][:12])
+    if code in EGO_BACKENDS:
+        mode = {'column': '固定窗口柱状', 'incremental': '固定窗口增量',
+                'rolling': '滚动窗口增量（串行）', 'concurrent': '滚动窗口增量与地图并发'}
+        kind, sha = (('点云先验', window['prior_sha256']) if 'prior_grid' in window
+                     else ('虚拟墙', window['virtual_walls']['sha256']))
+        print('EGO', mode[window['map_backend']], '·', kind, sha[:12],
+              '· 车图栅格', track['grid']['sha256'][:12], '· 实际加载状态须由板端回读')
     print('任务', selected['revision'][:12], '航线', selected['routeRevision'][:12], '· 已通过完整地图静态预检')
+    if 'reloc_center_m' in window:
+        print('从第一廊入口 K 点启动，车头朝里。请先结束原厂导航并确认停车。')
+        print('左进右出，端墙低位换面。第 175、406 点后沿原列降至 02 行，不计点。')
+    if code == S203P18:
+        print('双走廊 B-clear，沿用 15、16 号第一廊起点及朝向，车头朝入口 K。')
+        print('右排 D1R-B11-C01 至 D1R-B01-C03，第 203 点后沿原列降至 02 行，不计点。')
+    if code == S203E18:
+        print('单走廊点 1 进站，S29 至 S01。第 203 点后沿原列降至 02 行，不计点。')
+    if code in LONG_RELEASES:
+        print('本趟关闭拍照和扫码。')
+    if code in EGO_BACKENDS:
+        print('须现场确认通道及上方净空。随车换列没有独立的空中实时点云检查。')
     print(selected['route'])
     pace = for_task(selected)
     if pace.d05s2c3:
         print(describe_pace(pace, selected))
         if pace.d05s2c3t:
-            print('40 个中间点复用稳定时间，6 次普通换列按需对正。9 个空中车段核实车端停稳及新车姿后继续。')
+            stations = track['stations']
+            middle = sum(len(s['targets']) - 2 for s in stations)
+            turns = sum(bool(s.get('turns')) for s in stations[:-1])
+            ordinary = len(stations) - 1 - turns
+            legs = ordinary + turns * len(CROSSING)
+            print(f'{middle} 个中间点复用稳定时间，{ordinary} 次普通换列按需对正。'
+                  f'{legs} 个空中车段核实车端停稳及新车姿后继续。')
         else:
             print('24 段上升、24 段下降，8 段直行。原地转向、停稳、起降和绕线器保持标准。')
     speed = .60 if track.get('home_profile') else .30 * pace.ugv_scale
@@ -585,10 +624,10 @@ def main():
     parser.add_argument('--ugv-speed-level', type=int, choices=range(5), help='小车档位 C0～C4，默认 0')
     parser.add_argument('--velocity-only', action='store_true', help='fast 只提升速度，不提升加速度')
     parser.add_argument('--map-dir', type=Path, help='仅供 --preview 校验离线地图目录')
-    parser.add_argument('--photos', action='store_true', help='仅 D05S2C3T 本趟逐点拍照，保持原悬停时间')
+    parser.add_argument('--photos', action='store_true', help='D05 计时版逐点拍照，保持原悬停时间')
     target = parser.add_mutually_exclusive_group()
-    target.add_argument('--aisle', choices=('D05', D05S2C3, D05S2C3T, 'D06'),
-                        help='双廊签名巡检，D05S2C3 升降和直行提速，D05S2C3T 另优化等待，D06 仅首站进站提速')
+    target.add_argument('--aisle', choices=('D05', D05S2C3, D05S2C3T, *EGO_BACKENDS, 'D06', 'D07'),
+                        help='签名巡检。14 至 16 号使用 D05，17 仅离线，18 号双廊右排 203 点，19 号双面 406 点。18、19 号不拍照')
     target.add_argument('--points', type=int, choices=sorted(POINT_TASKS),
                         help='右排点数，56 点仅限调平图，15、42、203 点须用 --site mn_four_level --level-ev')
     target.add_argument('--route', dest='points', choices=tuple(ROUTE_TASKS),
@@ -601,8 +640,12 @@ def main():
     mode.add_argument('--simulate', action='store_true', help='临时目录隔离模拟，不连接 ROS 或真实控制接口')
     mode.add_argument('--preview', action='store_true', help='预览路线和指纹，不访问设备')
     args = parser.parse_args()
-    if args.photos and args.aisle != D05S2C3T:
-        parser.error('--photos 仅支持 --aisle D05S2C3T，查询和接回沿用原趟配置')
+    if args.aisle in OFFLINE_RELEASES and not (args.preview or args.simulate):
+        parser.error('17 号已取消现场测试，仅保留预检和隔离模拟')
+    if args.photos and args.aisle not in (D05S2C3T, *D05_EGO_BACKENDS):
+        parser.error('--photos 仅支持 D05 计时版，查询和接回沿用原趟配置')
+    if args.aisle in D05_EGO_BACKENDS and args.aisle != D05S2C3TV and not (args.photos or args.preview):
+        parser.error('该阶段须开启逐点拍照')
     if args.aisle and (args.site or args.level_ev or args.status or args.attach or args.pace
                        or args.uav_speed_level is not None or args.ugv_speed_level is not None or args.velocity_only):
         parser.error('--aisle 独立绑定场地、调平与车速，支持预览、隔离模拟和 T 版逐点拍照')
@@ -645,7 +688,8 @@ def main():
         if args.aisle and (args.preview or args.simulate):
             execution = terminal_plan(args.aisle, args.map_dir)
             if args.photos:
-                print('本趟逐点拍照 · 56 点 · OV13855 全分辨率灰度 PNG · 沿用原悬停时间')
+                count = sum(len(s['targets']) for s in execution['task']['stations'])
+                print(f'本趟逐点拍照 · {count} 点 · OV13855 全分辨率灰度 PNG · 沿用原悬停时间')
             if args.simulate:
                 from tools.orange_task.simulate import simulate
                 result = simulate(execution, photos=True) if args.photos else simulate(execution)

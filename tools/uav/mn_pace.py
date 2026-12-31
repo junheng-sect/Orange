@@ -12,6 +12,50 @@ D05S2C3 = 'D05S2C3'
 D05S2C3_DIGEST = 'ee05d09371f9c6a4ad10e2680379f5cde1ffb5d8ef49f034aad70df314df967e'
 D05S2C3T = 'D05S2C3T'
 D05S2C3T_DIGEST = 'f5872f25016db2323db079928c63b6176382a1a8ae5d3193c9a390096ffa3b69'
+D05S2C3TV = 'D05S2C3TV'
+D05S2C3TV_DIGEST = '115fef8b91000b5376df03931d539714b53de9869f3adba4bbd3a751c4a86748'
+# 现场编号只选择一个发行件。旧版映射另保留，供回退、历史归档和旧签名集合校验。
+D05P15, D05P16, D05P17 = 'D05P15', 'D05P16', 'D05P17'
+S203E18, D07E19 = 'S203E18', 'D07E19'
+S203P18, D07P19 = 'S203P18', 'D07P19'
+D05_WALL_STAGES = {'14': 'D05E14', '15': D05S2C3TV, '16': 'D05E16', '17': 'D05E17'}
+WALL_STAGES = {**D05_WALL_STAGES, '18': S203E18, '19': D07E19}
+D05_EGO_STAGES = {'14': 'D05E14', '15': D05P15, '16': D05P16, '17': D05P17}
+EGO_STAGES = {**D05_EGO_STAGES, '18': S203P18, '19': D07P19}
+OFFLINE_RELEASES = frozenset((EGO_STAGES['17'], WALL_STAGES['17']))
+POINT_RELEASES = frozenset((D05P15, D05P16, D05P17, S203P18, D07P19))
+# SINGLE / DOUBLE 表示单面或双面，只有旧墙版 S203E18 仍用单走廊图。
+SINGLE_RELEASES = frozenset((S203E18, S203P18))
+DOUBLE_RELEASES = frozenset((D07E19, D07P19))
+LONG_RELEASES = SINGLE_RELEASES | DOUBLE_RELEASES
+D05_EGO_BACKENDS = {'D05E14': 'column', D05S2C3TV: 'incremental',
+                    'D05E16': 'rolling', 'D05E17': 'concurrent',
+                    D05P15: 'incremental', D05P16: 'rolling', D05P17: 'concurrent'}
+D05E17_DIGEST = '85e6f50bd5d9da798f9cd7b0e76637d02bbdd892d522b11d5378c6aec1497f90'
+D05_EGO_DIGESTS = {'D05E14': '88a5f37a1154d6d52d206a658ddab47819bfc6a1b07802daa311ad593320b013', D05S2C3TV: D05S2C3TV_DIGEST,
+                   'D05E16': '644c0e8559d5a6dd86c7ce55f6de522604f3e830cb66004c001d0e95c19c0543', 'D05E17': D05E17_DIGEST,
+                   D05P15: '7171faf9ab56d8b976e8268e73a43cfeb6d07307e39168f6dff70c44d6aea885',
+                   D05P16: '435d9e5188a08e4da3da1990a4f5b61f16d8a8cbe0104bbaa4e367a846e4f6a4',
+                   D05P17: '92cf37aa979a13f442d12981e3ad59abe1d146282c4fb3f9f6ee6e765dde8559'}
+EGO_BACKENDS = {**D05_EGO_BACKENDS, S203E18: 'concurrent', D07E19: 'concurrent',
+                S203P18: 'rolling', D07P19: 'rolling'}
+EGO_DIGESTS = {**D05_EGO_DIGESTS,
+               S203P18: '166270421440dc17e91a9f4dbcdb944397a00b4bef693bfcbad89fb02961813b',
+               D07P19: '828c2efb9d827216eed2e998a6e67f9bd96b6f2d9da083b86c88fff0f07bb0ab',
+               S203E18: 'ca88446d1971ee0860c403818aa29136fac5c6a3d669d76f3297bd18ac6d2ca7',
+               D07E19: '5d2e75030a1726c439e58e89d1359cc76f62016a2d66548a5ba98d444d1e51e1'}
+CONCURRENT_RELEASES = frozenset(code for code, mode in EGO_BACKENDS.items() if mode == 'concurrent')
+# 整面巡检切到串行后仍须在 roslaunch 启动节点前验证签名、准备快照和底座会话。
+GUARDED_RELEASES = CONCURRENT_RELEASES | LONG_RELEASES
+EGO_SITES = {code: 'mn_four_level' if code == S203E18 else 'mnpq_bclear_level'
+             for code in EGO_BACKENDS}
+# 终端发行件对专用先验做二次身份核验。不可拿同一机图的默认先验或旧采样版代替。
+POINT_PRIORS = {
+    'mn_four_level': ('prior_grid_203.bin', 'e9b4cfa62406045fd4bfe4b6c302583f6e97f4892d8ac5aac3ed1375f53f92c9'),
+    'mnpq_bclear_level': ('prior_grid_rack.bin', 'eeb0ddaef58be81d5ce1f798b185e71e2dcc7740e16826f8b18c0da1d5d5303d'),
+}
+STAGE_ROUTES = {**dict.fromkeys(D05_EGO_STAGES, 'D05'), '18': 'S203', '19': 'D07'}
+STAGE_PHOTOS = {stage: code not in LONG_RELEASES for stage, code in EGO_STAGES.items()}
 
 
 @dataclass(frozen=True)
@@ -81,11 +125,13 @@ class Pace:
 
     def check_scope(self, task_id, site, level_ev, capture_photos, *, import_digest=None):
         if self.d05s2c3:
-            if (task_id != 'uav_mn_four' or site != 'mnpq_bclear_level'
+            release = next((code for code, sha in EGO_DIGESTS.items() if sha == import_digest), None)
+            if (task_id != 'uav_mn_four' or site != EGO_SITES.get(release, 'mnpq_bclear_level')
                     or level_ev is not True or type(capture_photos) is not bool
-                    or (capture_photos and not self.d05s2c3t)
-                    or import_digest != (D05S2C3T_DIGEST if self.d05s2c3t else D05S2C3_DIGEST)):
-                raise ValueError(f'S2+C3 实验档须绑定 {self.mode.upper()} 调平签名任务，仅 T 版可拍照')
+                    or (capture_photos and (not self.d05s2c3t or release in LONG_RELEASES))
+                    or import_digest not in ((D05S2C3T_DIGEST, *EGO_DIGESTS.values())
+                                             if self.d05s2c3t else (D05S2C3_DIGEST,))):
+                raise ValueError(f'{self.mode.upper()} 须绑定本趟调平签名任务及对应场地，18、19 号禁止拍照')
             return
         if self.mode != 'standard' and (site != 'mn_four_level' or task_id not in TASKS
                                        or level_ev is not True or capture_photos is not False):
@@ -103,12 +149,29 @@ TIMED = Pace('d05s2c3t', 2, 3, False)
 
 
 def for_task(task):
-    terminal = (task.get('ugvTrack') or {}).get('terminal_aisle')
+    track = task.get('ugvTrack') or {}
+    terminal = track.get('terminal_aisle')
+    release = track.get('terminal_release', terminal)
+    if release in EGO_BACKENDS:
+        plan = track.get('planning', {})
+        if release in POINT_RELEASES:
+            prior_ok = ('virtual_walls' not in plan and
+                        (plan.get('prior_grid'), plan.get('prior_sha256')) == POINT_PRIORS[EGO_SITES[release]])
+        else:
+            prior_ok = plan.get('virtual_walls') and 'prior_grid' not in plan and 'prior_sha256' not in plan
+        if (terminal != D05S2C3T or not track.get('grid') or not prior_ok
+                or not plan.get('ground_grid_sha256')
+                or plan['ground_grid_sha256'] != track['grid'].get('sha256')
+                or plan.get('map_backend') != EGO_BACKENDS[release]):
+            raise ValueError(f'{release} 车图、先验或 EGO 模式不匹配')
+    elif release != terminal or (terminal == D05S2C3T and 'virtual_walls' in track.get('planning', {})):
+        raise ValueError('终端发行件与车机策略不符')
     for code, digest, expected in ((D05S2C3, D05S2C3_DIGEST, EXPERIMENT),
-                                   (D05S2C3T, D05S2C3T_DIGEST, TIMED)):
-        if (task.get('importDigest') == digest) != (terminal == code):
+                                   (D05S2C3T, D05S2C3T_DIGEST, TIMED),
+                                   *((key, value, TIMED) for key, value in EGO_DIGESTS.items())):
+        if (task.get('importDigest') == digest) != (release == code):
             raise ValueError(f'{code} 任务摘要与车轨不符')
-        if terminal == code and task.get('pace') != expected.as_dict():
+        if release == code and task.get('pace') != expected.as_dict():
             raise ValueError(f'{code} 缺少匹配的车机档位')
     if 'pace' not in task:
         return Pace()

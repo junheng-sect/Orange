@@ -42,7 +42,7 @@ kill -0 "$CORE_PID" 2>/dev/null || { echo "[FAIL] 隔离 Master 未启动"; exit
 sed "s|__BAGDIR__|$BAGDIR|" >"$BAGDIR/config.yaml" <<'YAML'
 rc_bag_recorder:
   bag_directory: __BAGDIR__
-  bag_prefix: e2e
+  bag_prefix: uav_mn_four_e2e
   rc_topic: /test/rc_in
   rc_channel: 6
   rc_threshold: 1650
@@ -54,6 +54,15 @@ rc_bag_recorder:
 YAML
 rosparam load "$BAGDIR/config.yaml" || { echo "[FAIL] rosparam load 失败"; exit 1; }
 rosparam set /uav/_ego/config/takeoff_height 0.81
+rosparam set /uav/pace_profile '{mode: fast, level: 2, ugv_level: 3, velocity_only: false}'
+rosparam set /uav/loaded_config '{press_policy: standard, path: /tmp/fixture.yaml}'
+rosparam set /uav_ego/row_profile '{enabled: true, level: 2, max_vel_z: 0.43}'
+rosparam set /uav_ego/grid_map/nav_radius 0.5
+rosparam set /uav_ego/grid_map/incremental_active true
+rosparam set /uav_ego/grid_map/rolling_active false
+walls_sha="$(printf 'a%.0s' {1..64})"
+rosparam set /map_manager/virtual_walls_active_sha256 "$walls_sha"
+rosparam set /uav_ego/grid_map/virtual_walls_active_sha256 "$walls_sha"
 rosparam set /uav_ego/grid_map/prior_map_sha256 fixture
 rosparam set /mavros/param/MPC_XY_P 0.93
 
@@ -98,6 +107,7 @@ for index, (pwm, duration) in enumerate(script):
         if index == 2 and not mode_changed and time.monotonic() - begin >= 1.8:
             # 两个包之间变化一次：包 1 的 1 s 尾巴已关、包 2 还没开（第 2.5 s 才拨高）。
             mode_pub.publish(String(data='POS_HOLD'))
+            rospy.set_param('/uav_ego/row_profile/max_vel_z', 0.41)
             mode_changed = True
         msg = RCIn()
         channels = [1500] * 8
@@ -134,13 +144,13 @@ echo "== 节点日志（关键行）=="
 grep -aE "就绪|开始录包|已收尾|WARN|ERROR|FAIL|触发" "$BAGDIR/node.log" | tail -18
 
 echo "== bag 结果 =="
-ls -1 "$BAGDIR"/e2e_*.bag 2>/dev/null || echo "（没有生成任何 bag）"
-ACTIVE=$(ls -1 "$BAGDIR"/e2e_*.bag.active 2>/dev/null | wc -l)
-BAGS=$(ls -1 "$BAGDIR"/e2e_*.bag 2>/dev/null | wc -l)
+ls -1 "$BAGDIR"/uav_mn_four_e2e_*.bag 2>/dev/null || echo "（没有生成任何 bag）"
+ACTIVE=$(ls -1 "$BAGDIR"/uav_mn_four_e2e_*.bag.active 2>/dev/null | wc -l)
+BAGS=$(ls -1 "$BAGDIR"/uav_mn_four_e2e_*.bag 2>/dev/null | wc -l)
 FAILED=0
 [ "$BAGS" -eq 2 ] || { echo "[FAIL] 期望 2 个 bag，实际 $BAGS"; FAILED=1; }
 [ "$ACTIVE" -eq 0 ] || { echo "[FAIL] 还有未收尾的 .bag.active"; FAILED=1; }
-for b in "$BAGDIR"/e2e_*.bag; do
+for b in "$BAGDIR"/uav_mn_four_e2e_*.bag; do
   [ -e "$b" ] || continue
   echo "--- $(basename "$b")"
   rosbag info "$b" | sed -n '/topics:/,$p'
@@ -153,7 +163,7 @@ import rosbag, yaml
 from bag_recorder_node import DEFAULT_TOPICS, topic_type_registry
 expected = '/winch/duty'
 assert topic_type_registry()[expected]._type == 'std_msgs/Int32'
-for path in glob.glob(os.path.join(sys.argv[1], 'e2e_*.bag')):
+for path in glob.glob(os.path.join(sys.argv[1], 'uav_mn_four_e2e_*.bag')):
     with rosbag.Bag(path) as bag:
         rows = list(bag.read_messages(topics=[expected]))
     assert len(rows) > 10, (path, len(rows))
@@ -184,7 +194,7 @@ assert set(config['latched_topics']) <= set(DEFAULT_LATCHED_TOPICS)
 assert set(config['latched_topics']) <= set(config['topics'])
 # 两次变化都发生在开包前：每个包里只有开包时补写的那一条，内容是开包时刻的当前值。
 expected = ['ALIGN', 'POS_HOLD']
-paths = sorted(glob.glob(os.path.join(sys.argv[1], 'e2e_*.bag')))
+paths = sorted(glob.glob(os.path.join(sys.argv[1], 'uav_mn_four_e2e_*.bag')))
 assert len(paths) == len(expected), paths
 for path, want in zip(paths, expected):
     with rosbag.Bag(path) as bag:
@@ -201,7 +211,7 @@ import json, hashlib, sys
 folder = Path(sys.argv[1])
 health = [json.loads(s) for s in (folder / 'health.jsonl').read_text().splitlines()]
 pose = '/mavros/local_position/pose'
-for path in sorted(folder.glob('e2e_*.bag')):
+for index, path in enumerate(sorted(folder.glob('uav_mn_four_e2e_*.bag'))):
     live = [h for h in health if h['recording'] and h['bag_path'] == str(path)]
     assert any(row['topic'] == pose and row['written'] > 0 and row['connected']
                for h in live for row in h['topics']), live
@@ -218,6 +228,13 @@ for path in sorted(folder.glob('e2e_*.bag')):
     # Intentional omissions in this fixture must be flagged despite a valid index.
     assert a['state'] == 'bad' and any(row['topic'] == '/livox/imu' and row['state'] == 'bad'
                                       for row in a['topics'])
+    assert cfg['parameters']['/uav/pace_profile']['ugv_level'] == 3
+    assert cfg['parameters']['/uav/loaded_config'] == {'press_policy': 'standard'}
+    assert cfg['parameters']['/uav_ego/row_profile']['max_vel_z'] == (0.43, 0.41)[index]
+    assert cfg['parameters']['/uav_ego/grid_map']['nav_radius'] == 0.5
+    grid = cfg['parameters']['/uav_ego/grid_map']
+    assert grid['incremental_active'] is True and grid['rolling_active'] is False
+    assert grid['virtual_walls_active_sha256'] == cfg['parameters']['/map_manager/virtual_walls_active_sha256'] == 'a'*64
     assert cfg['parameters']['/uav/_ego/config']['takeoff_height'] == 0.81
     assert cfg['parameters']['/uav_ego/grid_map/prior_map_sha256'] == 'fixture'
     assert cfg['parameters']['/mavros/param']['MPC_XY_P'] == 0.93

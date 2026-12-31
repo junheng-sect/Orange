@@ -7,6 +7,7 @@ from pathlib import Path
 import site
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -110,6 +111,10 @@ class DesktopPackages(unittest.TestCase):
                 proc.kill()
                 proc.wait()
                 self.fail(f"{name} 未正常退出")
+
+    def test_monitor_parameter_cli_is_self_contained(self):
+        subprocess.run([sys.executable, "-m", "scripts.flight_archive.params", "--help"],
+                       cwd=self.root / "monitor", env=self.env, check=True, stdout=subprocess.DEVNULL)
 
     def test_independent_services(self):
         bag = sample(self.library)

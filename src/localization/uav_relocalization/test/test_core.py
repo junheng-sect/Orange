@@ -194,6 +194,22 @@ class OutdoorTests(unittest.TestCase):
         cls.M=MapModel(d,cls.cfg)
     @classmethod
     def tearDownClass(cls):cls.tmp.cleanup()
+    def test_separate_zone_cache_does_not_replace_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for name in ('map_world.pcd','meta.json','reloc_cache_v2.npz'):
+                shutil.copy(Path(self.tmp.name)/name, folder)
+            cfg = load(overrides=self.cfg, zone_center_xy_m=[1., 0.], zone_center_z_m=.1)
+            with self.assertRaisesRegex(ValueError, '缓存'):
+                MapModel(folder, cfg, zone_cache=True, require_cache=True)
+            self.assertFalse(MapModel(folder, cfg, zone_cache=True).cache_hit)
+            self.assertTrue(cache_valid(folder, self.cfg))
+            self.assertTrue(cache_valid(folder, cfg, zone_cache=True))
+            self.assertFalse(cache_valid(folder, self.cfg, zone_cache=True))
+            self.assertTrue(MapModel(folder, cfg, zone_cache=True, require_cache=True).cache_hit)
+            with self.assertRaisesRegex(ValueError, '缓存'):
+                MapModel(folder, dict(cfg,zone_center_z_m=.2), zone_cache=True, require_cache=True)
+
     def test_cache_valid_matches_and_detects_tamper(self):
         src = Path(self.tmp.name)
         meta = (src / 'meta.json').read_bytes()

@@ -32,7 +32,8 @@ RELEASES = {
         web/log_pages.css web/winch.js web/archive.html web/archive.js web/archive.css
     """) + files("tools/ugv_web", "index.html app.js maps.js rosbridge.js style.css")
     + files("scripts/flight_archive", """
-        __init__.py batch.py board_scan.py legacy.py pairing.py px4_reader.py remote.py storage.py
+        __init__.py batch.py board_scan.py legacy.py pairing.py parameter_table.py params.py
+        px4_reader.py remote.py storage.py
     """) + files("src/localization/map_manager/src/map_manager", "__init__.py calib.py site.py validator.py roof.py four_stations.py roundtrip.py"),
     "replay": VIEW + GATES + LEGACY + files("tools/warehouse_replay", """
         warehouse-replay README.md requirements.txt replay_server.py replay_service.py

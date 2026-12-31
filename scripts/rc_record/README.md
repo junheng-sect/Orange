@@ -122,7 +122,11 @@ python3 scripts/rc_record/recording_registry.py --sections lambda --json
 | `tether_test5_000001.recording_quality.json` | 包大小、SHA-256、时长、写入与读回数量、平均频率、最长间隔、首尾缺口、重复时间戳、异常详情 |
 | `tether_test5_000001.experiment_config.json` | 开包时间、当时检出的 Git 提交与工作区状态、录制配置、ROS 参数、地图 ID、可用的先验地图哈希、同任务且时间相交的唯一一份 flight JSON 中的任务参数 |
 
-参数快照读取开包时的 ROS 参数服务器，包含 FAST-LIO、导航和绞盘等已配置项。仅保存 MAVROS 缓存中现有的部分数值参数，不主动从飞控拉取参数。缺失、不可用或匹配不唯一时写入 `notes`，飞控版本和记录时的飞控参数优先核对配对 ULog。Git 状态描述开包时的检出，无法证明所有常驻节点都已重启到该版本。快照不复制私有配置或未提交的源码。
+参数快照读取开包时的 ROS 参数服务器，包含 FAST-LIO、导航等已配置项。仅保存 MAVROS 缓存中现有的部分数值参数，不主动从飞控拉取参数。缺失、不可用或匹配不唯一时写入 `notes`，飞控版本和记录时的飞控参数优先核对配对 ULog。Git 状态描述开包时的检出，无法证明所有常驻节点都已重启到该版本。快照不复制私有配置或未提交的源码。
+
+巡检任务准备时，底座把进程已加载的门限值和指纹写入 `flight_*.json` 的 `thresholds`。MN 和导入巡检另存 `inspection_profile`，含标准档或实验档、升降与随动的速度和加速度倍率、车档。首站专用车档仅描述进站。逐站目标、悬停覆盖和回撤顺序以 `track` 为准。留档异常记录在 `parameter_notes`，原任务校验仍独立执行。
+
+`uav_mn_four*` 开包时，审计进程额外各读一次 `/uav/pace_profile`、`/uav_ego/row_profile`、`/uav/loaded_config`、`/uav_ego/grid_map` 和 `/map_manager/virtual_walls_active_sha256`。白名单包括节点档位、规划限值、降落策略、控制边界、栅格几何、增量及滚动状态、地图管理与 EGO 各自加载的虚拟墙指纹。回读值用于对照当时配置，不能说明某段实际速度或车辆动作。缺少回读时不从现有工程补值，不增加飞控、车端或绞盘查询。
 
 封包后读回索引、数据记录并解码必录的轻量消息。检查与录制使用不同进程，同一份脚本启动的检查串行读盘。按 [recording_quality.py](recording_quality.py) 的任务规则核对必录项，明确要求录制的原始雷达、导航或配准点云也会检查。只有持续观测到已解锁 OFFBOARD 至少 2 秒才检查实际目标覆盖，按整包统计写入和读回条数。
 

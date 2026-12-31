@@ -258,6 +258,67 @@ class ImportedFlight(unittest.TestCase):
         self.sim.uav.return_to_roof.assert_called_once()
         self.sim.uav.land.assert_called_once_with(.10, precision=True)
 
+    def test_exit_rows_are_checked_and_flown_without_counting(self):
+        track = self.imported()
+        first, _, last = track['stations']
+        low = first['targets'][0]
+        first['exit_via'] = [low]
+        end = last['targets'][0]
+        last['exit_via'] = [dict(end, name='末站低位', xyz=[*end['xyz'][:2], low['xyz'][2]],
+                                 uav_map=[*end['uav_map'][:2], low['uav_map'][2]])]
+        c = self.sim.c
+        with patch.object(c, 'check_link', wraps=c.check_link) as links:
+            self.assertTrue(self.sim.simulate(capture_photos=False))
+        self.assertEqual(self.sim.points, ['R29-02', 'R29-03', 'R28-02', '终点'])
+        self.assertEqual([a.args[0] for a in self.sim.uav.hover.call_args_list], [3., 1., 1.7, 1., 2.1])
+        self.assertEqual([a.args[1] for a in self.sim.uav.follow_ugv.call_args_list[:3]],
+                         [low['uav_map'][2]]*3)
+        self.assertEqual(self.sim.uav.goto.call_args_list[2].args, (*low['xyz'], low['yaw_deg']))
+        self.assertEqual(self.sim.uav.goto.call_args_list[-1].args, (*last['exit_via'][0]['xyz'], -90.))
+        self.assertEqual(self.sim.uav.return_to_roof.call_args.args[2], low['xyz'][2])
+        self.assertTrue(any(a.args[1] == 'R29-03 至 回收 R29-02' for a in links.call_args_list))
+        for i, label, endpoint in [(1, '进站车顶', 3), (2, '转场对正', 4)]:
+            checks = [a.args[endpoint][2] for a in links.call_args_list
+                      if a.args[0] == i and a.args[1].startswith(label)]
+            self.assertTrue(checks)
+            for height in checks:
+                self.assertAlmostEqual(height, low['xyz'][2])
+
+    def test_exit_row_takeover_does_not_issue_next_descent(self):
+        first = self.imported()['stations'][0]
+        low, high = first['targets']
+        # 闭环替身在 R01-05 的 RETURN_ROW 回执处模拟飞手切回 POSCTL。
+        mid = dict(low, name='R01-05')
+        for frame in ('xyz', 'uav_map'):
+            mid[frame] = np.mean([low[frame], high[frame]], axis=0).tolist()
+        first['exit_via'] = [mid, low]
+        from skills import PilotTakeover
+        with self.assertRaises(PilotTakeover):
+            self.sim.simulate('return_pilot', capture_photos=False)
+        self.assertEqual(self.sim.points, ['R29-02', 'R29-03'])
+        self.assertEqual(self.sim.uav.goto.call_count, 2)
+        self.sim.uav.follow_ugv.assert_not_called()
+        self.sim.uav.stop.assert_called_once()
+        self.sim.uav.land.assert_not_called()
+        self.assertNotIn('OFF', self.sim.events)
+
+    def test_exit_row_link_rejection_stops_before_transfer(self):
+        first = self.imported()['stations'][0]
+        first['exit_via'] = [first['targets'][0]]
+        check = self.sim.c.check_link
+        def reject_exit(index, label, *args):
+            if index == 0 and label == '进入 R29-02' and len(self.sim.points) == 2:
+                raise ValueError('模拟下降段未观测')
+            return check(index, label, *args)
+        with patch.object(self.sim.c, 'check_link', side_effect=reject_exit), \
+                self.assertRaisesRegex(ValueError, '模拟下降段未观测'):
+            self.sim.simulate(capture_photos=False)
+        self.assertEqual(self.sim.points, ['R29-02', 'R29-03'])
+        self.sim.uav.follow_ugv.assert_not_called()
+        self.sim.uav.stop.assert_called_once()
+        self.sim.car.pub['stop'].publish.assert_called()
+        self.sim.uav.land.assert_not_called()
+
     def test_approach_only_profile_never_accelerates_transfers(self):
         track = self.imported()
         track.update(home_profile='d06', terminal_aisle='D06')

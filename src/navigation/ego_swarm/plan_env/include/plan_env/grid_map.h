@@ -154,8 +154,10 @@ public:
   bool timing() const {return mp_.show_occ_time_;}
   bool rolling() const { return rolling_; }
   bool incremental() const { return incremental_; }
+  // 对照测试切换膨胀算法时保持拒段、去重和悬停策略一致。
+  bool segmentFeedback() const { return incremental_ || (column_inflation_ && walls_); }
   bool inWindow(const Eigen::Vector3d& p, double reserve=0) const;
-  bool globalClear(const Eigen::Vector3d& a, const Eigen::Vector3d& b, Eigen::Vector3d& blocked) const;
+  bool globalClear(const Eigen::Vector3d& a, const Eigen::Vector3d& b, Eigen::Vector3d& blocked);
   std::string evidence(const Eigen::Vector3d& p);
   std::string globalWall(const Eigen::Vector3d& p) const;
   std::string reason(const Eigen::Vector3d& p, const std::string& occupied);
@@ -257,6 +259,7 @@ private:
   void updateCell(const Eigen::Vector3i& id,double value);
   void slide(const Eigen::Vector3d& pos);
   void seed(const Eigen::Vector3i& id);
+  plan_env::PriorCell priorFootprint(const Eigen::Vector3d& p) const;
   unsigned count(int i) const {return wide_.empty()?counts_[i]:wide_[i];}
   void setCount(int i,unsigned n) {
     if(wide_.empty()) counts_[i]=n; else wide_[i]=n;
@@ -264,6 +267,7 @@ private:
     dirty(i);
   }
   static constexpr int Block=256;
+  enum SnapshotFlag : uint8_t { Inflated=1, Unknown=2, Occupied=4, Wall=8, FromPrior=16 };
   struct Page {
     std::array<uint8_t,Block> flags{};
     std::array<float,Block> log_odds{};
@@ -327,6 +331,7 @@ private:
   std::string prior_map_id_;
   std::unique_ptr<plan_env::VirtualWalls> walls_;
   std::unique_ptr<plan_env::PriorGrid> prior_grid_;
+  std::unique_ptr<const plan_env::ProjectedPrior> projected_;
   std::unique_ptr<tf2_ros::Buffer> prior_tf_;
   std::unique_ptr<tf2_ros::TransformListener> prior_tf_listener_;
   ros::Subscriber prior_result_sub_, prior_status_sub_;

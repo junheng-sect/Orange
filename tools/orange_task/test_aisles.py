@@ -34,6 +34,38 @@ class IndependentTasks(unittest.TestCase):
     def double(self):
         return plan.prepare(dict(self.source, site=sites.BCLEAR))
 
+    def test_k_profile_preserves_base_and_binds_descents(self):
+        src = dict(self.source, site=sites.BCLEAR, profile='aisle-rack-k')
+        a, b = src['stations']
+        for point in a['targets']:
+            point.update(xyz=[a['x'], a['y'], point['xyz'][2]], yaw_deg=1.)
+        a['exit_via'] = ['A2', 'A1']
+        task = plan.prepare(src)
+        site = plan.task_site(task, allow_unbound=True)
+        result = plan.compile_plan(task)
+        _, selected = import_route.build(task)
+        tr = selected['ugvTrack']
+        chosen = plan.flight_site(site, tr)
+        self.assertEqual(chosen.uav['local_min_m'][0], -6.6)
+        self.assertEqual(chosen.uav['local_max_m'][0], 32.6)
+        self.assertEqual(tr['planning']['ego_center_x_m'], 13.)
+        self.assertNotIn('--zone-cache', site.reloc_args())
+        self.assertIn('--zone-cache', chosen.reloc_args())
+        self.assertNotEqual(chosen.uav['reloc_center_xy_m'], site.uav['reloc_center_xy_m'])
+        self.assertEqual(chosen.signature, site.signature)
+        self.assertEqual(len(selected['stops']), 5)
+        self.assertEqual([p['name'] for p in tr['stations'][0]['exit_via']], ['A2','A1'])
+        self.assertEqual([p[2] for p in result['transfers'][0]['points']],
+                         [1.85, 1.47, 1.09, 1.09, 1.09, b['targets'][0]['xyz'][2]])
+        with self.assertRaisesRegex(ValueError, '车站'):
+            plan.prepare(dict(src, profile='aisle-rack'))
+        for via in ([], ['A1'], ['A1','A2'], ['A2','B1']):
+            with self.subTest(via=via), self.assertRaisesRegex(ValueError, '原列'):
+                plan.prepare(dict(src, stations=[dict(a, exit_via=via), b]))
+        with self.assertRaisesRegex(ValueError, '重新发布'):
+            plan.prepare(dict(task, stations=[{k:v for k,v in a.items() if k!='exit_via'}, b],
+                              profile='aisle-rack'), signed=True)
+
     @unittest.skipUnless(hasattr(os, 'memfd_create') and find_spec('cv2'), '需要 Linux 共享内存及 OpenCV')
     def test_virtual_point_photos(self):
         from tools.uav import mn_pace
@@ -74,7 +106,13 @@ class IndependentTasks(unittest.TestCase):
         from console_protocol import expected_flight
         self.reg.write_bytes(archive.encode(sites.replacement_binding()))
         # 使用临时样例摘要，真实场地任务文件和发布密钥均不进入测试仓库。
-        base = plan.prepare(dict(self.source, id='demo-D05', site=sites.BCLEAR, profile='aisle-rack'))
+        stations = []
+        for station in self.source['stations']:
+            targets = [dict(id=f"{station['id']}{i+1}", xyz=[station['x'], station['y'], 1.09+i*.35],
+                            yaw_deg=1., hover_s=1.) for i in range(7)]
+            stations.append(dict(station, targets=targets))
+        base = plan.prepare(dict(self.source, id='demo-D05', site=sites.BCLEAR, profile='aisle-rack',
+                                 stations=stations))
         with self.assertRaises(ValueError):
             aisle.d05_experiment(base)
         with patch.dict(aisle.RELEASES, D05=sites.digest(base)), \
@@ -89,8 +127,14 @@ class IndependentTasks(unittest.TestCase):
             self.assertEqual(trial['stations'], base['stations'])
             with self.assertRaisesRegex(ValueError, 'D05S2C3'):
                 aisle.d05_timed(base)
+            short = dict(trial, stations=[stations[0], dict(stations[1], targets=stations[1]['targets'][:-1])])
+            with patch.dict(aisle.RELEASES, D05S2C3=sites.digest(short)):
+                with self.assertRaisesRegex(ValueError, '每站须为七层'):
+                    aisle.d05_timed(short)
             with patch.object(mn_pace.Pace, 'check_scope'):
                 timed = aisle.d05_timed(trial)
+            for station in timed['stations']:
+                self.assertEqual([p['hover_s'] for p in station['targets']], [1., .5, .5, .5, .5, .5, 1.])
             with patch.object(mn_pace, 'D05S2C3T_DIGEST', sites.digest(timed)), \
                     patch.dict(aisle.RELEASES, D05S2C3T=sites.digest(timed)):
                 self.assertEqual(aisle.d05_timed(trial), timed)
@@ -185,7 +229,7 @@ class IndependentTasks(unittest.TestCase):
                         self.assertEqual(sel['stationPolicy']['winch'], 'base-v1')
                         self.assertEqual(sel['ugvTrack']['station_profile'], 'scan' if profile=='aisle-scan' else 'pnc')
 
-    def test_virtual_no_raster(self):
+    def test_virtual_keeps_ground_raster_only(self):
         from copy import deepcopy
         from tools.uav.missions.four_route import matches_prior
         for name,profile in [(sites.MN_LEVEL,'aisle-virtual'), (sites.BCLEAR,'aisle-virtual'),
@@ -193,7 +237,7 @@ class IndependentTasks(unittest.TestCase):
             task = plan.prepare(dict(self.source,site=name,profile=profile))
             selected = import_route.build(task)[1]
             track = selected['ugvTrack']
-            self.assertNotIn('grid',track)
+            self.assertEqual(track['grid']['sha256'],track['planning']['ground_grid_sha256'])
             p = track['planning']
             self.assertNotIn('prior_grid',p)
             model = p['virtual_walls']
@@ -220,10 +264,11 @@ class IndependentTasks(unittest.TestCase):
         name = sites.MN_LEVEL
         site = plan.load_site(name, validate_routes=False, allow_unbound=True)
         profile = 'aisle-virtual'
-        cfg = read(plan.ROOT/'config/monitor'/(name+'.yaml'))
+        path = plan.ROOT/'config/monitor'/(name+'.yaml')
+        cfg = read(path)
         original = profiles.resources(site,profile)[2]
         selected = cfg['profiles'][profile]
-        with patch.object(profiles,'read',return_value=cfg):
+        with patch.object(profiles,'read',side_effect=lambda p: cfg if p == path else read(p)):
             selected['map_backend']='incremental'
             self.assertNotEqual(original, profiles.resources(site,profile)[2])
             selected['planning'].update(ego_size_x_m=200.,ego_size_y_m=100.)

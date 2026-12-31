@@ -155,6 +155,8 @@ class Gateway:
                 raise ValueError('请先结束当前底座。运行中仅允许接回本趟')
             payload = base64.b64decode(params['archive'], validate=True)
             task = plan.prepare(archive.verify(payload), signed=True)
+            if task['profile'] in plan.LONG_PROFILES.values() or task['profile'] in plan.POINT_PROFILES:
+                raise ValueError('该测试仅支持巡检终端，请使用板端已安装的任务')
             site = plan.task_site(task)
             if site.site_id == BCLEAR and site.ugv['map_id'] == MNPQ_MAP:
                 from tools.orange_task.live_map import verify_replacement
