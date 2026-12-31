@@ -122,6 +122,15 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(len(app.task['points']), 8)
             self.assertFalse(app.task['dllObserver'])
             self.assertEqual(app.flight['track']['labels'], ['点 1','S29','S28','S27','S26'])
+            saved = json.loads((app.folder / 'flight_uav_mn_four.json').read_text())
+            self.assertEqual(saved['thresholds'], cs.threshold_snapshot())
+            self.assertEqual(saved['thresholds']['sha256'], saved['thresholds_sha256'])
+            self.assertEqual(saved['task_title'], app.task['title'])
+            self.assertFalse(saved['level_ev'])
+            self.assertNotIn('pace', saved)  # 不改变原标准档任务的派发和接回协议。
+            self.assertEqual(saved['inspection_profile'], dict(
+                mode='standard', uav_level=0, ugv_level=0, velocity_only=False, uav_scale=1.,
+                ugv_scale=1., uav_acc_scale=1., ugv_acc_scale=1., car_profile='standard'))
             self.sim.landed = self.sim.still = False
             self.sim.mode = 'AUTO'
             self.sim.takeover_status = lambda: '无人机 HOVER · 绞盘 AUTO'
@@ -130,6 +139,48 @@ class SessionTests(unittest.TestCase):
             app.tick()
             self.assertEqual(self.sim.mode, 'AUTO')
             self.assertIn('等待飞手接管', app.active['message'])
+
+    def test_ground_grid_and_air_walls_both_recorded(self):
+        with patch.dict(cs.os.environ, ORANGE_SITE='mn_four'):
+            app = cs.Session(self.sim, 'ugv', 'f'*32)
+            app.tick()
+            task = next(t for t in app.data['tasks'] if t['id'] == 'uav_mn_four')
+            track = task['ugvTrack']
+            track['planning'] = dict(map_backend='incremental', virtual_walls=dict(sha256='a'*64),
+                                     ground_grid_sha256=track['grid']['sha256'])
+            track['terminal_release'] = 'D05S2C3TV'
+            app.prepare(task, uuid.uuid4().hex)
+        saved = json.loads((app.folder / 'flight_uav_mn_four.json').read_text())['track']
+        self.assertEqual(saved['virtual_walls_sha256'], 'a'*64)
+        self.assertEqual(saved['grid_sha256'], track['grid']['sha256'])
+        self.assertEqual(saved['planning']['map_backend'], 'incremental')
+        self.assertEqual(saved['terminal_release'], 'D05S2C3TV')
+
+    def test_missing_optional_snapshot_does_not_block_dispatch(self):
+        with patch.dict(cs.os.environ, ORANGE_SITE='mn_four'):
+            self.app = cs.Session(self.sim, 'ugv', 'f'*32)
+            self.app.tick()
+            with patch.object(cs, 'threshold_snapshot', side_effect=RuntimeError('private')), \
+                    patch.object(cs, 'inspection_profile', return_value={'bad': float('nan')}):
+                self.dispatch('uav_mn_four')
+        saved = json.loads((self.app.folder / 'flight_uav_mn_four.json').read_text())
+        self.assertEqual(saved['thresholds_sha256'], cs.DIGEST)
+        self.assertNotIn('thresholds', saved)
+        self.assertNotIn('inspection_profile', saved)
+        self.assertEqual(len(saved['parameter_notes']), 2)
+        self.assertNotIn('private', str(saved['parameter_notes']))
+
+    def test_inspection_profiles_record_separate_speed_and_acceleration(self):
+        from tools.uav.mn_pace import Pace
+        for velocity_only in (True, False):
+            pace = Pace('fast', 2, 4, velocity_only)
+            row = cs.inspection_profile(pace, {})
+            self.assertEqual((row['uav_scale'], row['ugv_scale']), (1.5, 2.))
+            self.assertEqual((row['uav_acc_scale'], row['ugv_acc_scale']),
+                             (1., 1.) if velocity_only else (1.5, 2.))
+            self.assertEqual(row['car_profile'], 'v4' if velocity_only else 'c4')
+        row = cs.inspection_profile(Pace(), {'home_profile': 'd06'})
+        self.assertEqual((row['car_profile'], row['ugv_scale']), ('d06', 1.))
 
     def test_ground_roundtrip(self):
         with patch.dict(cs.os.environ, ORANGE_SITE='mn_four'):
@@ -459,6 +510,9 @@ class SessionTests(unittest.TestCase):
             doc = json.loads((folder/('flight_'+key+'.json')).read_text())
             self.assertEqual(doc['end'],'SUCCEEDED')
             self.assertEqual(doc['test'],key)
+            self.assertEqual(len(doc['scan_preview']['targets']), 4)
+            self.assertEqual(doc['scan_preview']['targets'][0]['uav_map'][2], .95)
+            self.assertEqual(len(doc['scan_preview']['stations']), 2)
             self.assertNotIn('state_events', doc)
             self.assertTrue(doc['phases'])
             self.assertTrue(all({'phase', 'wall', 'message'} <= p.keys() for p in doc['phases']))

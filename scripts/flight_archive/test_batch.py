@@ -171,6 +171,50 @@ class BatchTest(unittest.TestCase):
         self.assertFalse(old.exists())
         self.assertEqual(len(self.batch("history")[1]), 3)
 
+    @patch("scripts.flight_archive.params.auto_report")
+    def test_parameter_report_after_attachments_and_on_explicit_retries(self, report):
+        bag, folder = self.trip(name="uav_mn_four_000001.bag")
+        attachment = bag.parent / "nav_test.log"
+        attachment.write_bytes(b"mission")
+        seen = []
+
+        def inspect(target):
+            seen.append((target, [item["name"] for item in self.doc(target)["files"]],
+                         (target / attachment.name).read_bytes()))
+
+        report.side_effect = inspect
+        _, rows = self.batch()
+        self.assertEqual(seen, [(folder, [bag.name, attachment.name], b"mission")])
+        manifest = (folder / "manifest.json").read_bytes()
+        self.batch("history")
+        self.batch()
+        self.assertEqual(report.call_count, 1)
+        self.batch("retry", rows[0]["id"])
+        bag.unlink()
+        _, history = self.batch("history")
+        self.batch("retry", history[0]["id"])
+        self.assertEqual(seen, [seen[0]] * 3)
+        self.assertEqual((folder / "manifest.json").read_bytes(), manifest)
+
+    @patch("scripts.flight_archive.params.auto_report", side_effect=OSError("测试写盘异常"))
+    def test_report_failure_does_not_change_archive_or_ulog_status(self, report):
+        _, folder = self.trip(name="uav_mn_four_000001.bag")
+        self.board.logs[MIDNIGHT] = ulog(MIDNIGHT)
+        state, rows = self.batch()
+        report.assert_called_once_with(folder)
+        self.assertEqual((state, rows[0]["state"], rows[0]["ulog"]), ("done", "done", "已配对"))
+        self.assertIn("参数表生成失败", rows[0]["note"])
+        self.assertIn("测试写盘异常", rows[0]["note"])
+        self.assertNotIn("archive_notes", self.doc(folder))
+
+    def test_partial_inspection_generates_report_outside_manifest(self):
+        bag, folder = self.trip(name="uav_mn_four_000001.bag", sync=False)
+        _, other = self.trip(MIDNIGHT - 100 * NS, sync=False)
+        self.assertEqual(self.batch()[0], "partial")
+        self.assertTrue((folder / "参数表.md").is_file())
+        self.assertEqual([item["name"] for item in self.doc(folder)["files"]], [bag.name])
+        self.assertFalse((other / "参数表.md").exists())
+
     def test_ambiguous_or_interrupted_alternatives_never_guess(self):
         _, folder = self.trip()
         self.board.logs[MIDNIGHT] = ulog(MIDNIGHT)

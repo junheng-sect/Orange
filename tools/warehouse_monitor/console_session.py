@@ -15,11 +15,11 @@ import yaml
 from console_protocol import ROOT, PROTOCOL, ID, PREWIND, ROUNDTRIP, ROOF_TASKS, FOUR_TASKS, binding, captures_photos, catalog, validate
 from console_rpc import SOCKET, STATE, read, terminal, write
 from console_events import BaseEvents
-from console_protocol import binding_pace, expected_flight
+from console_protocol import SCAN, binding_pace, expected_flight
 
 sys.path[:0] = [str(ROOT), str(ROOT/'tools/uav'), str(ROOT/'tools/uav/missions')]
 from scripts.flight_profile import LIMITS
-from orange_gates import DIGEST
+from orange_gates import DIGEST, snapshot as threshold_snapshot
 from base_inputs import PILOT_TAKEOVER_EXIT
 from winch_custody import WinchCustody, describe_winch
 
@@ -34,6 +34,35 @@ def tail(path):
             return stream.read().decode(errors='replace').splitlines()[-60:]
     except OSError:
         return []
+
+
+def inspection_profile(pace, track):
+    """本趟选档与倍率。进站专用车档不改变后续随动倍率。"""
+    return dict(pace.as_dict(), uav_scale=pace.uav_scale, ugv_scale=pace.ugv_scale,
+                uav_acc_scale=1. if pace.velocity_only else pace.uav_scale,
+                ugv_acc_scale=1. if pace.velocity_only else pace.ugv_scale,
+                car_profile=track.get('home_profile') or pace.car_profile or 'standard')
+
+
+def record_parameters(flight, task, pace):
+    """只读进程内已选配置，留档失败不改变任务校验、派发或接回。"""
+    fields = [('thresholds', threshold_snapshot)]
+    if task['id'] in FOUR_TASKS:
+        fields.append(('inspection_profile', lambda: inspection_profile(pace, task['ugvTrack'])))
+    elif task['id'] in SCAN:
+        # 扫码任务的预览为机图坐标，车轨 breaks 标出停车点，不套用 MN 站序。
+        fields.append(('scan_preview', lambda: dict(
+            targets=[dict(name=s['name'], uav_map=task['points'][s['index']], seconds=s['seconds'])
+                     for s in task['stops']],
+            stations=[task['ugvTrack']['points'][i] for i in task['ugvTrack']['breaks']])))
+    for key, read_value in fields:
+        try:
+            value = read_value()
+            json.dumps(value, allow_nan=False)
+            flight[key] = value
+        except Exception as exc:
+            flight.setdefault('parameter_notes', []).append(
+                f'准备阶段未记录 {key}（{type(exc).__name__}），请核对本趟参数')
 
 
 class Session:
@@ -135,6 +164,9 @@ class Session:
                            map_id=task['mapId'], map_sha256=self.data['maps'].get(task['mapId'], {}).get('sha256'),
                            dll_observer=task['dllObserver'],
                            parameters={k: task[k] for k in ('height','hover','landVel','delay','rows','rowsByFace','dwell','heightFrame') if k in task})
+        if task['id'] in FOUR_TASKS or task['id'] in SCAN:
+            self.flight.update(task_title=task.get('title'), level_ev=self.level_ev)
+            record_parameters(self.flight, task, self.pace)
         if self.level_ev:
             self.active['levelEv'] = self.flight['level_ev'] = True
         if self.import_task is not None:
@@ -152,9 +184,11 @@ class Session:
             self.flight['track'] = dict(track_id=track['track_id'], ugv_map_id=track['map_id'],
                                         floor_id=track['floor_id'],
                                         calibration_sha256=track['calibration_sha256'])
-            if 'virtual_walls' in track.get('planning', {}):
-                self.flight['track']['virtual_walls_sha256'] = track['planning']['virtual_walls']['sha256']
-            else:
+            # 有些任务以车图核验地面路线，同时用虚拟墙做空中预检。两份摘要独立保存。
+            walls = track.get('planning', {}).get('virtual_walls')
+            if walls is not None:
+                self.flight['track']['virtual_walls_sha256'] = walls['sha256']
+            if 'grid' in track or walls is None:
                 self.flight['track']['grid_sha256'] = track['grid']['sha256']
             if task['id'] == ROUNDTRIP:
                 self.flight['track'].update(points=track['points'], labels=track['labels'],
@@ -162,7 +196,7 @@ class Session:
             if 'stations' in track:
                 self.flight['track'].update(stations=track['stations'], points=track['points'],
                                             labels=track['labels'], yaw_deg=track['yaw_deg'])
-                for field in ('planning', 'crossover', 'return_via', 'terminal_aisle', 'home_profile'):
+                for field in ('planning', 'crossover', 'return_via', 'terminal_aisle', 'terminal_release', 'home_profile'):
                     if field in track:
                         self.flight['track'][field] = track[field]
         self.phase('PREPARE', '准备本趟资源，保持上锁')

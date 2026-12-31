@@ -27,6 +27,21 @@ PARAM_KEYS = (
     '/point_filter_num', '/max_iteration', '/feature_extract_enable',
     '/uav_0_ego_planner_node/grid_map/prior_map_sha256', '/mavros/param',
 )
+# 只在巡检开包时各读一次。保留节点输出的实际档位与几何，排除路径和其他私有字段。
+INSPECTION_KEYS = {
+    '/map_manager/prior_grid_active_sha256': None,
+    '/map_manager/virtual_walls_active_sha256': None,  # 仅虚拟墙任务有此标量，避免读取节点整棵参数树。
+    '/uav/pace_profile': ('mode', 'level', 'ugv_level', 'velocity_only', 'follow_max_vel', 'follow_max_acc'),
+    '/uav_ego/row_profile': ('enabled', 'level', 'velocity_only', 'z_only',
+                             'max_vel', 'max_acc', 'max_vel_z', 'max_acc_z'),
+    '/uav/loaded_config': ('press_policy', 'bounds_min', 'bounds_max'),
+    '/uav_ego/grid_map': ('map_size_x', 'map_size_y', 'map_size_z', 'map_center_x', 'map_center_x_active',
+                          'resolution', 'ground_height', 'virtual_ceil_height', 'nav_radius', 'nav_half_height',
+                          'incremental', 'incremental_active', 'incremental_layers', 'rolling', 'rolling_active',
+                          'concurrent', 'concurrent_active',
+                          'column_inflation', 'column_inflation_active', 'column_inflation_layers',
+                          'virtual_walls_active_sha256', 'prior_grid_active_sha256'),
+}
 TASK_KEYS = ('height_m', 'height', 'distance_m', 'land_vel_mps', 'hover_s', 'delay_s',
              'follow_profile', 'ugv_mode', 'real_output', 'MPC_TKO_RAMP_T')
 SENSITIVE = re.compile(r'password|passwd|secret|token|credential|host|address|url|endpoint|serial|(^|_)ip($|_)', re.I)
@@ -52,13 +67,20 @@ def safe_values(value):
     return None
 
 
-def read_parameters(uri):
+def read_parameters(uri, *, inspection=False, notes=None):
     values = {}
+    if notes is None:
+        notes = []
     if not uri:
+        notes.append('未配置 ROS 参数服务器，开包参数回读不可用')
         return values
     with ServerProxy(uri, transport=_Timeout()) as server:
         for key in PARAM_KEYS:
-            code, _, value = server.getParam('/rc_record_audit', key)
+            try:
+                code, _, value = server.getParam('/rc_record_audit', key)
+            except Exception as exc:
+                notes.append(f'开包未读到 {key}（{type(exc).__name__}）')
+                return values  # 参数服务断开时保留已读项目，不逐项等待连接超时。
             if code != 1:
                 continue
             if key == '/mavros/param':
@@ -68,6 +90,20 @@ def read_parameters(uri):
                 value = {k: v for k, v in value.items() if isinstance(v, (int, float))
                          and k.startswith(('MC_', 'MPC_', 'EKF2_', 'SDLOG_', 'IMU_', 'RC_MAP_AUX'))}
             values[key] = safe_values(value)
+        if inspection:
+            for key, fields in INSPECTION_KEYS.items():
+                try:
+                    code, _, value = server.getParam('/rc_record_audit', key)
+                    if fields is None:
+                        if code == 1 and isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value):
+                            values[key] = value
+                        continue
+                    if code != 1 or not isinstance(value, dict):
+                        notes.append(f'开包未读到 {key}')
+                        continue
+                    values[key] = safe_values({k: value[k] for k in fields if k in value})
+                except Exception as exc:
+                    notes.append(f'开包未读到 {key}（{type(exc).__name__}）')
     return values
 
 
@@ -88,7 +124,9 @@ def capture(start):
                   captured_ns=time.time_ns(), notes=notes, parameters={},
                   board_git_commit=None, board_git_dirty=None)
     try:
-        config['parameters'] = read_parameters(os.environ.get('ROS_MASTER_URI'))
+        config['parameters'] = read_parameters(os.environ.get('ROS_MASTER_URI'),
+                                               inspection=start.get('prefix', '').startswith('uav_mn_four'),
+                                               notes=notes)
     except Exception as exc:
         notes.append('参数服务器不可用：' + type(exc).__name__)
     try:
@@ -139,7 +177,7 @@ def attach_mission(config, path, prefix, closed_ns):
     track = flight.get('track')
     if isinstance(track, dict):
         config['track'] = safe_values({k: track.get(k) for k in
-                                       ('track_id', 'ugv_map_id', 'grid_sha256', 'calibration_sha256',
+                                       ('track_id', 'ugv_map_id', 'grid_sha256', 'virtual_walls_sha256', 'calibration_sha256',
                                         'length_m', 'transfer_map_z', 'center_standoff_m')})
     if flight.get('map_id'):
         config['map_id'] = safe_values(Path(str(flight['map_id'])).name)

@@ -32,11 +32,22 @@ def summarize(row, doc):
     paired = doc.get("status") == "paired"
     missing_ugv = ugv.get("expected") and not ugv.get("method")
     notes = doc.get("archive_notes", "")
-    row.update(archived=True, bag="已归档", ulog="已配对" if paired else "待补取", note=notes,
+    row.update(archived=True, bag="已归档", ulog="已配对" if paired else "待补取",
+               note=" · ".join(filter(None, (notes, row.get("report_note")))),
                ulog_transport=(doc.get("pairing") or {}).get("transport", "") if paired else "",
                ugv="已配对" if ugv.get("method") else ("待补取" if missing_ugv else "—"),
                quality=doc.get("recording_quality_state", "未提供"),
                state="done" if paired and not missing_ugv and not notes else "partial")
+
+
+def report_and_summarize(row, exp):
+    # 附件已发布且仍持有当日写锁。派生表不进入原始清单，失败也不改变归档或配对状态。
+    try:
+        from .params import auto_report
+        auto_report(exp.target)
+    except Exception as exc:
+        row["report_note"] = "参数表生成失败，可离线重试 · " + (str(exc)[:140] or type(exc).__name__)
+    summarize(row, exp.doc)
 
 
 def check_ugv(exp, spec, window):
@@ -188,7 +199,7 @@ class Batch:
             with self.lib.edit(row["run"]) as exp:
                 if exp.missing:
                     raise ValueError("原归档缺少文件，板端已无主包")
-                summarize(row, exp.doc)
+                report_and_summarize(row, exp)
                 if exp.doc.get("status") != "paired":
                     self.windows[row["id"]] = bag_window(exp.path(row["name"]))
                 return
@@ -260,7 +271,7 @@ class Batch:
             else:
                 doc.pop("archive_notes", None)
             exp.publish()
-            summarize(row, doc)
+            report_and_summarize(row, exp)
 
     def match(self, path, rows):
         found = []
@@ -320,7 +331,7 @@ class Batch:
                 except ValueError as exc:
                     for r in related:
                         r["ulog"] = "需核验"
-                        r["note"] = str(exc)
+                        r["note"] = (r["note"] + " · " + str(exc)[:250]).strip(" ·")
                     continue
                 for row, pair in found:
                     matches[row["id"]].append((spec, path, pair, len(found)))
@@ -340,7 +351,8 @@ class Batch:
                             self.publish_ulog(row, item, file, pair)
                             identified.add(item["sha256"])
                         except ValueError as exc:
-                            row.update(state="partial", ulog="需核验", note=str(exc)[:250])
+                            row.update(state="partial", ulog="需核验",
+                                       note=(row["note"] + " · " + str(exc)[:250]).strip(" ·"))
                     self.changed(progress=55 + 43 * sum(not v for v in todo.values()) / len(todo))
         self.changed(px4="已检查")
 
