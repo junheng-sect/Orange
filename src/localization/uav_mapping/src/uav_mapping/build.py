@@ -38,6 +38,7 @@ Ctrl+C 收尾后离线跑 Voxel-SLAM，再拼图、摆正、降采样、出预�
 """
 
 import argparse
+from contextlib import ExitStack
 import fcntl
 import json
 import math
@@ -54,6 +55,7 @@ import time
 import numpy as np
 
 from uav_mapping import assemble, mapio, voxelslam
+from uav_mapping.capture import Capture
 from uav_mapping.lidar_config import network_addresses
 
 PKG_DIR = Path(__file__).resolve().parents[2]
@@ -115,8 +117,17 @@ def say(msg):
     except OSError:
         pass
     if LOG['f']:
-        LOG['f'].write(line + '\n')
-        LOG['f'].flush()
+        log = LOG['f']
+        try:
+            log.write(line + '\n')
+            log.flush()
+        except OSError:
+            # 磁盘写满时也必须能发出录包、定位的退出信号，并恢复系统时钟。
+            LOG['f'] = None
+            try:
+                log.close()
+            except OSError:
+                pass
 
 
 def core_ip():
@@ -357,19 +368,32 @@ def chrony_active():
 
 def clock_freeze():
     """返回持锁的文件对象；冻结不了返回 None"""
+    f = None
     try:
         f = open(CLOCK_FREEZE_LOCK, 'a')
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as e:
+        if f is not None:
+            f.close()
         say('[ERROR] 冻结不了板端时钟（%s）：另一个定位核心实例在跑？' % e)
         return None
-    if subprocess.run(['sudo', '-n', '/usr/bin/systemctl', 'stop', 'chrony.service'], stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL).returncode != 0 or chrony_active():
-        f.close()
-        say('[ERROR] 停不掉 chronyd（/etc/sudoers.d/mid360s-chrony 没装？），录包中可能跳时间，不启动')
-        return None
-    say('已停 chronyd：录包期间系统时钟不跳、不调速，录完恢复对时')
-    return f
+    stopped = False
+    try:
+        stopped = subprocess.run(['sudo', '-n', '/usr/bin/systemctl', 'stop', 'chrony.service'],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        if not stopped or chrony_active():
+            f.close()
+            say('[ERROR] 停不掉 chronyd（/etc/sudoers.d/mid360s-chrony 没装？），录包中可能跳时间，不启动')
+            return None
+        say('已停 chronyd：录包期间系统时钟不跳、不调速，录完恢复对时')
+        return f
+    except BaseException:
+        # 尚未向 record 交付锁，调用方的 finally 无法覆盖此时的异常。
+        if stopped and not f.closed:
+            clock_release(f)
+        else:
+            f.close()
+        raise
 
 
 def tagged_env():
@@ -412,8 +436,29 @@ def clock_release(f):
     elif subprocess.run(['sudo', '-n', '/usr/bin/systemctl', 'start', 'chrony.service'], stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL).returncode == 0 and chrony_active():
         say('chronyd 已恢复（时间若有大偏差在此时一次校正）')
+        return True
     else:
         say('[WARN] chronyd 没起来，执行 sudo systemctl start chrony')
+    return False
+
+
+def _lidar_problem():
+    host, lidar = network_addresses(WS)
+    addr = subprocess.run(['ip', '-4', 'addr'], stdout=subprocess.PIPE, universal_newlines=True).stdout
+    if 'inet %s/' % host not in addr:
+        return '板端没有雷达网口地址 %s（enP3p49s0 DOWN / 网线没插）' % host
+    if subprocess.run(['ping', '-c', '1', '-W', '2', lidar], stdout=subprocess.DEVNULL).returncode:
+        return '雷达 %s ping 不通（没上电？）' % lidar
+    return None
+
+
+def _conflicts(*, require_check=False):
+    for n in CONFLICT_PROCS:
+        rc = subprocess.run(['pgrep', '-f', n], stdout=subprocess.DEVNULL).returncode
+        if rc == 0:
+            yield '已有 %s 进程在跑' % n
+        elif require_check and rc != 1:
+            yield '无法查询 %s 进程' % n
 
 
 def preflight(a):
@@ -435,21 +480,15 @@ def preflight(a):
             bad.append('%s 里只有 %d 帧雷达' % (a.bag, info['/livox/lidar'].message_count))
     else:
         try:
-            host, lidar = network_addresses(WS)
+            reason = _lidar_problem()
+            if reason:
+                bad.append(reason)
         except (OSError, ValueError) as error:
             bad.append(str(error))
-        else:
-            addr = subprocess.run(['ip', '-4', 'addr'], stdout=subprocess.PIPE, universal_newlines=True).stdout
-            if 'inet %s/' % host not in addr:
-                bad.append('板端没有雷达网口地址 %s（enP3p49s0 DOWN / 网线没插）' % host)
-            elif subprocess.run(['ping', '-c', '1', '-W', '2', lidar], stdout=subprocess.DEVNULL).returncode:
-                bad.append('雷达 %s ping 不通（没上电？）' % lidar)
     # 离线 Voxel-SLAM 用自己的 master（127.0.0.1 空闲端口），不和在跑的链路冲突。其余情况用 11311 上开机常驻的
     # master（scripts/resident/，上面还常驻着 MAVROS），不再要求没有 master，只拦真正冲突的链路进程
     if not (a.bag and a.algo == 'voxelslam'):
-        for n in CONFLICT_PROCS:
-            if subprocess.run(['pgrep', '-f', n], stdout=subprocess.DEVNULL).returncode == 0:
-                bad.append('已有 %s 进程在跑' % n)
+        bad.extend(_conflicts())
     if a.algo == 'voxelslam' and not a.no_build:
         if not os.path.isfile(VS_BIN):
             bad.append('没有 %s（工作空间没编译 voxel_slam？跑 scripts/build.sh）' % VS_BIN)
@@ -460,6 +499,103 @@ def preflight(a):
     if free < MIN_FREE_GB:
         bad.append('%s 只剩 %.1f GB' % (a.out_root, free))
     return bad
+
+
+def _output_root(out_root):
+    return Path(out_root or '~/test_data/mapping').expanduser().absolute()
+
+
+def monitor_preflight(out_root=None):
+    """只读探测手持录包条件。不创建目录、不启动 ROS、不切换时钟或锁定设备。"""
+    messages = []
+    try:
+        lidar = not _lidar_problem()
+        if not lidar:
+            messages.append('雷达网口或连接异常，请检查上电和网线')
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        lidar = False
+        messages.append('无法检查雷达，请核对 MID-360S 配置和网络工具')
+    free = None
+    storage = False
+    try:
+        path = _output_root(out_root)
+        while not path.exists() and path != path.parent:
+            path = path.parent
+        free = shutil.disk_usage(path).free
+        if not path.is_dir() or not os.access(path, os.W_OK | os.X_OK):
+            messages.append('采集目录不可写')
+        elif free < MIN_FREE_GB * 1e9:
+            messages.append('磁盘剩余 %.1f GB，手持采集至少需要 %.1f GB' % (free / 1e9, MIN_FREE_GB))
+        else:
+            storage = True
+    except OSError:
+        messages.append('无法读取采集目录的可用空间')
+    busy = []
+    if not all(os.access(f, os.R_OK) for f in (ROS_SETUP, WS_SETUP)) or not os.access(REC_BIN, os.X_OK):
+        busy.append('ROS Noetic、工作空间或 rosbag 录制程序未就绪')
+    try:
+        if not core_ip():
+            busy.append('板端 ROS 网口未就绪')
+        with socket.create_connection(('127.0.0.1', MASTER_PORT), timeout=1):
+            pass
+    except OSError:
+        busy.append('板端 ROS Master 未就绪')
+    try:
+        busy.extend(_conflicts(require_check=True))
+    except OSError:
+        busy.append('无法核对定位进程')
+    for lock, label in ((LOCK_FILE, '建图'), (CLOCK_FREEZE_LOCK, '定位时钟')):
+        try:
+            with open(lock, 'rb') as f:
+                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except FileNotFoundError:
+            if not os.access(os.path.dirname(lock), os.W_OK | os.X_OK):
+                busy.append('%s锁目录不可用' % label)
+        except OSError:
+            busy.append('%s锁已占用或不可访问' % label)
+    messages.extend(busy)
+    return dict(lidar=lidar, storage=storage, available=not busy, freeBytes=free,
+                message='，'.join(messages) or '雷达、存储和采集环境可用')
+
+
+def monitor_capture(name, update, *, out_root=None, stop_requested=None):
+    """供已加载板端环境的独立工作进程调用，只录原始包，沿用手持入口的时钟与锁。"""
+    if not name or not name.isascii() or not all(c.isalnum() or c in '-_' for c in name):
+        raise ValueError('采集目录后缀无效')
+    capture = Capture(update, stop_requested)
+    a = argparse.Namespace(name=name, bag=None, algo='voxelslam', no_build=True, rate=1., sets=[],
+                           out_root=str(_output_root(out_root)), monitor=capture)
+    handlers = ExitStack()
+    try:
+        # 独立 worker 不经过 CLI main。掉线不结束采集，显式终止仅置位，沿原流程收尾一次。
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            previous = signal.signal(sig, signal.SIG_IGN if sig == signal.SIGHUP else capture.terminate)
+            handlers.callback(signal.signal, sig, previous)
+        capture.emit('checking', '正在核对手持采集条件')
+        check = monitor_preflight(a.out_root)
+        if not all(check[key] for key in ('lidar', 'storage', 'available')):
+            capture.emit('failed', check['message'])
+            return 3
+        with open(LOCK_FILE, 'a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                capture.emit('failed', '已有建图进程占用，未启动采集')
+                return 3
+            wait_clock(True)
+            if capture.stopping():
+                capture.emit('failed', '启动前已收到停止请求，未录制')
+                return 1
+            return run(a)
+    except Exception as exc:
+        say('[ERROR] 手持采集未完成：%s' % exc)
+        capture.emit('failed', '手持采集或保存异常，请核对板端日志及文件')
+        return 1
+    finally:
+        handlers.close()
+        if LOG['f']:
+            LOG['f'].close()
+            LOG['f'] = None
 
 
 def check_override(launch):
@@ -525,31 +661,51 @@ class Odo:
 def record(a, out, launch, run_info):
     """起 roslaunch（实机：驱动 + FAST-LIO + 重力桥；fastlio 离线：不带驱动并回放包）并录包，
     等 Ctrl+C / 回放结束 / 出错，再按顺序收尾：先停回放和录包，再停 roslaunch。实机录包期间冻结板端时钟"""
+    monitor = getattr(a, 'monitor', None)
+
+    def stopping():
+        return monitor.stopping() if monitor else STOP['sig'] is not None
+
+    def failed(reason):
+        if monitor:
+            monitor.problem(reason)
+        return False
+
     clock = None
+    if monitor:
+        monitor.emit('initializing', '正在启动雷达和定位，请保持静止')
+        if stopping():
+            return failed('启动前收到停止请求，未录制')
     if not a.bag:
         clock = clock_freeze()
         if clock is None:
-            return False
-    env = tagged_env() if clock else None
-    rl_log = open(os.path.join(out, 'roslaunch.log'), 'w')
-    bag_log = open(os.path.join(out, 'rosbag.log'), 'w')
-    rl = rec = play = odo = None
+            return failed('无法冻结板端时钟，未启动录制')
+    rl = rec = play = odo = rl_log = bag_log = None
     try:
+        env = tagged_env() if clock else None
+        rl_log = open(os.path.join(out, 'roslaunch.log'), 'w')
+        bag_log = open(os.path.join(out, 'rosbag.log'), 'w')
         rl = subprocess.Popen(['roslaunch', '--screen', '--required', launch], stdout=rl_log, stderr=subprocess.STDOUT,
                               stdin=subprocess.DEVNULL, start_new_session=True, env=env,
                               pass_fds=(clock.fileno(),) if clock else ())
         need = NODES + ([] if a.bag else [DRIVER_NODE])
         t_end = time.time() + 40
-        while STOP['sig'] is None and rl.poll() is None and time.time() < t_end:
+        while not stopping() and rl.poll() is None and time.time() < t_end:
             if not set(need) - rosnodes():
                 break
             time.sleep(1.0)
+        if monitor and stopping():
+            return failed('节点初始化期间收到停止请求，未录制')
         miss = set(need) - rosnodes()
-        if STOP['sig'] is not None or rl.poll() is not None or miss:
+        if stopping() or rl.poll() is not None or miss:
             say('[ERROR] 节点没起全（缺 %s，roslaunch %s），看 %s' % (' '.join(sorted(miss)) or '无',
                 '已退出' if rl.poll() is not None else '在运行', os.path.join(out, 'roslaunch.log')))
-            return False
-        subprocess.run(['rosparam', 'dump', os.path.join(out, 'params.yaml')], timeout=15)
+            return failed('雷达或定位节点启动异常')
+        dump = subprocess.run(['rosparam', 'dump', os.path.join(out, 'params.yaml')], timeout=15)
+        if monitor and dump.returncode:
+            return failed('无法保存采集参数，未启动录制')
+        if monitor and stopping():
+            return failed('初始化期间收到停止请求，未录制')
         if a.algo == 'fastlio':
             got = subprocess.run(['rosparam', 'get', '/pcd_save/pcd_save_en'], stdout=subprocess.PIPE,
                                  universal_newlines=True, timeout=10).stdout.strip()
@@ -560,6 +716,8 @@ def record(a, out, launch, run_info):
         rec = subprocess.Popen([REC_BIN, '-O', os.path.join(out, 'odom.bag' if a.bag else 'raw.bag')] + topics,
                                stdout=bag_log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
                                env=env)
+        if monitor:
+            monitor.begin()
         odo = Odo()
         time.sleep(1.5)  # 等录包节点连上话题
         if a.bag:
@@ -569,13 +727,13 @@ def record(a, out, launch, run_info):
         else:
             say('节点已起来，正在录包。请保持静止，等 FAST-LIO 初始化……')
         t_nodes, ready, warned, t_last, t_ready = time.time(), False, set(), 0.0, None
-        while STOP['sig'] is None:
+        while not stopping():
             if rl.poll() is not None:
                 say('[ERROR] roslaunch 自己退出了（%s），看 roslaunch.log' % rl.returncode)
-                break
+                return failed('雷达或定位节点提前退出')
             if rec.poll() is not None:
                 say('[ERROR] 录包进程退出了（%s），看 rosbag.log；停止建图' % rec.returncode)
-                break
+                return failed('录包进程提前退出')
             if play is not None and play.poll() is not None:
                 say('回放结束，3 s 后收尾')
                 time.sleep(3.0)
@@ -587,7 +745,7 @@ def record(a, out, launch, run_info):
                     say('[WARN] 20 s 了还没有 /Odometry：雷达没数据，或者 IMU 一直没初始化完')
                 if now - t_nodes > 90:
                     say('[ERROR] 90 s 没有 /Odometry，停止')
-                    break
+                    return failed('等待里程计超时')
             elif not ready and (a.bag or now - odo.t_first >= STILL_AFTER_INIT):
                 ready, t_ready = True, now
                 if not a.bag:
@@ -599,26 +757,53 @@ def record(a, out, launch, run_info):
                     warned.add('soft')
                     say('[WARN] 已经超过 %.0f min，建议回到起点收尾（%s）' % (SOFT_LIMIT / 60,
                         'scans.pcd 是一次写出，点越多停得越慢' if a.algo == 'fastlio' else '离线建图耗时约等于录制时长'))
+            if monitor:
+                monitor.tick(odo, ready, warned, SOFT_LIMIT)
             time.sleep(0.5)
+        if monitor:
+            if rl.poll() is not None or rec.poll() is not None:
+                return failed('收尾请求前采集进程已退出')
+            if not ready:
+                return failed('初始化完成前已停止')
         return True
     finally:
-        say('收尾：先停录包，再停 FAST-LIO%s' % ('（它退出时写 scans.pcd）' if a.algo == 'fastlio' else ''))
-        stop_proc(play, 'rosbag play', 10)
-        stop_proc(rec, 'rosbag record', 20)
-        if odo is not None:  # 先退掉监视节点，免得 master 停了以后 rospy 一直报连不上
+        def stop_monitor():
             import rospy
             odo.sub.unregister()
             rospy.signal_shutdown('build_map 收尾')
-        rc = stop_proc(rl, 'roslaunch', STOP_TIMEOUT)
-        if clock is not None:
-            clock_release(clock)
-        run_info.update(end=time.strftime('%F %T'), roslaunch_rc=rc,
-                        stop=('signal %d' % STOP['sig']) if STOP['sig'] else 'auto')
+
+        def finish(proc, name, timeout, key):
+            rc = stop_proc(proc, name, timeout)
+            run_info[key] = rc
+            if monitor and proc is not None and rc != 0:
+                monitor.problem('%s 收尾异常（退出码 %s）' % (name, rc))
+
+        def restore():
+            if not clock_release(clock) and monitor:
+                monitor.problem('采集进程或板端时钟未正常恢复')
+
+        # 即使记录状态或停止某一进程失败，也要继续按顺序退出其余进程并恢复时钟。
+        with ExitStack() as cleanup:
+            if rl_log:
+                cleanup.callback(rl_log.close)
+            if bag_log:
+                cleanup.callback(bag_log.close)
+            if clock is not None:
+                cleanup.callback(restore)
+            cleanup.callback(finish, rl, 'roslaunch', STOP_TIMEOUT, 'roslaunch_rc')
+            if odo is not None:
+                cleanup.callback(stop_monitor)
+            cleanup.callback(finish, rec, 'rosbag record', 20, 'rosbag_rc')
+            cleanup.callback(stop_proc, play, 'rosbag play', 10)
+            if monitor:
+                monitor.emit('stopping', '正在关闭录包和定位，恢复板端时钟，请勿断电')
+            say('收尾：先停录包，再停 FAST-LIO%s' % ('（它退出时写 scans.pcd）' if a.algo == 'fastlio' else ''))
+        run_info.update(end=time.strftime('%F %T'), stop=('signal %d' % STOP['sig']) if STOP['sig'] else 'auto')
+        if monitor and stopping():
+            run_info['stop'] = monitor.stop_signal or 'monitor'
         for fn in ('raw.bag.active', 'odom.bag.active'):
             if os.path.exists(os.path.join(out, fn)):
                 say('[WARN] %s 没收尾，可以 rosbag reindex 试试' % fn)
-        rl_log.close()
-        bag_log.close()
 
 
 def run(a):
@@ -626,6 +811,11 @@ def run(a):
     name = a.name or ('bag_' + os.path.splitext(os.path.basename(a.bag))[0] if a.bag else '')
     out = os.path.join(a.out_root, stamp + ('_' + name if name else ''))
     os.makedirs(out)
+    monitor = getattr(a, 'monitor', None)
+    if monitor:
+        monitor.emit('checking', '已创建本次采集目录，正在保存配置', directory=os.path.abspath(out))
+        if os.path.isfile(VS_CONFIG):
+            shutil.copyfile(VS_CONFIG, os.path.join(out, 'voxelslam.yaml'))
     LOG['f'] = open(os.path.join(out, 'build_map.log'), 'a')
     say('输出目录 %s（%s）' % (out, 'Voxel-SLAM' if a.algo == 'voxelslam' else 'FAST-LIO'))
     run_info = dict(mode='bag' if a.bag else 'live', algo=a.algo, source_bag=os.path.abspath(a.bag) if a.bag else None,
@@ -659,6 +849,18 @@ def run(a):
     except Exception as e:  # noqa: BLE001  录包阶段意外出错：进程已在 record 里收尾，已经录下的照样处理
         say('[ERROR] 录包阶段出错：%s' % e)
         recorded = False
+    if monitor:
+        monitor.emit('stopping', '正在检查原始包并同步文件，请勿断电')
+        phase, message = monitor.audit(out, recorded, MIN_LIDAR_MSGS)
+        write_meta(out, dict(run=run_info, algo=a.algo, recorded_only=phase == 'saved',
+                             source_bag=os.path.abspath(os.path.join(out, 'raw.bag')),
+                             capture_status=phase, capture_message=message,
+                             lidar_msgs=monitor.state['lidarCount'], imu_msgs=monitor.state['imuCount'],
+                             bag_bytes=monitor.state['bytes'], duration_s=monitor.state['elapsedS']))
+        say(message)
+        os.sync()
+        monitor.emit(phase, message)
+        return 0 if phase == 'saved' else 1
     code = 1
     if a.algo == 'fastlio':
         src = os.path.join(PCD_DIR, 'scans.pcd')

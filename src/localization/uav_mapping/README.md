@@ -55,6 +55,16 @@ rosrun uav_mapping build_map --algo fastlio ...   # 旧做法：FAST-LIO 存 sca
 - **手飞**。CH6 先关闭，等融合链路就绪再开 CH6，每段在地面静止录 5–10 s 再起飞。落地上锁后关闭 CH6，等原始包收尾再按 `Ctrl+C`。重建使用 `~/test_data/mapping/hall_raw_<序号>.bag`。同序号的 `hall_rc_<序号>.bag` 是轻量包。`--prefix` 与 `--name` 等效，可按需加 `--no-winch` 或 `--no-camera`。
 - **断线与收尾**。默认会话是 `orange_map_offline`。按 `Ctrl+B` 再按 `D` 可以暂离，重新 SSH 后用 `status` 或 `attach`。任务结束后可查看退出码，下一次启动会清理已结束的会话。用 `--session NAME` 自定义会话名时，查看和接回也要带上它。从已有 tmux 窗口启动会直接在该窗口运行，按横幅给出的命令接回原会话。缺少 tmux 时脚本会提示退出，显式加 `--no-tmux` 可在前台运行，此时 SSH 断开可能中断任务。
 
+### Orange Monitor 手持采集
+
+桌面通过板端网关调用 `uav_mapping.build.monitor_preflight` 和 `monitor_capture`。前者只读检查雷达网络、磁盘、环境和冲突占用。后者在独立工作进程中重新检查，沿用手持入口的 `--allow-unsynced-clock --no-build`。采集期间不执行离线建图或发布地图。首次收到里程计后继续静止，等界面明确提示可以开始走。
+
+目录为 `~/test_data/mapping/<时间>_<会话编号>/`。保存原始包、配置和日志，本机存在 Voxel-SLAM 配置时另存 `voxelslam.yaml`。录制时显示经过时间，收尾以包内首末消息时间差为准。路径和离起点距离来自采集期间 FAST-LIO 里程计。
+
+- 正常停止后复核 `raw.bag`，雷达至少 50 帧且有 IMU 数据才标为 `saved`。这只确认录包结果。
+- 初始化前停止、采集进程异常、收尾异常或数据不完整时，可读包标为 `partial`，保留实测计数和文件大小。没有已关闭的原始包或包不可读时标为 `failed`。
+- 从界面请求停止后，等待录包、定位和时钟收尾。断开 SSH 后原工作进程继续运行，重新连接时核对原会话。
+
 ### 建图流程（默认 `--algo voxelslam`）
 
 1. 前置检查：雷达网口和 ping、没有冲突进程（11311 上开机常驻的 master 和 MAVROS 照用）、磁盘、进程锁、等 chrony 对上；
