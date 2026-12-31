@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+case "${1-}" in
+    archive) shift; exec python3 -Bu -m scripts.flight_archive "$@" ;;
+    params)  shift; exec python3 -Bu -m scripts.flight_archive.params "$@" ;;
+    *) exec python3 -Bu -m scripts.patrol "$@" ;;
+esac
