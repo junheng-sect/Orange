@@ -29,14 +29,14 @@ python3 -B -m tools.orange_task pack route.yaml route-v1.orangetask --key "$KEYS
 
 - `id`、`version`、`name` 都是字符串，同一任务改动后更新版本。站名和航点名分别唯一。历史模板的 `site` 为 `mn_four_level`，独立巡检可以使用对应的受支持场地，`frame` 固定为 `map`。车站填写 `x`、`y` 和 `yaw_deg`，每站至少一个 `targets` 条目，逐点指定 `xyz`、`yaw_deg`、`hover_s`。米、度、秒。联合地图 +X 为 0°、逆时针为正，Z 为联合图绝对高度。
 - `profile` 选择已部署的车图栅格、机图先验、规划窗口、站位和降落策略，不能覆盖运行门限。可用项见 `python3 -B -m tools.orange_task template --help`。模板后缀用于定位既有部署配置，实际站数和航点数按文件确定。选择与目标区域、高度和现场验证相符的配置。
-- 新路线使用标准速度。原有调平右排 15、56、42 点提速实验，可给 `template` 追加 `--pace pace.yaml`，其中包含 `mode`、`uav_level`、`ugv_level`、`velocity_only` 四项，见 [Pace](../uav/mn_pace.py)。改动原版任一站、航点、顺序、朝向或悬停时间后，必须去掉 `pace`。现场不提供调速，默认不拍照，不扫码。签名终端任务 D05S2C3T 可按趟开启逐点拍照。
+- 新路线使用标准速度。原有调平右排 15、56、42 点提速实验，可给 `template` 追加 `--pace pace.yaml`，其中包含 `mode`、`uav_level`、`ugv_level`、`velocity_only` 四项，见 [Pace](../uav/mn_pace.py)。改动原版任一站、航点、顺序、朝向或悬停时间后，必须去掉 `pace`。现场不提供调速，默认不拍照，不扫码。签名终端任务 D05S2C3T 和 D05S2C3TV 可按趟开启逐点拍照。
 - 每趟从小车实测位置驶向第一站，车停稳后逐点巡检。换站时先回到车顶随动位，沿用上一站末点高度，按需要转向、直行、对正。最后一站精准返顶。点位间仍需满足车侧通道、局部规划窗口、机体和系留约束。V1 没有独立的车机并行路径编排功能。
 
 ## 独立巡检和离线地图
 
 **新双走廊任务选点**　使用[双走廊 V4 点位库](../rack_inspection/README.md#双走廊-v4)的 `航点坐标.csv`。车站与机位共用 XY，正拍光心架距 1 m，双廊的 K-A、K-B 过渡点从同版 `跨廊参考点.csv` 单独读取。按趟核对升降次序、低位换面和完整通道。单走廊点位仍用 V3 简化版。D01–D04 保留原路线，Monitor 预览版为 1.0.2。D05、D06 使用 V4，Monitor 离线预览版 1.2.6 与终端版 1.2.7 共用站位和航点，只有终端版匹配发行摘要。
 
-从 1.1.0 起，签名文件中的 `stations` 完整定义路线和逐点悬停。使用 `aisle-*` 策略时，签发、复验、准备、派发和任务进程只读取对应的场地、静态资源及本次快照，不展开旧路线目录，也不按点数选取航点。旧 `uav_mn_four*` 模板继续支持原有任务。开发端可从 `template` 导出后把 `profile` 换为下表中匹配的策略，再填写目标地图下的坐标、名称、编号和版本。独立策略使用标准速度，仅 D05S2C3 和 D05S2C3T 终端发行件允许固定的 `pace`。
+从 1.1.0 起，签名文件中的 `stations` 完整定义路线和逐点悬停。使用 `aisle-*` 策略时，签发、复验、准备、派发和任务进程只读取对应的场地、静态资源及本次快照，不按点数选取航点。双廊 18 号从已签名的 D07 原件提取右排 29 站，起点与重定位区沿用 15、16 号。旧 `uav_mn_four*` 模板继续支持原有任务。开发端可从 `template` 导出后把 `profile` 换为下表中匹配的策略，再填写目标地图下的坐标、名称、编号和版本。独立策略使用标准速度，仅 D05S2C3、D05S2C3T 和已登记的 14 至 19 号终端测试件允许固定的 `pace`。
 
 | profile | 使用场景 |
 | --- | --- |
@@ -46,6 +46,7 @@ python3 -B -m tools.orange_task pack route.yaml route-v1.orangetask --key "$KEYS
 | `aisle-scan` | 低层换面，沿用原双面任务站位、规划和返顶策略 |
 | `aisle-rack` | 从第一廊进站的库位规划，双廊图支持显式编排 K 通道过渡站 |
 | `aisle-rack-second` | 双图第二廊库位规划，从 K 通道对侧独立预检 |
+| `aisle-virtual`、`aisle-virtual-second` | 地面同时检查库位车图和结构墙，空中采用结构墙与实时感知。第二廊仅供双廊使用 |
 
 [单走廊资源](../../config/monitor/mn_four_level.yaml)和[双走廊资源](../../config/monitor/mnpq_bclear_level.yaml)不含巡检站序。双走廊原四种策略只配套第一走廊的任务区，使用 B-clear 与调平机图的全局外参。不可只改 `site` 复制坐标。双走廊专用先验 `prior_grid_mn.bin` 来自该机图原包，使用现有高处射线范围和配套去人索引，边界在 uav_map 下为 (-8.70, -4.00, -1.05) 至 (27.90, 4.00, 6.50) m。默认 `prior_grid.bin` 同时保留。
 
@@ -85,6 +86,55 @@ D05 和 D06 的 1.2.7 终端件沿用各自 1.2.1 的站位、航点和悬停策
 - [D05S2C3T 1.2.9](../warehouse_monitor/README.md#d05s2c3t-分段计时实验) 从 1.2.8 派生。签名任务中的 40 个中间点各悬停 0.5 秒，16 个首末点各悬停 1 秒。逐点拍照按趟选择。
 
 两项提速任务均已实飞。执行端按整包摘要核对任务、地图、档位和悬停配置。通用 `--pace` 入口不能选择这两项实验档。Monitor 仍只允许预览双廊原 ID 任务。
+
+#### 14 号对照与结构墙回退版
+
+由已验签的 D05S2C3T 1.2.9 派生，完整保留站点与计时。独立的 `aisle-rack-virtual` 策略将地面栅格、虚拟墙模型、固定增量模式和规划窗口一并绑定。地面采用补洞栅格及墙体双重检查。空中仅用虚拟墙作为静态先验，并继续融合实时观测。详见[验证步骤](../warehouse_monitor/README.md#d05s2c3tv-固定窗口增量与虚拟墙实验)。
+
+在制作机上使用与原版相同的发布者，指定已安装终端任务的目录、完整双廊机图目录及独立输出目录。私有签名件不入库。
+
+```bash
+python3 -B -m tools.orange_task d05s2c3tv "$TERMINAL/D05S2C3T.orangetask" "$OUT/D05S2C3TV.orangetask" \
+  --public-key "$KEYS/publisher.pem" --key "$KEYS/publisher.key" --map-dir "$DOUBLE_DIR"
+```
+
+14 号仍从 `D05EGO.orangetask` 的旧虚拟墙集合读取，要求三项成员完整且逐项摘要一致。旧 15 号 `D05S2C3TV` 供显式虚拟墙回退。原 `s203-ego` 和 `d07-ego` 制作入口仅重建旧结构墙版本。保留旧集合、签名件、配套代码与墙模型，不可改名替代点云任务。
+
+```bash
+python3 -B -m tools.orange_task d05-ego "$OUT/D05S2C3TV.orangetask" "$OUT/D05EGO.orangetask" \
+  --public-key "$KEYS/publisher.pem" --key "$KEYS/publisher.key" --map-dir "$DOUBLE_DIR"
+```
+
+### 15 至 19 号点云先验任务
+
+现场按 15 → 16 → 18 → 19 验收，17 号仅离线留存。每项使用独立的签名文件，只通过 SSH 终端启动。五项均沿用 S2/C3、分段计时，每列首末点悬停 1 秒，中间点 0.5 秒。下降收线未确认时按原保护补足。地面检查原车图的占用格和未知格，空中使用对应点云先验与实时观测，无需虚拟墙。随车 FOLLOWING 时没有独立的空中实时轨迹复核，现场仍须确认两侧、上方和绳路净空。
+
+| 阶段与发行件 | 规划 | 路线和拍照 |
+| --- | --- | --- |
+| 15 · D05P15 1.2.12 | 40 × 17 m 固定窗口增量 | 沿用 D05S2C3T 1.2.9 的 56 点，拍照 |
+| 16 · D05P16 1.2.12 | 16 × 16 m 滚动窗口增量 | 同 15 号 |
+| 17 · D05P17 1.2.12 | 地图并发，仅离线 | 同 15 号 |
+| 18 · S203P18 1.0.3 | 串行滚动增量，85 层 | 第一廊原起点，PNC 站位，向入口 K 扫右排共 29 站 203 点，不拍照 |
+| 19 · D07P19 1.3.6 | 串行滚动增量，85 层 | 入口 K 独立重定位，PNC 站位，左进右出 58 站 406 点，不拍照 |
+
+新旧 18、19 号沿用文件名，须配套更新签名件和程序。原单廊 18 号 1.0.2 及旧并发版 1.0.1、1.3.5 仅用于历史解码和整套回退。预检计划前缀应为 18 号 `772716b4fb71`、19 号 `40b55d5369d7`。
+
+15～19 号均按双廊 B-clear 补洞车图与 `prior_grid_rack.bin` 预检，均为 85 层。18 号从 D1R-B11-C01 扫到 D1R-B01-C03，末站从 08 行降回 02 行，采用 standard，未使用 K 点起飞区。19 号从 D07 1.3.3 原件派生，在第 175 点后逐行回降再跨过 B10，第 203 至 204 点在端墙低位换排，第 406 点后逐行回降，保留 standard。每次回降六段，均不计入巡检点数。
+
+在制作机指定原发行件目录、空输出目录、已授权发布者密钥及配套完整机图。每次生成时验签原件、复核地图和任务，写出后按阶段再次验签模拟。只交付签名任务和运行所需资源，私钥留在制作机。
+
+```bash
+for code in D05P15 D05P16 S203P18 D07P19; do
+  case "$code" in
+    D05*) src=(--source "$TERMINAL/D05S2C3T.orangetask"); map="$DOUBLE_DIR" ;;
+    S203P18|D07P19) src=(--source "$TERMINAL/D07.orangetask"); map="$DOUBLE_DIR" ;;
+  esac
+  python3 -B -m tools.orange_task point-ego "$OUT/$code.orangetask" "${src[@]}" \
+    --public-key "$KEYS/publisher.pem" --key "$KEYS/publisher.key" --map-dir "$map" || break
+  python3 -B -m tools.orange_task verify "$OUT/$code.orangetask" \
+    --public-key "$KEYS/publisher.pem" --map-dir "$map" --simulate || break
+done
+```
 
 ### 双走廊深端局部补洞版
 
