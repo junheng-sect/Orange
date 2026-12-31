@@ -1,9 +1,10 @@
 """MN 空车、载机共用的车端回执顺序和路线检查。"""
 import math
+from pathlib import Path
 
 import numpy as np
 
-from map_manager.four_stations import CROSSING
+from map_manager.four_stations import CROSSING, flight_site
 from map_manager.roof import check_pose, check_start_heading, require_clear
 from map_manager.site import BCLEAR
 from map_manager.validator import finite
@@ -14,10 +15,20 @@ from tools.uav.missions.roof_route import (Corridor, check_bounds, confirmed_end
 from tools.uav.station_gate import StationGate, station_policy, station_limit, within, deviation
 from tools.uav.skills import drive_leg
 from tools.uav.math_util import odom_vertical
-from tools.uav.mn_pace import current, D05S2C3, D05S2C3T, TASKS as PACE_TASKS
+from tools.uav.mn_pace import (current, D05S2C3, D05S2C3T, D05S2C3TV,
+                               EGO_BACKENDS, EGO_DIGESTS, EGO_SITES, LONG_RELEASES,
+                               SINGLE_RELEASES, DOUBLE_RELEASES, S203E18, POINT_RELEASES, POINT_PRIORS,
+                               CONCURRENT_RELEASES, GUARDED_RELEASES, for_task, TASKS as PACE_TASKS)
 
 
 TURN_STEPS = ('原地对准下一站', '直行至下一站', '原地对准目标航向')
+# 同时识别已安装的旧墙版。现场阶段号只用于选任务，不能替代发行件身份。
+_CAPTURE = {code: code not in LONG_RELEASES for code in EGO_BACKENDS}
+
+
+def station_exit(station):
+    """最后一个动作决定离站、下站进场或返顶高度，回收行不计入巡检点。"""
+    return (station.get('exit_via') or station['targets'])[-1]
 
 
 def needs_turns(track, index):
@@ -80,8 +91,59 @@ def check_ground_route(track, start, pnc):
             raise ValueError(f"{track['labels'][i]} 至 {track['labels'][i+1]}：{exc}") from exc
 
 
+def _check_full_scan(track, release):
+    """整面任务的签名决定每列方向、回降和换面，不从航点总数反推任务。"""
+    single = release in SINGLE_RELEASES
+    legacy_single_map = release == S203E18
+    count = 29 if single else 58
+    stations = track['stations']
+    plan = track.get('planning', {})
+    if (track.get('terminal_aisle') != D05S2C3T or not track.get('imported')
+            or track.get('track_id') != EGO_SITES[release]+'_import'
+            or track.get('station_profile') != ('scan' if legacy_single_map else 'pnc')
+            or plan.get('press_policy') != ('fast_depth' if legacy_single_map else 'standard')
+            or ('reloc_center_m' in plan) != (release in DOUBLE_RELEASES)
+            or plan.get('map_backend') != EGO_BACKENDS[release]
+            or (release in POINT_RELEASES) != bool(plan.get('prior_grid'))
+            or (release in POINT_RELEASES) == bool(plan.get('virtual_walls'))
+            or not track.get('control_point_bounds') or 'crossover' in track or 'return_via' in track
+            or len(stations) != count or len(track['points']) != count+1):
+        raise ValueError(f'{release} 场地、站数或巡检策略不符')
+    for n, station in enumerate(stations, 1):
+        targets = station['targets']
+        # 第 25 站从高位回降后，下一站从低位重新起扫，后续升降奇偶互换。
+        up = n % 2 == (1 if single or n <= 25 else 0)
+        recovery = n == count or (not single and n == 25)
+        if (len(targets) != 7 or station.get('pivot')
+                or bool(station.get('turns')) != (not single and n == 29)
+                or (station.get('exit_via') != targets[-2::-1] if recovery else 'exit_via' in station)
+                or any(p.get('hover_s') != (1. if j in (0, 6) else .5) for j,p in enumerate(targets))
+                or any(a['xyz'][:2] != b['xyz'][:2] or a['yaw_deg'] != b['yaw_deg']
+                       or not (a['xyz'][2] < b['xyz'][2] if up else a['xyz'][2] > b['xyz'][2])
+                       for a,b in zip(targets, targets[1:]))):
+            raise ValueError(f'{release} 第 {n} 站升降、悬停、回降或换面次序不符')
+
+
+def _signed_track(signed, site, original):
+    from import_route import _imported_track
+    return _imported_track(site, original, signed)
+
+
 def check_d05s2c3(track):
     """终端摘要已由导入器核验。发车前复核每站首点之后都是同列升降。"""
+    release = track.get('terminal_release')
+    if release in LONG_RELEASES:
+        from tools.orange_task import plan
+        from tools.orange_task.aisle import read_release
+        _check_full_scan(track, release)
+        signed = read_release(release)
+        site = plan.task_site(signed)
+        _, original, revision = plan.resources(site, signed['profile'])
+        expected = _signed_track(signed, site, original)
+        if (revision != signed['profileRevision']
+                or any(track.get(k) != expected[k] for k in ('points', 'labels', 'stations', 'planning'))):
+            raise ValueError(f'{release} 车轨、站序或航点与签名任务不符')
+        return
     stations = track['stations']
     if (not track.get('imported') or track.get('track_id') != BCLEAR+'_import'
             or track.get('station_profile') != 'pnc' or len(stations) != 8
@@ -286,7 +348,7 @@ class FourCorridor(Corridor):
             check_start_heading(start, end[2], self.pnc)
         path = [start, end]
         require_clear(self.track, path, self.pnc)
-        height = self.track['stations'][index]['targets'][-1]['xyz'][2]
+        height = station_exit(self.track['stations'][index])['xyz'][2]
         self._check_segment(index, '换列至 '+self.track['labels'][index+2],
                             path, height, offset, odom_from_map, turning=self.track.get('imported', False))
         return path
@@ -303,8 +365,8 @@ class FourCorridor(Corridor):
         path = [start, crossing_goal(start, end, phase, bearing, imported=imported)]
         require_clear(self.track, path, self.pnc)
         stations = self.track['stations']
-        z = stations[index]['targets'][-1]['xyz'][2]
-        # 先保持右排末点高度完成转向。转正后还需覆盖转入左排首点的高度差。
+        z = station_exit(stations[index])['xyz'][2]
+        # 转向期间保持离站高度。导入任务在下一站单独核验进入首点的高度差。
         arrival = stations[index+1]['targets'][0]['xyz'][2] if phase == 2 and not imported else z
         self._check_segment(index, (TURN_STEPS if imported else CROSSING)[phase], path, min(z, arrival), offset,
                             odom_from_map, top=max(z, arrival), turning=True)
@@ -337,14 +399,18 @@ class FourCorridor(Corridor):
                                 [actual, nominal], min(z), offset, odom_from_map, include_roof=True)
 
     def _check_imported(self, index, actual, offset, odom):
-        """转场保持上一站末点高度。站内逐段核实进点、任意 XYZ 连线和回顶。"""
+        """转场保持上一站离站高度。站内逐段核实进点、回收行和回顶。"""
         stations = self.track['stations']
-        targets = stations[index]['targets']
-        start_z = (stations[index-1]['targets'][-1] if index else targets[0])['xyz'][2]
-        end_z = targets[-1]['xyz'][2]
+        station = stations[index]
+        targets = station['targets']
+        start_z = (station_exit(stations[index-1]) if index else targets[0])['xyz'][2]
+        end_z = station_exit(station)['xyz'][2]
         poses = [actual, self.track['points'][index+1]]
         if self.virtual and not index:
             vertical = odom[0][2,2] if odom is not None else 1.
+            # 实测旋转矩阵返回 NumPy 浮点标量。只转换浮点数，保留原有数值与方向检查。
+            if isinstance(vertical, np.floating):
+                vertical = float(vertical)
             if not finite(vertical) or vertical <= 0:
                 raise SegmentError('起飞坐标竖直方向无效')
             rise = (start_z-self.base_z-offset[2])/vertical
@@ -359,7 +425,9 @@ class FourCorridor(Corridor):
                 self._check_segment(index, '返顶段', poses, end_z, offset, odom, include_roof=True)
         anchor, start = self.project_roof(actual, offset, odom, start_z)
         _, end = self.project_roof(actual, offset, odom, end_z)
-        path = [('进站车顶', start)] + [(p['name'], p['xyz']) for p in targets] + [('回到车顶', end)]
+        path = [('进站车顶', start)] + [(p['name'], p['xyz']) for p in targets]
+        path.extend(('回收 '+p['name'], p['xyz']) for p in station.get('exit_via', ()))
+        path.append(('回到车顶', end))
         for (a, p), (b, q) in zip(path, path[1:]):
             self.check_link(index, a+' 至 '+b, anchor, p, q, odom)
 
@@ -460,9 +528,112 @@ class FourCorridor(Corridor):
         self.check_all(offset, odom_from_map)
 
 
+def ego_launch_args(task):
+    """实机和隔离探针共用同一套栅格参数。并发必须由指定终端发行件显式请求。"""
+    track = task['ugvTrack']
+    plan = track.get('planning', {})
+    backend = plan.get('map_backend', 'column')
+    release = track.get('terminal_release')
+    if release in EGO_BACKENDS:
+        if (not for_task(task).d05s2c3t or plan.get('map_backend') != EGO_BACKENDS[release]
+                or (release != D05S2C3TV and task.get('capturePhotos') is not _CAPTURE[release])):
+            raise ValueError(f'{release} 阶段、拍照或地图配置不匹配')
+        if release in LONG_RELEASES:
+            _check_full_scan(track, release)
+    elif backend not in ('column', 'incremental', 'rolling'):
+        raise ValueError('该任务不支持请求的 EGO 地图模式')
+    if backend != 'column' and 'ego_size_x_m' not in plan:
+        raise ValueError('增量地图缺少规划窗口')
+    args = []
+    if release in POINT_RELEASES:
+        args.append('prior_grid_sha256:='+plan['prior_sha256'])
+    if 'nav_radius_m' in plan:
+        args.extend(['radius:='+str(plan['nav_radius_m']), 'half_height:='+str(plan['nav_half_height_m'])])
+    for key in ('ego_ceil_z', 'ego_size_x', 'ego_center_x', 'ego_size_y'):
+        if key+'_m' in plan:
+            args.append(key+':='+str(plan[key+'_m']))
+    if 'ego_size_x_m' in plan:
+        args.append('column_inflation:=true' if backend == 'column' else 'incremental:=true')
+        if backend in ('rolling', 'concurrent'):
+            if not plan.get('virtual_walls') and release not in POINT_RELEASES:
+                raise ValueError('点云滚动窗口须绑定对应的签名任务')
+            args.append('rolling:=true')
+        if backend == 'concurrent':
+            args.extend(['concurrent:=true', 'd05_concurrent_release:='+release])
+        elif release in LONG_RELEASES:
+            args.append('rolling_release:='+release)
+    return args
+
+
+def _same_file(actual, expected):
+    """隔离回放中 HOME 的地图目录可以是只读挂载的符号链接。"""
+    return (isinstance(actual, str) and Path(actual).is_absolute()
+            and Path(actual).resolve() == expected.resolve())
+
+
+def verify_map_launch(backend, release, config, wall_sha, map_sha, wall_file=None, ceiling=None,
+                      grid_file='', grid_sha='', map_dir=''):
+    """启动节点前复核地图模式、签名、准备快照和底座身份，返回并发开关。"""
+    import json
+    import os
+    from tools.orange_task import plan
+    from tools.orange_task.aisle import read_release
+
+    env = os.environ
+    if backend == 'default' and not release:
+        # 普通导入任务没有专用发行参数。受保护的任务丢失参数时必须拒绝。
+        if any(env.get('ORANGE_IMPORT_DIGEST') == EGO_DIGESTS[k] for k in GUARDED_RELEASES):
+            raise ValueError('缺少本趟签名任务的地图模式参数')
+        return 'false'
+    if (release not in GUARDED_RELEASES or backend != EGO_BACKENDS[release]
+            or env.get('ORANGE_IMPORT_DIGEST') != EGO_DIGESTS[release]
+            or env.get('ORANGE_MN_TASK') != 'uav_mn_four' or env.get('ORANGE_SITE') != EGO_SITES[release]
+            or env.get('ORANGE_LEVEL_EV') != '1' or not env.get('ORANGE_BASE_SESSION')
+            or not env.get('ORANGE_TRIP_FOLDER') or not current().d05s2c3t):
+        raise ValueError('地图模式须绑定对应的签名终端任务及本趟底座会话')
+    folder = Path(env['ORANGE_TRIP_FOLDER'])
+    flight = json.loads((folder/'flight_uav_mn_four.json').read_text(encoding='utf-8'))
+    snapshot = json.loads((folder/'import_task.json').read_text(encoding='utf-8'))
+    signed = read_release(release)
+    site = plan.task_site(signed)
+    _, expected, revision = plan.resources(site, signed['profile'])
+    planning = expected['planning']
+    track = flight['track']
+    if release in POINT_RELEASES:
+        # 点云任务不用墙体参数。核对磁盘内容后，EGO 还要独立回读实际加载的整文件摘要。
+        chosen = flight_site(site, expected)
+        if (wall_sha or wall_file or map_sha or 'virtual_walls' in planning or 'virtual_walls_sha256' in track
+                or grid_sha != planning['prior_sha256'] or not _same_file(map_dir, chosen.mapping)
+                or not _same_file(grid_file, chosen.verify_map(chosen.mapping))):
+            raise ValueError(f'{release} 点云先验或机图与签名任务不匹配')
+        map_sha = chosen.uav['map_sha256']
+    else:
+        walls = planning['virtual_walls']
+        if (grid_file or grid_sha or wall_sha != track['virtual_walls_sha256'] or wall_sha != walls['sha256']
+                or (wall_file is not None and wall_file != str(plan.ROOT/walls['file']))):
+            raise ValueError(f'{release} 虚拟墙与签名任务不匹配')
+    if (config != str(folder/'uav.yaml') or flight['end'] != 'RUNNING'
+            or flight['phases'][-1]['phase'] != 'PREPARE'
+            or flight['session_id'] != env['ORANGE_BASE_SESSION']
+            or flight['test'] != env['ORANGE_MN_TASK'] or flight['site_id'] != site.site_id
+            or flight['level_ev'] is not True or flight['parameters']['capturePhotos'] is not _CAPTURE[release]
+            or flight['import_digest'] != EGO_DIGESTS[release] or track['terminal_release'] != release
+            or revision != signed['profileRevision'] or snapshot != signed
+            or track['planning'] != planning or planning['map_backend'] != backend
+            or (ceiling is not None and float(ceiling) != planning['ego_ceil_z_m'])
+            or map_sha != flight['map_sha256'] or map_sha != signed['mapSha256']):
+        raise ValueError(f'{release} 的任务、地图或准备快照不匹配')
+    if release in LONG_RELEASES or release in POINT_RELEASES:
+        route = _signed_track(signed, site, expected)
+        if (track.get('terminal_aisle') != D05S2C3T or track.get('grid_sha256') != expected['grid']['sha256']
+                or any(track.get(k) != route[k] for k in ('stations', 'points', 'labels'))):
+            raise ValueError(f'{release} 准备快照的车图、站序、回降或车机路线不符')
+    return 'true' if backend == 'concurrent' else 'false'
+
+
 def matches_prior(site, plan, grid):
     if 'virtual_walls' not in plan:
-        return grid.get('prior_grid_file') == str(site.mapping/plan['prior_grid'])
+        return _same_file(grid.get('prior_grid_file'), site.mapping/plan['prior_grid'])
     from map_manager.site import ROOT
     from map_manager.validator import bounded
     binding = plan['virtual_walls']
@@ -500,10 +671,13 @@ def check_long_flight(site, track, folder, get_param):
     size_x = plan.get('ego_size_x_m', 20.)
     shifted = 'ego_center_x_m' in plan
     backend = plan.get('map_backend', 'column')
-    if backend not in ('incremental','rolling','column') or (backend=='rolling' and 'virtual_walls' not in plan):
+    release = track.get('terminal_release')
+    if (backend not in ('incremental','rolling','column','concurrent')
+            or (backend == 'concurrent' and release not in CONCURRENT_RELEASES)
+            or (backend in ('rolling','concurrent') and 'virtual_walls' not in plan and release not in POINT_RELEASES)):
         raise ValueError(label+' EGO 地图策略与先验不符')
-    incremental = backend in ('incremental', 'rolling')
-    rolling = backend == 'rolling'
+    incremental = backend != 'column'
+    rolling = backend in ('rolling', 'concurrent')
     columns = 'ego_size_x_m' in plan and not incremental
     loaded = get_param('/uav/loaded_config', {})
     cfg = get_param('/uav/_ego/config', {})
@@ -520,6 +694,44 @@ def check_long_flight(site, track, folder, get_param):
         geometry.update(nav_radius=plan['nav_radius_m'], nav_half_height=plan['nav_half_height_m'])
     if not isinstance(grid, dict):
         raise ValueError(label + ' EGO 栅格回读无效，禁止派发')
+    if release in EGO_BACKENDS:
+        concurrent = backend == 'concurrent'
+        if (track.get('terminal_aisle') != D05S2C3T or site.site_id != EGO_SITES[release]
+                or plan.get('map_backend') != EGO_BACKENDS[release]
+                or not plan.get('ground_grid_sha256')
+                or plan['ground_grid_sha256'] != (track.get('grid') or {}).get('sha256')
+                or grid.get('concurrent') is not concurrent or grid.get('concurrent_active') is not concurrent):
+            raise ValueError(label + ' 车图或 EGO 阶段回读不匹配，禁止派发')
+        if release in POINT_RELEASES:
+            sha = plan.get('prior_sha256')
+            if ((plan.get('prior_grid'), sha) != POINT_PRIORS[site.site_id]
+                    or sha != site.uav.get('prior_sha256') or 'virtual_walls' in plan
+                    or plan.get('prior_grid') != site.uav.get('prior_grid')
+                    or grid.get('prior_grid_sha256') != sha or grid.get('prior_grid_active_sha256') != sha
+                    or get_param('/map_manager/prior_grid_active_sha256', '') != sha
+                    or get_param('/map_manager/virtual_walls_active_sha256', None) != ''
+                    or grid.get('virtual_walls_file') != '' or grid.get('virtual_walls_sha256') != ''
+                    or grid.get('virtual_walls_active_sha256') != ''):
+                raise ValueError(label + ' 点云先验与底座或 EGO 的实际加载结果不匹配，禁止派发')
+        else:
+            walls = plan.get('virtual_walls', {}).get('sha256')
+            if (not walls or 'prior_grid' in plan or 'prior_sha256' in plan
+                    or grid.get('prior_grid_sha256') or grid.get('prior_grid_active_sha256')
+                    or get_param('/map_manager/prior_grid_active_sha256', '')
+                    or get_param('/map_manager/virtual_walls_active_sha256', '') != walls
+                    or (release != D05S2C3TV and (grid.get('prior_grid_file') != ''
+                                                or grid.get('virtual_walls_sha256') != walls))):
+                raise ValueError(label + ' 虚拟墙与底座或 EGO 的实际加载结果不匹配，禁止派发')
+        if release in LONG_RELEASES:
+            _check_full_scan(track, release)
+        if release != D05S2C3TV:
+            # 保留 15 号旧版缺省关闭字段的兼容性，其余阶段须明确报告全部模式。
+            flags = dict(incremental=incremental, rolling=rolling, column_inflation=not incremental)
+            if (not shifted
+                    or (rolling and grid.get('map_center_x_active', 0.) != 0.)
+                    or any(grid.get(key+suffix) is not expected for key, expected in flags.items()
+                           for suffix in ('', '_active'))):
+                raise ValueError(label + ' EGO 地图模式未正确加载，禁止派发')
     if incremental:
         if (grid.get('incremental') is not True or grid.get('rolling') is not rolling
                 or grid.get('incremental_active') is not True or grid.get('rolling_active') is not rolling
@@ -574,8 +786,7 @@ def check_long_flight(site, track, folder, get_param):
 def main():
     """默认只读预检。显式指定原始包时可在隔离目录生成独立先验。"""
     import argparse
-    from pathlib import Path
-    from map_manager.four_stations import POINT_TASKS, ROUTE_TASKS, flight_site, load_four
+    from map_manager.four_stations import POINT_TASKS, ROUTE_TASKS, load_four
     from map_manager.site import load_site
     from uav_mapping.prior_grid import build, sha256, verify
 

@@ -141,6 +141,8 @@ class Simulation:
                     yield from self.hw.visit(completed, len(app.task['stops']), target)
                 else:
                     yield 'POINT_DONE', f"{completed}/{len(app.task['stops'])} · {target['name']} 完成"
+            for target in station.get('exit_via', ()):
+                yield 'RETURN_ROW', '沿本站原列下降至 ' + target['name'] + '（不计点）'
             if i == track.get('crossover', {}).get('after') or station.get('turns'):
                 actions = CROSSING
                 if station.get('turns'):

@@ -119,8 +119,11 @@ class Hardware:
         profile = track.get('home_profile') or pace.car_profile
         walls = track.get('planning', {}).get('virtual_walls')
         args = {'walls_sha': walls['sha256']} if walls else {}
+        if track.get('terminal_release') in mn_pace.POINT_RELEASES:
+            args['inspection_prior_sha'] = track['planning']['prior_sha256']
         if 'reloc_center_m' in track.get('planning', {}):
-            if (not level_ev or track.get('terminal_aisle') != 'D07'
+            release = track.get('terminal_release', track.get('terminal_aisle'))
+            if (not level_ev or (release != 'D07' and release not in mn_pace.DOUBLE_RELEASES)
                     or not selected.get('importDigest')
                     or selected['importDigest'] != os.getenv('ORANGE_IMPORT_DIGEST')):
                 raise ValueError('入口 K 重定位须绑定本趟 D07 终端签名任务')
@@ -411,6 +414,10 @@ class Hardware:
                 raise ValueError('底座虚拟墙版本不一致')
         else:
             verify(base.mapping, prior)
+            if task.get('ugvTrack', {}).get('terminal_release') in mn_pace.POINT_RELEASES and (
+                    rospy.get_param('/map_manager/prior_grid_active_sha256', '') != site.uav['prior_sha256']
+                    or rospy.get_param('/map_manager/virtual_walls_active_sha256', None) != ''):
+                raise ValueError('底座未确认本趟点云先验，禁止派发')
         if task.get('ugvTrack'):
             self.check_track(task)
         extra = []
@@ -424,35 +431,24 @@ class Hardware:
         if task['id'] in ROOF_TASKS:
             from roof_route import Corridor
             from ugv_bridge.ros_client import xyyaw
-            from four_route import FourCorridor
+            from four_route import FourCorridor, ego_launch_args
             kind = FourCorridor if task['id'] in FOUR_TASKS else Corridor
             corridor = kind(site, task['ugvTrack'], prior)
             corridor.check(xyyaw(self.inputs.get('/ugv/pose')))
             path = folder/'uav.yaml'
             path.write_text(yaml.safe_dump(pace.follow_config(corridor.cfg) if pace.ugv_level else corridor.cfg))
             extra.append('config:='+str(path))
-            plan = task['ugvTrack'].get('planning', {})
-            if 'nav_radius_m' in plan:
-                extra.extend(['radius:='+str(plan['nav_radius_m']), 'half_height:='+str(plan['nav_half_height_m'])])
-            if 'ego_ceil_z_m' in plan:
-                extra.append('ego_ceil_z:='+str(plan['ego_ceil_z_m']))
-            if 'ego_size_x_m' in plan:
-                extra.append('ego_size_x:='+str(plan['ego_size_x_m']))
-                backend = plan.get('map_backend', 'column')
-                extra.append('column_inflation:=true' if backend == 'column' else 'incremental:=true')
-                if backend == 'rolling':
-                    extra.append('rolling:=true')
-                if 'ego_center_x_m' in plan:
-                    extra.append('ego_center_x:='+str(plan['ego_center_x_m']))
-            if 'ego_size_y_m' in plan:
-                extra.append('ego_size_y:='+str(plan['ego_size_y_m']))
+            extra.extend(ego_launch_args(task))
             self.prior_ready = False
             self.prior_sub = rospy.Subscriber('/uav_ego/grid_map/prior_ready', Bool,
                 lambda m: setattr(self, 'prior_ready', m.data), queue_size=1)
         self.observer.start(task['id'], folder, base.mapping, site=base.site)
         self.out = (folder/'modules.log').open('ab')
         def launch(name, *args):
-            self.aux[name] = subprocess.Popen(['roslaunch', '--wait', 'tools/uav/'+name+'.launch', *args], env=dict(trip_environment(task), ORANGE_TRIP_FOLDER=str(folder), ORANGE_EGO_TASK=task["id"]),
+            env = dict(trip_environment(task), ORANGE_TRIP_FOLDER=str(folder), ORANGE_EGO_TASK=task["id"])
+            if (task.get('ugvTrack') or {}).get('terminal_release') in mn_pace.GUARDED_RELEASES:
+                env['ORANGE_BASE_SESSION'] = base.owner
+            self.aux[name] = subprocess.Popen(['roslaunch', '--wait', 'tools/uav/'+name+'.launch', *args], env=env,
                 stdout=self.out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         if task['id'] in SCAN:
             self.camera = CameraScanTelemetry()

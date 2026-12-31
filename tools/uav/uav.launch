@@ -13,6 +13,8 @@
   <arg name="incremental" default="false"/>
   <arg name="rolling" default="false"/>
   <arg name="concurrent" default="false"/>
+  <arg name="d05_concurrent_release" default=""/>
+  <arg name="rolling_release" default=""/>
   <arg name="column_inflation" default="false"/>
   <arg name="mn_pace" default="standard"/>
   <arg name="uav_speed_level" default="0"/>
@@ -25,8 +27,14 @@
   <arg name="virtual_walls_file" default=""/>
   <arg name="virtual_walls_sha256" default=""/>
   <arg name="virtual_map_sha256" default=""/>
+  <arg name="prior_grid_sha256" default=""/>
   <arg name="prior_grid_file" default="$(eval (arg('map_dir').rstrip('/') + '/prior_grid.bin') if arg('map_dir') and not arg('virtual_walls_file') else '')"/>
   <arg name="grid_path" value="$(eval env('HOME') + arg('prior_grid_file')[1:] if arg('prior_grid_file').startswith('~/') else arg('prior_grid_file'))"/>
+  <!-- 实机整面巡检即使串行也须核验准备快照。移除发行参数不能绕过导入身份检查。 -->
+  <arg name="check_map_launch" value="$(eval arg('enable_output') and (arg('concurrent') or arg('d05_concurrent_release') != '' or arg('rolling_release') != '' or optenv('ORANGE_IMPORT_DIGEST', '') != ''))"/>
+  <arg name="scan_flags" value="$(eval arg('incremental') and arg('rolling') and not arg('column_inflation') and arg('relative_follow') and arg('mn_pace') == 'd05s2c3t' and arg('uav_speed_level') == 2 and not arg('velocity_only'))"/>
+  <arg name="map_release" value="$(eval arg('d05_concurrent_release') or arg('rolling_release'))"/>
+  <arg name="launch_mode" value="$(eval 'default' if not arg('concurrent') and not arg('map_release') else 'concurrent' if arg('scan_flags') and arg('concurrent') and not arg('rolling_release') else 'rolling' if arg('scan_flags') and not arg('concurrent') and not arg('d05_concurrent_release') else 'invalid')"/>
   <group ns="/uav/_ego/config" clear_params="true">
     <rosparam file="$(arg config)"/>
     <param if="$(eval arg('map_dir') != '')" name="map_id" type="str"
@@ -84,13 +92,18 @@
     <param name="grid_map/map_size_y" type="double" value="$(eval 16.0 if arg('rolling') else arg('ego_size_y'))"/>
     <param name="grid_map/incremental" type="bool" value="$(arg incremental)"/>
     <param name="grid_map/rolling" type="bool" value="$(arg rolling)"/>
-    <param name="grid_map/concurrent" type="bool" value="$(eval arg('concurrent') and not arg('enable_output'))"/>
+    <param unless="$(arg check_map_launch)" name="grid_map/concurrent" type="bool" value="$(arg concurrent)"/>
+    <param if="$(arg check_map_launch)" name="grid_map/concurrent" type="bool"
+           command="python3 -B -c &quot;import sys; sys.path.insert(0, sys.argv[1]); from tools.orange_task import plan; from tools.uav.missions.four_route import verify_map_launch; print(verify_map_launch(*sys.argv[2:]), end='')&quot; '$(dirname)/../..' '$(arg launch_mode)' '$(arg map_release)' '$(arg config)' '$(arg virtual_walls_sha256)' '$(arg virtual_map_sha256)' '$(arg virtual_walls_file)' '$(arg ego_ceil_z)' '$(arg grid_path)' '$(arg prior_grid_sha256)' '$(arg map_dir)'"/>
     <param name="grid_map/column_inflation" type="bool" value="$(arg column_inflation)"/>
+    <param if="$(eval arg('mn_pace') == 'd05s2c3t' and (arg('virtual_walls_file') != '' or arg('prior_grid_sha256') != ''))"
+           name="grid_map/show_occ_time" type="bool" value="true"/>
     <param name="grid_map/map_size_z" type="double" value="$(eval arg('ego_ceil_z') + 1.0)"/>
     <param name="grid_map/virtual_ceil_height" type="double" value="$(arg ego_ceil_z)"/>
     <param name="grid_map/nav_radius" value="$(arg radius)"/>
     <param name="grid_map/nav_half_height" value="$(arg half_height)"/>
     <param name="grid_map/prior_grid_file" type="str" value="$(arg grid_path)"/>
+    <param if="$(eval arg('prior_grid_sha256') != '')" name="grid_map/prior_grid_sha256" type="str" value="$(arg prior_grid_sha256)"/>
     <param if="$(eval arg('grid_path') != '')" name="grid_map/prior_map_sha256" type="str"
            command="python3 -c &quot;import sys; print(open(sys.argv[1], 'rb').readline(1025).split()[9].decode('ascii'), end='')&quot; &quot;$(arg grid_path)&quot;"/>
     <param name="grid_map/virtual_walls_file" type="str" value="$(arg virtual_walls_file)"/>

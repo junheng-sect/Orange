@@ -3,8 +3,9 @@ import math
 import time
 
 from orange_gates import LIMITS
-from four_route import CROSSING, TURN_STEPS, needs_turns
+from four_route import CROSSING, TURN_STEPS, needs_turns, station_exit
 from tools.uav.inspection_pace import RowEvidence
+from tools.uav.mn_pace import LONG_RELEASES
 from tools.uav.math_util import rotation, rz, short_line_duration, wrap, xyz, yaw
 from mission_mn_follow import healthy_auto
 from roof_route import require_stationary, climb
@@ -228,6 +229,8 @@ class HoverInspection:
         self.stations, self.yaw = self.track['stations'], self.track['yaw_deg']
         self.height = self.stations[0]['targets'][0]['xyz'][2]
         self.pace = monitor.car.pace  # 与车端共用已核对签名车轨和站内动作的本趟档位
+        if self.track.get('terminal_release') in LONG_RELEASES and photo:
+            raise ValueError('18、19 号整面巡检不允许拍照通道')
         if self.pace.mode != 'standard' and photo and not (
                 self.pace.d05s2c3t and self.track.get('terminal_aisle') == 'D05S2C3T'
                 and self.track.get('imported') and photo is not True):
@@ -257,13 +260,14 @@ class HoverInspection:
         if not self.track.get('imported'):
             return
         car, odom = self.ctx.ugv.confirmed(), self.odom()
-        height = self.stations[index]['targets'][-1]['xyz'][2]
+        height = station_exit(self.stations[index])['xyz'][2]
         anchor, top = self.corridor.project_roof(car, roof.offset, odom, height)
         target = top if goal is None else goal['xyz']
         label = '转场对正' if goal is None else '进入 '+goal['name']
         self.corridor.check_link(index, label, anchor, self.ctx.uav.pose('map')[:3], target, odom)
 
     def visit(self, ctx, i, station, roof):
+        self.departure = None
         if i == 0 and not abs(ctx.uav.pose('map')[2]-self.height) <= ctx.uav.c.arrival_m:
             raise RuntimeError(f"{station['name']} 起飞高度偏差超限，取消换列")
         self.corridor.check_station(i, ctx.ugv.confirmed(), roof.offset, self.odom())
@@ -286,7 +290,8 @@ class HoverInspection:
                     inspection, handoff = 'entry', (lease, token)
                 elif self.pace.d05s2c3t:
                     raise RuntimeError('换列交接首点或航向已变化')
-            if (self.pace.d05s2c3t and final and i+1 < len(self.stations)
+            # 跨 B10 前须先从 08 行退回 02 行，不能将第 175 点悬停当成低位离站对正。
+            if (self.pace.d05s2c3t and final and i+1 < len(self.stations) and not station.get('exit_via')
                     and not needs_turns(self.track, i) and not station.get('pivot')):
                 self.departure = DepartureProof(self.monitor, roof, target, heading)
             downward = timed and target['xyz'][2] < station['targets'][j-1]['xyz'][2]
@@ -294,11 +299,22 @@ class HoverInspection:
             hover_point(ctx, self.index, self.total, target, heading, target.get('hover_s', self.dwell),
                         photo=self.photo, inspection=inspection, handoff=handoff, departure=self.departure,
                         winch_inputs=self.monitor.inputs if downward else None, full_hold=self.dwell)
+        # 保持本站停稳监护。每行按最新机车位置复核连接段，不触发悬停、拍照或进度事件。
+        for target in station.get('exit_via', ()):
+            ctx.permit()
+            self.corridor.check_station(i, ctx.ugv.confirmed(), roof.offset, self.odom())
+            self.check_entry(i, roof, target)
+            ctx.feedback('RETURN_ROW', f"{station['name']} 沿原列下降至 {target['name']}（不计点）",
+                         target=target['xyz'], yaw_deg=target['yaw_deg'])
+            ctx.permit()
+            ctx.uav.goto(*target['xyz'], target['yaw_deg'], frame='map')
+            ctx.permit()
 
     def transfer(self, ctx, i, roof):
         station = self.stations[i]
         label = station['name']+' → '+self.stations[i+1]['name']
-        options = dict(height=station['targets'][-1]['uav_map'][2], height_frame='uav_map', yaw_frame='map')
+        departure = station_exit(station)
+        options = dict(height=departure['uav_map'][2], height_frame='uav_map', yaw_frame='map')
         if needs_turns(self.track, i):
             cross = station if station.get('turns') else self.track['crossover']
             options.update(yaw_mode='ugv_relative', yaw_deg=cross['relative_yaw_deg'])
@@ -315,8 +331,7 @@ class HoverInspection:
         if station.get('pivot'):
             options.update(yaw_mode='ugv_relative', yaw_deg=station['relative_yaw_deg'])
         else:
-            options.update(yaw_mode='map_fixed',
-                           yaw_deg=station['targets'][-1].get('yaw_deg', station.get('yaw_deg', self.yaw)))
+            options.update(yaw_mode='map_fixed', yaw_deg=departure.get('yaw_deg', station.get('yaw_deg', self.yaw)))
         self._ride(ctx, i, roof, path, label, options)
 
     def _ride(self, ctx, i, roof, path, label, options, *, phase=None):

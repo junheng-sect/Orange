@@ -43,6 +43,13 @@ profiles:
       local_max_z_m: 7.2
       warehouse_max_z_m: 8.0
       press_policy: standard
+  # D05V 沿用第一廊车图及窗口。车轨同时核对栅格和墙体，空中使用虚拟墙和固定窗口增量膨胀。
+  aisle-rack-virtual:
+    grid: rack
+    station_profile: pnc
+    control_point_bounds: true
+    map_backend: incremental
+    planning: *rack_window
   # 第二走廊由 K 通道对侧独立进站，起点为车图 XY 和弧度。
   aisle-rack-second:
     grid: rack
